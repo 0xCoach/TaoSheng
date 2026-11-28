@@ -108,6 +108,7 @@ fun createAskRepository(
         }
         if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset, OfficialFeature.Ask)) throw LlmException(LlmError.Auth)
         val session = LlmFailover.StreamSession(preset, key).also { it.askFallback = true }
+        val localPrefetch = AskPrefetch(tools::execute)
         fun generation() = generations[session.primary.id] ?: -1L
         var prefetching = false
         AskEngine(
@@ -129,7 +130,12 @@ fun createAskRepository(
                 if (actualFailure) compatibility.mark(session.primary, reason, generation())
             },
             recordFailure = { compatibility.failed(session.primary, it, generation()) },
-            prefetch = AskPrefetch(tools::execute)::read,
+            prefetch = localPrefetch::read,
+            adaptivePrefetch = {
+                localPrefetch.core.takeIf {
+                    session.primary.id == OfficialLlmProvider.ID && AppGraph.prompts.text("ask") == AppGraph.prompts.defaultText("ask")
+                }
+            },
         )
     }, system = {
         val today = LocalDate.now()

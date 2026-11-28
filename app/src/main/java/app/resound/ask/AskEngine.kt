@@ -3,6 +3,7 @@ package app.resound.ask
 import app.resound.ask.core.AskArgumentFormatException
 import app.resound.ask.core.AskEngineCore
 import app.resound.ask.core.AskModel
+import app.resound.ask.core.AskPrefetchCore
 // 与安卓兼容层同名，core 异常和失败类型保留全限定名。
 import app.resound.ask.core.AskReply
 import app.resound.ask.core.AskTrace
@@ -35,6 +36,7 @@ class AskEngine(
     private val markFallback: (AskFailure, Boolean) -> Unit = { _, _ -> },
     private val recordFailure: (AskFailure) -> Unit = {},
     private val prefetch: suspend (String, AskContext?) -> AskContext = AskPrefetch(search)::read,
+    adaptivePrefetch: () -> AskPrefetchCore? = { null },
 ) {
     data class Update(val text: String, val sources: List<AskSource>, val progress: String?, val error: String? = null, val proposal: ProposedChange? = null, val mode: AskMode = AskMode.Tools)
 
@@ -54,7 +56,7 @@ class AskEngine(
         { name, args, sources -> toolArguments { search(name, JSONObject(args), sources).toString() } }, usage,
         propose?.let { handler -> { args, sources -> toolArguments { handler(JSONObject(args), sources).toCore() } } },
         mode, { reason, actual -> markFallback(AskFailure.valueOf(reason.name), actual) },
-        { recordFailure(AskFailure.valueOf(it.name)) }, prefetch,
+        { recordFailure(AskFailure.valueOf(it.name)) }, prefetch, adaptivePrefetch,
     )
     suspend fun answer(system: String, history: List<AskMessage>, question: String, update: (Update) -> Unit) =
         answer(system, history, question, null, update)

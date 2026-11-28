@@ -110,7 +110,7 @@ fun StartChecklist(capture: CaptureController, hasLlmKey: Boolean, topGap: andro
                 !speakersOn -> ({ SmallAction("打开", filled = true) { asrPrefs.edit().putBoolean("speakers-enabled", true).apply() } })
                 else -> null
             }),
-        Step("设置整理模型", "填一个大模型密钥，把原话整理成事和待办", hasLlmKey, SettingsPage.Model),
+        Step("设置整理模型", if (app.resound.ui.official.officialCloudAvailable) "用官方额度或自己的大模型密钥，把原话整理成事和待办" else "填一个大模型密钥，把原话整理成事和待办", hasLlmKey, SettingsPage.Model),
         Step("后台不被关掉", "按清单关掉电池优化等，保证全天收音", setupDone, SettingsPage.Capture),
     )
     // 0.2.21：走过开箱向导的用户，前面几项已在向导里做完，这里改成“继续完善”的可选项

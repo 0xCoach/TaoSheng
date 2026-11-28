@@ -106,7 +106,9 @@ fun OnboardingWizard(capture: CaptureController, transcripts: TranscriptReposito
                         app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Backup)
                     })
                     1 -> Permissions(capture) { page = 2 }
-                    2 -> DeepSeek(onNext = { page = 3 }, onLater = { record("key_skipped"); page = 3 })
+                    // 装了官方服务：先给“用官方额度”，自己的密钥是第二选择
+                    2 -> if (app.resound.ui.official.officialCloudAvailable) ModelChoice(onNext = { page = 3 }, onLater = { record("key_skipped"); page = 3 })
+                        else DeepSeek(onNext = { page = 3 }, onLater = { record("key_skipped"); page = 3 })
                     3 -> TryIt(capture, transcripts, memory, startedAt) { page = 4 }
                     4 -> Extras(onNow = { record("extras_now"); page = 5 }, onSkip = {
                         // 直接开始：今天页不再显示“继续完善”清单
@@ -286,8 +288,83 @@ private fun ModelProgress(big: Boolean = false) {
     }
 }
 
+/** 第 3 页（有官方服务时）：默认用官方额度；也可以改填自己的密钥。 */
 @Composable
-private fun ColumnScope.DeepSeek(onNext: () -> Unit, onLater: () -> Unit) {
+private fun ColumnScope.ModelChoice(onNext: () -> Unit, onLater: () -> Unit) {
+    var ownKey by rememberSaveable { mutableStateOf(false) }
+    if (ownKey) { DeepSeek(onNext, onLater, onBack = { ownKey = false }); return }
+    val c = Rs.colors
+    val scope = rememberCoroutineScope()
+    val service = AppGraph.official
+    val settings = AppGraph.officialSettings
+    val providers = if (AppGraph.isLlmProvidersReady) AppGraph.llmProviders else null
+    val catalog = service?.catalog?.collectAsStateWithLifecycle()?.value
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var done by remember { mutableStateOf<app.resound.official.Wallet?>(null) }
+    var consent by remember { mutableStateOf<app.resound.official.Processors?>(null) }
+    LaunchedEffect(Unit) { runCatching { service?.refreshCatalog() } }
+    fun activate() {
+        providers?.activate(app.resound.digest.OfficialLlmProvider.ID)
+        record("official_chosen")
+    }
+    fun start() {
+        if (service == null || settings == null || busy) return
+        busy = true; error = null
+        scope.launch {
+            try {
+                val wallet = service.claimTrialIfEligible()
+                val list = service.processors()
+                if (settings.consentedProcessorsRevision.value == list.revision) { activate(); done = wallet }
+                else { consent = list; done = wallet }
+            } catch (e: app.resound.official.OfficialException) {
+                error = app.resound.ui.official.describe(e)
+            } finally { busy = false }
+        }
+    }
+    Spacer(Modifier.height(20.dp))
+    ModelProgress()
+    Spacer(Modifier.height(20.dp))
+    Text("配置整理模型", style = RsType.title, color = c.text)
+    Spacer(Modifier.height(8.dp))
+    Text("涛声用大模型把原话整理成一件件事、待办和每日回顾。直接用官方额度就行，不用注册别的平台。",
+        style = RsType.body, color = c.textSecondary)
+    Spacer(Modifier.height(20.dp))
+    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
+        Text("官方整理服务", style = RsType.headline, color = c.text)
+        Spacer(Modifier.height(6.dp))
+        val trial = catalog?.trialCredits ?: 0
+        Text(buildString {
+            append("按实际用量扣点，每一笔都能在明细里看到。")
+            if (trial > 0) append("新手机首次使用送 $trial 点体验。")
+            append("录音转写默认在本机完成，不扣点。")
+        }, style = RsType.subhead, color = c.textSecondary)
+        val w = done
+        if (w != null && consent == null) {
+            Spacer(Modifier.height(10.dp))
+            Text(if (w.totalMillicredits > 0) "✓ 已开通，剩余 ${app.resound.ui.official.points(w.totalMillicredits)} 点"
+                else "✓ 已开通。这台手机暂时领不到体验点，可以在设置 → 官方额度里兑换或充值，也可以改用自己的密钥。",
+                style = RsType.subhead, color = if (w.totalMillicredits > 0) c.good else c.textSecondary)
+        }
+        error?.let { Spacer(Modifier.height(10.dp)); Text(it, style = RsType.subhead, color = c.critical) }
+    }
+    Spacer(Modifier.height(14.dp))
+    Text("我有自己的大模型密钥", style = RsType.subhead, color = c.accent, textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().springClick { ownKey = true })
+    Spacer(Modifier.weight(1f).heightIn(min = 28.dp))
+    if (done != null && consent == null) ActionButton("继续", ActionKind.Primary, Modifier.fillMaxWidth(), onClick = onNext)
+    else ActionButton(if (busy) "正在开通…" else "用官方额度", ActionKind.Primary, Modifier.fillMaxWidth(), enabled = !busy) { start() }
+    Text("以后再说", style = RsType.caption, color = c.textTertiary, textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(top = 14.dp).springClick(onLater))
+    consent?.let { list ->
+        app.resound.ui.official.ConsentSheet(list, onAgree = {
+            settings?.consentProcessors(list.revision); consent = null; activate()
+        }, onDismiss = { consent = null; done = null })
+    }
+}
+
+@Composable
+private fun ColumnScope.DeepSeek(onNext: () -> Unit, onLater: () -> Unit, onBack: (() -> Unit)? = null) {
     val c = Rs.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -360,6 +437,8 @@ private fun ColumnScope.DeepSeek(onNext: () -> Unit, onLater: () -> Unit) {
     Spacer(Modifier.weight(1f).heightIn(min = 28.dp))
     if (result?.isSuccess == true) ActionButton("继续", ActionKind.Primary, Modifier.fillMaxWidth(), onClick = onNext)
     else ActionButton(if (busy) "正在测试…" else "保存并测试", ActionKind.Primary, Modifier.fillMaxWidth(), enabled = !busy && key.isNotBlank()) { save(key) }
+    if (onBack != null) Text("改用官方额度", style = RsType.subhead, color = c.accent, textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(top = 14.dp).springClick(onBack))
     Text("以后再说", style = RsType.caption, color = c.textTertiary, textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().padding(top = 14.dp).springClick(onLater))
 }

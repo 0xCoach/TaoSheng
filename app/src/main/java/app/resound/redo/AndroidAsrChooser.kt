@@ -48,7 +48,7 @@ internal class AndroidAsrChooser(context: Context, private val settings: Android
         val cost = when (source) {
             TranscribeSource.Local -> 0.0
             TranscribeSource.Doubao -> price()?.let { duration / 3_600_000.0 * it }
-            TranscribeSource.Custom -> null
+            TranscribeSource.Custom, TranscribeSource.OfficialCloud -> null
         }
         return AsrEstimate(eta, cost)
     }

@@ -21,9 +21,11 @@ class TranscribeScheduler(private val context: Context, private val settings: Tr
     /** 多久整理一次；由 ResoundApp 在整理设置就绪后装配 */
     var digestMinutes: () -> Int = { 30 }
     var digestTiming: AndroidDigestTiming? = null
-    private val realtime get() = (settings as? AndroidTranscribeSettings)?.realtime?.value == true
+    private val advanced get() = settings as? AndroidTranscribeSettings
+    private val realtime get() = advanced?.realtime?.value == true
+    private val queueReady get() = advanced?.queueReady ?: settings.ready.value
     private fun constraints() = Constraints.Builder().setRequiredNetworkType(
-        if ((settings as? AndroidTranscribeSettings)?.source?.value == TranscribeSource.Local) NetworkType.NOT_REQUIRED
+        if (advanced?.queueCanRunOffline == true) NetworkType.NOT_REQUIRED
         else if (settings.wifiOnly.value) NetworkType.UNMETERED else NetworkType.CONNECTED).build()
     /** 唯一周期兜底仅提供执行机会，网络与各模式到期条件由流水线入口采样。 */
     fun schedule() = scheduleDigest()
@@ -56,7 +58,7 @@ class TranscribeScheduler(private val context: Context, private val settings: Tr
     }
     /** 点了马上跑但条件不满足时，给人看的原因；满足返回 null */
     private fun waitingReason(): String? {
-        if ((settings as? AndroidTranscribeSettings)?.source?.value == TranscribeSource.Local) return null
+        if (advanced?.queueCanRunOffline == true) return null
         val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
         val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return "等网络连上后开始"
         if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) return "等网络连上后开始"
@@ -99,7 +101,7 @@ class TranscribeScheduler(private val context: Context, private val settings: Tr
     fun timingChanged() { manager.cancelAllWorkByTag(TIMED_TAG); scheduleDigest() }
     /** 每存好一段录音调用；锁屏未充电攒批，低电/偏热仍交给原周期兜底。 */
     suspend fun segmentSaved(pendingMillis: Long) = earlyMutex.withLock {
-        if (!settings.ready.value || !EarlyTranscribe.deviceAllows(context, realtime, pendingMillis)) return@withLock
+        if (!queueReady || !EarlyTranscribe.deviceAllows(context, realtime, pendingMillis)) return@withLock
         enqueueEarly(EarlyTranscribe.shouldBatch(
             context.getSystemService(PowerManager::class.java).isInteractive,
             context.getSystemService(BatteryManager::class.java).isCharging))
@@ -119,7 +121,7 @@ class TranscribeScheduler(private val context: Context, private val settings: Tr
     /** 由录音服务的亮屏/接电广播调用；不创建空任务，也不取消当前正在推理的一轮。 */
     suspend fun resumeWaitingBatch(action: String?) = earlyMutex.withLock {
         if (action != android.content.Intent.ACTION_SCREEN_ON && action != android.content.Intent.ACTION_POWER_CONNECTED) return@withLock
-        if (!realtime || !settings.ready.value) return@withLock
+        if (!realtime || !queueReady) return@withLock
         val infos = manager.getWorkInfosForUniqueWork(EARLY_WORK).get()
         val waiting = infos.filter { BATCH_TAG in it.tags &&
             it.state in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED) }

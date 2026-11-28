@@ -167,8 +167,13 @@ internal class RedoEngine(
                 checkpoint(); currentCoroutineContext().ensureActive()
                 progress("重新转写 ${index + 1}/${available.size} 段", index.toFloat() / available.size * .65f)
                 val segment = db.transcribe().findSegment(row.segment.id) ?: error("录音已删除，请重新选择")
+                val source = request.asr ?: chooser.lastChoice.value
+                val official = if (source == TranscribeSource.OfficialCloud)
+                    OfficialAsrInvocation("redo:$id:${segment.id}") else null
                 try {
-                    val result = recognize(segment, request.asr ?: chooser.lastChoice.value)
+                    val result = if (official != null)
+                        withContext(official) { recognize(segment, source) }
+                    else recognize(segment, source)
                     currentCoroutineContext().ensureActive(); checkpoint()
                     db.writeTransaction {
                         checkpoint()
@@ -193,7 +198,8 @@ internal class RedoEngine(
                         val attempts = segment.attempts + 1
                         db.transcribe().findSegment(segment.id)?.let { db.transcribe().update(it.copy(status = if (e.type == AsrError.Audio) "Abandoned" else "Failed",
                             attempts = attempts, error = e.type.human, firstFailedAt = it.firstFailedAt ?: now(),
-                            redoPending = true, asrSource = (request.asr ?: chooser.lastChoice.value).name, nextRetryAt = TranscribePolicy.retryAt(e.type, attempts, now()))) }
+                            redoPending = true, asrSource = source.name, logId = official?.requestId ?: it.logId,
+                            nextRetryAt = TranscribePolicy.retryAt(e.type, attempts, now()))) }
                         saveAfter()
                     }
                     throw e

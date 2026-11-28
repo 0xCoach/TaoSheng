@@ -9,6 +9,7 @@ import app.resound.net.qwenRecognize
 import app.resound.net.defaultAndroidHttp
 
 import android.content.Context
+import app.resound.official.OfficialCloudAsr
 import app.resound.transcribe.local.LocalAsrProvider
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
@@ -59,16 +60,25 @@ class CustomAsrProvider(private val settings: AndroidTranscribeSettings, private
         catch(e:java.io.IOException){throw AsrException(AsrError.Network,detail=modelServiceError(endpoint,e,AsrError.Network.human))}
     }
 }
-class ConfiguredAsrProvider(context:Context,private val settings:AndroidTranscribeSettings, private val hotwords: () -> List<String> = { emptyList() }):SourceAsrProvider {
+class ConfiguredAsrProvider(
+    context: Context,
+    private val settings: AndroidTranscribeSettings,
+    official: OfficialCloudAsr? = null,
+    officialNetwork: () -> Boolean = { false },
+    hotwords: () -> List<String> = { emptyList() },
+) : SourceAsrProvider {
     private val doubao=DoubaoAsrProvider(AsrAudioReader(context.cacheDir), hotwords = hotwords, headers = { settings.headers(TranscribeSource.Doubao.name) },
         plan = { settings.doubaoPlan.value })
     private val local=LocalAsrProvider(context,settings,hotwords)
     private val custom=CustomAsrProvider(settings, hotwords)
-    override suspend fun recognize(audio:AsrAudio,key:String,beforeAudio:suspend()->Unit):AsrResult = recognize(settings.source.value, audio, key, beforeAudio)
+    private val cloud = official?.let { OfficialAsrProvider(it, local, officialNetwork) } ?: local
+    override suspend fun recognize(audio:AsrAudio,key:String,beforeAudio:suspend()->Unit):AsrResult =
+        recognize(settings.source.value.takeUnless { it == TranscribeSource.OfficialCloud } ?: TranscribeSource.Local, audio, key, beforeAudio)
     override suspend fun recognize(source: TranscribeSource, audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit): AsrResult = when(source){
         // 073 审核：同批没有节省时长，默认不剪音，也不为剪音额外解码。
         TranscribeSource.Doubao->doubao.recognize(audio,key,beforeAudio)
         TranscribeSource.Local->local.recognize(audio,key,beforeAudio)
         TranscribeSource.Custom->custom.recognize(audio,key,beforeAudio)
+        TranscribeSource.OfficialCloud->cloud.recognize(audio,"",beforeAudio)
     }
 }

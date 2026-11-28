@@ -24,6 +24,8 @@ interface OfficialIdentity {
 }
 
 data class OfficialResponse(val status: Int, val body: String)
+internal const val PROCESSORS_HEADER = "X-TaoEcho-Processors-Revision"
+
 fun interface OfficialTransport {
     suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?): OfficialResponse
 }
@@ -38,12 +40,14 @@ class OfficialHttpTransport(private val client: suspend () -> HttpClient) : Offi
 class OfficialRequests(
     private val transport: OfficialTransport, private val identity: OfficialIdentity,
     private val now: () -> Long, private val consent: () -> String?,
+    private val audioTransport: OfficialTransport = transport,
 ) {
     private val registrationLock = Mutex()
     private val offset = MutableStateFlow(0L)
 
-    private suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?): JsonElement {
-        val response = try { transport.send(url, headers, body) }
+    private suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?,
+                             using: OfficialTransport = transport): JsonElement {
+        val response = try { using.send(url, headers, body) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { throw OfficialException(OfficialError.Network) }
         val json = Json.parseToJsonElement(response.body)
@@ -61,18 +65,30 @@ class OfficialRequests(
     suspend fun request(api: String, path: String, payload: JsonObject?, signed: Boolean): JsonElement {
         val body = payload?.toString()?.encodeToByteArray()
         val url = api + path
-        val consentHeader = consent()?.let { listOf("X-TaoEcho-Processors-Revision" to it) }.orEmpty()
+        val consentHeader = consent()?.let { listOf(PROCESSORS_HEADER to it) }.orEmpty()
         if (!signed) return send(url, consentHeader, body)
+        return signed(api, path, body, consentHeader) { headers -> send(url, headers, body) }
+    }
+
+    internal suspend fun postAudio(api: String, path: String, body: ByteArray, revision: String,
+                                   checkAllowed: () -> Unit): JsonElement =
+        signed(api, path, body, listOf(PROCESSORS_HEADER to revision)) { headers ->
+            checkAllowed()
+            send(api + path, headers, body, audioTransport)
+        }
+
+    private suspend fun <T> signed(api: String, path: String, body: ByteArray?, extra: List<Pair<String, String>>,
+                                   send: suspend (List<Pair<String, String>>) -> T): T {
         val device = device(api)
         val rawPath = api.substringAfter("://").substringAfter('/', "").let { if (it.isEmpty()) path else "/$it$path" }
-        suspend fun attempt(): JsonElement {
+        suspend fun attempt(): T {
             val time = now() + offset.value
             val nonce = identity.nonce()
             val bytes = officialSigningBytes(if (body == null) "GET" else "POST", rawPath, time, nonce,
                 body ?: byteArrayOf(), identity::sha256)
-            val headers = consentHeader + listOf("X-TS-Device" to device, "X-TS-Time" to time.toString(),
+            val headers = extra + listOf("X-TS-Device" to device, "X-TS-Time" to time.toString(),
                 "X-TS-Nonce" to nonce, "X-TS-Signature" to identity.sign(bytes))
-            return send(url, headers, body)
+            return send(headers)
         }
         return try { attempt() } catch (e: OfficialException) {
             if (e.error != OfficialError.ClockSkew || e.serverTime == null) throw e

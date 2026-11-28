@@ -10,6 +10,9 @@ import io.ktor.client.statement.*
 import io.ktor.utils.io.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Base64
 
 private val sources = listOf(
@@ -23,6 +26,8 @@ internal fun ResoundApp.installOfficialModule() {
     // 发现文件允许托管站点重定向。带设备签名、恢复码的 API 请求固定发往已选地址。
     val apiHttp = defaultAndroidHttp.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).build()
+    val audioHttp = apiHttp.newBuilder().writeTimeout(Duration.ofMinutes(2))
+        .readTimeout(Duration.ofMinutes(4)).callTimeout(Duration.ofMinutes(6)).build()
     suspend fun download(url: String, max: Int): ByteArray =
         androidNetwork(defaultAndroidHttp).consume(url, emptyList()) { response ->
             require(response.status.value == 200)
@@ -49,13 +54,19 @@ internal fun ResoundApp.installOfficialModule() {
         check(prefs.edit().putString("signed", pair).commit())
     }, BuildConfig.OFFICIAL_API.takeIf { BuildConfig.DEBUG && it.isNotBlank() }?.let(OfficialConfig::direct))
     val requests = OfficialRequests(OfficialHttpTransport { androidNetwork(apiHttp) },
-        AndroidOfficialIdentity(this), System::currentTimeMillis, { settings.consentedProcessorsRevision.value })
+        AndroidOfficialIdentity(this), System::currentTimeMillis, { settings.consentedProcessorsRevision.value },
+        audioTransport = OfficialAudioHttpTransport { androidNetwork(audioHttp) })
     val service = OfficialClient(discovery, requests, Dispatchers.IO, BuildConfig.VERSION_CODE) {
         val end = System.currentTimeMillis()
         database.transcribe().recordedSpeechMillis(end - 7 * 86_400_000L, end)
     }
     AppGraph.officialSettings = settings
     AppGraph.official = service
+    AppGraph.officialCloudAsr = OfficialCloudAsr(service, settings, System::currentTimeMillis) { millis ->
+        val zone = ZoneId.systemDefault()
+        val date = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
+        date.atStartOfDay(zone).toInstant().toEpochMilli() until date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    }
     scope.launch {
         try { service.refreshDiscovery() } catch (_: OfficialException) { /* 打开额度页时可再次获取 */ }
     }

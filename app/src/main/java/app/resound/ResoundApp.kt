@@ -44,7 +44,7 @@ import app.resound.transcribe.*
 import app.resound.voiceprint.*
 import java.io.File
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.*
 
 class ResoundApp : Application() {
     private lateinit var watchdogPreferences: android.content.SharedPreferences.OnSharedPreferenceChangeListener
@@ -159,6 +159,11 @@ class ResoundApp : Application() {
         AppGraph.quietSchedule = quietSchedule
         AppGraph.voiceInput = AndroidVoiceInputCapture(this, database, scope)
         val settings = AndroidTranscribeSettings(this)
+        val cloudAsrEnabled = checkNotNull(AppGraph.officialSettings).cloudAsrEnabled
+        settings.cloudAsrEnabled = { cloudAsrEnabled.value }
+        val queuedOfficialAsr = speechDao.observeQueuedSource(TranscribeSource.OfficialCloud.name)
+            .stateIn(scope, SharingStarted.Eagerly, false)
+        settings.hasQueuedOfficialAsr = { queuedOfficialAsr.value }
         val scheduler = TranscribeScheduler(this, settings)
         transcribeScheduler = scheduler
         segmentFiles.onSaved = {
@@ -227,20 +232,22 @@ class ResoundApp : Application() {
         AppGraph.exportJobs = AndroidExportJobs(this, AppGraph.audioExporter, scope)
         val transcripts = RoomTranscriptRepository(this, database.transcribe(), settings, scheduler, scope, AppGraph.platform.zone, AppGraph.platform.now, AppGraph.platform.dispatchers.io)
         val asrChooser = app.resound.redo.AndroidAsrChooser(this, settings, scope) { AppGraph.usage.price.value.asrPerHour }
-        val sourceNetwork: (TranscribeSource) -> Boolean = { source ->
-            source == TranscribeSource.Local || activeNetwork()?.let { capabilities ->
+        val uploadNetwork: () -> Boolean = {
+            activeNetwork()?.let { capabilities ->
                 capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
                     (!settings.wifiOnly.value || capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
             } == true
         }
+        val sourceNetwork: (TranscribeSource) -> Boolean = { it.canRunOffline || uploadNetwork() }
+        val asrProvider = ConfiguredAsrProvider(this, settings, checkNotNull(AppGraph.officialCloudAsr), uploadNetwork, hotwords::merged)
         val fallbackEnabled = settings.doubaoFallback
-        transcribeRunner = TranscribeRunner(speechDao, ConfiguredAsrProvider(this, settings, hotwords::merged),
+        transcribeRunner = TranscribeRunner(speechDao, asrProvider,
             settings::credential, transcripts::updateState,
             sourceReady = settings::ready, sourceKey = settings::credential, sourceNetwork = sourceNetwork, recordSpeed = asrChooser::record,
             doubaoFallback = { fallbackEnabled.value },
             customFallbackCredential = settings::customFallbackCredential,
             recordTiming = { PipelineTimes.recordSegment(this, it) },
-            defaultSource = { settings.source.value }, separateSpeakers = asrSpeed::effectiveSeparateSpeakers, topicTraining = database.topics()::trainingAt,
+            defaultSource = { settings.queueSource }, separateSpeakers = asrSpeed::effectiveSeparateSpeakers, topicTraining = database.topics()::trainingAt,
             beforeTranscribe = envSound::beforeTranscribe,
             beginBatch = { envSound.beginBatch() }, endBatch = { envSound.endBatch() }, sharedPcm = sharedPcm,
             afterSegment = { segment ->
@@ -253,7 +260,7 @@ class ResoundApp : Application() {
             },
             afterImport = { voiceprintRepository.cleanupAudio() },
             updateProgress = { total, done -> transcripts.updateProgress(total, done); if (total > 0) PipelineProgress.progress(done, total) },
-            identity = settings::identity, ready = { settings.ready.value }, networkAllowed = { sourceNetwork(settings.source.value) })
+            identity = settings::queueIdentity, ready = { settings.queueReady }, networkAllowed = { sourceNetwork(settings.queueSource) })
         transcribeRunner.localResume = app.resound.transcribe.local.LocalResumeQueue(this)
         settings.testWithCapability = { key, capability ->
             val file = File.createTempFile("asr-test-", ".ogg", cacheDir)
@@ -263,6 +270,10 @@ class ResoundApp : Application() {
             } finally { file.delete() }
         }
         settings.onChanged = { scheduler.settingsChanged(scope) }
+        scope.launch {
+            combine(cloudAsrEnabled, queuedOfficialAsr) { enabled, queued -> enabled || queued }
+                .distinctUntilChanged().drop(1).collect { scheduler.settingsChanged(scope) }
+        }
         val serviceHeaders = app.resound.digest.ServiceHeaders(this)
         val jsonStreamSupport = app.resound.digest.AndroidJsonStreamSupport(this)
         val llm = LlmClient(streamSupport = jsonStreamSupport, requestHeaders = serviceHeaders::forPreset, diagnostics = app.resound.diagnostics.LlmDiagnostics(this))
@@ -309,6 +320,7 @@ class ResoundApp : Application() {
             mergeTemplate = { prompts.text("merge") },
             identify = { ids -> voiceprintRepository.recognizeRedo(ids) },
             network = sourceNetwork,
+            provider = asrProvider,
             situation = situation,
         )
         AppGraph.redo = app.resound.redo.AndroidRedoService(this, database, asrChooser, redoEngine, scope,
@@ -340,7 +352,7 @@ class ResoundApp : Application() {
                     reply.completionTokens, app.resound.usage.UsagePurpose.Digest)
             }, hasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it) })
         AppGraph.todoVoice = AndroidTodoVoiceInput(controller, scope, cacheDir,
-            ConfiguredAsrProvider(this, settings, hotwords::merged), settings::credential,
+            asrProvider, settings::credential,
             recordTokens = { result -> database.transcribe().recordTokens(java.time.LocalDate.now().toString(), result.inputTokens, result.outputTokens) })
         scheduler.digestMinutes = { digestSettings.intervalMinutes.value }
         digestSettings.onIntervalChanged = { scheduler.scheduleDigest() }

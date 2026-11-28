@@ -1,0 +1,12 @@
+{
+  "privateKeyPkcs8": "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgBOU2kJVQ9AHE08BAQDJ/voF7UJOftAF3uopseR3sCDShRANCAAS1RFSR3uaJ0y+jvSNC86f00au52DZVVBfHVqDAy9og4hX3Ee1+IQdpqjmGiahID1KUInPCUNAdkLjMje3YudmD",
+  "publicKeySpki": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtURUkd7midMvo70jQvOn9NGrudg2VVQXx1agwMvaIOIV9xHtfiEHaao5homoSA9SlCJzwlDQHZC4zI3t2LnZgw==",
+  "method": "POST",
+  "path": "/v1/chat/completions?b=%2F&a=1&a=2",
+  "time": "1700000000123",
+  "nonce": "AAECAwQFBgcICQoLDA0ODw",
+  "body": "{\"purpose\":\"ask\",\"text\":\"涛声\"}",
+  "bodyHex": "7b22707572706f7365223a2261736b222c2274657874223a22e6b69be5a3b0227d",
+  "content": "POST\n/v1/chat/completions?b=%2F&a=1&a=2\n1700000000123\nAAECAwQFBgcICQoLDA0ODw\n40c3e3cb553f75bfff6cd1ad78c2a4bcf16bca3ecc4f0f5d57a0237c1b27a453",
+  "signature": "MEQCIHFNj/tbcpITipfgCUPDrrgunpakLhPQO2XQeeRioikfAiAP3oRJuLzrL21Eqn2HLZit2r/CwXoyZtRpWeU1uj4ylA=="
+}

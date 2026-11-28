@@ -1,5 +1,6 @@
 package app.resound
 
+import app.resound.official.installOfficialModule
 import app.resound.data.open
 
 import app.resound.data.retryFailed
@@ -106,6 +107,7 @@ class ResoundApp : Application() {
         crashes.installHandler()
         appDisplayName = appName
         if (getProcessName().endsWith(":local_asr")) return
+        installOfficialModule()
         registerActivityLifecycleCallbacks(BackgroundTranscribeDiagnostics)
         app.resound.backup.BackupRestore.applyPending(this)
         val searchHistoryPrefs = getSharedPreferences("search-history", MODE_PRIVATE)

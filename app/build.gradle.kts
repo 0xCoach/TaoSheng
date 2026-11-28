@@ -1,5 +1,6 @@
 import com.android.build.gradle.api.ApkVariantOutput
 import java.util.Properties
+import java.net.URI
 
 plugins {
     id("com.android.application")
@@ -20,6 +21,7 @@ android {
     defaultConfig {
         applicationId = if (project.hasProperty("localAsrValidation")) "app.resound.validation" else "app.resound"
         buildConfigField("String", "APP_CHANNEL", "\"$appChannel\"")
+        buildConfigField("String", "OFFICIAL_API", "\"\"")
         // 使用 Room 导出的当前实体名，失效统计随 schema 自动更新。
         val schema = rootProject.file("shared/schemas/app.resound.data.CaptureDatabase").listFiles()!!
             .filter { it.extension == "json" }.maxBy { it.nameWithoutExtension.toInt() }
@@ -61,6 +63,15 @@ android {
     testBuildType = (project.findProperty("testBuildType") as String?) ?: "debug"
 
     buildTypes {
+        debug {
+            val api = providers.gradleProperty("officialApi").orNull
+            if (api != null) {
+                val uri = URI(api)
+                require(uri.scheme in setOf("http", "https") && uri.host != null && uri.userInfo == null &&
+                    uri.rawQuery == null && uri.rawFragment == null) { "officialApi 需要提供接口根地址" }
+                buildConfigField("String", "OFFICIAL_API", "\"$api\"")
+            }
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName(if (releaseSigning != null) "release" else "debug")

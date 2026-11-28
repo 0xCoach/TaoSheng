@@ -47,7 +47,7 @@ class RemoteNotices private constructor(private val context: Context) {
         runCatching {
             if (jsonFile.baseFile.exists() && sigFile.baseFile.exists()) {
                 val bytes = jsonFile.readFully(); val sig = sigFile.readFully()
-                if (verify(bytes, sig)) current.value = NoticeRules.parse(bytes)
+                if (verifyRemoteFile(context, bytes, sig)) current.value = NoticeRules.parse(bytes)
             }
         }.onFailure { FailureNotes.record("notice/RemoteNotices.kt:cache", it) }
     }
@@ -77,7 +77,7 @@ class RemoteNotices private constructor(private val context: Context) {
             try {
                 val bytes = read(base + "notices.json", NoticeRules.MAX_FILE)
                 val sig = read(base + "notices.json.sig", 128)
-                require(verify(bytes, sig)) { "signature_invalid" }
+                require(verifyRemoteFile(context, bytes, sig)) { "signature_invalid" }
                 val incoming = NoticeRules.parse(bytes)
                 val cachedBytes = runCatching { jsonFile.readFully() }.getOrNull()
                 if (!NoticeRules.accepts(current.value?.version, cachedBytes, incoming, bytes)) return@withContext
@@ -110,12 +110,6 @@ class RemoteNotices private constructor(private val context: Context) {
                 out.toByteArray().also { require(it.size <= limit) { "too_large" } }
             }
         }
-
-    private fun verify(json: ByteArray, signature: ByteArray): Boolean = runCatching {
-        val hex = context.assets.open("device-cards-public-key.hex").bufferedReader().use { it.readText().trim() }
-        val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()))
-        Signature.getInstance("SHA256withECDSA").run { initVerify(key); update(json); verify(signature) }
-    }.onFailure { FailureNotes.record("notice/RemoteNotices.kt:verify", it) }.getOrDefault(false)
 
     private fun AtomicFile.write(data: ByteArray) {
         val out = startWrite()
@@ -153,3 +147,9 @@ class NoticeWork(context: Context, params: WorkerParameters) : CoroutineWorker(c
         }
     }
 }
+
+internal fun verifyRemoteFile(context: Context, json: ByteArray, signature: ByteArray): Boolean = runCatching {
+    val hex = context.assets.open("device-cards-public-key.hex").bufferedReader().use { it.readText().trim() }
+    val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()))
+    Signature.getInstance("SHA256withECDSA").run { initVerify(key); update(json); verify(signature) }
+}.onFailure { FailureNotes.record("notice/RemoteNotices.kt:verify", it) }.getOrDefault(false)

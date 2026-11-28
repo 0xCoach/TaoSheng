@@ -4,6 +4,7 @@ import app.resound.capture.CaptureController
 import app.resound.capture.CaptureStatsRepository
 import app.resound.capture.PlaybackMonitor
 import app.resound.capture.SetupGuide
+import app.resound.channel.AppChannel
 import app.resound.digest.DigestSettings
 import app.resound.digest.MemoryRepository
 import app.resound.location.LocationRepository
@@ -35,6 +36,8 @@ private class ServiceSlot<T : Any> {
  * 底层实现完成前，界面用 ui/preview 里的假数据开发。
  */
 object AppGraph {
+    val channel: AppChannel = AppChannel.fromId(BuildConfig.APP_CHANNEL)
+
     lateinit var searchHistory: app.resound.search.SearchHistory
     val isSearchHistoryReady: Boolean get() = ::searchHistory.isInitialized
     lateinit var marks: app.resound.marks.MarkRepository

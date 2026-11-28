@@ -396,7 +396,11 @@ class ResoundApp : Application() {
             kotlinx.coroutines.flow.combine(settings.source, settings.modelRevision) { source, _ ->
                 source == TranscribeSource.Local && !app.resound.transcribe.local.LocalModels.speakersEnabled(this)
             }, transcripts.clock, scope)
-        val updater = app.resound.update.createUpdater(this, backupRepository)
+        val updater = if (AppGraph.channel.selfUpdateEnabled) {
+            app.resound.update.createUpdater(this, backupRepository)
+        } else {
+            app.resound.update.DisabledAppUpdater(BuildConfig.VERSION_NAME)
+        }
         AppGraph.updater = updater
         AppGraph.problemReports = app.resound.diagnostics.LocalProblemReports(this, crashes, AppGraph.stats, updater, database.memory(), digestSettings.failover)
         AppGraph.deviceCards = app.resound.devices.createDeviceCards(this)
@@ -407,9 +411,15 @@ class ResoundApp : Application() {
         inputs.attachCards(cards, AppGraph.deviceCards, scope)
         app.resound.devices.DeviceCardsWork.schedule(this)
         app.resound.notice.NoticeWork.schedule(this)
-        app.resound.update.UpdateWork.schedule(this, updater.autoCheck.value, updater.previewChannel.value)
         pipelineScheduler
-        registerActivityLifecycleCallbacks(app.resound.update.UpdateForegroundChecks(updater, scope))
+        if (updater is app.resound.update.UpdateEngine) {
+            app.resound.update.UpdateWork.schedule(this, updater.autoCheck.value, updater.previewChannel.value)
+            registerActivityLifecycleCallbacks(app.resound.update.UpdateForegroundChecks(updater, scope))
+        } else {
+            // 同包名覆盖安装时，直装版的任务和通知可能还在。
+            app.resound.update.UpdateWork.cancelPending(this)
+            app.resound.update.UpdateNotifications.dismissAll(this)
+        }
         with(pushChannels) {
             val app = this@ResoundApp
             attachSubscriptions(app, database, backupRepository, scope)

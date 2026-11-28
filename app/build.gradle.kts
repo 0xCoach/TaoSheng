@@ -19,7 +19,12 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = if (project.hasProperty("localAsrValidation")) "app.resound.validation" else "app.resound"
+        applicationId = when {
+            project.hasProperty("localAsrValidation") -> "app.resound.validation"
+            // 官方额度真机联调：独立包名与正式版并装，不动用户数据（只在 debug 配合 -PofficialApi 使用）
+            project.hasProperty("officialE2E") -> "app.resound.e2e"
+            else -> "app.resound"
+        }
         buildConfigField("String", "APP_CHANNEL", "\"$appChannel\"")
         buildConfigField("String", "OFFICIAL_API", "\"\"")
         // 使用 Room 导出的当前实体名，失效统计随 schema 自动更新。

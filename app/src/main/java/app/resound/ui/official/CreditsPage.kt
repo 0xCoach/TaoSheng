@@ -261,7 +261,7 @@ private fun PaySheet(service: OfficialService, product: Product, kind: PaymentKi
 }
 
 @Composable
-private fun RedeemSheet(service: OfficialService, onDone: (Wallet) -> Unit, onDismiss: () -> Unit) {
+internal fun RedeemSheet(service: OfficialService, onDone: (Wallet) -> Unit, onDismiss: () -> Unit) {
     val c = Rs.colors
     val scope = rememberCoroutineScope()
     var code by remember { mutableStateOf("") }

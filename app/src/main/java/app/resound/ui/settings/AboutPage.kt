@@ -105,7 +105,7 @@ fun AboutPage(version: String?, bottom: Dp) {
             }
         }
 
-        if (devUnlocked && AppGraph.isUpdaterReady) PreviewCard()
+        if (devUnlocked && AppGraph.isUpdaterReady && AppGraph.channel.selfUpdateEnabled) PreviewCard()
 
         AboutCard("涛声是什么") {
             Text("一部安卓手机就够：全天收音 → 自动转写 → 认出谁在说 → AI 整理成待办、约定和记忆。",
@@ -125,14 +125,16 @@ fun AboutPage(version: String?, bottom: Dp) {
         }
 
         AboutCard("隐私") {
-            Text("不用注册账号，没有我们的服务器；密钥存在系统安全区；原录音默认保留 3 天后自动删除，可在“语音转写”里改。",
+            Text("不用注册账号；用自己的密钥时，数据直接发给你选的服务商，不经过我们的服务器；使用官方额度时，录音和文字经涛声服务器转发给模型服务商，不保存。密钥存在系统安全区；原录音默认保留 3 天后自动删除，可在“语音转写”里改。",
                 style = RsType.body, color = c.text)
         }
 
         AboutCard("更新日志") {
-            Text("每个版本改了什么，都能在“版本更新”里回看。", style = RsType.body, color = c.textSecondary)
-            Spacer(Modifier.height(12.dp))
-            Pill("查看更新日志", filled = false) { app.resound.ui.ShellNav.openSettings(SettingsPage.Update) }
+            if (AppGraph.channel.selfUpdateEnabled) {
+                Text("每个版本改了什么，都能在“版本更新”里回看。", style = RsType.body, color = c.textSecondary)
+                Spacer(Modifier.height(12.dp))
+                Pill("查看更新日志", filled = false) { app.resound.ui.ShellNav.openSettings(SettingsPage.Update) }
+            } else ChangelogCard(version ?: "")
         }
 
         AboutCard("问题反馈") {

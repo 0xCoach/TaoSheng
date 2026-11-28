@@ -544,6 +544,7 @@ internal fun describe(e: Throwable): String = when ((e as? OfficialException)?.e
     OfficialError.InsufficientCredits -> "额度不够了"
     OfficialError.DailyLimit -> "今天的用量到上限了，明天恢复"
     OfficialError.WalletMoved -> "额度已经转到另一台手机上了"
+    OfficialError.WalletFrozen -> "额度暂时被冻结，请联系我们处理"
     OfficialError.ProcessorsChanged -> "数据处理方有变化，请重新确认"
     OfficialError.FeatureDisabled, OfficialError.ServiceBusy -> "官方服务暂时不可用，请稍后再试"
     OfficialError.RedeemInvalid -> "兑换码不对或已经用过"

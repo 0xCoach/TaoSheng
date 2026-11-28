@@ -114,7 +114,7 @@ class MainActivity : ComponentActivity() {
             app.resound.ui.ShellNav.openSettings(SettingsPage.Push)
             return
         }
-        if (intent?.getBooleanExtra(app.resound.update.EXTRA_OPEN_UPDATE, false) == true) {
+        if (intent?.getBooleanExtra(app.resound.update.EXTRA_OPEN_UPDATE, false) == true && AppGraph.channel.selfUpdateEnabled) {
             app.resound.ui.ShellNav.openSettings(SettingsPage.Update)
             return
         }
@@ -236,7 +236,7 @@ class MainActivity : ComponentActivity() {
                                     SettingsPage.Review -> if (AppGraph.isReviewReady) ReviewSettingsPage(AppGraph.review, bottom)
                                     SettingsPage.Backup -> if (AppGraph.isBackupReady) BackupPage(AppGraph.backup, bottom)
                                         else ComingSoon("坚果云备份", "每晚充电且连 WiFi 时，自动把数据备份到你的坚果云")
-                                    SettingsPage.Update -> if (AppGraph.isUpdaterReady) app.resound.ui.settings.UpdatePage(AppGraph.updater, bottom)
+                                    SettingsPage.Update -> if (AppGraph.isUpdaterReady && AppGraph.channel.selfUpdateEnabled) app.resound.ui.settings.UpdatePage(AppGraph.updater, bottom)
                                     SettingsPage.About -> app.resound.ui.settings.AboutPage(if (AppGraph.isUpdaterReady) AppGraph.updater.currentVersion else null, bottom)
                                 }
                             }

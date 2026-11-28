@@ -110,7 +110,7 @@ internal fun SettingsList(
         }
         // ---------- 搜索结果 ----------
         if (query.isNotBlank() && AppGraph.isSettingsSearchReady) {
-            val hits = AppGraph.settingsSearch.search(query)
+            val hits = AppGraph.settingsSearch.search(query).filter { AppGraph.channel.selfUpdateEnabled || it.page != SettingsPage.Update.name }
             item {
                 if (hits.isEmpty()) Text("没找到“${query.trim()}”，换个说法试试", style = RsType.subhead, color = c.textTertiary, modifier = Modifier.padding(horizontal = 4.dp))
                 else Group {
@@ -257,7 +257,7 @@ internal fun SettingsList(
                     Divider()
                     SRow(SettingsGlyph.Cloud, Tints.backup, SettingsPage.Backup.title, value, alert = if (failed) c.critical else null) { onOpen(SettingsPage.Backup) }
                 }
-                if (AppGraph.isUpdaterReady) {
+                if (AppGraph.isUpdaterReady && AppGraph.channel.selfUpdateEnabled) {
                     val updater = AppGraph.updater
                     val (summary, fresh) = updateSummary(updater.currentVersion, updater.state.collectAsStateWithLifecycle().value)
                     Divider()

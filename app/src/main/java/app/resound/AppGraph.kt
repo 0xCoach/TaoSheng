@@ -74,8 +74,14 @@ object AppGraph {
     var officialSettings: app.resound.official.OfficialSettings? = null
     /** 支付拉起器（卡 A5 装配）：只有装配了的支付方式才会显示 */
     var paymentLaunchers: Map<app.resound.official.PaymentKind, app.resound.official.PaymentLauncher> = emptyMap()
-    /** 渠道包允许的支付方式（卡 A1 合并后改为读 AppChannel） */
-    var channelPayments: Set<app.resound.official.PaymentKind> = app.resound.official.PaymentKind.entries.toSet()
+    /** 渠道包允许的支付方式（来自 AppChannel） */
+    val channelPayments: Set<app.resound.official.PaymentKind> get() = channel.paymentChannels.let { p ->
+        buildSet {
+            if (p.redemptionCode) add(app.resound.official.PaymentKind.Redeem)
+            if (p.wechat) add(app.resound.official.PaymentKind.Wechat)
+            if (p.alipay) add(app.resound.official.PaymentKind.Alipay)
+        }
+    }
     val isLlmBalanceReady: Boolean get() = ::llmBalance.isInitialized
     val isAsrSpeedReady: Boolean get() = ::asrSpeed.isInitialized
 

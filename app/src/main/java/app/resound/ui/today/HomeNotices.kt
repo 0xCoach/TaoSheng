@@ -61,7 +61,7 @@ import app.resound.update.UpdateState
  */
 @Composable
 fun UpdatePrompt(topGap: Dp = 0.dp) {
-    if (!AppGraph.isUpdaterReady) return
+    if (!AppGraph.isUpdaterReady || !AppGraph.channel.selfUpdateEnabled) return
     val updater = AppGraph.updater
     val state by updater.state.collectAsStateWithLifecycle()
     // 卡 210：后台还在下载、备份时首页不出横幅也不弹窗，准备好了再说

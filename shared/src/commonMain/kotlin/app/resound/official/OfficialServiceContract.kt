@@ -1,0 +1,195 @@
+package app.resound.official
+
+import kotlinx.coroutines.flow.StateFlow
+
+/*
+ * 官方额度（安卓 1.0）客户端约定。方案见 docs/方案/官方额度方案.md。
+ * 界面（Claude）只依赖这里；底层（Codex，卡 A2–A5）实现。改签名需双方确认。
+ *
+ * 金额一律用整数 millicredit：1000 millicredit = 1 点。客户端显示的余额只是展示，以服务端回执为准。
+ */
+
+/** 官方服务的用途。客户端只传用途，模型由服务端选。 */
+enum class OfficialFeature(val wire: String) { Digest("digest"), Ask("ask"), Asr("asr") }
+
+/** 支付方式。哪些可用由渠道包（AppChannel）和服务端目录共同决定，两者都开才显示。 */
+enum class PaymentKind(val wire: String) { Redeem("redeem"), Wechat("wechat"), Alipay("alipay") }
+
+/** 钱包快照（来自 /v1/wallet 或扣点回执里的 entitlements）。[revision] 大的覆盖小的，防并发回包乱序。 */
+data class Wallet(
+    val trialMillicredits: Long,
+    val paidMillicredits: Long,
+    /** 安卓 1.0 恒为 null（没有订阅），字段为与 iOS 协议一致而保留 */
+    val subscriptionMillicredits: Long?,
+    val revision: Long,
+    /** 当前处理方名单版本；与本机已同意的版本不同时，要先重新征求同意 */
+    val processorsRevision: String?,
+    /** 是否已领过体验点数 */
+    val trialClaimed: Boolean,
+    /** 是否已经生成过恢复码（第一次充值后为 true） */
+    val hasRecoveryCode: Boolean,
+) {
+    val totalMillicredits: Long get() = trialMillicredits + paidMillicredits + (subscriptionMillicredits ?: 0)
+}
+
+/** 一次扣点（对应服务端回执 taoecho_credit_charge）。 */
+data class CreditCharge(
+    /** 与请求一一对应，本机据此去重 */
+    val requestId: String,
+    val feature: OfficialFeature,
+    val chargedMillicredits: Long,
+    val fromTrial: Long,
+    val fromPaid: Long,
+    /** 发生时间，Unix 毫秒 */
+    val at: Long,
+    val wallet: Wallet,
+)
+
+/** 额度明细的一行（服务端流水）。 */
+data class LedgerEntry(
+    val id: String,
+    val at: Long,
+    val kind: LedgerKind,
+    /** 正数为入账，负数为扣点 */
+    val deltaMillicredits: Long,
+    /** 用途（扣点时有值） */
+    val feature: OfficialFeature?,
+    /** 简短说明，如“兑换码”“微信支付 ¥29”，服务端给出，已本地化 */
+    val note: String,
+)
+
+enum class LedgerKind { Trial, Redeem, Purchase, Charge, Refund, Adjust }
+
+/** 一天的分项合计，用于额度明细的按天视图。[date] 为本地日期 yyyy-MM-dd。 */
+data class DailyUsage(val date: String, val byFeature: Map<OfficialFeature, Long>)
+
+/** 商品目录（/v1/catalog）。App 不写死任何价格和点数。 */
+data class Catalog(
+    val products: List<Product>,
+    /** 服务端开放的支付方式 */
+    val payments: Set<PaymentKind>,
+    /** 对外换算说明：每点大约能用多少分钟（已按保守方向取值），用于“1 点约 X 分钟” */
+    val minutesPerCredit: Map<OfficialFeature, Int>,
+    /** 扣点标准说明页地址（公开） */
+    val pricingUrl: String?,
+    val notices: List<Notice>,
+    /** 体验点数（点），0 表示当前不发 */
+    val trialCredits: Int,
+)
+
+data class Product(
+    val id: String,
+    /** 价格，单位分 */
+    val priceFen: Long,
+    val credits: Int,
+    val bonusCredits: Int,
+    /** 角标文案，如“最划算”，可为空 */
+    val badge: String?,
+)
+
+data class Notice(val id: String, val text: String, val effectiveAt: Long?)
+
+/** 处理方名单（/v1/processors，与 iOS i64 同格式）。 */
+data class Processors(val revision: String, val items: List<Processor>, val trainingUse: String)
+data class Processor(val name: String, val role: String, val country: String, val privacyUrl: String)
+
+/** 订单（微信 / 支付宝）。 */
+data class Order(val id: String, val productId: String, val kind: PaymentKind, val priceFen: Long, val state: OrderState)
+enum class OrderState { Pending, Paid, Credited, Failed, Closed }
+
+/**
+ * 官方服务的错误。[wire] 是服务端错误码（与 iOS 同名）。
+ * [needsUser] 为 true 的，自动任务要按“需用户处理”对待（AGENTS.md 预留第 2 条），不能当成密钥错误，也不要自动重试。
+ */
+enum class OfficialError(val wire: String, val needsUser: Boolean, val retryable: Boolean) {
+    InsufficientCredits("INSUFFICIENT_TOKENS", true, false),
+    DailyLimit("DAILY_LIMIT", true, false),
+    WalletMoved("WALLET_MOVED", true, false),
+    ProcessorsChanged("PROCESSORS_CHANGED", true, false),
+    FeatureDisabled("FEATURE_DISABLED", false, true),
+    ServiceBusy("MONTHLY_BUDGET_EXCEEDED", false, true),
+    Concurrency("CONCURRENCY_LIMIT", false, true),
+    ClockSkew("CLOCK_SKEW", false, true),
+    NotRegistered("DEVICE_NOT_REGISTERED", false, true),
+    TrialUnavailable("TRIAL_UNAVAILABLE", false, false),
+    RedeemInvalid("REDEEM_INVALID", true, false),
+    RedeemLocked("REDEEM_LOCKED", true, false),
+    RecoveryInvalid("RECOVERY_INVALID", true, false),
+    RecoveryLimit("RECOVERY_LIMIT", true, false),
+    OrderInvalid("ORDER_INVALID", true, false),
+    UpdateRequired("CLIENT_TOO_OLD", true, false),
+    Upstream("UPSTREAM_ERROR", false, true),
+    Network("", false, true),
+    Unknown("", false, true);
+
+    companion object {
+        fun fromWire(code: String?): OfficialError = entries.firstOrNull { it.wire.isNotEmpty() && it.wire == code } ?: Unknown
+    }
+}
+
+class OfficialException(val error: OfficialError, val serverTime: Long? = null) : Exception(error.wire)
+
+/** 恢复码格式：20 位 Crockford Base32，显示为 4 组各 5 位，如 ABCDE-FGHJK-MNPQR-STVWX。输入时忽略大小写、空格和连字符。 */
+object RecoveryCodeFormat {
+    const val LENGTH = 20
+    const val GROUP = 5
+}
+
+/** 用户在本机的官方额度设置（不上传）。 */
+interface OfficialSettings {
+    /** 自己的密钥失败时，是否允许切到官方额度（默认关） */
+    val allowCreditFallback: StateFlow<Boolean>
+    fun setAllowCreditFallback(on: Boolean)
+
+    /** 云端转写是否开启（默认关，转写默认本地） */
+    val cloudAsrEnabled: StateFlow<Boolean>
+    fun setCloudAsrEnabled(on: Boolean)
+
+    /** 云端转写每日上限（点），null 表示不限 */
+    val cloudAsrDailyCap: StateFlow<Int?>
+    fun setCloudAsrDailyCap(credits: Int?)
+
+    /** 用户已同意的处理方名单版本；null 表示还没同意过 */
+    val consentedProcessorsRevision: StateFlow<String?>
+    fun consentProcessors(revision: String)
+}
+
+/** 官方服务。所有方法失败时抛 [OfficialException]。 */
+interface OfficialService {
+    /** 最近一次的钱包快照；未注册时为 null */
+    val wallet: StateFlow<Wallet?>
+    /** 最近一次的目录；拉取前为 null */
+    val catalog: StateFlow<Catalog?>
+    /** 服务是否可用（服务发现与功能开关的综合结果），不可用时界面显示降级提示 */
+    val available: StateFlow<Boolean>
+
+    suspend fun refreshCatalog(): Catalog
+    suspend fun refreshWallet(): Wallet
+    suspend fun processors(): Processors
+
+    /** 第一次使用官方服务时调用：注册设备（如未注册）并领体验点数；领不到不算失败 */
+    suspend fun claimTrialIfEligible(): Wallet
+
+    suspend fun ledger(beforeId: String?, limit: Int): List<LedgerEntry>
+    suspend fun dailyUsage(days: Int): List<DailyUsage>
+
+    suspend fun redeem(code: String): Wallet
+    suspend fun createOrder(productId: String, kind: PaymentKind): Order
+    suspend fun orderState(orderId: String): Order
+
+    /** 生成恢复码（首次充值后）。返回明文，只在此刻可见，服务端只存哈希 */
+    suspend fun createRecoveryCode(): String
+    /** 用恢复码把钱包迁到本机；成功后返回新的恢复码（旧码作废），界面要求用户重新保存 */
+    suspend fun restore(code: String): Pair<Wallet, String>
+
+    /** 云端转写预计每天扣多少点（按最近 7 天本机录音估算） */
+    suspend fun estimateDailyAsrCredits(): Int
+}
+
+/** 拉起第三方支付（微信 / 支付宝 SDK）。只负责拉起和返回用户操作结果；是否到账以服务端查单为准。 */
+interface PaymentLauncher {
+    val kind: PaymentKind
+    suspend fun launch(order: Order): PaymentOutcome
+}
+
+enum class PaymentOutcome { Completed, Cancelled, Failed, NotInstalled }

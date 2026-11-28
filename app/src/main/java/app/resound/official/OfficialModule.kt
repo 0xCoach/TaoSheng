@@ -72,6 +72,6 @@ internal fun ResoundApp.installOfficialModule() {
         date.atStartOfDay(zone).toInstant().toEpochMilli() until date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
     }
     scope.launch {
-        try { service.refreshDiscovery() } catch (_: OfficialException) { /* 打开额度页时可再次获取 */ }
+        try { service.refreshDiscovery(); service.refreshCatalog() } catch (_: OfficialException) { /* 打开额度页时可再次获取；首页公告随目录一起到 */ }
     }
 }

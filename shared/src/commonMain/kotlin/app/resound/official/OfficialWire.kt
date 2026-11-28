@@ -12,7 +12,9 @@ private fun <T> JsonObject.features(parse: (JsonPrimitive) -> T) = entries.mapNo
 }.toMap()
 
 internal fun JsonObject.notices() = rows("notices").map {
-    Notice(it.text("id"), it.text("text"), it["effectiveAt"]?.jsonPrimitive?.longOrNull)
+    Notice(it.text("id"), it.text("text"), it["effectiveAt"]?.jsonPrimitive?.longOrNull,
+        title = it.optional("title").orEmpty(), important = it.optional("level") == "important",
+        endsAt = it["endsAt"]?.jsonPrimitive?.longOrNull, audience = it.optional("audience") ?: "all")
 }
 
 internal fun parseCatalog(o: JsonObject) = Catalog(

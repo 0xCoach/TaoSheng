@@ -249,6 +249,39 @@ fun WhatsNewNotice(topGap: Dp = 0.dp) {
     }
 }
 
+/** 官方服务后台发的公告：随价目一起拉取；关掉后不再显示 */
+@Composable
+fun OfficialNoticeCards(topGap: Dp = 0.dp) {
+    val service = app.resound.AppGraph.official ?: return
+    val context = LocalContext.current
+    val store = remember { app.resound.notice.RemoteNotices.get(context) }
+    val catalog by service.catalog.collectAsStateWithLifecycle()
+    val wallet by service.wallet.collectAsStateWithLifecycle()
+    val dismissed by store.dismissed.collectAsStateWithLifecycle()
+    val shown = app.resound.official.visibleNotices(catalog?.notices.orEmpty(), System.currentTimeMillis(), wallet,
+        dismissed.filter { it.startsWith(OFFICIAL_PREFIX) }.mapTo(mutableSetOf()) { it.removePrefix(OFFICIAL_PREFIX) }).take(2)
+    val c = Rs.colors
+    shown.forEach { n ->
+        Spacer(Modifier.height(topGap))
+        RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Text(if (n.important) "📌" else "📣", style = RsType.headline)
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(n.title.ifBlank { n.text }, style = RsType.body.copy(fontWeight = if (n.important) FontWeight.Medium else FontWeight.Normal), color = c.text)
+                    if (n.title.isNotBlank() && n.text.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(n.text, style = RsType.caption, color = c.textSecondary)
+                    }
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            Pill("知道了", filled = false) { store.dismiss(OFFICIAL_PREFIX + n.id) }
+        }
+    }
+}
+private const val OFFICIAL_PREFIX = "official:"
+
 /** 远程通知（魔搭 / GitHub 下发、已验签）：标题、正文、可选图片（如二维码）和链接；最多同时两条 */
 @Composable
 fun RemoteNoticeCards(topGap: Dp = 0.dp) {

@@ -87,7 +87,28 @@ data class Product(
     val badge: String?,
 )
 
-data class Notice(val id: String, val text: String, val effectiveAt: Long?)
+/**
+ * 公告。旧格式只有 text 与 effectiveAt；后台发的公告另带标题、级别、结束时间和受众（all / trial / paid）。
+ */
+data class Notice(
+    val id: String,
+    val text: String,
+    val effectiveAt: Long?,
+    val title: String = "",
+    val important: Boolean = false,
+    val endsAt: Long? = null,
+    val audience: String = "all",
+)
+
+/** 首页要显示的官方公告：已生效、未结束、受众对得上、没被关掉 */
+fun visibleNotices(notices: List<Notice>, now: Long, wallet: Wallet?, dismissed: Set<String>): List<Notice> = notices.filter { n ->
+    (n.effectiveAt == null || n.effectiveAt <= now) && (n.endsAt == null || now < n.endsAt) && n.id !in dismissed &&
+        when (n.audience) {
+            "paid" -> wallet != null && (wallet.paidMillicredits > 0 || wallet.hasRecoveryCode)
+            "trial" -> wallet != null && wallet.trialClaimed && wallet.paidMillicredits == 0L && !wallet.hasRecoveryCode
+            else -> true
+        }
+}
 
 /** 处理方名单（/v1/processors，与 iOS i64 同格式）。 */
 data class Processors(val revision: String, val items: List<Processor>, val trainingUse: String)

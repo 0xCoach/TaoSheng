@@ -97,7 +97,7 @@ class OfficialCloudAsr(
                     if (durationMillis <= 0) throw OfficialAsrDeclined(OfficialAsrFallbackReason.AudioUnavailable)
                     val estimate = ceil(durationMillis / (60.0 * minutes)).toLong()
                     val wallet = if (client.wallet.value == null) client.claimTrialIfEligible() else client.refreshWallet()
-                    if (wallet.paidMillicredits < estimate) throw OfficialException(OfficialError.InsufficientCredits)
+                    if (wallet.totalMillicredits < estimate) throw OfficialException(OfficialError.InsufficientCredits)
                     val cap = settings.cloudAsrDailyCap.value
                     val remaining = cap?.toLong()?.times(1000)?.minus(estimate)
                     val day = localDay(now())

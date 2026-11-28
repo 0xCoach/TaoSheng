@@ -17,7 +17,7 @@ internal class AndroidAsrChooser(context: Context, private val settings: Android
     override val lastChoice = mutableChoice.asStateFlow()
     private fun choice() = runCatching { TranscribeSource.valueOf(prefs.getString("asr", null)!!) }.getOrDefault(settings.source.value)
     fun refresh() {
-        mutableOptions.value = TranscribeSource.entries.map { source ->
+        mutableOptions.value = TranscribeSource.displayOrder.filter { it != TranscribeSource.OfficialCloud || app.resound.AppGraph.official != null }.map { source ->
             val ready = settings.ready(source)
             AsrOption(source, source.title, ready, if (ready) null else if (source == TranscribeSource.Local) "模型未下载" else "服务未配置")
         }

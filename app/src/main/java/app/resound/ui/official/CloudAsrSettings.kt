@@ -54,7 +54,7 @@ internal fun CloudAsrEnableSheet(onEnabled: () -> Unit, onDismiss: () -> Unit) {
     }
     val minutes = catalog?.minutesPerCredit?.get(app.resound.official.OfficialFeature.Asr)
     RsSheet("用官方转写服务转写", "录音会上传到涛声服务器，由云端模型识别，识别完立即删除。" +
-        "比本机识别更准，但每段都要扣点，比整理扣得多。只用充值或兑换的点数，体验点数不能用于转写。", onDismiss = onDismiss) {
+        "比本机识别更准，但每段都要扣点，比整理扣得多。", onDismiss = onDismiss) {
         Text(buildString {
             if (minutes != null && minutes > 0) append("1 点约可转写 $minutes 分钟录音。")
             estimate?.let { append(if (it > 0) "按你最近 7 天的录音，预计每天约扣 $it 点。" else "最近 7 天录音很少，预计每天扣点不多。") }
@@ -101,7 +101,7 @@ internal fun CloudAsrDetails(onOpenCredits: () -> Unit) {
         Row(Modifier.fillMaxWidth().springClick(onOpenCredits), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("官方额度", style = RsType.body, color = c.text)
-                Text(wallet?.let { "剩余 ${points(it.paidMillicredits)} 点（转写只用充值的点数）" } ?: "查看余额与充值",
+                Text(wallet?.let { "剩余 ${points(it.totalMillicredits)} 点" } ?: "查看余额与充值",
                     style = RsType.caption, color = c.textTertiary)
             }
             Text("›", style = RsType.headline, color = c.textTertiary)

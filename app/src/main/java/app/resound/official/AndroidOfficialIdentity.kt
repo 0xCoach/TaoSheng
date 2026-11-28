@@ -43,6 +43,9 @@ internal class AndroidOfficialIdentity(private val context: Context) : OfficialI
     override fun registration(challenge: String): JsonObject {
         val bytes = Base64.getDecoder().decode(challenge)
         require(bytes.size == 32)
+        // 还没注册成功时，每次都用本次挑战码重新生成密钥：否则上次注册中途断网，证书里留的是旧挑战码，
+        // 服务端会判成“无证明”，这台手机就永远领不到体验点数。已注册成功的密钥不动。
+        if (registeredId() == null && store.containsAlias(alias)) store.deleteEntry(alias)
         if (!store.containsAlias(alias)) {
             val strongBox = context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
             val attested = strongBox && runCatching { generate(bytes, true) }.isSuccess

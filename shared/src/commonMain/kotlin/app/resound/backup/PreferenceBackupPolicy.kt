@@ -44,6 +44,9 @@ object PreferenceBackupPolicy {
         "transcribe-header-secrets", "location-secrets", "backup-encryption-secrets",
     )
     val excluded = mapOf(
+        "official-device" to "官方额度的设备身份，与本机硬件密钥绑定，不备份；换机走恢复码",
+        "official-config" to "官方服务发现的签名缓存，启动时重新拉取，不备份",
+        "official-settings" to "官方服务的处理方同意、点数兜底与官方转写开关，换机后需重新确认，不备份",
         "llm-batch-budget" to "每个模型的批次预算、成功计数与慢模型提示，本机自适应状态，不备份",
         "llm-stream-support" to "按服务商和模型记忆的 JSON 流式兼容能力，本机状态，不备份",
         "night-log" to "夜里记录删除与取消的诊断行，只进问题记录，不备份",

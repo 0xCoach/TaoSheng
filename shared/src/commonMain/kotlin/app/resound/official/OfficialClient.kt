@@ -22,6 +22,10 @@ class OfficialClient(
     private val online = MutableStateFlow(false)
     override val available = online.asStateFlow()
 
+    /** null 表示服务发现尚未完成。成功发现后，缺省的用途可用。 */
+    private val blockers = MutableStateFlow<Map<OfficialFeature, OfficialError>?>(null)
+    val featureBlockers = blockers.asStateFlow()
+
     private suspend fun <T> operation(block: suspend () -> T): T = try { withContext(dispatcher) { block() } }
     catch (e: CancellationException) { throw e }
     catch (e: OfficialException) {
@@ -31,15 +35,34 @@ class OfficialClient(
 
     private fun usable(config: OfficialConfig) = version >= config.minVersionCode && config.switches.values.any { it }
 
+    internal fun featureBlocker(config: OfficialConfig, feature: OfficialFeature): OfficialError? = when {
+        version < config.minVersionCode -> OfficialError.UpdateRequired
+        config.switches[feature.wire] != true -> OfficialError.FeatureDisabled
+        else -> null
+    }
+
+    internal suspend fun resolveConfig(refresh: Boolean = false): OfficialConfig {
+        val config = try { discovery.resolve(refresh) } catch (e: OfficialException) {
+            blockers.value = OfficialFeature.entries.associateWith { e.error }
+            throw e
+        }
+        blockers.value = buildMap {
+            for (feature in OfficialFeature.entries) {
+                featureBlocker(config, feature)?.let { put(feature, it) }
+            }
+        }
+        discoveryUsable.value = usable(config)
+        return config
+    }
+
     suspend fun refreshDiscovery() = operation {
-        discoveryUsable.value = usable(discovery.resolve(refresh = true))
+        resolveConfig(refresh = true)
         online.value = discoveryUsable.value
     }
 
     private suspend fun <T> call(path: String, body: JsonObject? = null, signed: Boolean = true,
                                  purchase: Boolean = false, read: (JsonElement, OfficialConfig) -> T): T = operation {
-        val config = discovery.resolve()
-        discoveryUsable.value = usable(config)
+        val config = resolveConfig()
         if (config.minVersionCode > version) throw OfficialException(OfficialError.UpdateRequired)
         if (purchase && config.switches["purchase"] != true) throw OfficialException(OfficialError.FeatureDisabled)
         val result = read(requests.request(config.api, "/v1/$path", body, signed), config)

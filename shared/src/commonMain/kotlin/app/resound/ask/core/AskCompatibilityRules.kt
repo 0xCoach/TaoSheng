@@ -13,7 +13,8 @@ enum class AskFailure(val human: String) {
     Empty("没有收到回答，请重试"),
     Truncated(NetLlmException.TRUNCATED),
     Auth("大模型密钥无效或没开通"), Quota("大模型余额不足或额度已用完"), RateLimit("请求太频繁，请稍后再试"),
-    Network("网络连接失败，等待重试"), Server("大模型服务暂时不可用，等待重试");
+    Network("网络连接失败，等待重试"), Server("大模型服务暂时不可用，等待重试"),
+    OfficialNeedsUser("涛声官方需要你处理后再试"), OfficialTemporary("涛声官方暂时不可用，稍后重试");
 
     companion object {
         fun from(error: NetLlmException, withTools: Boolean = true): AskFailure = when {
@@ -25,6 +26,8 @@ enum class AskFailure(val human: String) {
                 NetLlmError.Quota -> Quota
                 NetLlmError.RateLimit -> RateLimit
                 NetLlmError.Network -> Network
+                NetLlmError.OfficialNeedsUser -> OfficialNeedsUser
+                NetLlmError.OfficialTemporary -> OfficialTemporary
                 else -> Server
             }
         }

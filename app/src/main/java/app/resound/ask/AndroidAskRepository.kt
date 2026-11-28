@@ -19,6 +19,8 @@ import app.resound.digest.DigestPrompt
 import app.resound.digest.LlmClient
 import app.resound.digest.LlmError
 import app.resound.digest.LlmException
+import app.resound.digest.OfficialLlmProvider
+import app.resound.official.OfficialFeature
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.collect
@@ -69,7 +71,7 @@ fun createAskRepository(
     val changes = AskChanges(database, onChanged = { EmbeddingScheduler.enqueue(context) })
     val suggestions = AskSuggestions(
         context.getSharedPreferences("ask-suggestions", Context.MODE_PRIVATE),
-        hasKey = { settings.hasKey.value || settings.failover.hasBackup(settings.preset) },
+        hasKey = { settings.hasKey.value || settings.failover.hasBackup(settings.preset, OfficialFeature.Ask) },
         recent = {
             val today = LocalDate.now()
             val rows = tools.execute("search_events", JSONObject().put("from", today.minusDays(3).toString())
@@ -80,7 +82,7 @@ fun createAskRepository(
         },
         generate = { recent ->
             val (preset, key) = synchronized(settings.providers.guard) { settings.preset to readKey() }
-            if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset)) throw LlmException(LlmError.Auth)
+            if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset, OfficialFeature.Ask)) throw LlmException(LlmError.Auth)
             var prompt = 0L; var completion = 0L; var received = false
             try {
                 val reply = withTimeout(90_000) {
@@ -97,13 +99,14 @@ fun createAskRepository(
         },
     )
     val selection = context.getSharedPreferences("ask-selection", Context.MODE_PRIVATE)
-    val repository = RoomAskRepository(database.ask(), scope, { settings.hasKey.value || settings.failover.hasBackup(settings.preset) }, engine = {
+    val repository = RoomAskRepository(database.ask(), scope,
+        { settings.hasKey.value || settings.failover.hasBackup(settings.preset, OfficialFeature.Ask) }, engine = {
         // 一轮问答固定服务和密钥，避免用户切换设置后同一轮混用模型。
         val compatibility = settings.providers.askCompatibility
         val (preset, key, generations) = synchronized(settings.providers.guard) {
             Triple(settings.preset, readKey(), settings.providers.saved.value.associate { it.id to compatibility.generation(it.id) })
         }
-        if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset)) throw LlmException(LlmError.Auth)
+        if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset, OfficialFeature.Ask)) throw LlmException(LlmError.Auth)
         val session = LlmFailover.StreamSession(preset, key).also { it.askFallback = true }
         fun generation() = generations[session.primary.id] ?: -1L
         var prefetching = false
@@ -118,7 +121,7 @@ fun createAskRepository(
             usage = { _, _ -> }, // 发送层已记账。
             propose = changes::propose,
             mode = {
-                prefetching = compatibility.state(preset).fallback != null
+                prefetching = preset.id == OfficialLlmProvider.ID || compatibility.state(preset).fallback != null
                 if (prefetching) AskMode.Prefetch else AskMode.Tools
             },
             markFallback = { reason, actualFailure ->

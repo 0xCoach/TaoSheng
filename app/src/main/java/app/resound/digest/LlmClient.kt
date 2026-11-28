@@ -9,6 +9,9 @@ import app.resound.net.NetLlmException
 import app.resound.net.NetworkTrace
 import app.resound.net.androidNetwork
 import app.resound.net.defaultAndroidHttp
+import app.resound.official.OfficialError
+import app.resound.official.OfficialException
+import app.resound.official.OfficialLlm
 import app.resound.transcribe.EndpointKind
 import app.resound.transcribe.OpenAiEndpoint
 import app.resound.transcribe.modelServiceError
@@ -29,15 +32,34 @@ enum class LlmError(val human: String, val retryable: Boolean) {
     Format("大模型返回的格式不对", true),
     TooSlow("模型响应超时，稍后重试", true),
     Truncated("模型输出未完成，尝试缩小每批内容", true),
+    OfficialNeedsUser("涛声官方需要你处理后再试", false),
+    OfficialTemporary("涛声官方暂时不可用，稍后重试", true),
 }
 
 /** 只用固定文案，不带服务端原文或请求内容，避免密钥、原话进日志。status 是 HTTP 状态码（0 = 没拿到），供模型检测分辨原因。 */
 /** [silent] 见 NetLlmException：超时前一个字都没输出。 */
 class LlmException(val type: LlmError, val status: Int = 0, val detail: String = type.human, val usage: LlmReply? = null, val truncated: Boolean = false,
-    val silent: Boolean = false) : Exception(detail) {
+    val silent: Boolean = false, val officialError: OfficialError? = null) : Exception(detail) {
     companion object {
         const val TRUNCATED = "回答没写完就被截断了：模型思考太久，可在设置里关掉深度思考或换个模型"
     }
+}
+
+internal fun OfficialError.toLlmException(): LlmException {
+    val type = if (needsUser || !retryable) LlmError.OfficialNeedsUser else LlmError.OfficialTemporary
+    val detail = when (this) {
+        OfficialError.InsufficientCredits -> "涛声官方点数不足"
+        OfficialError.DailyLimit -> "已达到涛声官方每日用量上限"
+        OfficialError.WalletMoved -> "涛声官方钱包已转移到其他设备"
+        OfficialError.ProcessorsChanged -> "请确认涛声官方的处理方名单"
+        OfficialError.UpdateRequired -> "请更新涛声后再使用官方服务"
+        OfficialError.WalletFrozen -> "涛声官方钱包暂时暂停使用，请稍后再试"
+        OfficialError.FeatureDisabled -> "涛声官方当前未开放这项服务"
+        OfficialError.Concurrency, OfficialError.ServiceBusy -> "涛声官方服务繁忙，请稍后再试"
+        OfficialError.Network -> "暂时无法连接涛声官方，请稍后再试"
+        else -> type.human
+    }
+    return LlmException(type, detail = detail, officialError = this)
 }
 
 data class LlmReply(val content: String, val promptTokens: Long, val completionTokens: Long, val actualModel: String? = null, val diagnostics: LlmResponseTrace? = null, val reasoningChars: Int = 0)
@@ -52,6 +74,7 @@ class LlmClient(
     private val requestHeaders: (LlmPreset) -> List<HeaderEntry> = { emptyList() },
     private val diagnostics: LlmDiagnostics? = null,
     private val streamSupport: app.resound.net.JsonStreamSupport? = null,
+    internal val officialLlm: OfficialLlm? = null,
 ) {
     private suspend fun network(preset: LlmPreset, json: Boolean = false): io.ktor.client.HttpClient {
         if (preset.baseUrl.isBlank() || preset.model.isBlank()) throw LlmException(LlmError.Format)
@@ -73,8 +96,15 @@ class LlmClient(
     } }
     private fun error(e: NetLlmException): LlmException {
         val type = LlmError.valueOf(e.type.name)
-        return LlmException(type, e.status, e.detail ?: type.human, e.usage?.let { LlmReply(it.content, it.promptTokens, it.completionTokens) }, e.truncated, e.silent)
+        return LlmException(type, e.status, e.detail ?: type.human, e.usage?.let { LlmReply(it.content, it.promptTokens, it.completionTokens) },
+            e.truncated, e.silent, e.officialError)
     }
+    private fun safeError(e: Throwable) = when (e) {
+        is OfficialException -> e.error.toLlmException()
+        is NetLlmException -> error(e)
+        else -> e
+    }
+    private fun official() = officialLlm ?: throw OfficialException(OfficialError.FeatureDisabled)
     suspend fun chatJson(preset: LlmPreset, key: String, system: String, user: String, thinking: Boolean = false): LlmReply =
         jsonRequest(preset, key, system, user, thinking, probe = kotlin.coroutines.coroutineContext[app.resound.net.LlmProbeRequest] != null)
     suspend fun probeJson(preset: LlmPreset, key: String, system: String, user: String): LlmReply =
@@ -86,19 +116,22 @@ class LlmClient(
             }.getOrNull()
         try {
             if (system.length.toLong() + user.length > LlmInputBudget.inputChars(preset)) throw LlmInputLimitException()
-            val client = network(preset, json = !probe)
             var reasoningChars = 0
             val outer = kotlin.coroutines.coroutineContext[app.resound.net.LlmReceiveProgress]
             val reply = withContext(app.resound.net.LlmReceiveProgress { reasoning, content ->
                 reasoningChars = reasoning; outer?.update(reasoning, content)
             }) {
-                if (probe) core(client, preset).probe(preset, key, requestHeaders(preset), system, user, thinking, trace(t))
-                else core(client, preset).chat(preset, key, requestHeaders(preset), system, user, thinking, trace(t))
+                if (preset.id == OfficialLlmProvider.ID) official().json(system, user, trace(t))
+                else {
+                    val client = core(network(preset, json = !probe), preset)
+                    if (probe) client.probe(preset, key, requestHeaders(preset), system, user, thinking, trace(t))
+                    else client.chat(preset, key, requestHeaders(preset), system, user, thinking, trace(t))
+                }
             }
             t?.complete()
             LlmReply(reply.content, reply.promptTokens, reply.completionTokens, diagnostics = t, reasoningChars = reasoningChars)
         } catch (e: Throwable) {
-            val safe = if (e is NetLlmException) error(e) else e
+            val safe = safeError(e)
             t?.complete(safe); throw safe
         }
     }
@@ -109,12 +142,15 @@ class LlmClient(
                 FailureNotes.record("digest/LlmClient.kt:87", it)
             }.getOrNull()
         try {
-            val client = network(preset)
-            val r = core(client, preset).stream(preset, key, requestHeaders(preset), messages.toString(), tools.toString(), onText, onUsage, allowTools, trace(t))
+            val r = if (preset.id == OfficialLlmProvider.ID) {
+                official().stream(messages.toString(), onText, onUsage, trace(t))
+            } else {
+                core(network(preset), preset).stream(preset, key, requestHeaders(preset), messages.toString(), tools.toString(), onText, onUsage, allowTools, trace(t))
+            }
             t?.content(r.content); t?.complete()
             return LlmStreamReply(r.content, r.calls.map { LlmToolCall(it.id, it.name, it.arguments, it.extraContent?.let(::JSONObject)) }, r.reasoningContent, t)
         } catch(e: Throwable) {
-            val safe = if (e is NetLlmException) error(e) else e
+            val safe = safeError(e)
             t?.complete(safe); throw safe
         }
     }

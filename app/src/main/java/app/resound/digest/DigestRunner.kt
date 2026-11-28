@@ -14,6 +14,8 @@ import app.resound.data.MemoryItemEntity
 import app.resound.data.TranscriptLineEntity
 import app.resound.data.PendingDigest
 import app.resound.data.SegmentPlayback
+import app.resound.official.OfficialFeature
+import app.resound.official.OfficialLlmRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -177,8 +179,8 @@ class DigestRunner(
             val refreshed = dao.refreshLines(chunk.map { it.id })
             when (val error = if (refreshed.isEmpty()) null else digest(refreshed, preset, key, onEvents)) {
                 null -> _progress.value = _progress.value.copy(done = _progress.value.done + chunk.size)
-                LlmError.Auth, LlmError.Quota -> return needsUser(failureDetail ?: error.human)
-                LlmError.Network, LlmError.Server, LlmError.RateLimit, LlmError.Format, LlmError.TooSlow, LlmError.Truncated -> {
+                LlmError.Auth, LlmError.Quota, LlmError.OfficialNeedsUser -> return needsUser(failureDetail ?: error.human)
+                else -> {
                     val reason = failureDetail ?: error.human
                     record(now(), reason)
                     return if (retryFailure) DigestOutcome.Retryable(reason) else DigestOutcome.NeedsUser(reason)
@@ -265,9 +267,11 @@ class DigestRunner(
                             if (thinkingChars > 0) settings.batchBudget.observedThinking(p, settings.deepThinking.value)
                         }
                     }
-                    kotlinx.coroutines.withContext(LlmSplitsOnSlow) { settings.failover.chat("整理", preset, key, system, user, adaptiveRequest) { usage ->
-                        dao.addUsage(LocalDate.now().toString(), usage.promptTokens, usage.completionTokens, app.resound.usage.UsagePurpose.Digest)
-                    } }.also { actualModels[batchId] = it.actualModel ?: preset.model
+                    kotlinx.coroutines.withContext(LlmSplitsOnSlow + OfficialLlmRequest(OfficialFeature.Digest, batchId)) {
+                        settings.failover.chat("整理", preset, key, system, user, adaptiveRequest) { usage ->
+                            dao.addUsage(LocalDate.now().toString(), usage.promptTokens, usage.completionTokens, app.resound.usage.UsagePurpose.Digest)
+                        }
+                    }.also { actualModels[batchId] = it.actualModel ?: preset.model
                         it.diagnostics?.let { trace -> responseTraces[batchId] = trace } }
                 } catch (e: LlmException) { clearInFlight(); throw e }
                 catch (e: LlmInputLimitException) { clearInFlight(); throw e }

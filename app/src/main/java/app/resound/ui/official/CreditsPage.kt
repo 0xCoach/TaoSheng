@@ -469,7 +469,7 @@ private fun RulesCard(catalog: Catalog?, onProcessors: () -> Unit) {
 }
 
 @Composable
-private fun ConsentSheet(p: Processors, onAgree: (() -> Unit)?, onDismiss: () -> Unit) {
+internal fun ConsentSheet(p: Processors, onAgree: (() -> Unit)?, onDismiss: () -> Unit) {
     val c = Rs.colors
     val uri = LocalUriHandler.current
     RsSheet(if (onAgree != null) "使用前请确认" else "数据经过谁",
@@ -502,7 +502,7 @@ private fun Link(text: String, onClick: () -> Unit) =
     Text("$text ›", style = RsType.subhead, color = Rs.colors.accent, modifier = Modifier.padding(horizontal = 4.dp).springClick(onClick).padding(4.dp))
 
 @Composable
-private fun Pill(text: String, selected: Boolean, onClick: () -> Unit) {
+internal fun Pill(text: String, selected: Boolean, onClick: () -> Unit) {
     val c = Rs.colors
     Text(text, style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = if (selected) c.onAccent else c.accent,
         modifier = Modifier.clip(CircleShape).background(if (selected) c.accent else c.accentSoft).springClick(onClick).padding(horizontal = 14.dp, vertical = 7.dp))

@@ -1,0 +1,107 @@
+package app.resound.official
+
+import io.ktor.http.encodeURLParameter
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.*
+import kotlinx.serialization.json.*
+import kotlin.math.ceil
+
+class OfficialClient(
+    private val discovery: OfficialDiscovery, private val requests: OfficialRequests,
+    private val dispatcher: CoroutineDispatcher, private val version: Int, private val recentSpeechMillis: suspend () -> Long,
+) : OfficialService {
+    private val balance = MutableStateFlow<Wallet?>(null)
+    override val wallet = balance.asStateFlow()
+    private data class LedgerPage(val revision: Long, val before: String?, val limit: Int, val rows: List<LedgerEntry>)
+    private val lastPage = MutableStateFlow<LedgerPage?>(null)
+    private val products = MutableStateFlow<Catalog?>(null)
+    override val catalog = products.asStateFlow()
+    private val discoveryUsable = MutableStateFlow(false)
+    private val online = MutableStateFlow(false)
+    override val available = online.asStateFlow()
+
+    private suspend fun <T> operation(block: suspend () -> T): T = try { withContext(dispatcher) { block() } }
+    catch (e: CancellationException) { throw e }
+    catch (e: OfficialException) {
+        online.value = discoveryUsable.value && e.error !in setOf(OfficialError.Network, OfficialError.FeatureDisabled, OfficialError.UpdateRequired)
+        throw e
+    } catch (_: Exception) { throw OfficialException(OfficialError.Unknown) }
+
+    private fun usable(config: OfficialConfig) = version >= config.minVersionCode && config.switches.values.any { it }
+
+    suspend fun refreshDiscovery() = operation {
+        discoveryUsable.value = usable(discovery.resolve(refresh = true))
+        online.value = discoveryUsable.value
+    }
+
+    private suspend fun <T> call(path: String, body: JsonObject? = null, signed: Boolean = true,
+                                 purchase: Boolean = false, read: (JsonElement, OfficialConfig) -> T): T = operation {
+        val config = discovery.resolve()
+        discoveryUsable.value = usable(config)
+        if (config.minVersionCode > version) throw OfficialException(OfficialError.UpdateRequired)
+        if (purchase && config.switches["purchase"] != true) throw OfficialException(OfficialError.FeatureDisabled)
+        val result = read(requests.request(config.api, "/v1/$path", body, signed), config)
+        online.value = usable(config)
+        result
+    }
+
+    internal fun accept(next: Wallet): Wallet = balance.updateAndGet { old ->
+        if (old == null || next.revision > old.revision) next else old
+    }!!
+    private fun walletResponse(json: JsonElement) = accept(parseWallet(json.jsonObject))
+    private fun fields(vararg values: Pair<String, String>) = buildJsonObject { values.forEach { put(it.first, it.second) } }
+
+    override suspend fun refreshCatalog() = call("catalog", signed = false) { json, config ->
+        val result = parseCatalog(json.jsonObject)
+        result.copy(payments = result.payments.filterTo(mutableSetOf()) { it == PaymentKind.Redeem || config.switches["purchase"] == true },
+            notices = (result.notices + config.notices).distinctBy { it.id }).also { products.value = it }
+    }
+    override suspend fun processors() = call("processors", signed = false) { json, _ -> parseProcessors(json.jsonObject) }
+    override suspend fun refreshWallet() = call("wallet") { json, _ -> walletResponse(json) }
+    override suspend fun claimTrialIfEligible(): Wallet = try {
+        call("trial/claim", fields()) { json, _ -> walletResponse(json) }
+    } catch (e: OfficialException) {
+        if (e.error != OfficialError.TrialUnavailable) throw e
+        refreshWallet()
+    }
+
+    override suspend fun ledger(beforeId: String?, limit: Int): List<LedgerEntry> {
+        val cursor = beforeId?.let { "&before=${it.encodeURLParameter()}" }.orEmpty()
+        return try {
+            call("wallet?limit=$limit$cursor") { json, _ ->
+                val root = json.jsonObject
+                val snapshot = parseWallet(root)
+                val rows = parseLedger(root)
+                accept(snapshot)
+                lastPage.update { old ->
+                    if (old == null || old.revision <= snapshot.revision) LedgerPage(snapshot.revision, beforeId, limit, rows) else old
+                }
+                rows
+            }
+        } catch (e: OfficialException) {
+            if (e.error != OfficialError.Network) throw e
+            lastPage.value?.takeIf { it.before == beforeId && it.limit == limit && it.revision == wallet.value?.revision }?.rows ?: throw e
+        }
+    }
+    override suspend fun dailyUsage(days: Int) = call("usage/daily?days=$days") { json, _ ->
+        parseUsage(if (json is JsonArray) json.map { it.jsonObject } else json.jsonObject.rows("days"))
+    }
+    override suspend fun redeem(code: String) = call("redeem", fields("code" to code)) { json, _ -> walletResponse(json) }
+    override suspend fun createOrder(productId: String, kind: PaymentKind) =
+        call("orders", fields("productId" to productId, "kind" to kind.wire), purchase = true) { json, _ -> parseOrder(json.jsonObject) }
+    override suspend fun orderState(orderId: String) =
+        call("orders/${orderId.encodeURLParameter()}") { json, _ -> parseOrder(json.jsonObject) }
+    override suspend fun createRecoveryCode() = call("recovery/create", fields()) { json, _ -> recoveryCode(json.jsonObject) }
+    private fun recoveryCode(o: JsonObject) = (o["code"] ?: o.getValue("recoveryCode")).jsonPrimitive.content
+    override suspend fun restore(code: String) = call("recovery/restore", fields("code" to code)) { json, _ ->
+        val newCode = recoveryCode(json.jsonObject)
+        walletResponse(json) to newCode
+    }
+    override suspend fun estimateDailyAsrCredits(): Int = operation {
+        val minutes = (catalog.value ?: refreshCatalog()).minutesPerCredit[OfficialFeature.Asr]
+        if (minutes == null || minutes <= 0) throw OfficialException(OfficialError.FeatureDisabled)
+        ceil(recentSpeechMillis() / (7.0 * 60_000 * minutes)).toInt()
+    }
+}

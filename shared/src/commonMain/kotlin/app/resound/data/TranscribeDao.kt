@@ -37,6 +37,10 @@ data class SegmentPlayback(val id: Long, val playbackMillis: Long, val speakerIn
 
 @Dao
 abstract class TranscribeDao {
+    @Query("""SELECT COALESCE(SUM(MAX(0, MIN(endAt, :until) - MAX(startAt, :since))), 0)
+        FROM segments WHERE endAt > :since AND startAt < :until AND sourceId NOT IN ('import', 'voice-input') AND importRecordId IS NULL AND importChannel IS NULL""")
+    abstract suspend fun recordedSpeechMillis(since: Long, until: Long): Long
+
     @Transaction open suspend fun <T> transaction(block: suspend () -> T): T = block()
     @Query("""SELECT EXISTS(SELECT 1 FROM segments WHERE (sourceId='mic' OR speakerIntervals IS NOT NULL) AND status='Done' AND playbackMillis>0
         GROUP BY date(startAt/1000, 'unixepoch', 'localtime') HAVING SUM(playbackMillis)>1800000)""")

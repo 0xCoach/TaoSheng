@@ -86,6 +86,9 @@ object AppGraph {
     val isLlmBalanceReady: Boolean get() = ::llmBalance.isInitialized
     val isAsrSpeedReady: Boolean get() = ::asrSpeed.isInitialized
 
+    var officialCloudAsr: app.resound.official.OfficialCloudAsr? = null
+        internal set
+
     // 卡 052–054：界面先按约定接好，底层合并后由 ResoundApp 装配
     // 卡 064：今日节奏的“平时”
     lateinit var rhythm: app.resound.digest.RhythmStats

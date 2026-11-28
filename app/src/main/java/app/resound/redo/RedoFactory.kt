@@ -21,9 +21,9 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
     hotwords: () -> List<String>, template: () -> String, mergeTemplate: () -> String,
     identify: suspend (List<Long>) -> Unit,
     network: (TranscribeSource) -> Boolean,
+    provider: SourceAsrProvider,
     situation: SituationLookup? = null,
 ): RedoEngine {
-    val provider = ConfiguredAsrProvider(context, settings, hotwords)
     val files = SkillFiles(context)
     return RedoEngine(db, chooser, recognize = { segment, source ->
         val timing = SegmentTimings(segment.id, source, segment.endAt - segment.startAt)

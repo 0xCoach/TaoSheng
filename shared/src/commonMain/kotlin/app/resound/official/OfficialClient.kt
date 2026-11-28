@@ -28,6 +28,7 @@ class OfficialClient(
 
     private suspend fun <T> operation(block: suspend () -> T): T = try { withContext(dispatcher) { block() } }
     catch (e: CancellationException) { throw e }
+    catch (e: OfficialAsrDeclined) { throw e }
     catch (e: OfficialException) {
         online.value = discoveryUsable.value && e.error !in setOf(OfficialError.Network, OfficialError.FeatureDisabled, OfficialError.UpdateRequired)
         throw e
@@ -126,5 +127,44 @@ class OfficialClient(
         val minutes = (catalog.value ?: refreshCatalog()).minutesPerCredit[OfficialFeature.Asr]
         if (minutes == null || minutes <= 0) throw OfficialException(OfficialError.FeatureDisabled)
         ceil(recentSpeechMillis() / (7.0 * 60_000 * minutes)).toInt()
+    }
+
+    internal suspend fun asrConfig(): OfficialConfig = operation {
+        val config = discovery.resolve()
+        if (config.minVersionCode > version) throw OfficialException(OfficialError.UpdateRequired)
+        if (config.switches[OfficialFeature.Asr.wire] != true) throw OfficialException(OfficialError.FeatureDisabled)
+        config
+    }
+
+    internal suspend fun recognizeAsr(request: OfficialAsrRequest, audio: ByteArray, revision: String, at: Long,
+                                      checkAllowed: () -> Unit) = operation {
+        val config = asrConfig()
+        val json = requests.postAudio(config.api, request.path(), audio, revision, checkAllowed)
+        val reply = parseOfficialAsr(json, request, at, wallet.value, ::accept)
+        online.value = usable(config)
+        reply
+    }
+
+    /** 流水按服务端顺序从新到旧，按设备当天的 Unix 毫秒范围核算。 */
+    internal suspend fun asrChargedOn(day: LongRange, stopAbove: Long): Long {
+        val pageSize = 100
+        var before: String? = null
+        var charged = 0L
+        while (true) {
+            val query = before?.let { "&before=${it.encodeURLParameter()}" }.orEmpty()
+            val page = call("wallet?limit=$pageSize$query") { json, _ -> parseLedger(json.jsonObject) }
+            for (row in page) {
+                if (row.at < day.first) return charged
+                if (row.at in day && row.feature == OfficialFeature.Asr && row.kind == LedgerKind.Charge && row.deltaMillicredits < 0) {
+                    val debit = -row.deltaMillicredits.coerceAtLeast(-Long.MAX_VALUE)
+                    if (debit > stopAbove - charged) return stopAbove + 1
+                    charged += debit
+                }
+            }
+            if (page.size < pageSize) return charged
+            val next = page.last().id
+            if (next == before) throw OfficialException(OfficialError.Unknown)
+            before = next
+        }
     }
 }

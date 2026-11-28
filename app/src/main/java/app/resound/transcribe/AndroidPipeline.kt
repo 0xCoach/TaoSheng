@@ -24,7 +24,7 @@ internal class AndroidPipeline(private val app: ResoundApp) : PipelineStages {
             val settings = AppGraph.transcribeSettings
             val cm = app.getSystemService(ConnectivityManager::class.java)
             PipelineCoordinator.digestTranscribeSkip(
-                (settings as? AndroidTranscribeSettings)?.source?.value == TranscribeSource.Local,
+                (settings as? AndroidTranscribeSettings)?.queueCanRunOffline == true,
                 settings.wifiOnly.value,
                 cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true,
                 EarlyTranscribe.deviceAllows(app, realtime = true, pendingMillis = pending), pending)

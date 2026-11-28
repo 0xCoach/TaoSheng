@@ -10,6 +10,9 @@ import io.ktor.client.statement.*
 import io.ktor.utils.io.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -26,6 +29,8 @@ internal fun ResoundApp.installOfficialModule() {
     val apiHttp = defaultAndroidHttp.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).build()
     val chatHttp = apiHttp.newBuilder().readTimeout(180, TimeUnit.SECONDS).callTimeout(200, TimeUnit.SECONDS).build()
+    val audioHttp = apiHttp.newBuilder().writeTimeout(Duration.ofMinutes(2))
+        .readTimeout(Duration.ofMinutes(4)).callTimeout(Duration.ofMinutes(6)).build()
     suspend fun download(url: String, max: Int): ByteArray =
         androidNetwork(defaultAndroidHttp).consume(url, emptyList()) { response ->
             require(response.status.value == 200)
@@ -52,7 +57,8 @@ internal fun ResoundApp.installOfficialModule() {
         check(prefs.edit().putString("signed", pair).commit())
     }, BuildConfig.OFFICIAL_API.takeIf { BuildConfig.DEBUG && it.isNotBlank() }?.let(OfficialConfig::direct))
     val requests = OfficialRequests(OfficialHttpTransport(chatClient = { androidNetwork(chatHttp) }) { androidNetwork(apiHttp) },
-        AndroidOfficialIdentity(this), System::currentTimeMillis, { settings.consentedProcessorsRevision.value })
+        AndroidOfficialIdentity(this), System::currentTimeMillis, { settings.consentedProcessorsRevision.value },
+        audioTransport = OfficialAudioHttpTransport { androidNetwork(audioHttp) })
     val service = OfficialClient(discovery, requests, Dispatchers.IO, BuildConfig.VERSION_CODE) {
         val end = System.currentTimeMillis()
         database.transcribe().recordedSpeechMillis(end - 7 * 86_400_000L, end)
@@ -60,6 +66,11 @@ internal fun ResoundApp.installOfficialModule() {
     AppGraph.officialSettings = settings
     AppGraph.official = service
     AppGraph.officialLlm = OfficialLlm(service, requests, settings, Dispatchers.IO, System::currentTimeMillis) { UUID.randomUUID().toString() }
+    AppGraph.officialCloudAsr = OfficialCloudAsr(service, settings, System::currentTimeMillis) { millis ->
+        val zone = ZoneId.systemDefault()
+        val date = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
+        date.atStartOfDay(zone).toInstant().toEpochMilli() until date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    }
     scope.launch {
         try { service.refreshDiscovery() } catch (_: OfficialException) { /* 打开额度页时可再次获取 */ }
     }

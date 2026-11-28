@@ -17,7 +17,7 @@ internal class LocalResumeQueue(private val context: Context) {
     }
     private fun key(id: Long) = "segment:$id"
     fun prepare(rows: List<SegmentEntity>, default: TranscribeSource?) {
-        val local = rows.filter { (it.asrSource?.let(TranscribeSource::valueOf) ?: default) == TranscribeSource.Local &&
+        val local = rows.filter { (it.asrSource?.let(TranscribeSource::valueOf) ?: default)?.canRunOffline == true &&
             it.status in setOf("Pending", "Running", "Failed") && File(it.path).isFile }
         files.sweep(local.map { key(it.id) }.toSet(), System.currentTimeMillis())
         for (row in local) {

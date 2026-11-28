@@ -56,12 +56,14 @@ class OfficialHttpTransport(
 class OfficialRequests(
     private val transport: OfficialTransport, private val identity: OfficialIdentity,
     private val now: () -> Long, private val consent: () -> String?,
+    private val audioTransport: OfficialTransport = transport,
 ) {
     private val registrationLock = Mutex()
     private val offset = MutableStateFlow(0L)
 
-    private suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?): JsonElement {
-        val response = try { transport.send(url, headers, body) }
+    private suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?,
+                             using: OfficialTransport = transport): JsonElement {
+        val response = try { using.send(url, headers, body) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { throw OfficialException(OfficialError.Network) }
         val json = Json.parseToJsonElement(response.body)
@@ -92,6 +94,13 @@ class OfficialRequests(
             transport.consume(api + path, headers, body, read)
         }
     }
+
+    internal suspend fun postAudio(api: String, path: String, body: ByteArray, revision: String,
+                                   checkAllowed: () -> Unit): JsonElement =
+        signed(api, path, body, listOf(PROCESSORS_HEADER to revision)) { headers ->
+            checkAllowed()
+            send(api + path, headers, body, audioTransport)
+        }
 
     private suspend fun <T> signed(api: String, path: String, body: ByteArray?, extra: List<Pair<String, String>>,
                                    send: suspend (List<Pair<String, String>>) -> T): T {

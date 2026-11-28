@@ -4,7 +4,9 @@ import app.resound.net.*
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -71,8 +73,98 @@ class OfficialClientTest {
 
     private val base = "https://official.example"
     private val direct = OfficialDiscovery(emptyList(), { error("意外访问托管站") }, { _, _ -> false }, { null }, {}, OfficialConfig.direct(base))
-    private fun service(device: Device = Device(), transport: OfficialTransport) = OfficialClient(direct,
-        OfficialRequests(transport, device, { 1000L }, { "p1" }), Dispatchers.Unconfined, 10) { 420_001L }
+    private fun service(device: Device = Device(), transport: OfficialTransport) =
+        service(OfficialRequests(transport, device, { 1000L }, { "p1" }))
+    private fun service(requests: OfficialRequests) = OfficialClient(direct, requests, Dispatchers.Unconfined, 10) { 420_001L }
+
+    private fun chat(client: OfficialClient, requests: OfficialRequests) = OfficialLlm(client, requests, object : OfficialSettings {
+        override val allowCreditFallback = MutableStateFlow(false)
+        override val cloudAsrEnabled = MutableStateFlow(false)
+        override val cloudAsrDailyCap = MutableStateFlow<Int?>(null)
+        override val consentedProcessorsRevision = MutableStateFlow<String?>("p1")
+        override fun setAllowCreditFallback(on: Boolean) { allowCreditFallback.value = on }
+        override fun setCloudAsrEnabled(on: Boolean) { cloudAsrEnabled.value = on }
+        override fun setCloudAsrDailyCap(credits: Int?) { cloudAsrDailyCap.value = credits }
+        override fun consentProcessors(revision: String) { consentedProcessorsRevision.value = revision }
+    }, Dispatchers.Unconfined, { 1000L }, { "request-ask" })
+
+    @Test fun a3SignedDigestUsesBatchIdAndUpdatesWallet() = kotlinx.coroutines.runBlocking {
+        val device = Device("phone")
+        val paths = mutableListOf<String>()
+        val nonces = mutableSetOf<String>()
+        val bodies = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            val path = request.url.fullPath
+            paths += path
+            if (path == "/v1/trial/claim") return@MockEngine respond(walletJson.replace("\"revision\":3", "\"revision\":2"))
+            assertEquals("/v1/chat/completions", path)
+            assertEquals("phone", request.headers["X-TS-Device"])
+            assertEquals("p1", request.headers["X-TaoEcho-Processors-Revision"])
+            val nonce = request.headers["X-TS-Nonce"]!!
+            assertTrue(nonces.add(nonce))
+            val body = request.body.toByteArray()
+            bodies += body.decodeToString()
+            val bytes = officialSigningBytes("POST", path, request.headers["X-TS-Time"]!!.toLong(), nonce, body, ::sha256)
+            assertTrue(Signature.getInstance("SHA256withECDSA").run {
+                initVerify(device.keys.public)
+                update(bytes)
+                verify(Base64.getDecoder().decode(request.headers["X-TS-Signature"]!!))
+            })
+            if (bodies.size == 1) return@MockEngine respond("""{"error":{"code":"CLOCK_SKEW","serverTime":5000}}""", HttpStatusCode.Unauthorized)
+            val requestBody = Json.parseToJsonElement(bodies.last()).jsonObject
+            assertEquals("digest", requestBody.text("purpose"))
+            assertEquals("batch-v2:abc", requestBody.text("requestId"))
+            assertFalse("model" in requestBody)
+            assertFalse(requestBody.getValue("stream").jsonPrimitive.boolean)
+            assertEquals("中文原话", requestBody.rows("messages").last().text("content"))
+            val reply = Json.parseToJsonElement("""{"choices":[{"message":{"content":"{\"events\":[]}"}}],"usage":{"prompt_tokens":9}}""").jsonObject
+            respond(JsonObject(Json.parseToJsonElement(receipt).jsonObject + reply).toString())
+        }
+        val http = networkClient(engine, NetworkTimeouts(1000, 1000, 1000))
+        val requests = OfficialRequests(OfficialHttpTransport { http }, device, { 1000L }, { "p1" })
+        val client = service(requests)
+        try {
+            val reply = withContext(OfficialLlmRequest(OfficialFeature.Digest, "batch-v2:abc")) {
+                chat(client, requests).json("只输出 JSON", "中文原话", null)
+            }
+            assertEquals("""{"events":[]}""", reply.content)
+            assertEquals(9L, reply.promptTokens)
+            assertEquals(3L, client.wallet.value!!.revision)
+        } finally { http.close() }
+        assertEquals(listOf("/v1/trial/claim", "/v1/chat/completions", "/v1/chat/completions"), paths)
+        assertEquals(bodies.first(), bodies.last())
+    }
+
+    @Test fun a3AskStreamsTextAndAppliesSeparateReceiptBeforeDone() = kotlinx.coroutines.runBlocking {
+        val text = mutableListOf<String>()
+        val tokenCounts = mutableListOf<Pair<Long, Long>>()
+        val engine = MockEngine { request ->
+            if (request.url.fullPath == "/v1/trial/claim") return@MockEngine respond(walletJson.replace("\"revision\":3", "\"revision\":2"))
+            val body = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+            assertEquals("ask", body.text("purpose"))
+            assertEquals("request-ask", body.text("requestId"))
+            assertFalse("model" in body || "tools" in body)
+            assertTrue(body.getValue("stream").jsonPrimitive.boolean)
+            respond(listOf(
+                """{"choices":[{"delta":{"content":"你好"}}]}""",
+                """{"choices":[{"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2}}""",
+                receipt, "[DONE]",
+            ).joinToString("") { frame ->
+                frame.lineSequence().joinToString("\r\n") { "data: $it" } + "\r\n\r\n"
+            }, headers = headersOf(HttpHeaders.ContentType, "text/event-stream"))
+        }
+        val http = networkClient(engine, NetworkTimeouts(1000, 1000, 1000))
+        val requests = OfficialRequests(OfficialHttpTransport { http }, Device("phone"), { 1000L }, { "p1" })
+        val client = service(requests)
+        try {
+            val reply = chat(client, requests).stream("""[{"role":"user","content":"你好"}]""", { text += it },
+                { p, c -> tokenCounts += p to c }, null)
+            assertEquals("你好", reply.content)
+            assertEquals(listOf("你好"), text)
+            assertEquals(listOf(4L to 2L), tokenCounts)
+            assertEquals(3L, client.wallet.value!!.revision)
+        } finally { http.close() }
+    }
 
     @Test fun registrationClaimAndWallet() = kotlinx.coroutines.runBlocking {
         val paths = mutableListOf<String>()

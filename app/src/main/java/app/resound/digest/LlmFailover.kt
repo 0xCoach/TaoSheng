@@ -9,6 +9,9 @@ import app.resound.topic.core.TopicRequestContext
 
 import android.content.Context
 import app.resound.data.MemoryDao
+import app.resound.official.OfficialError
+import app.resound.official.OfficialFeature
+import app.resound.official.OfficialLlmRequest
 import app.resound.usage.UsagePurpose
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -55,13 +58,19 @@ class LlmFailover(
         mutableEnabled.value = value
     }
     @Synchronized fun clear(id: String) { cooling.remove(id); generations[id] = (generations[id] ?: 0) + 1 }
-    fun hasBackup(primary: LlmPreset): Boolean = enabled.value && synchronized(providers.guard) {
-        providers.saved.value.any { it.id != primary.id && (it.hasKey || it.preset().allowsEmptyKey() || providers.hasHeaderAuth(it.id)) }
+    private fun officialBlocker(feature: OfficialFeature) = providers.officialLlm?.featureBlockers?.value?.get(feature)
+    private fun eligible(id: String, selected: LlmPreset, feature: OfficialFeature) =
+        OfficialLlmProvider.eligible(id, selected.id, providers.officialLlm?.allowCreditFallback?.value == true, officialBlocker(feature))
+
+    private fun backups(primary: LlmPreset) = providers.saved.value.filter {
+        it.id != primary.id && (it.hasKey || it.preset().allowsEmptyKey() || providers.hasHeaderAuth(it.id))
+    }
+    fun hasBackup(primary: LlmPreset, feature: OfficialFeature = OfficialFeature.Digest): Boolean = enabled.value && synchronized(providers.guard) {
+        backups(primary).any { eligible(it.id, primary, feature) }
     }
     private fun candidates(primary: LlmPreset, key: String, enabled: Boolean): List<FailoverCandidate> {
         val credentials = synchronized(providers.guard) {
-            listOf(primary to key) + if (!enabled) emptyList() else providers.saved.value
-                .filter { it.id != primary.id && (it.hasKey || it.preset().allowsEmptyKey() || providers.hasHeaderAuth(it.id)) }
+            listOf(primary to key) + if (!enabled) emptyList() else backups(primary)
                 .map { it.preset() to providers.readKey(it.id) }
         }
         return synchronized(this) {
@@ -76,6 +85,7 @@ class LlmFailover(
             LlmError.RateLimit -> "请求太频繁"
             LlmError.Network -> "网络连接失败"
             LlmError.TooSlow -> if (error.silent) "模型长时间没有响应" else "模型响应太慢"
+            LlmError.OfficialNeedsUser, LlmError.OfficialTemporary -> error.detail
             else -> "模型服务出错"
         }
         else -> "模型服务出错"
@@ -90,15 +100,18 @@ class LlmFailover(
         }
     }, NowMillis(now), LlmInputBudget::inputChars,
         classify = { e -> classify(e, splits = true) },
-        safeCoolingError = { e -> (e as LlmException).let { LlmException(it.type, it.status, it.detail) } },
+        safeCoolingError = { e -> (e as LlmException).let { LlmException(it.type, it.status, it.detail, officialError = it.officialError) } },
         exhausted = { e, suffix -> when (e) {
-            is LlmException -> LlmException(e.type, e.status, e.detail + suffix, silent = e.silent)
+            is LlmException -> LlmException(e.type, e.status, e.detail + suffix, silent = e.silent, officialError = e.officialError)
             is LlmInputLimitException -> LlmInputLimitException(e.message + suffix)
             else -> e
         } })
 
     private fun classify(e: Exception, splits: Boolean): FailoverFailure? = when (e) {
         is LlmInputLimitException -> FailoverFailure(reason(e), capacity = true)
+        is LlmException if e.officialError != null -> FailoverFailure(reason(e),
+            cool = e.officialError.retryable, needsUser = e.type == LlmError.OfficialNeedsUser,
+            continueAfterNeedsUser = e.officialError == OfficialError.InsufficientCredits)
         // 会自己切小的调用：先让业务切小同一批，不冷却或切换模型掩盖自适应错误；其余功能照常切备用模型。
         // 卡 226：超时前一个字都没输出（silent）是服务卡住，切小没用，任何调用都直接换备用模型。
         is LlmException -> if (splits && e.type in setOf(LlmError.TooSlow, LlmError.Truncated) && !e.silent) null else FailoverFailure(reason(e), format = e.type == LlmError.Format,
@@ -107,13 +120,15 @@ class LlmFailover(
     }
     /** 这一轮预计实际会用哪个模型：主模型冷却中时是第一个没冷却的备用模型，用于按它的批次预算分批。 */
     fun expected(primary: LlmPreset): LlmPreset {
-        if (!enabled.value || synchronized(this) { cooling[primary.id]?.until?.let { it > now() } } != true) return primary
+        val available = eligible(primary.id, primary, OfficialFeature.Digest)
+        if (!enabled.value || (available && synchronized(this) { cooling[primary.id]?.until?.let { it > now() } } != true)) return primary
         val backups = synchronized(providers.guard) {
-            providers.saved.value.filter { it.id != primary.id && (it.hasKey || it.preset().allowsEmptyKey() || providers.hasHeaderAuth(it.id)) }.map { it.preset() }
+            backups(primary).filter { eligible(it.id, primary, OfficialFeature.Digest) }.map { it.preset() }
         }
-        return synchronized(this) { backups.take(2).firstOrNull { (cooling[it.id]?.until ?: 0) <= now() } } ?: primary
+        return synchronized(this) { backups.take(if (available) 2 else 3).firstOrNull { (cooling[it.id]?.until ?: 0) <= now() } } ?: primary
     }
     private suspend fun <T> execute(feature: String, primary: LlmPreset, key: String,
+        selected: LlmPreset = primary, officialFeature: OfficialFeature = OfficialFeature.Digest,
         canSwitch: () -> Boolean = { true }, call: suspend (LlmPreset, String) -> T): Pair<T, LlmPreset> {
         val on = enabled.value && canSwitch()
         val context = kotlin.coroutines.coroutineContext
@@ -121,7 +136,12 @@ class LlmFailover(
         return rules.execute(primary, candidates(primary, key, on), on, canSwitch, switched = { p, reason ->
             recent.value = LlmSwitch(now(), feature, primary.name + " / " + primary.model, p.name + " / " + p.model, reason)
             recent.value?.let { diagnostics.switched(it.at, it.originalModel, it.actualModel, it.reason) }
-        }, classifyHere = { e -> classify(e, splits) }) { candidate ->
+        }, classifyHere = { e -> classify(e, splits) },
+            eligible = { eligible(it.preset.id, selected, officialFeature) },
+            unavailable = {
+                officialBlocker(officialFeature)?.toLlmException()
+                    ?: LlmException(LlmError.OfficialNeedsUser, detail = "未开启涛声官方点数兜底")
+            }) { candidate ->
             val p = candidate.preset
             val trace = runCatching { diagnostics.start(feature, p) }.onFailure {
                 FailureNotes.record("digest/LlmFailover.kt:108", it)
@@ -142,7 +162,8 @@ class LlmFailover(
         request: suspend (LlmPreset, String, String, String) -> LlmReply,
         failedUsage: suspend (LlmReply) -> Unit = {},
     ): LlmReply {
-        val (reply, actual) = execute(feature, primary, key) { p, secret ->
+        val officialFeature = kotlin.coroutines.coroutineContext[OfficialLlmRequest]?.feature ?: OfficialFeature.Digest
+        val (reply, actual) = execute(feature, primary, key, officialFeature = officialFeature) { p, secret ->
             try {
                 if (secret.isBlank() && !p.allowsEmptyKey() && !providers.hasHeaderAuth(p.id)) throw LlmException(LlmError.Auth)
                 if (system.length.toLong() + user.length > LlmInputBudget.inputChars(p)) throw LlmInputLimitException()
@@ -158,11 +179,15 @@ class LlmFailover(
     fun request(feature: String, dao: MemoryDao, purpose: UsagePurpose,
         call: suspend (LlmPreset, String, String, String) -> LlmReply,
     ): suspend (LlmPreset, String, String, String) -> LlmReply = { p, key, system, user ->
-        chat(feature, p, key, system, user, call) { dao.addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, purpose) }
+        suspend fun run() = chat(feature, p, key, system, user, call) {
+            dao.addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, purpose)
+        }
+        if (purpose == UsagePurpose.Ask) withContext(OfficialLlmRequest(OfficialFeature.Ask)) { run() } else run()
     }
 
     /** 一轮问答共用 Session；跨工具轮次或出处修复也不能在已输出后切换。 */
     class StreamSession(var primary: LlmPreset, var key: String) {
+        internal val selected = primary
         var emitted = false
         /** 仅问问启用：工具兼容错误交给本轮 Prefetch，不能先切换服务掩盖原因。 */
         var askFallback = false
@@ -170,7 +195,12 @@ class LlmFailover(
     suspend fun stream(feature: String, session: StreamSession, messages: JSONArray, tools: JSONArray,
         client: LlmClient, onText: (String) -> Unit, usage: suspend (Long, Long) -> Unit, allowTools: Boolean,
     ): LlmStreamReply {
-        val (reply, actual) = execute(feature, session.primary, session.key, { !session.emitted }) { p, secret ->
+        val (reply, actual) = execute(feature, session.primary, session.key, session.selected, OfficialFeature.Ask, { !session.emitted }) { p, secret ->
+            if (session.askFallback && tools.length() > 0 && p.id == OfficialLlmProvider.ID) {
+                session.primary = p
+                session.key = secret
+                throw AskPrefetchRequired(app.resound.ask.AskFailure.ToolRejected, actualFailure = false)
+            }
             if (session.askFallback && tools.length() > 0) providers.askCompatibility.state(p).fallback?.let {
                 session.primary = p; session.key = secret
                 throw AskPrefetchRequired(it.reason, actualFailure = false)

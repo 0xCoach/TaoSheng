@@ -17,6 +17,8 @@ private fun human(type: LlmError): String = when(type) {
     LlmError.TooSlow -> "模型响应超时，稍后重试"
     LlmError.Truncated -> "模型输出未完成"
     LlmError.Format -> "大模型返回的格式不对"
+    LlmError.OfficialNeedsUser -> "涛声官方需要你处理后再试"
+    LlmError.OfficialTemporary -> "涛声官方暂时不可用，稍后重试"
 }
 /**
  * 按功能逐项检测当前模型：连接、按格式回答（整理/回顾/技能/添加待办）、问问的流式回答、工具调用、标注出处。
@@ -121,7 +123,8 @@ class ModelCheckCore(
     }
 
     /** 这些原因跟具体功能无关，后面不用再测 */
-    private fun fatal(e: LlmException) = ModelCheckRules.fatal(e.type.name, e.status, e.detail ?: human(e.type), human(e.type))
+    private fun fatal(e: LlmException) = if (e.officialError != null) e.detail ?: human(e.type)
+        else ModelCheckRules.fatal(e.type.name, e.status, e.detail ?: human(e.type), human(e.type))
 
     private fun message(role: String, content: String) = JSONObject().put("role", role).put("content", content)
 

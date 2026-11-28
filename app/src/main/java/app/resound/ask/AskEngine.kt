@@ -66,12 +66,12 @@ class AskEngine(
         } } catch (e: NetLlmException) {
             val type = LlmError.valueOf(e.type.name)
             throw LlmException(type, e.status, e.detail ?: type.human,
-                e.usage?.let { LlmReply(it.content, it.promptTokens, it.completionTokens) }, e.truncated)
+                e.usage?.let { LlmReply(it.content, it.promptTokens, it.completionTokens) }, e.truncated, officialError = e.officialError)
         }
     }
 }
 internal fun LlmException.toAskNet() = NetLlmException(NetLlmError.valueOf(type.name), status, detail,
-    usage?.let { NetReply(it.content, it.promptTokens, it.completionTokens) }, truncated)
+    usage?.let { NetReply(it.content, it.promptTokens, it.completionTokens) }, truncated, officialError = officialError)
 private fun ProposedChange.toCore() = ChangeProposal(action, operation, args.toString(), expected)
 private inline fun <T> toolArguments(block: () -> T): T = try { block() }
 catch (e: org.json.JSONException) { throw AskArgumentFormatException(e) }

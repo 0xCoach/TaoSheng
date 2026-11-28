@@ -3,6 +3,9 @@ package app.resound.official
 import app.resound.net.consume
 import app.resound.net.limitedText
 import io.ktor.client.HttpClient
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.HttpHeaders
+import io.ktor.utils.io.ByteReadChannel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -24,15 +27,30 @@ interface OfficialIdentity {
 }
 
 data class OfficialResponse(val status: Int, val body: String)
+internal const val PROCESSORS_HEADER = "X-TaoEcho-Processors-Revision"
+
 fun interface OfficialTransport {
     suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?): OfficialResponse
+
+    suspend fun <T> consume(url: String, headers: List<Pair<String, String>>, body: ByteArray?,
+                            read: suspend (Int, String?, ByteReadChannel) -> T): T {
+        val response = send(url, headers, body)
+        return read(response.status, null, ByteReadChannel(response.body.encodeToByteArray()))
+    }
 }
 
-class OfficialHttpTransport(private val client: suspend () -> HttpClient) : OfficialTransport {
+class OfficialHttpTransport(
+    private val chatClient: (suspend () -> HttpClient)? = null,
+    private val client: suspend () -> HttpClient,
+) : OfficialTransport {
     override suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?) =
         client().consume(url, headers, body) {
             OfficialResponse(it.status.value, it.limitedText(1024 * 1024, "官方响应过大"))
         }
+
+    override suspend fun <T> consume(url: String, headers: List<Pair<String, String>>, body: ByteArray?,
+                                     read: suspend (Int, String?, ByteReadChannel) -> T): T =
+        (chatClient ?: client)().consume(url, headers, body) { read(it.status.value, it.headers[HttpHeaders.ContentType], it.bodyAsChannel()) }
 }
 
 class OfficialRequests(
@@ -61,18 +79,32 @@ class OfficialRequests(
     suspend fun request(api: String, path: String, payload: JsonObject?, signed: Boolean): JsonElement {
         val body = payload?.toString()?.encodeToByteArray()
         val url = api + path
-        val consentHeader = consent()?.let { listOf("X-TaoEcho-Processors-Revision" to it) }.orEmpty()
+        val consentHeader = consent()?.let { listOf(PROCESSORS_HEADER to it) }.orEmpty()
         if (!signed) return send(url, consentHeader, body)
+        return signed(api, path, body, consentHeader) { headers -> send(url, headers, body) }
+    }
+
+    internal suspend fun <T> chat(api: String, payload: JsonObject, revision: String,
+                                  read: suspend (Int, String?, ByteReadChannel) -> T): T {
+        val path = "/v1/chat/completions"
+        val body = payload.toString().encodeToByteArray()
+        return signed(api, path, body, listOf(PROCESSORS_HEADER to revision)) { headers ->
+            transport.consume(api + path, headers, body, read)
+        }
+    }
+
+    private suspend fun <T> signed(api: String, path: String, body: ByteArray?, extra: List<Pair<String, String>>,
+                                   send: suspend (List<Pair<String, String>>) -> T): T {
         val device = device(api)
         val rawPath = api.substringAfter("://").substringAfter('/', "").let { if (it.isEmpty()) path else "/$it$path" }
-        suspend fun attempt(): JsonElement {
+        suspend fun attempt(): T {
             val time = now() + offset.value
             val nonce = identity.nonce()
             val bytes = officialSigningBytes(if (body == null) "GET" else "POST", rawPath, time, nonce,
                 body ?: byteArrayOf(), identity::sha256)
-            val headers = consentHeader + listOf("X-TS-Device" to device, "X-TS-Time" to time.toString(),
+            val headers = extra + listOf("X-TS-Device" to device, "X-TS-Time" to time.toString(),
                 "X-TS-Nonce" to nonce, "X-TS-Signature" to identity.sign(bytes))
-            return send(url, headers, body)
+            return send(headers)
         }
         return try { attempt() } catch (e: OfficialException) {
             if (e.error != OfficialError.ClockSkew || e.serverTime == null) throw e

@@ -11,6 +11,8 @@ import io.ktor.utils.io.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 private val sources = listOf(
     "https://www.taosheng.app/official-service.json",
@@ -23,6 +25,7 @@ internal fun ResoundApp.installOfficialModule() {
     // 发现文件允许托管站点重定向。带设备签名、恢复码的 API 请求固定发往已选地址。
     val apiHttp = defaultAndroidHttp.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).build()
+    val chatHttp = apiHttp.newBuilder().readTimeout(180, TimeUnit.SECONDS).callTimeout(200, TimeUnit.SECONDS).build()
     suspend fun download(url: String, max: Int): ByteArray =
         androidNetwork(defaultAndroidHttp).consume(url, emptyList()) { response ->
             require(response.status.value == 200)
@@ -48,7 +51,7 @@ internal fun ResoundApp.installOfficialModule() {
         val pair = encoder.encodeToString(signed.bytes) + "." + encoder.encodeToString(signed.signature)
         check(prefs.edit().putString("signed", pair).commit())
     }, BuildConfig.OFFICIAL_API.takeIf { BuildConfig.DEBUG && it.isNotBlank() }?.let(OfficialConfig::direct))
-    val requests = OfficialRequests(OfficialHttpTransport { androidNetwork(apiHttp) },
+    val requests = OfficialRequests(OfficialHttpTransport(chatClient = { androidNetwork(chatHttp) }) { androidNetwork(apiHttp) },
         AndroidOfficialIdentity(this), System::currentTimeMillis, { settings.consentedProcessorsRevision.value })
     val service = OfficialClient(discovery, requests, Dispatchers.IO, BuildConfig.VERSION_CODE) {
         val end = System.currentTimeMillis()
@@ -56,6 +59,7 @@ internal fun ResoundApp.installOfficialModule() {
     }
     AppGraph.officialSettings = settings
     AppGraph.official = service
+    AppGraph.officialLlm = OfficialLlm(service, requests, settings, Dispatchers.IO, System::currentTimeMillis) { UUID.randomUUID().toString() }
     scope.launch {
         try { service.refreshDiscovery() } catch (_: OfficialException) { /* 打开额度页时可再次获取 */ }
     }

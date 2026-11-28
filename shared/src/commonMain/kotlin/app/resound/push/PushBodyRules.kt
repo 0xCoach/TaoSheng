@@ -59,4 +59,14 @@ fun body(date: LocalDate, brief: String, sections: List<PushReviewSection>, form
     fun card(type: String, date: String, content: String, title: String, count: Int, body: String): String =
         "---\n类型: ${JsonPrimitive(type).legacyText()}\n日期: ${JsonPrimitive(date).legacyText()}\n内容: ${JsonPrimitive(content).legacyText(
             )}\n更新: \"$UPDATED\"\n来源: 自动生成，请勿手动修改（改了会被覆盖）\n条数: $count\n---\n# $title\n\n${body.trim()}\n"
+    /** ima 笔记的标题取自正文的一级标题：文件头是给智能体看的，原标题又随条数变、不便查找，都去掉，标题由调用方另给。
+     *  文件夹里给智能体用的锚点和双链在笔记里点不了，ima 还会把锚点当正文留下来（实测），一并去掉。 */
+    fun noteBody(card: String): String = (if (card.startsWith("---\n")) card.substringAfter("\n---\n") else card).substringAfter("\n\n")
+        .replace(anchor, "").replace(transcriptLink, "")
+        // 指向事件的只留事件编号，其余去掉。
+        .replace(eventLink, "$1").replace(wikiLink, "")
+    private val anchor = Regex("<a id=\"[^\"]*\"></a>")
+    private val transcriptLink = Regex("\\n原话：\\[\\[[^\\]]*\\]\\]")
+    private val eventLink = Regex("\\[\\[[^\\]]*#(E[0-9]+)\\]\\]")
+    private val wikiLink = Regex("\\[\\[[^\\]]*\\]\\]")
 }

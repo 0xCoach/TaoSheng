@@ -227,8 +227,11 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
             Label(f.label)
             Field(values[f.key] ?: "", if (ch != null && f.secret) "已保存，留空表示不改" else f.hint, f.secret) { values[f.key] = it.trim() }
         }
+        // ima 的接口只能新建和追加：说清同一天怎么写、删掉的记录不会跟着删
+        if (kind == PushKind.Ima) Text("每天一篇笔记，同一天后来整理出的内容追加在后面。涛声里删掉的记录不会从 ima 笔记里消失，需要自己在 ima 里删。",
+            style = RsType.caption, color = c.warning)
         val allowed = remember(kind) { repo.topics(kind) }
-        SubscriptionEditor(sub, caps, format, isNew = ch == null) { sub = it }
+        SubscriptionEditor(sub, caps, format, kind, isNew = ch == null) { sub = it }
         if (caps.formats.size > 1) {
             Label("格式")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -367,7 +370,7 @@ private fun Switch(on: Boolean, onChange: (Boolean) -> Unit) = app.resound.ui.ve
 
 private val KIND_GROUPS = listOf(
     "消息推送" to listOf(PushKind.PushPlus, PushKind.WeCom, PushKind.ServerChan, PushKind.Feishu, PushKind.DingTalk, PushKind.Telegram),
-    "资料（可推整理结果、录音，给智能体读）" to listOf(PushKind.Email, PushKind.Notion, PushKind.MarkdownFolder, PushKind.LocalFolder),
+    "资料（可推整理结果、录音，给智能体读）" to listOf(PushKind.Email, PushKind.Notion, PushKind.Ima, PushKind.MarkdownFolder, PushKind.LocalFolder),
     "自定义" to listOf(PushKind.Webhook),
 )
 
@@ -403,6 +406,7 @@ private fun kindColor(k: PushKind) = when (k) {
     PushKind.Telegram -> Color(0xFF2AA3DF)
     PushKind.Email -> Color(0xFFD0743C)
     PushKind.Notion -> Color(0xFF5F5A54)
+    PushKind.Ima -> Color(0xFF2C6BE0)
     PushKind.MarkdownFolder -> Color(0xFF7C5CC4)
     PushKind.LocalFolder -> Color(0xFF5E8C61)
 }
@@ -413,6 +417,7 @@ private const val NUTSTORE_DAV = "https://dav.jianguoyun.com/dav/"
 /** 卡 214：列表里写清“推到哪”：坚果云 / S3 / 手机文件夹名 / 通道类型 */
 private fun destinationName(ch: PushChannel): String = when (ch.kind) {
     PushKind.LocalFolder -> ch.plainValues["displayName"]?.takeIf { it.isNotBlank() } ?: "手机文件夹"
+    PushKind.Ima -> ch.plainValues["folder"]?.takeIf { it.isNotBlank() } ?: shortName(ch.kind)
     PushKind.MarkdownFolder -> when {
         ch.plainValues["cloudKind"] == "S3" -> "S3"
         ch.useLinkedNutstore -> "备份的云端"
@@ -460,7 +465,7 @@ private fun hm(m: Int) = "%d:%02d".format(m / 60, m % 60)
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, format: PushFormat, isNew: Boolean, onChange: (PushSubscription) -> Unit) {
+private fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, format: PushFormat, kind: PushKind, isNew: Boolean, onChange: (PushSubscription) -> Unit) {
     val c = Rs.colors
     val screenTimeOn = if (app.resound.AppGraph.isScreenTimeReady)
         app.resound.AppGraph.screenTimeSettings.enabled.collectAsStateWithLifecycle().value
@@ -605,7 +610,8 @@ private fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, fo
     }
     }
 
-    if (caps.incremental) Block("增量还是全量") {
+    // ima 笔记只能追加，没有“每次完整重发”，不选
+    if (caps.incremental && kind != PushKind.Ima) Block("增量还是全量") {
         app.resound.ui.skills.Segments(listOf("增量（只推变化）", "全量（每次完整）"), if (sub.incremental) 0 else 1) { onChange(sub.copy(incremental = it == 0)) }
         if (sub.incremental) {
             SubLabel("每天全量校对一次，防止漏推")

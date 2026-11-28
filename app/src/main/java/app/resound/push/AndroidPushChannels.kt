@@ -80,7 +80,7 @@ class AndroidPushChannels internal constructor(
         PushKind.PushPlus, PushKind.WeCom, PushKind.ServerChan, PushKind.Feishu, PushKind.DingTalk ->
             PushCapabilities(records = false, incremental = false, folder = false, formats = setOf(PushFormat.Text, PushFormat.Markdown))
         PushKind.Telegram, PushKind.Email -> PushCapabilities(records = true, incremental = false, folder = false, formats = setOf(PushFormat.Text, PushFormat.Markdown))
-        PushKind.Notion -> PushCapabilities(records = true, incremental = true, folder = false, formats = setOf(PushFormat.Markdown))
+        PushKind.Notion, PushKind.Ima -> PushCapabilities(records = true, incremental = true, folder = false, formats = setOf(PushFormat.Markdown))
         PushKind.MarkdownFolder, PushKind.LocalFolder -> PushCapabilities(records = true, incremental = true, folder = true, formats = setOf(PushFormat.Markdown), audio = true)
         PushKind.Webhook -> PushCapabilities(records = true, incremental = true, folder = false, formats = PushFormat.entries.toSet())
     }
@@ -130,7 +130,7 @@ class AndroidPushChannels internal constructor(
     }
     internal fun restoreSubscriptions() { channels.value.forEach { subscriptions.configure(it, false) } }
     override fun topics(kind: PushKind): Set<PushTopic> =
-        if (kind in setOf(PushKind.Webhook, PushKind.Email, PushKind.Notion, PushKind.Telegram, PushKind.MarkdownFolder, PushKind.LocalFolder)) PushTopic.entries.toSet()
+        if (kind in setOf(PushKind.Webhook, PushKind.Email, PushKind.Notion, PushKind.Ima, PushKind.Telegram, PushKind.MarkdownFolder, PushKind.LocalFolder)) PushTopic.entries.toSet()
         else PushTopic.entries.toSet() - PushTopic.DailyMemory
 
     private fun array(key: String) = JSONArray(prefs.getString(key, "[]"))
@@ -317,7 +317,7 @@ class AndroidPushChannels internal constructor(
 
     internal suspend fun dispatchDailyMemory(date: java.time.LocalDate) {
         // 回顾生成入口不再隐式推全量记录，整理结果严格服从各通道触发器。
-        channels.value.filter { it.enabled && it.subscription.summaries && it.kind in setOf(PushKind.MarkdownFolder, PushKind.LocalFolder, PushKind.Notion) }
+        channels.value.filter { it.enabled && it.subscription.summaries && it.kind in setOf(PushKind.MarkdownFolder, PushKind.LocalFolder, PushKind.Notion, PushKind.Ima) }
             .forEach { subscriptions.changed(it, summary = true) }
     }
 
@@ -326,7 +326,7 @@ class AndroidPushChannels internal constructor(
         val reminder = message.topic == PushTopic.TodoReminder
         channels.value.filter { it.enabled && ((summary && it.subscription.summaries) || (reminder && it.subscription.reminders)) }.map { channel -> launch {
             try {
-                if (summary && channel.kind in setOf(PushKind.MarkdownFolder, PushKind.LocalFolder, PushKind.Notion)) subscriptions.changed(channel, summary = true)
+                if (summary && channel.kind in setOf(PushKind.MarkdownFolder, PushKind.LocalFolder, PushKind.Notion, PushKind.Ima)) subscriptions.changed(channel, summary = true)
                 else deliver(channel.id, message)
             } catch (e: CancellationException) { throw e }
             catch (caught: Exception) {

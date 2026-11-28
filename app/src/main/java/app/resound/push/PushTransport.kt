@@ -61,6 +61,7 @@ internal class PushTransport(private val client: OkHttpClient = OkHttpClient(), 
     private val localFolder: (Map<String, String>) -> LocalFolderStorage = { throw PushFailure("文件夹不可用，请重新选择") }) {
     private val http = PushHttp(client)
     private val notion = NotionPush(http)
+    private val ima = ImaPush(http)
     private val folder = MarkdownFolderPush(http)
     internal fun syncFolder(values: Map<String, String>, state: PushSyncState, files: Map<String, String>, category: Boolean, now: Long, limit: Int = 20): SyncBatch {
         return classified(values) {
@@ -174,7 +175,7 @@ internal class PushTransport(private val client: OkHttpClient = OkHttpClient(), 
                         .apply { if (markdown) put("parse_mode", "HTML") }.body()
                 }
             }
-            PushKind.Email, PushKind.Notion, PushKind.MarkdownFolder, PushKind.LocalFolder -> throw PushFailure("该通道需要多步发送")
+            PushKind.Email, PushKind.Notion, PushKind.Ima, PushKind.MarkdownFolder, PushKind.LocalFolder -> throw PushFailure("该通道需要多步发送")
         }
         return builder.post(body).build()
     }
@@ -184,6 +185,7 @@ internal class PushTransport(private val client: OkHttpClient = OkHttpClient(), 
             when (kind) {
                 PushKind.Email -> { PushTrace.current()?.stage = "发送"; smtp.send(values, format, message) }
                 PushKind.Notion -> notion.send(values, format, message)
+                PushKind.Ima -> ima.send(values, format, message)
                 PushKind.LocalFolder -> localFolder(values).send(format, message)
                 PushKind.MarkdownFolder -> linkedS3(values, client)?.let { S3FolderRemote(it, values.getValue("folder")).send(format, message) } ?: folder.send(values, format, message)
                 else -> {

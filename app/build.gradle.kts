@@ -1,3 +1,4 @@
+import com.android.build.gradle.api.ApkVariantOutput
 import java.util.Properties
 
 plugins {
@@ -6,6 +7,11 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val appChannel = providers.gradleProperty("channel").getOrElse("direct")
+require(appChannel in setOf("direct", "store")) { "channel 必须为 direct 或 store：$appChannel" }
+val storeBuild = appChannel == "store"
+if (storeBuild) layout.buildDirectory.set(layout.projectDirectory.dir("build/store"))
+
 android {
     namespace = "app.resound"
     sourceSets.getByName("main").java.srcDir("vendor/tinypinyin/java")
@@ -13,6 +19,7 @@ android {
 
     defaultConfig {
         applicationId = if (project.hasProperty("localAsrValidation")) "app.resound.validation" else "app.resound"
+        buildConfigField("String", "APP_CHANNEL", "\"$appChannel\"")
         // 使用 Room 导出的当前实体名，失效统计随 schema 自动更新。
         val schema = rootProject.file("shared/schemas/app.resound.data.CaptureDatabase").listFiles()!!
             .filter { it.extension == "json" }.maxBy { it.nameWithoutExtension.toInt() }
@@ -66,9 +73,17 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
     }
     testOptions.unitTests.isIncludeAndroidResources = true
+
+    if (storeBuild) {
+        applicationVariants.all {
+            val type = buildType.name
+            outputs.all { (this as ApkVariantOutput).outputFileName = "app-$type-store.apk" }
+        }
+    }
 }
 
 kotlin {
@@ -144,5 +159,8 @@ val changelogAsset = tasks.register<ChangelogAsset>("changelogAsset") {
     source.set(rootProject.layout.projectDirectory.file("CHANGELOG.md"))
 }
 androidComponents {
-    onVariants { variant -> variant.sources.assets?.addGeneratedSourceDirectory(changelogAsset, ChangelogAsset::output) }
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(changelogAsset, ChangelogAsset::output)
+        if (storeBuild) variant.sources.manifests.addStaticManifestFile("src/store/AndroidManifest.xml")
+    }
 }

@@ -343,7 +343,7 @@ private fun ColumnScope.ModelChoice(onNext: () -> Unit, onLater: () -> Unit, onB
         val trial = catalog?.trialCredits ?: 0
         Text(buildString {
             append("按实际用量扣点，每一笔都能在明细里看到。")
-            if (trial > 0) append("新手机首次使用送 $trial 点体验。")
+            if (trial > 0) append("新手机首次使用送体验额度。") // 不写点数：通过硬件证明与否发的不一样，领完显示实际到账
             append("录音转写默认在本机完成，不扣点。")
         }, style = RsType.subhead, color = c.textSecondary)
         val w = done

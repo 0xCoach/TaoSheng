@@ -58,6 +58,9 @@ class OfficialRequests(
     private val now: () -> Long, private val consent: () -> String?,
     private val audioTransport: OfficialTransport = transport,
 ) {
+    /** 本机是否已注册过（只读本地，不发请求） */
+    val registered: Boolean get() = identity.registeredId() != null
+
     private val registrationLock = Mutex()
     private val offset = MutableStateFlow(0L)
 

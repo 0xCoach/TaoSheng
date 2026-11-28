@@ -46,8 +46,11 @@ import app.resound.ui.verify.RsSheet
 import app.resound.ui.verify.RsToggle
 import app.resound.ui.verify.SheetInput
 import app.resound.ui.verify.springClick
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /*
  * 官方额度页（卡 U1–U4）。方案：docs/方案/官方额度方案.md。
@@ -76,11 +79,28 @@ fun CreditsPage(
     var sheet by remember { mutableStateOf<Sheet?>(null) }
 
     suspend fun reload() {
-        runCatching { service.refreshCatalog() }.onFailure { error = describe(it) }
-        runCatching { service.refreshWallet() }.onSuccess { error = null }
-        runCatching { usage = service.dailyUsage(7) }
+        error = try {
+            service.refreshCatalog()
+            null
+        } catch (e: OfficialException) {
+            describe(e)
+        }
+        try {
+            if (!withContext(Dispatchers.IO) { service.registered }) return
+            service.refreshWallet()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = describe(e)
+            return
+        }
+        try {
+            usage = service.dailyUsage(7)
+        } catch (_: OfficialException) {
+            // 今日用量暂不可用时，保留已有数据和流水入口。
+        }
     }
-    LaunchedEffect(Unit) { reload() }
+    LaunchedEffect(service) { reload() }
 
     // 处理方名单变了（或从没同意过）：先征求同意，再允许充值和使用
     val needsConsent = wallet?.processorsRevision?.let { it != consented } ?: (consented == null)
@@ -97,12 +117,11 @@ fun CreditsPage(
         BalanceHero(wallet, catalog)
         error?.let { Text(it, style = RsType.caption, color = c.critical, modifier = Modifier.padding(horizontal = 4.dp)) }
 
-        catalog?.let { cat ->
-            val payments = cat.payments intersect channelPayments
-            TopUpCard(cat, payments - PaymentKind.Redeem, launchers.keys,
-                onBuy = { product, kind -> requireConsent(Sheet.Pay(product, kind)) },
-                onRedeem = if (PaymentKind.Redeem in payments) ({ requireConsent(Sheet.Redeem) }) else null)
-        }
+        // 目录没拉到时，渠道允许兑换就照样给兑换入口（兑换不依赖目录）
+        val payments = (catalog?.payments ?: setOf(PaymentKind.Redeem)) intersect channelPayments
+        TopUpCard(catalog, payments - PaymentKind.Redeem, launchers.keys,
+            onBuy = { product, kind -> requireConsent(Sheet.Pay(product, kind)) },
+            onRedeem = if (PaymentKind.Redeem in payments) ({ requireConsent(Sheet.Redeem) }) else null)
 
         if (usage.any { d -> d.byFeature.values.any { it > 0 } }) UsageCard(usage) { sheet = Sheet.Ledger }
         else if (wallet != null) Link("额度明细") { sheet = Sheet.Ledger }
@@ -179,16 +198,18 @@ private fun BalanceHero(wallet: Wallet?, catalog: Catalog?) {
 // ---------- 充值 ----------
 
 @Composable
-private fun TopUpCard(cat: Catalog, online: Set<PaymentKind>, wired: Set<PaymentKind>,
+private fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<PaymentKind>,
                       onBuy: (Product, PaymentKind) -> Unit, onRedeem: (() -> Unit)?) {
     val c = Rs.colors
-    val payable = online.filter { it in wired }
-    var picked by remember(cat) { mutableStateOf(cat.products.firstOrNull { it.badge != null } ?: cat.products.getOrNull(cat.products.size / 2)) }
+    val payable = if (cat?.products.isNullOrEmpty()) emptyList() else online.filter { it in wired }
+    var picked by remember(cat) {
+        mutableStateOf(cat?.products?.let { products -> products.firstOrNull { it.badge != null } ?: products.getOrNull(products.size / 2) })
+    }
     var kind by remember(payable) { mutableStateOf(payable.firstOrNull()) }
     if (payable.isEmpty() && onRedeem == null) return
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
         Text("充值", style = RsType.headline, color = c.text)
-        if (payable.isNotEmpty() && cat.products.isNotEmpty()) {
+        if (cat != null && payable.isNotEmpty()) {
             Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 cat.products.forEach { p -> ProductTile(p, cat, p == picked, Modifier.weight(1f)) { picked = p } }
             }
@@ -201,8 +222,12 @@ private fun TopUpCard(cat: Catalog, online: Set<PaymentKind>, wired: Set<Payment
                 enabled = p != null && k != null) { if (p != null && k != null) onBuy(p, k) }
         }
         onRedeem?.let {
-            Text("使用兑换码", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent,
-                modifier = Modifier.padding(top = if (payable.isEmpty()) 10.dp else 12.dp).align(Alignment.CenterHorizontally).springClick(it).padding(6.dp))
+            // 支付还没开放时，兑换码是唯一的充值方式，用主按钮，别藏成小字
+            if (payable.isEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                ActionButton("输入兑换码", ActionKind.Primary, Modifier.fillMaxWidth(), onClick = it)
+            } else Text("使用兑换码", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent,
+                modifier = Modifier.padding(top = 12.dp).align(Alignment.CenterHorizontally).springClick(it).padding(6.dp))
         }
         Text("点数永不过期。购买后不支持退款，重复支付或付款未到账除外。", style = RsType.caption, color = c.textTertiary,
             textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))

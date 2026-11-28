@@ -198,7 +198,10 @@ class OfficialClientTest {
         val http = networkClient(engine, NetworkTimeouts(1000, 1000, 1000))
         val client = service(device, OfficialHttpTransport { http })
         try {
+            assertFalse(client.registered)
+            assertTrue(paths.isEmpty())
             assertTrue(client.claimTrialIfEligible().trialClaimed)
+            assertTrue(client.registered)
             assertEquals(2000L, client.refreshWallet().totalMillicredits)
         } finally { http.close() }
         assertEquals(listOf("/v1/challenges", "/v1/devices/register", "/v1/trial/claim", "/v1/wallet"), paths)

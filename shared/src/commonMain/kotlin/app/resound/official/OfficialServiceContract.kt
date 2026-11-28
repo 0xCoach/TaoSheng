@@ -164,6 +164,8 @@ interface OfficialService {
     val catalog: StateFlow<Catalog?>
     /** 服务是否可用（服务发现与功能开关的综合结果），不可用时界面显示降级提示 */
     val available: StateFlow<Boolean>
+    /** 本机是否已在官方服务注册过；没注册过的不要为了显示余额去调签名接口（会触发注册） */
+    val registered: Boolean get() = false
 
     suspend fun refreshCatalog(): Catalog
     suspend fun refreshWallet(): Wallet

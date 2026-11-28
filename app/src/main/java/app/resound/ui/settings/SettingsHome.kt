@@ -49,6 +49,9 @@ import app.resound.ui.theme.RsType
 import app.resound.ui.theme.ThemeMode
 import app.resound.ui.verify.springClick
 import app.resound.ui.voiceprint.LocalVoiceprint
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /*
  * 设置首页（11-12 改版）：
@@ -90,6 +93,17 @@ internal fun SettingsList(
     var query by rememberSaveable { mutableStateOf("") }
     val report = if (AppGraph.isHealthReady) AppGraph.health.report.collectAsStateWithLifecycle().value else null
     LaunchedEffect(Unit) { if (AppGraph.isHealthReady) AppGraph.health.refresh() }
+    val officialService = AppGraph.official
+    LaunchedEffect(officialService) {
+        val service = officialService ?: return@LaunchedEffect
+        try {
+            if (withContext(Dispatchers.IO) { service.registered }) service.refreshWallet()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 首页继续显示已有余额，失败详情由额度页处理。
+        }
+    }
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     app.resound.ui.ScrollToTopOnReselect(listState)
@@ -200,7 +214,7 @@ internal fun SettingsList(
                 }
                 SRow(SettingsGlyph.Sparkle, Tints.model, SettingsPage.Model.title, modelLine,
                     alert = when { !llmKey || (bal != null && !bal.available) -> c.critical; low -> c.warning; else -> null }) { onOpen(SettingsPage.Model) }
-                AppGraph.official?.let { svc ->
+                officialService?.let { svc ->
                     val w = svc.wallet.collectAsStateWithLifecycle().value
                     Divider()
                     SRow(SettingsGlyph.Bolt, Tints.credits, SettingsPage.Credits.title,

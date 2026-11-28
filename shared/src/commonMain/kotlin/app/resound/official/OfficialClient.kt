@@ -21,6 +21,7 @@ class OfficialClient(
     private val discoveryUsable = MutableStateFlow(false)
     private val online = MutableStateFlow(false)
     override val available = online.asStateFlow()
+    override val registered: Boolean get() = requests.registered
 
     /** null 表示服务发现尚未完成。成功发现后，缺省的用途可用。 */
     private val blockers = MutableStateFlow<Map<OfficialFeature, OfficialError>?>(null)

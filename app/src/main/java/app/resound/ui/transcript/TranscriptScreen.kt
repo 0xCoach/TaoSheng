@@ -470,7 +470,7 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
             // 排列：官方、本地、豆包、自定义（没装官方服务时不显示官方）
             val sources = TranscribeSource.displayOrder
                 .filter { it != TranscribeSource.OfficialCloud || app.resound.ui.official.officialCloudAvailable }
-            Choice(sources, source, { it.title }, fill = true) {
+            Choice(sources, source, { if (it == TranscribeSource.OfficialCloud) "官方" else it.title }, fill = true) {
                 if (it == TranscribeSource.OfficialCloud) { if (!cloudOn) enabling = true }
                 else { official?.setCloudAsrEnabled(false); advanced.setSource(it) }
             }

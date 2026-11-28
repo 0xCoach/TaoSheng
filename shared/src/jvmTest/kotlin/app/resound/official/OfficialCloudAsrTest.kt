@@ -56,7 +56,7 @@ class OfficialCloudAsrTest {
             override fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
             override fun sign(bytes: ByteArray) = sha256(bytes).toHexString()
         }
-        private val deviceWallet = """{"trialMillicredits":1000,"paidMillicredits":0,"revision":1,"trialClaimed":true}"""
+        private val deviceWallet = """{"trialMillicredits":0,"paidMillicredits":1000,"revision":1,"trialClaimed":true}"""
         private val engine = MockEngine { request ->
             val path = request.url.fullPath
             paths += path
@@ -85,8 +85,8 @@ class OfficialCloudAsrTest {
                         respond("""{"error":{"code":"${error!!.wire}"}}""", HttpStatusCode.Forbidden)
                     } else respond("""{"sentences":[{"startMs":100,"endMs":900,"text":"云端","speakerTag":"s1"}],
                         "taoecho_credit_charge":{"requestId":"req-7","chargedMillicredits":25,
-                        "sources":{"trial":25,"subscription":0,"creditPack":0},
-                        "entitlements":{"allowanceUnit":"millicredit","revision":2,"trialTokensRemaining":975,"paidTokensRemaining":0}}}""")
+                        "sources":{"trial":0,"subscription":0,"creditPack":25},
+                        "entitlements":{"allowanceUnit":"millicredit","revision":2,"trialTokensRemaining":0,"paidTokensRemaining":975}}}""")
                 }
                 else -> error("意外请求 $path")
             }

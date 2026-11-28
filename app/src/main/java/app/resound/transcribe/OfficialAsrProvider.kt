@@ -44,6 +44,6 @@ internal class OfficialAsrProvider(
         }
 
     private companion object {
-        const val MAX_AUDIO_BYTES = 16L * 1024 * 1024
+        const val MAX_AUDIO_BYTES = 10L * 1024 * 1024 // 与服务端 S7 默认上限一致，超过直接走本机
     }
 }

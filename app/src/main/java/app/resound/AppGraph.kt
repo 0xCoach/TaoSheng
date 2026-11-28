@@ -66,6 +66,13 @@ object AppGraph {
     val isMarksReady: Boolean get() = ::marks.isInitialized && ::markSettings.isInitialized
     lateinit var asrSpeed: app.resound.transcribe.AsrSpeedSettings
     lateinit var llmBalance: app.resound.usage.LlmBalanceChecker
+    /** 官方额度（卡 A2 装配；未装配时设置里不显示入口） */
+    var official: app.resound.official.OfficialService? = null
+    var officialSettings: app.resound.official.OfficialSettings? = null
+    /** 支付拉起器（卡 A5 装配）：只有装配了的支付方式才会显示 */
+    var paymentLaunchers: Map<app.resound.official.PaymentKind, app.resound.official.PaymentLauncher> = emptyMap()
+    /** 渠道包允许的支付方式（卡 A1 合并后改为读 AppChannel） */
+    var channelPayments: Set<app.resound.official.PaymentKind> = app.resound.official.PaymentKind.entries.toSet()
     val isLlmBalanceReady: Boolean get() = ::llmBalance.isInitialized
     val isAsrSpeedReady: Boolean get() = ::asrSpeed.isInitialized
 

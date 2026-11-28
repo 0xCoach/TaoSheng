@@ -42,6 +42,7 @@ enum class SettingsGlyph(val path: String) {
     Tool("M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"),
     Search("M17.5 11a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0z M20 20l-4-4"),
     Check("M6 12.5l4 4 8-9"),
+    Bolt("M13 3L5 13.5h6L10 21l8-10.5h-6z"),
     Alert("M12 7v6 M12 17v.01"),
 }
 

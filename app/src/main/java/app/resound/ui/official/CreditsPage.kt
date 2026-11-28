@@ -1,0 +1,558 @@
+package app.resound.ui.official
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.resound.official.Catalog
+import app.resound.official.DailyUsage
+import app.resound.official.LedgerEntry
+import app.resound.official.OfficialError
+import app.resound.official.OfficialException
+import app.resound.official.OfficialFeature
+import app.resound.official.OfficialService
+import app.resound.official.OfficialSettings
+import app.resound.official.OrderState
+import app.resound.official.PaymentKind
+import app.resound.official.PaymentLauncher
+import app.resound.official.PaymentOutcome
+import app.resound.official.Processors
+import app.resound.official.Product
+import app.resound.official.RecoveryCodeFormat
+import app.resound.official.Wallet
+import app.resound.ui.theme.Rs
+import app.resound.ui.theme.RsType
+import app.resound.ui.verify.ActionButton
+import app.resound.ui.verify.ActionKind
+import app.resound.ui.verify.RsCard
+import app.resound.ui.verify.RsSheet
+import app.resound.ui.verify.RsToggle
+import app.resound.ui.verify.SheetInput
+import app.resound.ui.verify.springClick
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/*
+ * 官方额度页（卡 U1–U4）。方案：docs/方案/官方额度方案.md。
+ * 余额以服务端为准；所有价格、点数、换算说明都来自服务端目录，这里不写死。
+ * 支付方式 = 渠道包允许的 ∩ 服务端开放的 ∩ 本机装配了拉起器的。
+ */
+
+@Composable
+fun CreditsPage(
+    service: OfficialService,
+    settings: OfficialSettings,
+    launchers: Map<PaymentKind, PaymentLauncher>,
+    channelPayments: Set<PaymentKind>,
+    bottom: Dp,
+    onOpenTranscript: () -> Unit,
+) {
+    val c = Rs.colors
+    val scope = rememberCoroutineScope()
+    val wallet by service.wallet.collectAsStateWithLifecycle()
+    val catalog by service.catalog.collectAsStateWithLifecycle()
+    val available by service.available.collectAsStateWithLifecycle()
+    val consented by settings.consentedProcessorsRevision.collectAsStateWithLifecycle()
+    var error by remember { mutableStateOf<String?>(null) }
+    var usage by remember { mutableStateOf<List<DailyUsage>>(emptyList()) }
+    var processors by remember { mutableStateOf<Processors?>(null) }
+    var sheet by remember { mutableStateOf<Sheet?>(null) }
+
+    suspend fun reload() {
+        runCatching { service.refreshCatalog() }.onFailure { error = describe(it) }
+        runCatching { service.refreshWallet() }.onSuccess { error = null }
+        runCatching { usage = service.dailyUsage(7) }
+    }
+    LaunchedEffect(Unit) { reload() }
+
+    // 处理方名单变了（或从没同意过）：先征求同意，再允许充值和使用
+    val needsConsent = wallet?.processorsRevision?.let { it != consented } ?: (consented == null)
+    fun requireConsent(then: Sheet) {
+        if (!needsConsent) { sheet = then; return }
+        scope.launch {
+            runCatching { service.processors() }.onSuccess { processors = it; sheet = Sheet.Consent(then) }.onFailure { error = describe(it) }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottom + 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (!available) Banner("官方服务暂时不可用。转写会用本机完成，整理稍后自动补做，录音不受影响。")
+        BalanceHero(wallet, catalog)
+        error?.let { Text(it, style = RsType.caption, color = c.critical, modifier = Modifier.padding(horizontal = 4.dp)) }
+
+        catalog?.let { cat ->
+            val payments = cat.payments intersect channelPayments
+            TopUpCard(cat, payments - PaymentKind.Redeem, launchers.keys,
+                onBuy = { product, kind -> requireConsent(Sheet.Pay(product, kind)) },
+                onRedeem = if (PaymentKind.Redeem in payments) ({ requireConsent(Sheet.Redeem) }) else null)
+        }
+
+        if (usage.any { d -> d.byFeature.values.any { it > 0 } }) UsageCard(usage) { sheet = Sheet.Ledger }
+        else if (wallet != null) Link("额度明细") { sheet = Sheet.Ledger }
+
+        UseCard(settings, onOpenTranscript)
+        RecoveryCard(wallet, onRestore = { sheet = Sheet.Restore }, onRegenerate = { sheet = Sheet.SaveRecovery(null) })
+        RulesCard(catalog, onProcessors = {
+            scope.launch { runCatching { service.processors() }.onSuccess { processors = it; sheet = Sheet.ProcessorList } }
+        })
+    }
+
+    when (val s = sheet) {
+        null -> {}
+        is Sheet.Consent -> processors?.let { p ->
+            ConsentSheet(p, onAgree = { settings.consentProcessors(p.revision); sheet = s.then }, onDismiss = { sheet = null })
+        }
+        Sheet.ProcessorList -> processors?.let { p -> ConsentSheet(p, onAgree = null, onDismiss = { sheet = null }) }
+        is Sheet.Pay -> PaySheet(service, s.product, s.kind, launchers[s.kind],
+            onDone = { w ->
+                sheet = if (!w.hasRecoveryCode) Sheet.SaveRecovery(null) else null
+                scope.launch { reload() }
+            }, onDismiss = { sheet = null })
+        Sheet.Redeem -> RedeemSheet(service,
+            onDone = { w -> sheet = if (!w.hasRecoveryCode) Sheet.SaveRecovery(null) else null; scope.launch { reload() } },
+            onDismiss = { sheet = null })
+        is Sheet.SaveRecovery -> SaveRecoverySheet(service, s.code, first = wallet?.hasRecoveryCode != true) { sheet = null; scope.launch { reload() } }
+        Sheet.Restore -> RestoreSheet(service, onRestored = { newCode -> sheet = Sheet.SaveRecovery(newCode); scope.launch { reload() } }, onDismiss = { sheet = null })
+        Sheet.Ledger -> LedgerSheet(service) { sheet = null }
+    }
+}
+
+private sealed interface Sheet {
+    data class Consent(val then: Sheet) : Sheet
+    data object ProcessorList : Sheet
+    data class Pay(val product: Product, val kind: PaymentKind) : Sheet
+    data object Redeem : Sheet
+    /** [code] 为 null 时进面板后再向服务端要一个新码；不为 null 表示恢复成功后服务端已给出新码 */
+    data class SaveRecovery(val code: String?) : Sheet
+    data object Restore : Sheet
+    data object Ledger : Sheet
+}
+
+// ---------- 余额 ----------
+
+@Composable
+private fun BalanceHero(wallet: Wallet?, catalog: Catalog?) {
+    val c = Rs.colors
+    RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
+        Text("官方额度", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.textSecondary)
+        Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 6.dp)) {
+            Text(wallet?.let { points(it.totalMillicredits) } ?: "—", style = RsType.largeTitle, color = c.text)
+            Text(" 点", style = RsType.headline, color = c.textSecondary, modifier = Modifier.padding(bottom = 4.dp))
+        }
+        val w = wallet
+        if (w != null) {
+            val parts = buildList {
+                if (w.trialMillicredits > 0) add("体验 ${points(w.trialMillicredits)}")
+                if (w.paidMillicredits > 0) add("充值 ${points(w.paidMillicredits)}")
+            }
+            if (parts.isNotEmpty()) Text(parts.joinToString(" · "), style = RsType.caption, color = c.textTertiary)
+            val minutes = catalog?.minutesPerCredit?.get(OfficialFeature.Digest)
+            if (minutes != null && w.totalMillicredits > 0) {
+                val hours = w.totalMillicredits / 1000.0 * minutes / 60
+                Text("约够整理 ${hoursText(hours)} 的说话", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 8.dp))
+            }
+            if (w.totalMillicredits <= 0) Text("额度用完了。整理会改用你自己的模型服务（如有），转写自动回到本机。",
+                style = RsType.subhead, color = c.warning, modifier = Modifier.padding(top = 8.dp))
+        } else {
+            Text("第一次使用官方服务时会送你一些体验点数。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 8.dp))
+        }
+    }
+}
+
+// ---------- 充值 ----------
+
+@Composable
+private fun TopUpCard(cat: Catalog, online: Set<PaymentKind>, wired: Set<PaymentKind>,
+                      onBuy: (Product, PaymentKind) -> Unit, onRedeem: (() -> Unit)?) {
+    val c = Rs.colors
+    val payable = online.filter { it in wired }
+    var picked by remember(cat) { mutableStateOf(cat.products.firstOrNull { it.badge != null } ?: cat.products.getOrNull(cat.products.size / 2)) }
+    var kind by remember(payable) { mutableStateOf(payable.firstOrNull()) }
+    if (payable.isEmpty() && onRedeem == null) return
+    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
+        Text("充值", style = RsType.headline, color = c.text)
+        if (payable.isNotEmpty() && cat.products.isNotEmpty()) {
+            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                cat.products.forEach { p -> ProductTile(p, cat, p == picked, Modifier.weight(1f)) { picked = p } }
+            }
+            if (payable.size > 1) Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                payable.forEach { k -> Pill(payName(k), k == kind) { kind = k } }
+            }
+            val p = picked; val k = kind
+            Spacer(Modifier.height(14.dp))
+            ActionButton(if (p != null && k != null) "${payName(k)} ${yuan(p.priceFen)}" else "选择档位", ActionKind.Primary,
+                enabled = p != null && k != null) { if (p != null && k != null) onBuy(p, k) }
+        }
+        onRedeem?.let {
+            Text("使用兑换码", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent,
+                modifier = Modifier.padding(top = if (payable.isEmpty()) 10.dp else 12.dp).align(Alignment.CenterHorizontally).springClick(it).padding(6.dp))
+        }
+        Text("点数永不过期。购买后不支持退款，重复支付或付款未到账除外。", style = RsType.caption, color = c.textTertiary,
+            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+    }
+}
+
+@Composable
+private fun ProductTile(p: Product, cat: Catalog, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val c = Rs.colors
+    val shape = RoundedCornerShape(16.dp)
+    val total = p.credits + p.bonusCredits
+    val minutes = cat.minutesPerCredit[OfficialFeature.Digest]
+    Column(modifier.clip(shape).background(if (selected) c.accentSoft else c.fill)
+        .border(if (selected) 1.5.dp else 0.dp, if (selected) c.accent else c.fill, shape)
+        .springClick(onClick).padding(vertical = 12.dp, horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(p.badge ?: " ", style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent, maxLines = 1)
+        Text(yuan(p.priceFen), style = RsType.title, color = c.text)
+        Text("$total 点", style = RsType.subhead, color = c.textSecondary)
+        if (p.bonusCredits > 0) Text("含赠 ${p.bonusCredits}", style = RsType.caption, color = c.good)
+        if (minutes != null) Text("约 ${hoursText(total * minutes / 60.0)}", style = RsType.caption, color = c.textTertiary)
+    }
+}
+
+@Composable
+private fun PaySheet(service: OfficialService, product: Product, kind: PaymentKind, launcher: PaymentLauncher?,
+                     onDone: (Wallet) -> Unit, onDismiss: () -> Unit) {
+    val c = Rs.colors
+    var status by remember { mutableStateOf("正在下单…") }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(product, kind) {
+        try {
+            if (launcher == null) { status = "这个版本不支持${payName(kind)}"; failed = true; return@LaunchedEffect }
+            val order = service.createOrder(product.id, kind)
+            when (launcher.launch(order)) {
+                PaymentOutcome.Cancelled -> { onDismiss(); return@LaunchedEffect }
+                PaymentOutcome.NotInstalled -> { status = "没有找到${payName(kind)}，请先安装"; failed = true; return@LaunchedEffect }
+                PaymentOutcome.Failed -> { status = "支付没有完成"; failed = true; return@LaunchedEffect }
+                PaymentOutcome.Completed -> {}
+            }
+            // 到账以服务端查单为准：最多等约 30 秒
+            status = "正在确认到账…"
+            repeat(15) {
+                val o = service.orderState(order.id)
+                if (o.state == OrderState.Credited) { onDone(service.refreshWallet()); return@LaunchedEffect }
+                if (o.state == OrderState.Failed || o.state == OrderState.Closed) { status = "支付没有完成"; failed = true; return@LaunchedEffect }
+                delay(2000)
+            }
+            status = "暂时没确认到账。付款成功的话会自动补上，稍后刷新看看；如果一直没到账，可以联系我们。"
+            failed = true
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { status = describe(e); failed = true }
+    }
+    RsSheet("${payName(kind)} ${yuan(product.priceFen)}", "${product.credits + product.bonusCredits} 点", onDismiss = onDismiss) {
+        Text(status, style = RsType.body, color = if (failed) c.textSecondary else c.text)
+        if (failed) ActionButton("好的", ActionKind.Secondary, onClick = onDismiss)
+    }
+}
+
+@Composable
+private fun RedeemSheet(service: OfficialService, onDone: (Wallet) -> Unit, onDismiss: () -> Unit) {
+    val c = Rs.colors
+    val scope = rememberCoroutineScope()
+    var code by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    RsSheet("使用兑换码", "输入购买时收到的兑换码，点数立即到账。", onDismiss = onDismiss) {
+        SheetInput(code, "兑换码") { code = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' }.take(24); error = null }
+        error?.let { Text(it, style = RsType.subhead, color = c.critical) }
+        ActionButton(if (busy) "兑换中…" else "兑换", ActionKind.Primary, enabled = !busy && code.count { it.isLetterOrDigit() } >= 12) {
+            busy = true
+            scope.launch {
+                runCatching { service.redeem(code) }.onSuccess(onDone).onFailure { error = describe(it) }
+                busy = false
+            }
+        }
+    }
+}
+
+// ---------- 明细 ----------
+
+@Composable
+private fun UsageCard(days: List<DailyUsage>, onAll: () -> Unit) {
+    val c = Rs.colors
+    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("最近 7 天", style = RsType.headline, color = c.text, modifier = Modifier.weight(1f))
+            Text("全部明细 ›", style = RsType.subhead, color = c.accent, modifier = Modifier.springClick(onAll).padding(4.dp))
+        }
+        val max = days.maxOfOrNull { d -> d.byFeature.values.sum() }?.coerceAtLeast(1) ?: 1
+        days.forEach { d ->
+            val sum = d.byFeature.values.sum()
+            Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(d.date.takeLast(5).replace('-', '/'), style = RsType.caption, color = c.textTertiary, modifier = Modifier.width(44.dp))
+                Row(Modifier.weight(1f).height(8.dp).clip(CircleShape).background(c.track)) {
+                    OfficialFeature.entries.forEach { f ->
+                        val v = d.byFeature[f] ?: 0
+                        if (v > 0) Box(Modifier.fillMaxHeight().weight(v.toFloat() / max).background(featureColor(f)))
+                    }
+                    val rest = max - sum
+                    if (rest > 0) Spacer(Modifier.weight(rest.toFloat() / max))
+                }
+                Text(points(sum), style = RsType.caption, color = c.textSecondary, textAlign = TextAlign.End, modifier = Modifier.width(48.dp))
+            }
+        }
+        Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            OfficialFeature.entries.forEach { f ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(featureColor(f)))
+                    Text(" ${featureName(f)}", style = RsType.caption, color = c.textSecondary)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LedgerSheet(service: OfficialService, onDismiss: () -> Unit) {
+    val c = Rs.colors
+    val scope = rememberCoroutineScope()
+    var items by remember { mutableStateOf<List<LedgerEntry>>(emptyList()) }
+    var more by remember { mutableStateOf(true) }
+    var loading by remember { mutableStateOf(false) }
+    suspend fun load() {
+        if (loading || !more) return
+        loading = true
+        val page = runCatching { service.ledger(items.lastOrNull()?.id, 30) }.getOrDefault(emptyList())
+        items = items + page; more = page.size == 30; loading = false
+    }
+    LaunchedEffect(Unit) { load() }
+    RsSheet("额度明细", "每一笔入账和扣点", onDismiss = onDismiss, fixedHeight = true) {
+        if (items.isEmpty() && !loading) Text("还没有记录", style = RsType.subhead, color = c.textTertiary)
+        items.forEach { e ->
+            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(e.note, style = RsType.body, color = c.text, maxLines = 1)
+                    Text(clock(e.at), style = RsType.caption, color = c.textTertiary)
+                }
+                val plus = e.deltaMillicredits > 0
+                Text((if (plus) "+" else "−") + points(kotlin.math.abs(e.deltaMillicredits)), style = RsType.body.copy(fontWeight = FontWeight.Medium),
+                    color = if (plus) c.good else c.text)
+            }
+        }
+        if (more) Text(if (loading) "加载中…" else "加载更多", style = RsType.subhead, color = c.accent,
+            modifier = Modifier.align(Alignment.CenterHorizontally).springClick { scope.launch { load() } }.padding(8.dp))
+    }
+}
+
+// ---------- 使用设置 ----------
+
+@Composable
+private fun UseCard(settings: OfficialSettings, onOpenTranscript: () -> Unit) {
+    val c = Rs.colors
+    val fallback by settings.allowCreditFallback.collectAsStateWithLifecycle()
+    val cloudAsr by settings.cloudAsrEnabled.collectAsStateWithLifecycle()
+    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
+        Text("怎么用", style = RsType.headline, color = c.text)
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("自己的模型失败时用额度兜底", style = RsType.body, color = c.text)
+                Text("关着时，只有你把“涛声官方”设为整理模型才会扣点", style = RsType.caption, color = c.textTertiary)
+            }
+            RsToggle(fallback) { settings.setAllowCreditFallback(it) }
+        }
+        Box(Modifier.padding(vertical = 10.dp).fillMaxWidth().height(0.5.dp).background(c.separator))
+        Row(Modifier.fillMaxWidth().springClick(onOpenTranscript), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("云端转写", style = RsType.body, color = c.text)
+                Text(if (cloudAsr) "已开启 · 识别更准，扣点更多" else "未开启 · 转写在本机完成，不扣点", style = RsType.caption, color = c.textTertiary)
+            }
+            Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary)
+        }
+    }
+}
+
+// ---------- 恢复码 ----------
+
+@Composable
+private fun RecoveryCard(wallet: Wallet?, onRestore: () -> Unit, onRegenerate: () -> Unit) {
+    val c = Rs.colors
+    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
+        Text("换手机", style = RsType.headline, color = c.text)
+        Text(if (wallet?.hasRecoveryCode == true) "额度只存在服务器上。换手机或重装后，用恢复码把额度转过来。" else "第一次充值后会给你一个恢复码，换手机时用它把额度转过来。",
+            style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp))
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill("输入恢复码", false, onRestore)
+            if (wallet?.hasRecoveryCode == true) Pill("恢复码丢了，重新生成", false, onRegenerate)
+        }
+    }
+}
+
+@Composable
+private fun SaveRecoverySheet(service: OfficialService, given: String?, first: Boolean, onDone: () -> Unit) {
+    val c = Rs.colors
+    val clipboard = LocalClipboardManager.current
+    var code by remember { mutableStateOf(given) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var copied by remember { mutableStateOf(false) }
+    var confirmed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { if (code == null) runCatching { service.createRecoveryCode() }.onSuccess { code = it }.onFailure { error = describe(it) } }
+    // 强制保存：没确认前不能点外面关掉
+    RsSheet(if (first) "保存你的恢复码" else "新的恢复码", "额度只存在服务器上。换手机、重装时，用它把额度转过来。丢了就找不回。" +
+        if (!first) "旧的恢复码已失效。" else "", onDismiss = { if (confirmed) onDone() }) {
+        val shown = code
+        if (shown == null) Text(error ?: "正在生成…", style = RsType.body, color = if (error != null) c.critical else c.textSecondary)
+        else {
+            Text(groupCode(shown), style = RsType.title.copy(fontFamily = FontFamily.Monospace),
+                color = c.text, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.fill).padding(vertical = 18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ActionButton(if (copied) "已复制" else "复制", ActionKind.Secondary, Modifier.weight(1f)) {
+                    clipboard.setText(AnnotatedString(groupCode(shown))); copied = true
+                }
+            }
+            Row(Modifier.fillMaxWidth().springClick { confirmed = !confirmed }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                RsToggle(confirmed) { confirmed = it }
+                Text("  我已经存好了（比如存进密码管理器或截图）", style = RsType.subhead, color = c.text)
+            }
+            ActionButton("完成", ActionKind.Primary, enabled = confirmed, onClick = onDone)
+        }
+        if (shown == null && error != null) ActionButton("稍后再说", ActionKind.Secondary, onClick = onDone)
+    }
+}
+
+@Composable
+private fun RestoreSheet(service: OfficialService, onRestored: (String) -> Unit, onDismiss: () -> Unit) {
+    val c = Rs.colors
+    val scope = rememberCoroutineScope()
+    var code by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val clean = code.filter { it.isLetterOrDigit() }
+    RsSheet("用恢复码转入额度", "转过来后，原来那台手机上的额度会失效，恢复码也会换成新的。", onDismiss = onDismiss) {
+        SheetInput(code, "XXXXX-XXXXX-XXXXX-XXXXX") { code = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' || ch == ' ' }.take(30); error = null }
+        error?.let { Text(it, style = RsType.subhead, color = c.critical) }
+        ActionButton(if (busy) "转入中…" else "转入", ActionKind.Primary, enabled = !busy && clean.length == RecoveryCodeFormat.LENGTH) {
+            busy = true
+            scope.launch {
+                runCatching { service.restore(clean) }.onSuccess { (_, newCode) -> onRestored(newCode) }.onFailure { error = describe(it) }
+                busy = false
+            }
+        }
+    }
+}
+
+// ---------- 规则与处理方 ----------
+
+@Composable
+private fun RulesCard(catalog: Catalog?, onProcessors: () -> Unit) {
+    val c = Rs.colors
+    val uri = LocalUriHandler.current
+    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
+        Text("规则", style = RsType.headline, color = c.text)
+        val lines = listOf(
+            "整理、问问、云端转写都按实际消耗扣点，每一笔都能在明细里看到。",
+            "扣点标准公开；调整前会在这里提前公告，只影响之后的使用。",
+            "调用失败会自动退回点数。",
+            "使用官方额度时，录音和文字经涛声服务器转发给模型服务商，不保存；用你自己的密钥时不经过涛声服务器。",
+        )
+        lines.forEach { Text("· $it", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp)) }
+        catalog?.notices?.forEach { n -> Text("公告：${n.text}", style = RsType.subhead, color = c.warning, modifier = Modifier.padding(top = 8.dp)) }
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            catalog?.pricingUrl?.let { url -> Pill("扣点标准", false) { runCatching { uri.openUri(url) } } }
+            Pill("数据经过谁", false, onProcessors)
+        }
+    }
+}
+
+@Composable
+private fun ConsentSheet(p: Processors, onAgree: (() -> Unit)?, onDismiss: () -> Unit) {
+    val c = Rs.colors
+    val uri = LocalUriHandler.current
+    RsSheet(if (onAgree != null) "使用前请确认" else "数据经过谁",
+        "使用官方额度时，你的录音和文字会交给下面这些处理方。它们只为完成本次请求处理数据" +
+            if (p.trainingUse == "none") "，不会用于训练模型。" else "。", onDismiss = onDismiss) {
+        p.items.forEach { it ->
+            Row(Modifier.fillMaxWidth().springClick { runCatching { uri.openUri(it.privacyUrl) } }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(it.name, style = RsType.body, color = c.text)
+                    Text((if (it.role == "relay") "转发" else "模型处理") + " · " + it.country, style = RsType.caption, color = c.textTertiary)
+                }
+                Text("隐私政策 ›", style = RsType.caption, color = c.accent)
+            }
+        }
+        if (onAgree != null) ActionButton("同意并继续", ActionKind.Primary, onClick = onAgree)
+    }
+}
+
+// ---------- 小部件与格式 ----------
+
+@Composable
+private fun Banner(text: String) {
+    val c = Rs.colors
+    Text(text, style = RsType.subhead, color = c.text, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
+        .background(c.warning.copy(alpha = 0.14f)).padding(horizontal = 14.dp, vertical = 10.dp))
+}
+
+@Composable
+private fun Link(text: String, onClick: () -> Unit) =
+    Text("$text ›", style = RsType.subhead, color = Rs.colors.accent, modifier = Modifier.padding(horizontal = 4.dp).springClick(onClick).padding(4.dp))
+
+@Composable
+private fun Pill(text: String, selected: Boolean, onClick: () -> Unit) {
+    val c = Rs.colors
+    Text(text, style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = if (selected) c.onAccent else c.accent,
+        modifier = Modifier.clip(CircleShape).background(if (selected) c.accent else c.accentSoft).springClick(onClick).padding(horizontal = 14.dp, vertical = 7.dp))
+}
+
+@Composable
+private fun featureColor(f: OfficialFeature) = when (f) {
+    OfficialFeature.Asr -> Rs.colors.accent
+    OfficialFeature.Digest -> androidx.compose.ui.graphics.Color(0xFF7C5CC4)
+    OfficialFeature.Ask -> androidx.compose.ui.graphics.Color(0xFF3B82C4)
+}
+
+internal fun featureName(f: OfficialFeature) = when (f) { OfficialFeature.Asr -> "转写"; OfficialFeature.Digest -> "整理"; OfficialFeature.Ask -> "问问" }
+
+internal fun payName(k: PaymentKind) = when (k) { PaymentKind.Wechat -> "微信支付"; PaymentKind.Alipay -> "支付宝"; PaymentKind.Redeem -> "兑换码" }
+
+/** millicredit → “12.3”（最多一位小数，整数不带小数） */
+internal fun points(milli: Long): String {
+    val tenths = (milli + 50) / 100
+    return if (tenths % 10 == 0L) (tenths / 10).toString() else "${tenths / 10}.${tenths % 10}"
+}
+
+internal fun yuan(fen: Long) = if (fen % 100 == 0L) "¥${fen / 100}" else "¥%d.%02d".format(fen / 100, fen % 100)
+
+private fun hoursText(h: Double) = when {
+    h < 1 -> "${(h * 60).toInt().coerceAtLeast(1)} 分钟"
+    h < 10 -> "%.1f 小时".format(h).replace(".0 ", " ")
+    else -> "${h.toInt()} 小时"
+}
+
+private fun groupCode(code: String) = code.filter { it.isLetterOrDigit() }.chunked(RecoveryCodeFormat.GROUP).joinToString("-")
+
+private fun clock(at: Long): String {
+    val t = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault())
+    return "%d/%d %d:%02d".format(t.monthValue, t.dayOfMonth, t.hour, t.minute)
+}
+
+internal fun describe(e: Throwable): String = when ((e as? OfficialException)?.error) {
+    OfficialError.InsufficientCredits -> "额度不够了"
+    OfficialError.DailyLimit -> "今天的用量到上限了，明天恢复"
+    OfficialError.WalletMoved -> "额度已经转到另一台手机上了"
+    OfficialError.ProcessorsChanged -> "数据处理方有变化，请重新确认"
+    OfficialError.FeatureDisabled, OfficialError.ServiceBusy -> "官方服务暂时不可用，请稍后再试"
+    OfficialError.RedeemInvalid -> "兑换码不对或已经用过"
+    OfficialError.RedeemLocked -> "试错太多次，请稍后再试"
+    OfficialError.RecoveryInvalid -> "恢复码不对"
+    OfficialError.RecoveryLimit -> "最近转移太频繁，请过几天再试"
+    OfficialError.OrderInvalid -> "订单有问题，请重新下单"
+    OfficialError.UpdateRequired -> "请先更新涛声到最新版"
+    OfficialError.ClockSkew -> "手机时间不准，请校准后再试"
+    OfficialError.Network, null -> "网络连接失败，请稍后再试"
+    else -> "出了点问题，请稍后再试"
+}

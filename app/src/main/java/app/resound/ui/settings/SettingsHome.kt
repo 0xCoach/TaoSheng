@@ -64,7 +64,7 @@ private object Tints {
     val voiceprint = Color(0xFFE06A50); val env = Color(0xFFD4A017); val location = Color(0xFFC9643A)
     val screenTime = Color(0xFFB07048); val night = Color(0xFF6E6AD8)
     // 整理：紫蓝系
-    val model = Color(0xFF7C5CC4); val skills = Color(0xFF5B5BD6); val push = Color(0xFF3B82C4)
+    val model = Color(0xFF7C5CC4); val credits = Color(0xFFE8A317); val skills = Color(0xFF5B5BD6); val push = Color(0xFF3B82C4)
     // 数据：绿
     val backup = Color(0xFF34A853)
     // 通用：灰系
@@ -200,6 +200,13 @@ internal fun SettingsList(
                 }
                 SRow(SettingsGlyph.Sparkle, Tints.model, SettingsPage.Model.title, modelLine,
                     alert = when { !llmKey || (bal != null && !bal.available) -> c.critical; low -> c.warning; else -> null }) { onOpen(SettingsPage.Model) }
+                AppGraph.official?.let { svc ->
+                    val w = svc.wallet.collectAsStateWithLifecycle().value
+                    Divider()
+                    SRow(SettingsGlyph.Bolt, Tints.credits, SettingsPage.Credits.title,
+                        w?.let { app.resound.ui.official.points(it.totalMillicredits) + " 点" } ?: "未使用",
+                        alert = if (w != null && w.totalMillicredits <= 0) c.warning else null) { onOpen(SettingsPage.Credits) }
+                }
                 Divider()
                 val skillList = app.resound.ui.skills.skillRepo().skills.collectAsStateWithLifecycle().value
                 SRow(SettingsGlyph.Grid, Tints.skills, SettingsPage.Skills.title, "开了 ${skillList.count { it.enabled && it.origin != app.resound.skills.SkillOrigin.Core }} 个") { onOpen(SettingsPage.Skills) }

@@ -51,7 +51,7 @@ class AndroidLlmProviders internal constructor(
         FailureNotes.record("digest/AndroidLlmProviders.kt:48", it)
     }.getOrDefault(false)
     fun saveHeaders(id: String, headers: List<HeaderEntry>) = synchronized(guard) {
-        require(id != OfficialLlmProvider.ID) { "涛声官方使用设备签名" }
+        require(id != OfficialLlmProvider.ID) { "官方整理服务使用设备签名" }
         require(saved.value.any { it.id == id }) { "服务商不存在，请先保存服务商" }
         headerStore.save(id, headers)
         publish(saved.value, activeId.value, id)
@@ -145,7 +145,7 @@ class AndroidLlmProviders internal constructor(
 
     internal fun saveNow(id: String?, templateId: String?, name: String, baseUrl: String, model: String, key: String?,
         balanceUrl: String, balancePath: String): String = synchronized(guard) {
-        require(id != OfficialLlmProvider.ID) { "涛声官方由服务端配置" }
+        require(id != OfficialLlmProvider.ID) { "官方整理服务由服务端配置" }
         require(id == null || saved.value.any { it.id == id }) { "服务商已删除，请重新添加" }
         require(templateId == null || templates.any { it.id == templateId }) { "服务商模板不存在" }
         require(name.isNotBlank() && model.isNotBlank()) { "请填写名称和模型" }
@@ -184,7 +184,7 @@ class AndroidLlmProviders internal constructor(
         }
     }
     override fun delete(id: String) = synchronized(guard) {
-        require(id != OfficialLlmProvider.ID) { "涛声官方是内置服务商" }
+        require(id != OfficialLlmProvider.ID) { "官方整理服务是内置服务商" }
         require(id != activeId.value) { "不能删除当前服务商，请先切换" }
         if (saved.value.none { it.id == id }) return@synchronized
         beforeDelete(id)
@@ -195,7 +195,7 @@ class AndroidLlmProviders internal constructor(
     internal fun setKey(key: String) = synchronized(guard) {
         val value = key.trim(); validateKey(value)
         val id = activeId.value
-        require(id != OfficialLlmProvider.ID) { "涛声官方使用设备签名" }
+        require(id != OfficialLlmProvider.ID) { "官方整理服务使用设备签名" }
         if (value.isEmpty()) keys.remove(id) else keys.write(id, value)
         check(prefs.edit().putBoolean("placeholder", false).commit())
         publish(saved.value, id, id)
@@ -203,7 +203,7 @@ class AndroidLlmProviders internal constructor(
     internal fun setBalance(url: String, path: String) = synchronized(guard) {
         validateBalance(url, path)
         val id = activeId.value
-        require(id != OfficialLlmProvider.ID) { "涛声官方余额由钱包提供" }
+        require(id != OfficialLlmProvider.ID) { "官方整理服务余额由钱包提供" }
         val list = saved.value.map { if (it.id == id) it.copy(balanceUrl = url.trim(), balancePath = path.trim()) else it }
         persist(list, id); publish(list, id, id)
     }

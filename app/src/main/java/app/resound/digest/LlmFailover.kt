@@ -140,7 +140,7 @@ class LlmFailover(
             eligible = { eligible(it.preset.id, selected, officialFeature) },
             unavailable = {
                 officialBlocker(officialFeature)?.toLlmException()
-                    ?: LlmException(LlmError.OfficialNeedsUser, detail = "未开启涛声官方点数兜底")
+                    ?: LlmException(LlmError.OfficialNeedsUser, detail = "未开启官方整理服务点数兜底")
             }) { candidate ->
             val p = candidate.preset
             val trace = runCatching { diagnostics.start(feature, p) }.onFailure {

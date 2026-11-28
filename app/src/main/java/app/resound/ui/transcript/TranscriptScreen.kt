@@ -442,7 +442,7 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
     val advanced = settings as? AndroidTranscribeSettings
     val official = AppGraph.officialSettings
     val cloudOn = official?.cloudAsrEnabled?.collectAsStateWithLifecycle()?.value == true
-    // 卡 U5：开了涛声云端，排队就走云端（AndroidTranscribeSettings.queueSource），这里也显示成云端
+    // 卡 U5：开了官方转写服务，排队就走云端（AndroidTranscribeSettings.queueSource），这里也显示成云端
     val source = if (cloudOn) TranscribeSource.OfficialCloud else advanced?.source?.collectAsStateWithLifecycle()?.value ?: TranscribeSource.Doubao
     val cloud = source == TranscribeSource.OfficialCloud
     val local = source == TranscribeSource.Local
@@ -468,7 +468,7 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
         CardTitle("转写服务")
         if (advanced != null) {
             val sources = TranscribeSource.entries.filter { it != TranscribeSource.OfficialCloud || app.resound.ui.official.officialCloudAvailable }
-            Choice(sources, source, { it.title }) {
+            Choice(sources, source, { it.title }, fill = true) {
                 if (it == TranscribeSource.OfficialCloud) { if (!cloudOn) enabling = true }
                 else { official?.setCloudAsrEnabled(false); advanced.setSource(it) }
             }

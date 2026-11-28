@@ -23,12 +23,12 @@ import app.resound.ui.verify.springClick
 import kotlinx.coroutines.launch
 
 /*
- * 卡 U5、U6：转写设置里的“涛声云端”。
+ * 卡 U5、U6：转写设置里的“官方转写服务”。
  * 选中前先说清楚扣点更多、再征求处理方同意；选中后显示预计每日扣点、每日上限和最近一次退回本地。
  * 云端转写默认关；退回本地不报错，只在这里提一句。
  */
 
-/** 本机是否装配了官方服务（国内包、服务端可用时才显示“涛声云端”选项）。 */
+/** 本机是否装配了官方服务（国内包、服务端可用时才显示“官方转写服务”选项）。 */
 internal val officialCloudAvailable: Boolean get() = AppGraph.official != null && AppGraph.officialSettings != null
 
 /** 开启确认：扣点说明 → 处理方同意（没同意过或版本变了）→ 打开。 */
@@ -53,7 +53,7 @@ internal fun CloudAsrEnableSheet(onEnabled: () -> Unit, onDismiss: () -> Unit) {
         return
     }
     val minutes = catalog?.minutesPerCredit?.get(app.resound.official.OfficialFeature.Asr)
-    RsSheet("用涛声云端转写", "录音会上传到涛声服务器，由云端模型识别，识别完立即删除。" +
+    RsSheet("用官方转写服务转写", "录音会上传到涛声服务器，由云端模型识别，识别完立即删除。" +
         "比本机识别更准，但每段都要扣点，比整理扣得多。", onDismiss = onDismiss) {
         Text(buildString {
             if (minutes != null && minutes > 0) append("1 点约可转写 $minutes 分钟录音。")
@@ -79,7 +79,7 @@ internal fun CloudAsrEnableSheet(onEnabled: () -> Unit, onDismiss: () -> Unit) {
     }
 }
 
-/** 选中“涛声云端”后的说明卡内容（放在“转写服务”卡里）。 */
+/** 选中“官方转写服务”后的说明卡内容（放在“转写服务”卡里）。 */
 @Composable
 internal fun CloudAsrDetails(onOpenCredits: () -> Unit) {
     val service = AppGraph.official ?: return
@@ -119,7 +119,7 @@ internal fun CloudAsrDetails(onOpenCredits: () -> Unit) {
         }
         Text("到了上限，当天剩下的录音改用本机转写。", style = RsType.caption, color = c.textTertiary)
         if (needsConsent) {
-            Notice("处理方名单有更新，确认后才会继续用云端转写，期间先用本机转写。", "查看并确认") {
+            Notice("处理方名单有更新，确认后才会继续用官方转写，期间先用本机转写。", "查看并确认") {
                 scope.launch { consent = runCatching { service.processors() }.getOrNull() }
             }
         } else fallback?.let { f ->
@@ -134,14 +134,14 @@ internal fun CloudAsrDetails(onOpenCredits: () -> Unit) {
 /** 退回本地的原因 → 一句人话。用户主动关闭不提示。 */
 private fun fallbackText(reason: OfficialAsrFallbackReason): String? = when (reason) {
     OfficialAsrFallbackReason.Disabled -> null
-    OfficialAsrFallbackReason.InsufficientCredits -> "点数不够了，最近的录音改用本机转写。充值后自动恢复云端转写。"
-    OfficialAsrFallbackReason.DailyLimit -> "今天的云端转写已到上限，剩下的录音用本机转写，明天自动恢复。"
-    OfficialAsrFallbackReason.ServiceDisabled, OfficialAsrFallbackReason.ServiceUnavailable -> "云端转写暂时不可用，最近的录音改用本机转写。"
+    OfficialAsrFallbackReason.InsufficientCredits -> "点数不够了，最近的录音改用本机转写。充值后自动恢复官方转写。"
+    OfficialAsrFallbackReason.DailyLimit -> "今天的官方转写已到上限，剩下的录音用本机转写，明天自动恢复。"
+    OfficialAsrFallbackReason.ServiceDisabled, OfficialAsrFallbackReason.ServiceUnavailable -> "官方转写暂时不可用，最近的录音改用本机转写。"
     OfficialAsrFallbackReason.Paused -> "官方服务暂时无法处理这台手机的请求，一般会在 24 小时内恢复，期间用本机转写，点数不受影响。"
     OfficialAsrFallbackReason.Network -> "网络不通，最近的录音改用本机转写。"
     OfficialAsrFallbackReason.ConsentRequired -> "需要先确认处理方名单，期间用本机转写。"
     OfficialAsrFallbackReason.WalletMoved -> "额度已经转到另一台手机，这台手机改用本机转写。"
-    OfficialAsrFallbackReason.UpdateRequired -> "需要更新涛声后才能继续用云端转写，期间用本机转写。"
+    OfficialAsrFallbackReason.UpdateRequired -> "需要更新涛声后才能继续用官方转写，期间用本机转写。"
     OfficialAsrFallbackReason.AudioUnavailable -> "有一段录音读不出来，已改用本机转写。"
 }
 

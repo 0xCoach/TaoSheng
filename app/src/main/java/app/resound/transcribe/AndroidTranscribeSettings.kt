@@ -37,7 +37,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     override fun headers(presetId: String) = headerStore.headers(presetId)
     override fun saveHeaders(presetId: String, headers: List<HeaderEntry>) {
         require(TranscribeSource.entries.any { it.name == presetId }) { "转写服务不存在" }
-        require(presetId != TranscribeSource.OfficialCloud.name) { "涛声云端使用设备签名" }
+        require(presetId != TranscribeSource.OfficialCloud.name) { "官方转写服务使用设备签名" }
         headerStore.save(presetId, headers)
         if (presetId == TranscribeSource.Custom.name) customSettings.invalidateAll()
         refreshReady(); onChanged()
@@ -297,7 +297,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     @Synchronized
     override fun saveKey(key: String): Unit = saveKeyFor(source.value, key)
     private fun saveKeyFor(source: TranscribeSource, key: String) {
-        require(source != TranscribeSource.OfficialCloud) { "涛声云端使用设备签名" }
+        require(source != TranscribeSource.OfficialCloud) { "官方转写服务使用设备签名" }
         val value = key.trim()
         if (value.isEmpty()) { clearKey(); return }
         // 请求头不得带换行；任何校验错误均不回显输入。
@@ -329,7 +329,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
         val ticket = customSettings.testTicket()
         val testedSource = source.value
         if (testedSource == TranscribeSource.OfficialCloud)
-            return@withContext Result.failure(IllegalStateException("请在官方额度设置管理涛声云端"))
+            return@withContext Result.failure(IllegalStateException("请在官方额度设置管理官方转写服务"))
         val key = try { credential() } catch (caught: Exception) {
             FailureNotes.record("transcribe/AndroidTranscribeSettings.kt:158", caught)
             return@withContext Result.failure(IllegalStateException("密钥安全读取失败，请重新填写")) }

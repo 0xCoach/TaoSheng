@@ -76,7 +76,7 @@ fun ProvidersCard(providers: LlmProviders) {
     val failoverOn = failover?.enabled?.collectAsStateWithLifecycle()?.value == true
     val lastSwitch = failover?.latestSwitch?.collectAsStateWithLifecycle()?.value
     // 与切换层一致：当前之外、可用的服务商按列表顺序当备用，每次最多再试两个。
-    // 卡 U6：涛声官方不需要密钥；当备用要用户开“允许用点数兜底”
+    // 卡 U6：官方整理服务不需要密钥；当备用要用户开“允许用点数兜底”
     val officialId = app.resound.digest.OfficialLlmProvider.ID
     val official = app.resound.AppGraph.official
     val officialSettings = app.resound.AppGraph.officialSettings
@@ -153,7 +153,7 @@ fun ProvidersCard(providers: LlmProviders) {
             }
         }
         officialError?.let { Text(it, style = RsType.caption, color = c.critical, modifier = Modifier.padding(start = 32.dp, bottom = 6.dp)) }
-        if (active == officialId && needsConsent) Text("处理方名单有更新，确认后才能继续用涛声官方 ›", style = RsType.caption, color = c.warning,
+        if (active == officialId && needsConsent) Text("处理方名单有更新，确认后才能继续用官方整理服务 ›", style = RsType.caption, color = c.warning,
             modifier = Modifier.padding(start = 32.dp, bottom = 6.dp).springClick { scope.launch { consent = runCatching { official?.processors() }.getOrNull() } })
         if (saved.any { it.id == active && usable(it) }) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 32.dp, bottom = 8.dp)) {
@@ -184,7 +184,7 @@ fun ProvidersCard(providers: LlmProviders) {
                         !failoverOn -> "已关闭：只用当前模型"
                         backups.isEmpty() -> "再添加一个服务商并填好密钥，就能当备用"
                         else -> "当前模型断网、出错、余额不足或密钥失效时，按顺序换用备用模型。这时内容会发给备用服务商。" +
-                            if (official != null && !creditFallback) "涛声官方要在“官方额度”里打开兜底才会当备用。" else ""
+                            if (official != null && !creditFallback) "官方整理服务要在“官方额度”里打开兜底才会当备用。" else ""
                     }, style = RsType.caption, color = c.textSecondary)
                 }
                 Spacer(Modifier.width(12.dp))

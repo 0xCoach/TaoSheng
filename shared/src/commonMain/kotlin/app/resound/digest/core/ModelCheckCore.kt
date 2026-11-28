@@ -17,8 +17,8 @@ private fun human(type: LlmError): String = when(type) {
     LlmError.TooSlow -> "模型响应超时，稍后重试"
     LlmError.Truncated -> "模型输出未完成"
     LlmError.Format -> "大模型返回的格式不对"
-    LlmError.OfficialNeedsUser -> "涛声官方需要你处理后再试"
-    LlmError.OfficialTemporary -> "涛声官方暂时不可用，稍后重试"
+    LlmError.OfficialNeedsUser -> "官方整理服务需要你处理后再试"
+    LlmError.OfficialTemporary -> "官方整理服务暂时不可用，稍后重试"
 }
 /**
  * 按功能逐项检测当前模型：连接、按格式回答（整理/回顾/技能/添加待办）、问问的流式回答、工具调用、标注出处。

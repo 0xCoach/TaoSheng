@@ -361,14 +361,14 @@ private fun UseCard(settings: OfficialSettings, onOpenTranscript: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 Text("自己的模型失败时用额度兜底", style = RsType.body, color = c.text)
-                Text("关着时，只有你把“涛声官方”设为整理模型才会扣点", style = RsType.caption, color = c.textTertiary)
+                Text("关着时，只有你把“官方整理服务”设为整理模型才会扣点", style = RsType.caption, color = c.textTertiary)
             }
             RsToggle(fallback) { settings.setAllowCreditFallback(it) }
         }
         Box(Modifier.padding(vertical = 10.dp).fillMaxWidth().height(0.5.dp).background(c.separator))
         Row(Modifier.fillMaxWidth().springClick(onOpenTranscript), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("云端转写", style = RsType.body, color = c.text)
+                Text("官方转写服务", style = RsType.body, color = c.text)
                 Text(if (cloudAsr) "已开启 · 识别更准，扣点更多" else "未开启 · 转写在本机完成，不扣点", style = RsType.caption, color = c.textTertiary)
             }
             Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary)
@@ -454,7 +454,7 @@ private fun RulesCard(catalog: Catalog?, onProcessors: () -> Unit) {
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
         Text("规则", style = RsType.headline, color = c.text)
         val lines = listOf(
-            "整理、问问、云端转写都按实际消耗扣点，每一笔都能在明细里看到。",
+            "整理、问问、语音转写都按实际消耗扣点，每一笔都能在明细里看到。",
             "扣点标准公开；调整前会在这里提前公告，只影响之后的使用。",
             "调用失败会自动退回点数。",
             "使用官方额度时，录音和文字经涛声服务器转发给模型服务商，不保存；用你自己的密钥时不经过涛声服务器。",

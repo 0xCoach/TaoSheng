@@ -32,8 +32,8 @@ enum class LlmError(val human: String, val retryable: Boolean) {
     Format("大模型返回的格式不对", true),
     TooSlow("模型响应超时，稍后重试", true),
     Truncated("模型输出未完成，尝试缩小每批内容", true),
-    OfficialNeedsUser("涛声官方需要你处理后再试", false),
-    OfficialTemporary("涛声官方暂时不可用，稍后重试", true),
+    OfficialNeedsUser("官方整理服务需要你处理后再试", false),
+    OfficialTemporary("官方整理服务暂时不可用，稍后重试", true),
 }
 
 /** 只用固定文案，不带服务端原文或请求内容，避免密钥、原话进日志。status 是 HTTP 状态码（0 = 没拿到），供模型检测分辨原因。 */
@@ -48,15 +48,15 @@ class LlmException(val type: LlmError, val status: Int = 0, val detail: String =
 internal fun OfficialError.toLlmException(): LlmException {
     val type = if (needsUser || !retryable) LlmError.OfficialNeedsUser else LlmError.OfficialTemporary
     val detail = when (this) {
-        OfficialError.InsufficientCredits -> "涛声官方点数不足"
-        OfficialError.DailyLimit -> "已达到涛声官方每日用量上限"
-        OfficialError.WalletMoved -> "涛声官方钱包已转移到其他设备"
-        OfficialError.ProcessorsChanged -> "请确认涛声官方的处理方名单"
+        OfficialError.InsufficientCredits -> "官方整理服务点数不足"
+        OfficialError.DailyLimit -> "已达到官方整理服务每日用量上限"
+        OfficialError.WalletMoved -> "官方整理服务钱包已转移到其他设备"
+        OfficialError.ProcessorsChanged -> "请确认官方整理服务的处理方名单"
         OfficialError.UpdateRequired -> "请更新涛声后再使用官方服务"
-        OfficialError.WalletFrozen -> "涛声官方钱包暂时暂停使用，请稍后再试"
-        OfficialError.FeatureDisabled -> "涛声官方当前未开放这项服务"
-        OfficialError.Concurrency, OfficialError.ServiceBusy -> "涛声官方服务繁忙，请稍后再试"
-        OfficialError.Network -> "暂时无法连接涛声官方，请稍后再试"
+        OfficialError.WalletFrozen -> "官方整理服务钱包暂时暂停使用，请稍后再试"
+        OfficialError.FeatureDisabled -> "官方整理服务当前未开放这项服务"
+        OfficialError.Concurrency, OfficialError.ServiceBusy -> "官方整理服务服务繁忙，请稍后再试"
+        OfficialError.Network -> "暂时无法连接官方整理服务，请稍后再试"
         else -> type.human
     }
     return LlmException(type, detail = detail, officialError = this)

@@ -74,7 +74,8 @@ class AskAdaptivePrefetchTest {
     }
 
     @Test fun newEvidenceUsesOneShortFollowupUnderOriginalTimeWindow() = runTest {
-        val run = run(listOf(marker, "顾晴负责收尾 [^1]，最终提交时间是 17:30 [^2]。"), hasNewEvidence = true)
+        val firstAnswer = "顾晴负责收尾 [^1]。\n\n" + marker
+        val run = run(listOf(firstAnswer, "顾晴负责收尾 [^1]，最终提交时间是 17:30 [^2]。"), hasNewEvidence = true)
         assertEquals(2, run.requests.size)
         assertEquals(listOf(200L to 15L, 200L to 15L), run.usage)
         assertEquals(listOf(first, second), run.updates.last().sources)

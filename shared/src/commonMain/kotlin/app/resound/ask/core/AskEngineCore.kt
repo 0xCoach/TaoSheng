@@ -75,8 +75,8 @@ class AskEngineCore(
         val initialSources = context?.sources.orEmpty()
         val sources = initialSources.toMutableList()
         var supplemented: AskEvidenceRequest? = null
-        fun finishPartial(request: AskEvidenceRequest?) {
-            val partial = AskCitations.parse(request?.partial.orEmpty(), initialSources)
+        fun finishPartial(request: AskEvidenceRequest?, fallbackText: String = "") {
+            val partial = AskCitations.parse(request?.partial ?: fallbackText, initialSources)
             val text = partial.text.takeIf { !partial.invalid && partial.sources.isNotEmpty() && !it.contains("DSML") }
             val missing = request?.missing?.let { "没找到能核实这部分的记录：$it" } ?: "没找到可核实的后续记录。"
             emit(Update(listOfNotNull(text, missing).joinToString("\n\n"), if (text == null) emptyList() else partial.sources, null))
@@ -91,8 +91,9 @@ class AskEngineCore(
             val reply = try {
                 stream.call(messages.toString(), if (mode == AskMode.Tools && count < MAX_TOOLS && !repairing) definitions else "[]", { delta ->
                     text += delta
-                    if (!text.contains("DSML") && (adaptive == null || !AskEvidenceRequest.hideWhileStreaming(text))) {
-                        val parsed = AskCitations.parse(displayText(text), sources)
+                    val visible = if (adaptive == null) text else AskEvidenceRequest.visibleText(text)
+                    if (visible.isNotBlank() && !visible.contains("DSML")) {
+                        val parsed = AskCitations.parse(displayText(visible), sources)
                         emit(Update(parsed.text, parsed.sources, null))
                     }
                 }, { p, c -> prompt = p; completion = c })
@@ -118,7 +119,7 @@ class AskEngineCore(
                             return@repeat
                         }
                     }
-                    finishPartial(supplemented ?: request)
+                    finishPartial(supplemented ?: request, AskEvidenceRequest.visibleText(reply.content).take(500))
                     return
                 }
                 val casual = reply.content.trimStart().startsWith(NO_RECORDS) && !reply.content.contains("[^")

@@ -80,6 +80,24 @@ internal object AnswerMarkdown {
         return out
     }
 
+    /**
+     * 复制用的纯文本：去掉 Markdown 记号和出处小数字，保留标题、列表、引用的结构，
+     * 贴到微信、备忘录里也能直接读。
+     */
+    fun plain(text: String): String = blocks(text).joinToString("\n") { b ->
+        when (b) {
+            is MdBlock.Paragraph -> plainInline(b.text)
+            is MdBlock.Heading -> plainInline(b.text)
+            is MdBlock.Item -> "  ".repeat(b.depth) + b.marker + " " + plainInline(b.text)
+            is MdBlock.Quote -> "> " + plainInline(b.text)
+            MdBlock.Rule -> ""
+        }
+    }.replace(Regex("\n{3,}"), "\n\n").trim()
+
+    private val citation = Regex("""\s?\[\^\d+]""")
+    private fun plainInline(s: String): String =
+        inline(citation.replace(s, ""), Color.Unspecified, Color.Unspecified).text.replace(Regex(" {2,}"), " ").trim()
+
     private val inline = Regex("""\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~|`([^`]+)`|\*(?!\s)(.+?)(?<!\s)\*|\[\^(\d+)]""")
 
     /** 行内：**粗体**、*斜体*、`代码`、~~删除线~~、[^n] 出处小数字；流式末尾半截的标记先不显示 */

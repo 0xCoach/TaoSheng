@@ -104,8 +104,8 @@ enum class OrderState { Pending, Paid, Credited, Failed, Closed }
 enum class OfficialError(val wire: String, val needsUser: Boolean, val retryable: Boolean) {
     InsufficientCredits("INSUFFICIENT_TOKENS", true, false),
     DailyLimit("DAILY_LIMIT", true, false),
-    /** 钱包因多次用量异常被冻结，需人工解冻（与 iOS 同名，HTTP 403） */
-    WalletFrozen("WALLET_FROZEN", true, false),
+    /** 多次用量异常后暂停 24 小时，到期自动恢复，点数不受影响（与 iOS 同名，HTTP 403）。对用户不说“冻结” */
+    WalletFrozen("WALLET_FROZEN", false, true),
     WalletMoved("WALLET_MOVED", true, false),
     ProcessorsChanged("PROCESSORS_CHANGED", true, false),
     FeatureDisabled("FEATURE_DISABLED", false, true),

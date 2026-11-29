@@ -124,7 +124,7 @@ data class Storefront(
     val display: StoreDisplay = StoreDisplay(),
     /** 内测社群入口（公众号二维码）；没有或关闭时为 null */
     val community: Community? = null,
-    /** 兑换入口文字，如“有激活码？去激活” */
+    /** 兑换入口文字，如“有兑换码？去兑换” */
     val redeemLabel: String? = null,
 )
 

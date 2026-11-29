@@ -26,14 +26,14 @@ class StorefrontCommunityTest {
             "community":{"enabled":true,"collapsed":true,"hideForMembers":true,"rowTitle":"官方服务内测中 · 如何加入",
               "body":"关注公众号“阿涛实验室”，回复“涛声内测”进内测群","accountName":"阿涛实验室","keyword":"涛声内测",
               "scanHint":"先保存二维码","imageUrl":"/v1/assets/0123456789abcdef0123456789abcdef"},
-            "redeemLabel":"有激活码？去激活"""")
+            "redeemLabel":"有兑换码？去兑换"""")
         assertEquals(StoreDisplay(false, false, false, false), s.display)
         val c = s.community!!
         assertTrue(c.collapsed && c.hideForMembers)
         assertEquals("阿涛实验室", c.accountName)
         assertEquals("涛声内测", c.keyword)
         assertEquals("/v1/assets/0123456789abcdef0123456789abcdef", c.imagePath)
-        assertEquals("有激活码？去激活", s.redeemLabel)
+        assertEquals("有兑换码？去兑换", s.redeemLabel)
     }
 
     @Test fun disabledCommunityOrForeignImagePathIsIgnored() {

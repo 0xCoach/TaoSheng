@@ -333,14 +333,14 @@ private fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Paymen
         if (!display.showPurchase) {
             // 内测期：商品下面两行普通入口，不提购买；加群信息默认折叠
             Spacer(Modifier.height(8.dp))
-            onRedeem?.let { QuietRow(store?.redeemLabel ?: "有激活码？去激活", onClick = it) }
+            onRedeem?.let { QuietRow(store?.redeemLabel ?: "有兑换码？去兑换", onClick = it) }
             store?.community?.takeIf { !(it.hideForMembers && member) }?.let { CommunityEntry(it, service) }
         } else onRedeem?.let {
             // 支付还没开放时，兑换码是唯一的购买方式（会员码、加量包码都在这里兑），用主按钮
             if (payable.isEmpty()) {
                 Spacer(Modifier.height(12.dp))
-                ActionButton("输入激活码", ActionKind.Primary, Modifier.fillMaxWidth(), onClick = it)
-            } else Text("使用激活码", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent,
+                ActionButton("输入兑换码", ActionKind.Primary, Modifier.fillMaxWidth(), onClick = it)
+            } else Text("使用兑换码", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent,
                 modifier = Modifier.padding(top = 12.dp).align(Alignment.CenterHorizontally).springClick(it).padding(6.dp))
         }
         store?.refundNote?.takeIf { it.isNotBlank() && display.showPurchase }?.let {
@@ -440,10 +440,10 @@ internal fun RedeemSheet(service: OfficialService, onDone: (Wallet) -> Unit, onD
     var code by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    RsSheet("使用激活码", "输入收到的激活码，会员或点数立即到账。", onDismiss = onDismiss) {
-        SheetInput(code, "激活码") { code = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' }.take(24); error = null }
+    RsSheet("使用兑换码", "输入收到的兑换码，会员或点数立即到账。", onDismiss = onDismiss) {
+        SheetInput(code, "兑换码") { code = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' }.take(24); error = null }
         error?.let { Text(it, style = RsType.subhead, color = c.critical) }
-        ActionButton(if (busy) "激活中…" else "激活", ActionKind.Primary, enabled = !busy && code.count { it.isLetterOrDigit() } >= 12) {
+        ActionButton(if (busy) "兑换中…" else "兑换", ActionKind.Primary, enabled = !busy && code.count { it.isLetterOrDigit() } >= 12) {
             busy = true
             scope.launch {
                 runCatching { service.redeem(code) }.onSuccess(onDone).onFailure { error = describe(it) }
@@ -693,7 +693,7 @@ private fun featureColor(f: OfficialFeature) = when (f) {
 
 internal fun featureName(f: OfficialFeature) = when (f) { OfficialFeature.Asr -> "转写"; OfficialFeature.Digest -> "整理"; OfficialFeature.Ask -> "问问" }
 
-internal fun payName(k: PaymentKind) = when (k) { PaymentKind.Wechat -> "微信支付"; PaymentKind.Alipay -> "支付宝"; PaymentKind.Redeem -> "激活码" }
+internal fun payName(k: PaymentKind) = when (k) { PaymentKind.Wechat -> "微信支付"; PaymentKind.Alipay -> "支付宝"; PaymentKind.Redeem -> "兑换码" }
 
 /** millicredit → “12.3”（最多一位小数，整数不带小数） */
 internal fun points(milli: Long): String {
@@ -725,7 +725,7 @@ internal fun describe(e: Throwable): String = when ((e as? OfficialException)?.e
     OfficialError.WalletFrozen -> "官方服务暂时无法处理这台手机的请求，我们正在核对用量，一般会在 24 小时内恢复。这期间可以先用自己的密钥，点数不受影响。"
     OfficialError.ProcessorsChanged -> "数据处理方有变化，请重新确认"
     OfficialError.FeatureDisabled, OfficialError.ServiceBusy -> "官方服务暂时不可用，请稍后再试"
-    OfficialError.RedeemInvalid -> "激活码不对或已经用过"
+    OfficialError.RedeemInvalid -> "兑换码不对或已经用过"
     OfficialError.RedeemLocked -> "试错太多次，请稍后再试"
     OfficialError.RecoveryInvalid -> "恢复码不对"
     OfficialError.RecoveryLimit -> "最近转移太频繁，请过几天再试"

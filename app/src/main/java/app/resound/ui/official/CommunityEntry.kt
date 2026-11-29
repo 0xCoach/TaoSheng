@@ -37,7 +37,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** 购买页底部一行普通入口，样式与“有激活码？去激活”一致，不用强调色。 */
+/** 购买页底部一行普通入口，样式与“有兑换码？去兑换”一致，不用强调色。 */
 @Composable
 internal fun QuietRow(text: String, open: Boolean? = null, onClick: () -> Unit) {
     val c = Rs.colors

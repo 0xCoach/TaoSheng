@@ -50,26 +50,29 @@ class TranscribeRunner(
         if (!gate.tryLock()) return
         try {
             val timestamp = now()
-            localResume?.prepare(dao.allAudio(), defaultSource())
-            dao.recoverInterrupted(timestamp)
+            val queueSource = defaultSource()
+            localResume?.prepare(dao.allAudio(), queueSource)
+            dao.recoverInterrupted(timestamp, queueSource?.name)
             cleanupImportedAudio(dao, timestamp)
         } finally { gate.unlock() }
     }
     /** true 表示仍有暂时错误，交 WorkManager 退避重试；鉴权失败立即结束本轮。 */
-    suspend fun run(): Boolean {
+    suspend fun run(retryLocalFailures: Boolean = false): Boolean {
         if (!gate.tryLock()) return false
         var producedLines = false
         try {
             beginBatch()
-            localResume?.prepare(dao.allAudio(), defaultSource())
-            dao.recoverInterrupted(now())
+            val configuration = runCatching { identity() }.getOrDefault("")
+            val queueSource = defaultSource()
+            localResume?.prepare(dao.allAudio(), queueSource)
+            dao.recoverInterrupted(now(), queueSource?.name)
+            if (retryLocalFailures) dao.retryLocalFailures(now(), queueSource?.name)
             cleanupImportedAudio(dao, now())
             val started = now()
-            val configuration = runCatching { identity() }.getOrDefault("")
             if (!ready() && dao.candidates(now()).none { it.asrSource != null }) { updateState(started, "转写未就绪，请配置服务或下载本地模型"); return false }
             updateState(started, null)
             val candidates = dao.candidates(now())
-            fun sourceOf(segment: SegmentEntity) = segment.asrSource?.let(TranscribeSource::valueOf) ?: defaultSource()
+            fun sourceOf(segment: SegmentEntity) = segment.asrSource?.let(TranscribeSource::valueOf) ?: queueSource
             val hasOfficial = candidates.any { sourceOf(it) == TranscribeSource.OfficialCloud }
             var done = 0
             val progress = Mutex()
@@ -96,6 +99,7 @@ class TranscribeRunner(
                 if (dao.claim(candidate.id) == 0) return RoundDecision.Continue
                 val began = now()
                 var reserved = 0L
+                var uploadReserved = false
                 var outcome = "Failed"
                 var error: AsrError? = null
                 var logId: String? = null
@@ -119,10 +123,11 @@ class TranscribeRunner(
                     if (usedLocal) localResume?.begin(candidate.id)
                     suspend fun reserve() {
                         check(dao.findSegment(candidate.id) != null)
-                        reserved = audio.durationMillis
                         // 官方转写按点数计费，不计入“云端转写用量”（分钟与 token），只记这段已发送
-                        if (selected == TranscribeSource.OfficialCloud) dao.addSegmentUsage(candidate.id, reserved)
-                        else dao.reserveAudio(today(), reserved, candidate.id)
+                        if (selected == TranscribeSource.OfficialCloud) dao.addSegmentUsage(candidate.id, audio.durationMillis)
+                        else dao.reserveAudio(today(), audio.durationMillis, candidate.id)
+                        reserved += audio.durationMillis
+                        uploadReserved = true
                     }
                     suspend fun recognize() = if (selected != null && provider is SourceAsrProvider)
                         provider.recognize(selected, audio, credential, ::reserve) else provider.recognize(audio, credential, ::reserve)
@@ -146,8 +151,10 @@ class TranscribeRunner(
                         // 先记下云端这次失败，再交给本机；本机也失败时仍按云端的错误走重试。
                         dao.attempt(AsrAttemptEntity(segmentId = candidate.id, at = began, result = "Failed", errorType = cloudError.type.name,
                             elapsedMillis = (now() - began).coerceAtLeast(0), sentMillis = reserved, logId = TranscribePolicy.safeLogId(cloudError.logId, credential)))
+                        reserved = 0
+                        primaryAttemptRecorded = true
                         fellBack = cloudError
-                        try { heavy.withLock { routed.recognize(TranscribeSource.Local, audio, "") {} } }
+                        try { heavy.withLock { routed.recognize(TranscribeSource.Local, audio, "") {} }.also { primaryAttemptRecorded = false } }
                         catch (local: CancellationException) { throw local }
                         catch (_: Exception) { throw cloudError }
                     }
@@ -182,9 +189,11 @@ class TranscribeRunner(
                         else -> AsrError.Storage
                     }
                     logId = redoRequestId ?: TranscribePolicy.safeLogId((e as? AsrException)?.logId, credential)
-                    val resume = usedLocal && localResume?.failed(candidate.id, e) == true
-                    // 断网不是这一段的问题，不占它的重试次数。
-                    val attempts = if (resume || error == AsrError.Network) candidate.attempts else running.attempts
+                    // 发音前的断网不耗费次数；已提交的请求即使断网也可能计费。
+                    val canRefundAttempt = !uploadReserved || selected == null || selected == TranscribeSource.Local
+                    val hasLocalProgress = usedLocal && localResume?.failed(candidate.id, e) == true
+                    val attempts = if (canRefundAttempt && (hasLocalProgress || error == AsrError.Network)) candidate.attempts else running.attempts
+                    val resume = hasLocalProgress && (canRefundAttempt || attempts < 5)
                     val failedAt = now()
                     val abandoned = error == AsrError.Audio || (e as? AsrException)?.detail == "录音文件已不存在"
                     val quiet = !abandoned && candidate.firstFailedAt?.let { failedAt - it > 259_200_000L } == true

@@ -28,6 +28,7 @@ class LocalFallbackTest {
     private lateinit var file: File
     private var cloud: () -> AsrResult = { error("未设置") }
     private var local: () -> AsrResult = { AsrResult(listOf(AsrSentence(0, 1500, "本机转出来的", null)), 3000, null) }
+    private var clock = 10_000L
     private val calls = mutableListOf<TranscribeSource>()
     private val notices = mutableListOf<Pair<TranscribeSource, String>>()
     private val provider = object : SourceAsrProvider {
@@ -53,7 +54,7 @@ class LocalFallbackTest {
         return dao.observeSegments().first().single().id
     }
     private fun runner(localReady: Boolean = true) = TranscribeRunner(dao, provider, { "custom-key" }, { _, _ -> },
-        defaultSource = { TranscribeSource.Custom }, localFallbackReady = { localReady },
+        now = { clock }, defaultSource = { TranscribeSource.Custom }, localFallbackReady = { localReady },
         onLocalFallback = { source, reason -> notices += source to reason })
 
     @Test fun qwenErrorIsTranscribedLocally() = runBlocking {
@@ -65,6 +66,7 @@ class LocalFallbackTest {
         assertNull(dao.segment(id).error)
         assertEquals("本机转出来的", dao.linesForRedo(id).single().text)
         assertEquals(listOf("Failed", "Done"), dao.recentAttempts().reversed().map { it.result })
+        assertEquals(listOf(3000L, 0L), dao.recentAttempts().reversed().map { it.sentMillis })
         assertEquals(listOf(TranscribeSource.Custom to "千问接口返回错误（CLIENT_ERROR）"), notices)
     }
 
@@ -78,11 +80,16 @@ class LocalFallbackTest {
     @Test fun withoutLocalModelKeepsCloudFailure() = runBlocking {
         val id = insert()
         cloud = { throw AsrException(AsrError.Protocol, detail = "千问接口返回错误（CLIENT_ERROR）") }
-        runner(localReady = false).run()
+        val runner = runner(localReady = false)
+        assertFalse(runner.run())
+        assertFalse(runner.run(retryLocalFailures = true))
         assertEquals(listOf(TranscribeSource.Custom), calls)
         assertEquals("Failed", dao.segment(id).status)
         assertEquals("千问接口返回错误（CLIENT_ERROR）", dao.segment(id).error)
         assertTrue(notices.isEmpty())
+        assertTrue(dao.retrySegment(id) > 0)
+        assertFalse(runner.run())
+        assertEquals(listOf(TranscribeSource.Custom, TranscribeSource.Custom), calls)
     }
 
     @Test fun localFailureKeepsCloudErrorAndRetryRule() = runBlocking {
@@ -92,6 +99,7 @@ class LocalFallbackTest {
         runner().run()
         assertEquals("Failed", dao.segment(id).status)
         assertEquals("千问接口返回错误（CLIENT_ERROR）", dao.segment(id).error)
+        assertEquals(3000L, dao.recentAttempts().single().sentMillis)
         assertTrue(notices.isEmpty())
     }
 
@@ -101,6 +109,38 @@ class LocalFallbackTest {
         assertTrue(runner().run())
         assertEquals(listOf(TranscribeSource.Custom), calls)
         assertEquals("Failed", dao.segment(id).status)
+    }
+
+    @Test fun scheduledRunsRespectBackoffAndCapAfterUpload() = runBlocking {
+        val id = insert()
+        cloud = { throw AsrException(AsrError.Network) }
+        val runner = runner()
+        repeat(5) { index ->
+            runner.run(retryLocalFailures = true)
+            val row = dao.segment(id)
+            assertEquals(index + 1, row.attempts)
+            if (index < 4) {
+                val retryAt = row.nextRetryAt!!
+                runner.run(retryLocalFailures = true)
+                assertEquals(index + 1, calls.size)
+                clock = retryAt
+            } else assertNull(row.nextRetryAt)
+        }
+        dao.expediteRetries(clock)
+        assertFalse(runner.run(retryLocalFailures = true))
+        assertEquals(List(5) { TranscribeSource.Custom }, calls)
+        assertEquals(15_000L, dao.segment(id).sentMillis)
+    }
+
+    @Test fun restartDoesNotReopenLastCloudAttempt() = runBlocking {
+        val id = insert(attempts = 4)
+        assertEquals(1, dao.claim(id))
+        val runner = runner()
+        runner.recoverOnStartup()
+        assertFalse(runner.run(retryLocalFailures = true))
+        assertEquals(5, dao.segment(id).attempts)
+        assertNull(dao.segment(id).nextRetryAt)
+        assertTrue(calls.isEmpty())
     }
 
     @Test fun serverOutageFallsBackFromSecondAttempt() = runBlocking {

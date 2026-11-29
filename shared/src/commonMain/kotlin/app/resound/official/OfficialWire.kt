@@ -24,12 +24,24 @@ internal fun parseCatalog(o: JsonObject) = Catalog(
             kind = ProductKind.entries.find { k -> k.wire == it.optional("kind") } ?: ProductKind.Pack,
             tier = MemberTier.entries.find { t -> t.wire == it.optional("tier") },
             periods = it["periods"]?.jsonPrimitive?.intOrNull ?: 0,
-            creditsPerPeriod = it["creditsPerPeriod"]?.jsonPrimitive?.intOrNull ?: 0)
+            creditsPerPeriod = it["creditsPerPeriod"]?.jsonPrimitive?.intOrNull ?: 0,
+            name = it.optional("name").orEmpty(), featured = it["featured"]?.jsonPrimitive?.booleanOrNull ?: false,
+            tierName = it.optional("tierName"), tierRank = it["tierRank"]?.jsonPrimitive?.intOrNull ?: 0,
+            periodLabel = it.optional("periodLabel"), periodDays = it["periodDays"]?.jsonPrimitive?.intOrNull ?: 0)
     },
     o.getValue("payments").jsonArray.mapNotNull { p -> PaymentKind.entries.find { it.wire == p.jsonPrimitive.content } }.toSet(),
     o.getValue("minutesPerCredit").jsonObject.features { it.int }, o.optional("pricingUrl"), o.notices(),
     o.getValue("trialCredits").jsonPrimitive.int,
+    (o["storefront"] as? JsonObject)?.let(::parseStorefront),
 )
+
+internal fun parseStorefront(s: JsonObject): Storefront {
+    val r = s["reminders"] as? JsonObject
+    fun t(o: JsonObject?, key: String) = o?.optional(key).orEmpty()
+    return Storefront(t(s, "planTitle"), t(s, "packTitle"), t(s, "planNote"), t(s, "packNote"), t(s, "refundNote"), t(s, "upgradeNote"),
+        (s["periodLabels"] as? JsonObject).orEmpty().mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v.jsonPrimitive.content } }.toMap(),
+        s["monthlyEquivalent"]?.jsonPrimitive?.booleanOrNull ?: false, t(r, "periodLowText"), t(r, "expiringSoonText"))
+}
 
 internal fun parseWallet(o: JsonObject, previous: Wallet? = null): Wallet {
     val w = o["wallet"]?.jsonObject ?: o
@@ -53,11 +65,11 @@ internal fun parseMembership(w: JsonObject): Membership? {
     fun long(key: String) = w[key]?.jsonPrimitive?.longOrNull ?: 0L
     val total = long("subscriptionPeriodTotal")
     val left = w["subscriptionMillicredits"]?.jsonPrimitive?.longOrNull ?: long("subscriptionTokensRemaining")
-    return Membership(tier, long("subscriptionPeriodStartedAt"), long("subscriptionPeriodResetsAt"),
+    return Membership(tier, w.optional("subscriptionTierName") ?: tier.wire, long("subscriptionPeriodStartedAt"), long("subscriptionPeriodResetsAt"),
         w["subscriptionPeriodUsed"]?.jsonPrimitive?.longOrNull ?: (total - left).coerceAtLeast(0), total, long("subscriptionExpiresAt"),
         (w["subscriptionQueue"] as? JsonArray).orEmpty().mapNotNull { q ->
             val o = q.jsonObject
-            MemberTier.entries.find { it.wire == o.optional("tier") }?.let { QueuedMembership(it, o.number("startsAt"), o.number("endsAt")) }
+            MemberTier.entries.find { it.wire == o.optional("tier") }?.let { QueuedMembership(it, o.number("startsAt"), o.number("endsAt"), o.optional("tierName") ?: it.wire) }
         },
         (w["reminders"] as? JsonArray).orEmpty().mapNotNull { r -> MemberReminder.entries.find { it.wire == r.jsonPrimitive.contentOrNull } }.toSet())
 }

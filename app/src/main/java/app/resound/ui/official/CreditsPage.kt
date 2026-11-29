@@ -37,6 +37,7 @@ import app.resound.official.Processors
 import app.resound.official.Product
 import app.resound.official.RecoveryCodeFormat
 import app.resound.official.Wallet
+import app.resound.official.Storefront
 import app.resound.official.Membership
 import app.resound.official.MemberReminder
 import app.resound.official.MemberTier
@@ -197,10 +198,10 @@ private fun BalanceHero(wallet: Wallet?, catalog: Catalog?, trialOffer: Int?, cl
     val c = Rs.colors
     val m = wallet?.membership
     RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
-        m?.reminders?.let { r -> reminderText(m, r)?.let { Banner(it); Spacer(Modifier.height(12.dp)) } }
+        m?.reminders?.let { r -> reminderText(m, r, catalog?.storefront)?.let { Banner(it); Spacer(Modifier.height(12.dp)) } }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("余额", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.textSecondary, modifier = Modifier.weight(1f))
-            if (m != null) Text(m.tier.title, style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent,
+            if (m != null) Text(m.tierName, style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent,
                 modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(c.accentSoft).padding(horizontal = 8.dp, vertical = 3.dp))
         }
         Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 6.dp)) {
@@ -213,7 +214,7 @@ private fun BalanceHero(wallet: Wallet?, catalog: Catalog?, trialOffer: Int?, cl
                 // 会员本期：剩余 / 总量，进度条按剩余比例
                 val left = m.periodLeftMillicredits; val total = m.periodTotalMillicredits.coerceAtLeast(1)
                 Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${m.tier.title} 本期", style = RsType.subhead, color = c.text, modifier = Modifier.weight(1f))
+                    Text("${m.tierName} 本期", style = RsType.subhead, color = c.text, modifier = Modifier.weight(1f))
                     Text("${points(left)} / ${points(total)} 点", style = RsType.subhead, color = c.textSecondary)
                 }
                 Box(Modifier.fillMaxWidth().padding(top = 6.dp).height(6.dp).clip(RoundedCornerShape(3.dp)).background(c.fill)) {
@@ -223,7 +224,7 @@ private fun BalanceHero(wallet: Wallet?, catalog: Catalog?, trialOffer: Int?, cl
                 Text(buildString {
                     append("${day(m.periodResetsAt)}重置，没用完的清零")
                     append(" · 会员到 ${day(m.expiresAt)}")
-                    m.queue.firstOrNull()?.let { q -> if (q.tier != m.tier) append("（之后换 ${q.tier.title}）") }
+                    m.queue.firstOrNull()?.let { q -> if (q.tier != m.tier) append("（之后换 ${q.tierName}）") }
                 }, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 6.dp))
             }
             val parts = buildList {
@@ -247,11 +248,15 @@ private fun BalanceHero(wallet: Wallet?, catalog: Catalog?, trialOffer: Int?, cl
     }
 }
 
-private fun reminderText(m: Membership, r: Set<MemberReminder>): String? = when {
-    MemberReminder.ExpiringSoon in r -> "${m.tier.title} 会员 ${day(m.expiresAt)}到期。续费会接着现在的往后顺延。"
-    MemberReminder.PeriodLow in r -> "本期会员点数剩不到两成，${day(m.periodResetsAt)}重置。不够用可以买加量包" +
-        if (m.tier == MemberTier.Plus) "，或升级 Pro。" else "。"
-    else -> null
+private fun reminderText(m: Membership, r: Set<MemberReminder>, store: Storefront?): String? {
+    // 提醒文案由后台配置；没有配置就不提示
+    val template = when {
+        MemberReminder.ExpiringSoon in r -> store?.expiringSoonText
+        MemberReminder.PeriodLow in r -> store?.periodLowText
+        else -> null
+    }?.takeIf { it.isNotBlank() } ?: return null
+    val date = if (MemberReminder.ExpiringSoon in r) m.expiresAt else m.periodResetsAt
+    return template.replace("{tier}", m.tierName).replace("{date}", day(date))
 }
 
 /** 12 月 20 日 */
@@ -265,36 +270,48 @@ private fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Paymen
     val c = Rs.colors
     // 微信、支付宝：服务端目录开放、渠道包允许、本机接好 SDK 三者都满足才显示；现在只有兑换码
     val payable = if (cat?.products.isNullOrEmpty()) emptyList() else online.filter { it in wired }
+    val store = cat?.storefront
     val plans = cat?.products.orEmpty().filter { it.kind == ProductKind.Plan && it.tier != null }
     val packs = cat?.products.orEmpty().filter { it.kind == ProductKind.Pack }
-    var quarterly by remember { mutableStateOf(false) }
+    // 期数选项与默认选中都按后台配置：默认停在 featured 会员所在的期数
+    val periodOptions = plans.map { it.periods }.distinct().sorted()
+    var period by remember(cat) { mutableStateOf(plans.firstOrNull { it.featured }?.periods ?: periodOptions.firstOrNull() ?: 1) }
     var picked by remember(cat) { mutableStateOf<Product?>(null) }
     var kind by remember(payable) { mutableStateOf(payable.firstOrNull()) }
     if (payable.isEmpty() && onRedeem == null) return
-    val shownPlans = plans.filter { if (quarterly) it.periods >= 3 else it.periods == 1 }
+    val shownPlans = plans.filter { it.periods == period }
+    val currentRank = membership?.let { m -> plans.firstOrNull { it.tier == m.tier }?.tierRank } ?: 0
     val choice = picked?.takeIf { it in shownPlans || it in packs }
-        ?: shownPlans.firstOrNull { it.tier == (membership?.tier ?: MemberTier.Plus) } ?: packs.firstOrNull { it.badge != null } ?: packs.getOrNull(packs.size / 2)
+        ?: shownPlans.firstOrNull { it.tier == membership?.tier } ?: shownPlans.firstOrNull { it.featured } ?: shownPlans.firstOrNull()
+        ?: packs.firstOrNull { it.featured } ?: packs.firstOrNull()
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
         if (cat != null && plans.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("会员", style = RsType.headline, color = c.text, modifier = Modifier.weight(1f))
-                if (plans.any { it.periods >= 3 }) app.resound.ui.skills.Segments(listOf("月卡", "季卡"), if (quarterly) 1 else 0) { quarterly = it == 1 }
+                Text(store?.planTitle.orEmpty(), style = RsType.headline, color = c.text, modifier = Modifier.weight(1f))
+                if (periodOptions.size > 1) app.resound.ui.skills.Segments(
+                    periodOptions.map { n -> store?.periodLabels?.get(n) ?: plans.first { it.periods == n }.periodLabel ?: "$n" },
+                    periodOptions.indexOf(period).coerceAtLeast(0)) { period = periodOptions[it] }
             }
-            Text("每 30 天发一次点数，本期没用完的到期清零；先用会员点数，再用加量包。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp))
+            store?.planNote?.takeIf { it.isNotBlank() }?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp)) }
             Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 shownPlans.forEach { p -> PlanTile(p, cat, p == choice, current = membership?.tier == p.tier, Modifier.weight(1f)) { picked = p } }
             }
-            if (membership?.tier == MemberTier.Plus && shownPlans.any { it.tier == MemberTier.Pro })
-                Text("升级 Pro 立即生效，Plus 剩下的天数按价格折成 Pro 的天数。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 8.dp))
+            if (membership != null && shownPlans.any { it.tierRank > currentRank })
+                store?.upgradeNote?.takeIf { it.isNotBlank() }?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 8.dp)) }
             Spacer(Modifier.height(16.dp))
         }
         if (cat != null && packs.isNotEmpty() && (payable.isNotEmpty() || plans.isNotEmpty())) {
-            Text("加量包", style = RsType.headline, color = c.text)
-            Text("永不过期，会员点数用完后再扣。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp))
-            Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                packs.forEach { p -> ProductTile(p, cat, p == choice, Modifier.weight(1f)) { picked = p } }
+            Text(store?.packTitle.orEmpty(), style = RsType.headline, color = c.text)
+            store?.packNote?.takeIf { it.isNotBlank() }?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp)) }
+            // 多于 3 个时两两一行，免得挤
+            Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                packs.chunked(if (packs.size > 3) 2 else 3).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        row.forEach { p -> ProductTile(p, cat, p == choice, Modifier.weight(1f)) { picked = p } }
+                    }
+                }
             }
-        } else if (plans.isEmpty()) Text("充值", style = RsType.headline, color = c.text)
+        }
         if (payable.isNotEmpty()) {
             if (payable.size > 1) Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 payable.forEach { k -> Pill(payName(k), k == kind) { kind = k } }
@@ -312,10 +329,14 @@ private fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Paymen
             } else Text("使用兑换码", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent,
                 modifier = Modifier.padding(top = 12.dp).align(Alignment.CenterHorizontally).springClick(it).padding(6.dp))
         }
-        Text("购买后不支持退款，重复支付或付款未到账除外。", style = RsType.caption, color = c.textTertiary,
-            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+        store?.refundNote?.takeIf { it.isNotBlank() }?.let {
+            Text(it, style = RsType.caption, color = c.textTertiary, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+        }
     }
 }
+
+/** “每月”或“每 N 天” */
+private fun perPeriod(days: Int) = if (days == 30 || days == 0) "每月" else "每 $days 天"
 
 @Composable
 private fun PlanTile(p: Product, cat: Catalog, selected: Boolean, current: Boolean, modifier: Modifier, onClick: () -> Unit) {
@@ -323,17 +344,24 @@ private fun PlanTile(p: Product, cat: Catalog, selected: Boolean, current: Boole
     val shape = RoundedCornerShape(16.dp)
     val digest = cat.minutesPerCredit[OfficialFeature.Digest]
     val asr = cat.minutesPerCredit[OfficialFeature.Asr]
+    val per = perPeriod(p.periodDays)
     Column(modifier.clip(shape).background(if (selected) c.accentSoft else c.fill)
         .border(if (selected) 1.5.dp else 0.dp, if (selected) c.accent else c.fill, shape)
         .springClick(onClick).padding(vertical = 12.dp, horizontal = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(p.tier!!.title, style = RsType.headline, color = c.text, modifier = Modifier.weight(1f))
-            Text(if (current) "当前" else p.badge ?: "", style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent, maxLines = 1)
+            Text(p.tierName ?: p.name, style = RsType.headline, color = c.text, modifier = Modifier.weight(1f))
+            Text(if (current) "当前" else p.badge.orEmpty(), style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent, maxLines = 1)
         }
-        Text(yuan(p.priceFen) + if (p.periods >= 3) " / ${p.periods * 30} 天" else " / 30 天", style = RsType.title, color = c.text, modifier = Modifier.padding(top = 4.dp))
-        Text("每 30 天 ${p.creditsPerPeriod} 点", style = RsType.subhead, color = c.textSecondary)
-        if (digest != null) Text("整理约 ${minutesText(p.creditsPerPeriod * digest.toDouble())}", style = RsType.caption, color = c.textTertiary)
-        if (asr != null) Text("或云端转写约 ${minutesText(p.creditsPerPeriod * asr.toDouble())}", style = RsType.caption, color = c.textTertiary)
+        Text(yuan(p.priceFen), style = RsType.title, color = c.text, modifier = Modifier.padding(top = 4.dp))
+        if (p.periods > 1 && cat.storefront?.monthlyEquivalent == true)
+            Text("折合${per} ${yuan(p.priceFen / p.periods)}", style = RsType.caption, color = c.textSecondary)
+        // 主信息是分钟数，点数放最后一行小字
+        if (digest != null) Text("${per}整理约 ${minutesText(p.creditsPerPeriod * digest.toDouble())}", style = RsType.subhead, color = c.text,
+            modifier = Modifier.padding(top = 6.dp))
+        Text(buildString {
+            if (asr != null) append("或云端转写约 ${minutesText(p.creditsPerPeriod * asr.toDouble())} · ")
+            append("${per} ${"%,d".format(p.creditsPerPeriod)} 点")
+        }, style = RsType.caption, color = c.textTertiary)
     }
 }
 
@@ -346,11 +374,10 @@ private fun ProductTile(p: Product, cat: Catalog, selected: Boolean, modifier: M
     Column(modifier.clip(shape).background(if (selected) c.accentSoft else c.fill)
         .border(if (selected) 1.5.dp else 0.dp, if (selected) c.accent else c.fill, shape)
         .springClick(onClick).padding(vertical = 12.dp, horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(p.badge ?: " ", style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent, maxLines = 1)
+        Text(p.badge ?: p.name, style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = if (p.badge != null) c.accent else c.textSecondary, maxLines = 1)
         Text(yuan(p.priceFen), style = RsType.title, color = c.text)
-        Text("$total 点", style = RsType.subhead, color = c.textSecondary)
-        if (p.bonusCredits > 0) Text("含赠 ${p.bonusCredits}", style = RsType.caption, color = c.good)
-        if (minutes != null) Text("约 ${minutesText(total * minutes.toDouble())}", style = RsType.caption, color = c.textTertiary)
+        if (minutes != null) Text("整理约 ${minutesText(total * minutes.toDouble())}", style = RsType.subhead, color = c.text)
+        Text("%,d 点".format(total) + if (p.bonusCredits > 0) "（含赠 ${p.bonusCredits}）" else "", style = RsType.caption, color = c.textTertiary)
     }
 }
 
@@ -382,8 +409,7 @@ private fun PaySheet(service: OfficialService, product: Product, kind: PaymentKi
             failed = true
         } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Throwable) { status = describe(e); failed = true }
     }
-    RsSheet("${payName(kind)} ${yuan(product.priceFen)}", if (product.kind == ProductKind.Plan) "${product.tier?.title} ${if (product.periods >= 3) "季卡" else "月卡"}"
-        else "${product.credits + product.bonusCredits} 点", onDismiss = onDismiss) {
+    RsSheet("${payName(kind)} ${yuan(product.priceFen)}", product.name.ifBlank { "${product.credits + product.bonusCredits} 点" }, onDismiss = onDismiss) {
         Text(status, style = RsType.body, color = if (failed) c.textSecondary else c.text)
         if (failed) ActionButton("好的", ActionKind.Secondary, onClick = onDismiss)
     }
@@ -448,6 +474,7 @@ private fun UsageCard(days: List<DailyUsage>, onAll: () -> Unit) {
 
 @Composable
 private fun LedgerSheet(service: OfficialService, onDismiss: () -> Unit) {
+    val products = service.catalog.collectAsStateWithLifecycle().value?.products.orEmpty()
     val c = Rs.colors
     val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf<List<LedgerEntry>>(emptyList()) }
@@ -472,7 +499,7 @@ private fun LedgerSheet(service: OfficialService, onDismiss: () -> Unit) {
                 val plus = e.deltaMillicredits > 0
                 // 开通会员这一行本身不加点（每期到账另有一行），显示档位和期数
                 val tier = e.tier
-                if (e.deltaMillicredits == 0L && tier != null) Text("${tier.title} ${if (e.periods >= 3) "季卡" else "月卡"}",
+                if (e.deltaMillicredits == 0L && tier != null) Text(products.firstOrNull { it.tier == tier && it.periods == e.periods }?.name ?: tier.wire,
                     style = RsType.body.copy(fontWeight = FontWeight.Medium), color = c.accent)
                 else Text((if (plus) "+" else "−") + points(kotlin.math.abs(e.deltaMillicredits)), style = RsType.body.copy(fontWeight = FontWeight.Medium),
                     color = if (plus) c.good else c.text)

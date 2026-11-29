@@ -93,3 +93,31 @@ class OfficialOrderWireTest {
         assertEquals(Order("o1", "cn.plus.month", PaymentKind.Wechat, 1990, OrderState.Pending, mapOf("prepayid" to "x")), o)
     }
 }
+
+/** 服务端 M11 实际返回：购买页文案、商品名称与角标全部下发 */
+class OfficialStorefrontFixtureTest {
+    private fun res(name: String) = Json.parseToJsonElement(javaClass.getResource("/official/$name")!!.readText()).jsonObject
+
+    @Test fun parsesStorefrontAndNames() {
+        val c = parseCatalog(res("m11-catalog.json"))
+        val s = c.storefront!!
+        assertEquals("会员", s.planTitle)
+        assertEquals(mapOf(1 to "月卡", 3 to "季卡"), s.periodLabels)
+        assertEquals(true, s.monthlyEquivalent)
+        assert(s.periodLowText.contains("{date}"))
+        val proQ = c.products.first { it.id == "cn.pro.quarter" }
+        assertEquals("Pro 季卡", proQ.name); assertEquals("最划算", proQ.badge); assertEquals(2, proQ.tierRank); assertEquals(30, proQ.periodDays)
+        assertEquals(true, c.products.first { it.id == "cn.plus.quarter" }.featured)
+        assertEquals("加量包 · 应急", c.products.first { it.id == "cn.pack.xs" }.name)
+        assertEquals("Memberships", parseCatalog(res("m11-catalog-en.json")).storefront!!.planTitle)
+    }
+
+    @Test fun walletTierName() {
+        val m = parseWallet(res("m11-wallet.json")).membership!!
+        assertEquals("Pro", m.tierName); assertEquals("Pro", m.queue.single().tierName)
+    }
+
+    @Test fun oldServerHasNoStorefront() {
+        assertNull(parseCatalog(res("m10-catalog.json")).storefront)
+    }
+}

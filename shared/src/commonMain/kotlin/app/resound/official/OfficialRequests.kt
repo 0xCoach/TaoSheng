@@ -57,6 +57,8 @@ class OfficialRequests(
     private val transport: OfficialTransport, private val identity: OfficialIdentity,
     private val now: () -> Long, private val consent: () -> String?,
     private val audioTransport: OfficialTransport = transport,
+    /** 界面语言（BCP 47），服务端据此下发对应语言的商品名与文案；不参与签名 */
+    private val language: () -> String? = { null },
 ) {
     /** 本机是否已注册过（只读本地，不发请求） */
     val registered: Boolean get() = identity.registeredId() != null
@@ -84,7 +86,8 @@ class OfficialRequests(
     suspend fun request(api: String, path: String, payload: JsonObject?, signed: Boolean): JsonElement {
         val body = payload?.toString()?.encodeToByteArray()
         val url = api + path
-        val consentHeader = consent()?.let { listOf(PROCESSORS_HEADER to it) }.orEmpty()
+        val consentHeader = consent()?.let { listOf(PROCESSORS_HEADER to it) }.orEmpty() +
+            language()?.let { listOf("Accept-Language" to it) }.orEmpty()
         if (!signed) return send(url, consentHeader, body)
         return signed(api, path, body, consentHeader) { headers -> send(url, headers, body) }
     }

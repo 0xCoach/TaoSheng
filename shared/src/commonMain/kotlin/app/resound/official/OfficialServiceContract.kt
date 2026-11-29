@@ -37,6 +37,8 @@ data class Wallet(
 /** 会员（Plus / Pro）。每期 30 天，期初发满 [periodTotalMillicredits]，期末清零。 */
 data class Membership(
     val tier: MemberTier,
+    /** 档位名称（服务端下发，已按界面语言选好） */
+    val tierName: String,
     val periodStartedAt: Long,
     /** 本期结束、下一期重置的时刻 */
     val periodResetsAt: Long,
@@ -50,8 +52,8 @@ data class Membership(
 ) {
     val periodLeftMillicredits: Long get() = (periodTotalMillicredits - periodUsedMillicredits).coerceAtLeast(0)
 }
-data class QueuedMembership(val tier: MemberTier, val startsAt: Long, val endsAt: Long)
-enum class MemberTier(val wire: String, val title: String) { Plus("plus", "Plus"), Pro("pro", "Pro") }
+data class QueuedMembership(val tier: MemberTier, val startsAt: Long, val endsAt: Long, val tierName: String = tier.wire)
+enum class MemberTier(val wire: String) { Plus("plus"), Pro("pro") }
 /** 本期剩余不到 20%；会员 3 天内到期 */
 enum class MemberReminder(val wire: String) { PeriodLow("periodLow"), ExpiringSoon("expiringSoon") }
 
@@ -104,6 +106,20 @@ data class Catalog(
     val notices: List<Notice>,
     /** 体验点数（点），0 表示当前不发 */
     val trialCredits: Int,
+    /** 购买页文案与规则（后台配置下发）；旧服务端没有时为 null，界面不显示这些说明 */
+    val storefront: Storefront? = null,
+)
+
+/** 购买页的标题、说明、期数名称与提醒文案，全部来自后台配置，App 不写死 */
+data class Storefront(
+    val planTitle: String, val packTitle: String,
+    val planNote: String, val packNote: String, val refundNote: String, val upgradeNote: String,
+    /** 期数 → 名称，如 1 → 月卡、3 → 季卡 */
+    val periodLabels: Map<Int, String>,
+    /** 多期会员是否显示“折合每月” */
+    val monthlyEquivalent: Boolean,
+    /** 提醒文案，占位符 {tier}、{date} */
+    val periodLowText: String, val expiringSoonText: String,
 )
 
 data class Product(
@@ -122,6 +138,17 @@ data class Product(
     val periods: Int = 0,
     /** 会员每期点数 */
     val creditsPerPeriod: Int = 0,
+    /** 商品名称（服务端下发，已按界面语言选好） */
+    val name: String = "",
+    /** 购买页默认选中 */
+    val featured: Boolean = false,
+    val tierName: String? = null,
+    /** 档位高低，数字大的更高（决定升档提示） */
+    val tierRank: Int = 0,
+    /** 期数名称，如“季卡” */
+    val periodLabel: String? = null,
+    /** 每期天数 */
+    val periodDays: Int = 0,
 )
 enum class ProductKind(val wire: String) { Pack("pack"), Plan("plan") }
 

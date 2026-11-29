@@ -251,16 +251,20 @@ fun SpeakerSegmentationSettings() {
 @Composable
 private fun Switch(on: Boolean, onChange: (Boolean) -> Unit) = app.resound.ui.verify.RsToggle(on, onChange)
 
-/** 原话长按“这是谁”：选已有的人，或输入新名字 */
+/** 原话长按“这是谁”：选已有的人，或输入新名字。多选时 lineIds 是选中的几组话（各用第一句代表），一起指定 */
 @Composable
-fun AssignPersonDialog(repo: VoiceprintRepository, lineId: Long, onDismiss: () -> Unit) {
+fun AssignPersonDialog(repo: VoiceprintRepository, lineIds: List<Long>, onDismiss: () -> Unit) {
     val people by repo.people.collectAsStateWithLifecycle()
     val c = Rs.colors
     val scope = rememberCoroutineScope()
     var name by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    RsSheet("这是谁说的？", "选一个人，或输入新名字。会从还在的录音里学习这个人的声音。", onDismiss = { if (!saving) onDismiss() }) {
+    val many = lineIds.size > 1
+    // 已经保存了几组：某组失败就停下，重试时从这组接着存，前面保存过的不重做
+    var saved by remember { mutableIntStateOf(0) }
+    RsSheet("这是谁说的？", if (many) "选一个人，或输入新名字。这 ${lineIds.size} 组话都会标成这个人，并从还在的录音里学习声音。"
+        else "选一个人，或输入新名字。会从还在的录音里学习这个人的声音。", onDismiss = { if (!saving) onDismiss() }) {
         if (people.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 people.forEach { person ->
@@ -279,13 +283,33 @@ fun AssignPersonDialog(repo: VoiceprintRepository, lineId: Long, onDismiss: () -
         }
         SheetInput(name, "或输入新名字") { if (!saving) name = it.take(30) }
         error?.let { Text(it, style = RsType.caption, color = c.critical) }
-        ActionButton(if (saving) "正在保存…" else "就是${name.trim().ifEmpty { "他/她" }}", ActionKind.Primary, enabled = name.isNotBlank() && !saving) {
+        ActionButton(when {
+            saving && many -> savingLabel(saved, lineIds.size)
+            saving -> "正在保存…"
+            else -> "就是${name.trim().ifEmpty { "他/她" }}"
+        }, ActionKind.Primary, enabled = name.isNotBlank() && !saving) {
             saving = true; error = null
             scope.launch {
-                try { repo.nameAndAssign(lineId, name.trim()).fold({ onDismiss() }, { error = "没保存成功，再试一次" }) }
-                finally { saving = false }
+                try {
+                    // 底层一次只认一句：逐组保存，失败的组和后面的留着
+                    val left = saveInTurn(lineIds.drop(saved), { repo.nameAndAssign(it, name.trim()).isSuccess }) { saved++ }
+                    if (left.isEmpty()) onDismiss()
+                    else error = if (many) "有一组话没保存成功，前面的已保存；再试一次会从这组接着存" else "没保存成功，再试一次"
+                } finally { saving = false }
             }
         }
-        ActionButton("不确定，先标成未知", ActionKind.Secondary) { if (!saving) { repo.clearIdentity(lineId); onDismiss() } }
+        ActionButton("不确定，先标成未知", ActionKind.Secondary) { if (!saving) { lineIds.forEach(repo::clearIdentity); onDismiss() } }
     }
+}
+
+/** 多组保存中的按钮文字：“正在保存 2/5…” */
+internal fun savingLabel(saved: Int, total: Int) = "正在保存 ${minOf(saved + 1, total)}/$total…"
+
+/** 逐组保存，成功的去掉；遇到失败就停下，返回还没保存的（失败那组在第一个），重试时从这里接着存 */
+internal suspend fun saveInTurn(ids: List<Long>, save: suspend (Long) -> Boolean, onSaved: () -> Unit = {}): List<Long> {
+    for ((i, id) in ids.withIndex()) {
+        if (!save(id)) return ids.drop(i)
+        onSaved()
+    }
+    return emptyList()
 }

@@ -536,7 +536,7 @@ class Topic135Test {
         assertEquals(16, db.topics().lines(id).size)
     }
 
-    @Test fun truncatedLargeResponseSplitsWithoutCreatingSeveralEvents() = runBlocking {
+    @Test fun malformedResponseIsRepairedOnceBeforeTopicSummary() = runBlocking {
         val start = time; val id = repo.start(TopicKind.Normal, null, 15).topicId!!
         repeat(40) { i -> line(i + 1L, start + i * 1000) }; time += 42_000; repo.end()
         var calls = 0

@@ -33,7 +33,7 @@ class Parity160Test {
     return SkillReply(if(calls==1) "{" else """{"ask":"几点？","options":["每晚"]}""",1,2)
    }
   }
-  val result=SkillDrafting.draft(turns,app.resound.platform.NowMillis { 1000 },"",{ model }) { _,p,c -> assertEquals(3L,p+c);usages++ }
+  val result=SkillDrafting.draft(turns,app.resound.platform.NowMillis { 1000 },"",{ model }) { _,reply -> assertEquals(3L,reply.promptTokens+reply.completionTokens);usages++ }
   assertEquals(DraftStep.Ask("几点？",listOf("每晚")),result.getOrThrow())
   assertEquals(2,calls);assertEquals(2,usages)
  }

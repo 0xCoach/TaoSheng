@@ -5,6 +5,7 @@ import app.resound.diagnostics.FailureNotes
 import app.resound.diagnostics.LlmDiagnostics
 import app.resound.diagnostics.LlmResponseTrace
 import app.resound.net.NetLlmClient
+import app.resound.net.NetReply
 import app.resound.net.NetLlmException
 import app.resound.net.NetworkTrace
 import app.resound.net.androidNetwork
@@ -62,7 +63,7 @@ internal fun OfficialError.toLlmException(): LlmException {
     return LlmException(type, detail = detail, officialError = this)
 }
 
-data class LlmReply(val content: String, val promptTokens: Long, val completionTokens: Long, val actualModel: String? = null, val diagnostics: LlmResponseTrace? = null, val reasoningChars: Int = 0)
+data class LlmReply(val content: String, val promptTokens: Long, val completionTokens: Long, val actualModel: String? = null, val diagnostics: LlmResponseTrace? = null, val reasoningChars: Int = 0, val cachedTokens: Long = 0)
 /** 400 类拒收：换个时间重发同样内容也不会成功。 */
 val LlmException.rejected: Boolean get() = type == LlmError.Server && status in LlmClient.REJECTED_STATUS
 
@@ -89,14 +90,15 @@ class LlmClient(
         OpenAiEndpoint.bases(preset.baseUrl),http.callTimeoutMillis.toLong(), streamSupport) { error ->
         modelServiceError(preset.baseUrl, error, LlmError.Network.human)
     }
-    private fun trace(value: LlmResponseTrace?) = value?.let { t -> object : NetworkTrace {
-        override fun http(status: Int) = t.http(status)
-        override fun content(text: String) = t.content(text)
-        override fun finishReason(reason: String?) = t.finishReason(reason)
-    } }
+    private fun trace(t: LlmResponseTrace?, onCached: (Long) -> Unit = {}) = object : NetworkTrace {
+        override fun usage(reply: NetReply) { onCached(reply.cachedTokens); t?.usage(reply.promptTokens, reply.cachedTokens) }
+        override fun http(status: Int) = t?.http(status) ?: Unit
+        override fun content(text: String) = t?.content(text) ?: Unit
+        override fun finishReason(reason: String?) = t?.finishReason(reason) ?: Unit
+    }
     private fun error(e: NetLlmException, official: Boolean = false): LlmException {
         val type = LlmError.valueOf(e.type.name)
-        return LlmException(type, e.status, e.detail ?: type.human, e.usage?.let { if (official) LlmReply(it.content, 0, 0) else LlmReply(it.content, it.promptTokens, it.completionTokens) },
+        return LlmException(type, e.status, e.detail ?: type.human, e.usage?.let { if (official) LlmReply(it.content, 0, 0) else LlmReply(it.content, it.promptTokens, it.completionTokens, cachedTokens = it.cachedTokens) },
             e.truncated, e.silent, e.officialError)
     }
     private fun safeError(e: Throwable, official: Boolean = false) = when (e) {
@@ -131,14 +133,14 @@ class LlmClient(
             t?.complete()
             // 官方服务按点数计费，token 不计入用量（点数明细在官方服务页）
             if (preset.id == OfficialLlmProvider.ID) LlmReply(reply.content, 0, 0, diagnostics = t, reasoningChars = reasoningChars)
-            else LlmReply(reply.content, reply.promptTokens, reply.completionTokens, diagnostics = t, reasoningChars = reasoningChars)
+            else LlmReply(reply.content, reply.promptTokens, reply.completionTokens, diagnostics = t, reasoningChars = reasoningChars, cachedTokens = reply.cachedTokens)
         } catch (e: Throwable) {
             val safe = safeError(e, preset.id == OfficialLlmProvider.ID)
             t?.complete(safe); throw safe
         }
     }
     suspend fun streamChat(preset: LlmPreset, key: String, messages: JSONArray, tools: JSONArray,
-        onText: (String) -> Unit, onUsage: (Long, Long) -> Unit, allowTools: Boolean = true): LlmStreamReply {
+        onText: (String) -> Unit, onUsage: (Long, Long) -> Unit, allowTools: Boolean = true, onCached: (Long) -> Unit = {}): LlmStreamReply {
         val t = kotlin.coroutines.coroutineContext[LlmResponseTrace]
             ?: runCatching { diagnostics?.start("其他/模型检测", preset) }.onFailure {
                 FailureNotes.record("digest/LlmClient.kt:87", it)
@@ -147,7 +149,7 @@ class LlmClient(
             val r = if (preset.id == OfficialLlmProvider.ID) {
                 official().stream(messages.toString(), onText, { _, _ -> }, trace(t))
             } else {
-                core(network(preset), preset).stream(preset, key, requestHeaders(preset), messages.toString(), tools.toString(), onText, onUsage, allowTools, trace(t))
+                core(network(preset), preset).stream(preset, key, requestHeaders(preset), messages.toString(), tools.toString(), onText, onUsage, allowTools, trace(t, onCached))
             }
             t?.content(r.content); t?.complete()
             return LlmStreamReply(r.content, r.calls.map { LlmToolCall(it.id, it.name, it.arguments, it.extraContent?.let(::JSONObject)) }, r.reasoningContent, t)

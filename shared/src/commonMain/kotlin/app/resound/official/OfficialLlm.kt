@@ -3,6 +3,7 @@ package app.resound.official
 import app.resound.net.LlmReceiveProgress
 import app.resound.net.NetLlmError
 import app.resound.net.NetLlmException
+import app.resound.net.tokenUsage
 import app.resound.net.NetReply
 import app.resound.net.NetSseParser
 import app.resound.net.NetStreamReply
@@ -104,7 +105,8 @@ class OfficialLlm(
         val message = choice?.get("message") as? JsonObject
         val content = message?.string("content")
         val usage = response["usage"] as? JsonObject
-        val reply = NetReply(content.orEmpty(), usage.tokenCount("prompt_tokens"), usage.tokenCount("completion_tokens"))
+        val reply = usage?.let { app.resound.net.Obj(it.toString()).tokenUsage().copy(content = content.orEmpty()) } ?: NetReply(content.orEmpty(), 0, 0)
+        trace?.usage(reply)
         trace?.finishReason(reason)
         trace?.content(reply.content)
         progress?.update(message?.string("reasoning_content")?.length ?: 0, reply.content.length)
@@ -178,7 +180,6 @@ class OfficialLlm(
         runCatching { Json.parseToJsonElement(data) as? JsonObject }.getOrNull()
 
     private fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull
-    private fun JsonObject?.tokenCount(key: String) = (this?.get(key) as? JsonPrimitive)?.longOrNull?.coerceAtLeast(0) ?: 0
 
     private suspend fun ByteReadChannel.readOfficialText(): String {
         val buffer = StringBuilder()

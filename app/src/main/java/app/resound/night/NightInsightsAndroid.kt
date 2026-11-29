@@ -70,7 +70,7 @@ class NightInsightsAndroid(private val context: Context,private val owner: Andro
                 officialLlm=settings.providers.officialLlm)
             val prompt=AppGraph.prompts.text("night_week")
             val response=settings.failover.chat("夜里周报",settings.preset,settings.readKey(),prompt,report.markdown,settings.digestRequest(client))
-            owner.store.db.memory().addUsage(java.time.LocalDate.now().toString(),response.promptTokens,response.completionTokens,app.resound.usage.UsagePurpose.Review)
+            owner.store.db.memory().addUsage(java.time.LocalDate.now().toString(),response.promptTokens,response.completionTokens,app.resound.usage.UsagePurpose.Review, response.cachedTokens)
             val text=Json.parseToJsonElement(response.content).let {it as? kotlinx.serialization.json.JsonObject}?.get("text")?.let {it as? kotlinx.serialization.json.JsonPrimitive}?.content?.takeIf {it.isNotBlank()} ?: return report
             report.copy(markdown=report.markdown+"\n\n## 本周小结\n"+text,polished=true)
         } catch(e: CancellationException) {throw e} catch(e: Exception) {app.resound.diagnostics.FailureNotes.record("night/weekly-polish",e);report}

@@ -127,7 +127,7 @@ class ReviewStoreRepository(
                     catch (e: LlmInputLimitException) { if (hasBackup(preset)) rawInput else throw e }
                     val reply = chat(preset, key, system, input)
                     // 格式错误的成功调用也实际消耗了 token。
-                    memory.addUsage(Instant.fromEpochMilliseconds(now()).toLocalDateTime(timezone).date.toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Review)
+                    memory.addUsage(Instant.fromEpochMilliseconds(now()).toLocalDateTime(timezone).date.toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Review, reply.cachedTokens)
                     model = reply.actualModel ?: preset.model
                     try { CorePrompt.parse(reply.content, source.snapshot(), timezone) }
                     catch (e: CancellationException) { throw e }
@@ -179,5 +179,5 @@ class ReviewStoreRepository(
 }
 
 data class ReviewStoredSettings(val lastError: String?, val dailyAtMinutes: Int, val pushEnabled: Boolean, val lastErrorDate: String?)
-data class ReviewReply(val content: String, val promptTokens: Long, val completionTokens: Long, val actualModel: String?)
+data class ReviewReply(val content: String, val promptTokens: Long, val completionTokens: Long, val actualModel: String?, val cachedTokens: Long = 0)
 data class ReviewFailure(val message: String, val retryable: Boolean)

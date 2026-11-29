@@ -42,7 +42,7 @@ internal fun createThings(context: Context, db: CaptureDatabase, scope: Coroutin
             }
         } finally {
             withContext(NonCancellable) {
-                reply?.let { db.memory().addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, UsagePurpose.Things) }
+                reply?.let { db.memory().addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, UsagePurpose.Things, it.cachedTokens) }
                 // 仅记录计数，不写原话、物品名、密钥或模型回复。
                 runCatching { db.capture().event(EventEntity(at = System.currentTimeMillis(),
                     type = "ThingsUsage", detail = "mode=manual outcome=$outcome lines=${lines.size} context=${nearby.size} known=${selected.size} inputChars=${system

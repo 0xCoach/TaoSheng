@@ -64,7 +64,7 @@ class DigestRunner(
     private val prefs = context.getSharedPreferences("digest-state", Context.MODE_PRIVATE)
     private val gate = Mutex()
     // 数据库暂时不能写时保留本进程已收到的响应；进程死亡则由请求标记阻止自动重发。
-    private var unsavedReply: PendingDigest? = null
+    private var unsavedReply: Pair<PendingDigest, Long>? = null
     private val actualModels = mutableMapOf<String, String>()
     private val _running = MutableStateFlow(false)
     val running = _running.asStateFlow()
@@ -97,6 +97,9 @@ class DigestRunner(
                 return needsUser("还没填写大模型密钥", null)
             replayUnsavedReply()
             val undigested = dao.undigestedLines()
+            val activeIds = undigested.mapTo(hashSetOf()) { it.id }
+            val staleSplits = prefs.all.filter { (key, first) -> key.startsWith("split-batch-v2:") && (first as? Long) !in activeIds }
+            if (staleSplits.isNotEmpty()) prefs.edit().also { editor -> staleSplits.keys.forEach(editor::remove) }.apply()
             val chunks = verifiedPendingChunks(preset)
             if (!resolveInFlight(undigested, manual))
                 return needsUser("上次整理结果未能保存，已暂停自动请求；请检查存储后点“现在整理”重试")
@@ -141,7 +144,7 @@ class DigestRunner(
     }
     private suspend fun replayUnsavedReply() {
         // rememberDigest 可能返回 false（来源已删除）；必须等调用完成后才能清内存与在途状态。
-        unsavedReply?.let { dao.rememberDigest(it); unsavedReply = null; clearInFlight() }
+        unsavedReply?.let { dao.rememberDigest(it.first, it.second); unsavedReply = null; clearInFlight() }
     }
 
     private suspend fun verifiedPendingChunks(preset: LlmPreset): MutableList<List<TranscriptLineEntity>> {
@@ -206,7 +209,7 @@ class DigestRunner(
             request(preset, key, system, input)
         }
         kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-            dao.addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, app.resound.usage.UsagePurpose.Digest)
+            dao.addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, app.resound.usage.UsagePurpose.Digest, reply.cachedTokens)
         }
         return reply.content
     }
@@ -244,6 +247,11 @@ class DigestRunner(
         return try {
             // 当前轮后续批次也读取最新预算；已经付费并缓存的结果必须直接重放。
             if (cached(lines, preset) == null) {
+                if (prefs.contains("split-$batchId")) {
+                    splitForRetry(lines)?.let { (left, right) ->
+                        return digest(left, preset, key, onEvents) ?: digest(right, preset, key, onEvents)
+                    }
+                }
                 val resized = DigestBatches.batches(lines, batchChars(preset), batchLines(preset), { it.startAt }) { it.text }
                 if (resized.size > 1) {
                     for (part in resized) digest(part, preset, key, onEvents)?.let { return it }
@@ -290,7 +298,7 @@ class DigestRunner(
                     }
                     kotlinx.coroutines.withContext(LlmSplitsOnSlow + OfficialLlmRequest(OfficialFeature.Digest, batchId)) {
                         settings.failover.chat("整理", preset, key, system, user, adaptiveRequest) { usage ->
-                            dao.addUsage(LocalDate.now().toString(), usage.promptTokens, usage.completionTokens, app.resound.usage.UsagePurpose.Digest)
+                            dao.addUsage(LocalDate.now().toString(), usage.promptTokens, usage.completionTokens, app.resound.usage.UsagePurpose.Digest, usage.cachedTokens)
                         }
                     }.also { actualModels[batchId] = it.actualModel ?: preset.model
                         it.diagnostics?.let { trace -> responseTraces[batchId] = trace } }
@@ -299,8 +307,8 @@ class DigestRunner(
                 PendingDigest(batchId, lines.joinToString(",") { it.id.toString() }, received.content,
                     LocalDate.now().toString(), received.promptTokens, received.completionTokens, thingBatch?.revision)
                     .also {
-                        unsavedReply = it
-                        val saved = dao.rememberDigest(it)
+                        unsavedReply = it to received.cachedTokens
+                        val saved = dao.rememberDigest(it, received.cachedTokens)
                         unsavedReply = null
                         if (!saved) { responseTraces.remove(batchId); actualModels.remove(batchId); clearInFlight(); return null }
                     }
@@ -312,7 +320,12 @@ class DigestRunner(
             val trace = responseTraces.remove(batchId) ?: runCatching {
                 diagnostics.start("整理（缓存解析）", preset.copy(name = "暂无（历史缓存）", model = "暂无")).also { it.content(reply.content) }
             }.getOrNull()
-            val (events, items) = DigestPrompt.parse(reply.content, indexed, diagnostics = trace).let { (parsed, extracted) ->
+            val content = try { promptResult { app.resound.digest.core.normalizedDigest(reply.content) } }
+            catch (e: LlmException) {
+                trace?.parsed(empty = reply.content.isBlank(), error = e.type)
+                throw e
+            }
+            val (events, items) = DigestPrompt.parse(content, indexed, diagnostics = trace).let { (parsed, extracted) ->
                 DigestPrompt.coalesce(parsed, extracted) { index, parts -> mergeReply(storedId, index, parts, preset, key) }
             }
             val at = now()
@@ -336,10 +349,10 @@ class DigestRunner(
                 },
                 allLineIds = lines.map { it.id },
                 at = at,
-                doneHints = DigestPrompt.doneHints(reply.content, indexed, candidates),
+                doneHints = DigestPrompt.doneHints(content, indexed, candidates),
                 hintCandidates = candidates,
             ) }
-            if (thingExtraction != null) thingExtraction.commit(thingBatch, reply.content, events, save) else save()
+            if (thingExtraction != null) thingExtraction.commit(thingBatch, content, events, save) else save()
             dao.removePendingDigest(storedId)
             actualModels.remove(storedId)
             prefs.edit().remove("local-$batchId").apply()
@@ -360,6 +373,7 @@ class DigestRunner(
                 dao.removePendingDigest(storedId)
                 actualModels.remove(storedId)
                 splitForRetry(lines)?.let { (first, second) ->
+                    if (e.type == LlmError.Format) check(prefs.edit().putLong("split-$batchId", lines.first().id).commit())
                     // 同一轮按时间处理两半，各自沿用原来的 identity、缓存及在途标记；大批不累计失败。
                     return digest(first, preset, key, onEvents) ?: digest(second, preset, key, onEvents)
                 }

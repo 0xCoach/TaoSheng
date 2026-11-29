@@ -16,7 +16,7 @@ class SkillExecution(
  private val models: (String?) -> SkillModel,
  private val hotwords: () -> List<String>,
  private val appName: () -> String,
- private val usage: suspend (String,Long,Long) -> Unit,
+ private val usage: suspend (String, SkillReply) -> Unit,
  private val push: suspend (SkillCard) -> Unit,
  private val decorate: suspend (SkillCard) -> SkillCard,
  private val beforeWeeklyReview: suspend () -> Unit,
@@ -81,7 +81,7 @@ class SkillExecution(
                                 try {
                                     val reply = model.request(SkillPrompt.system(skill, promptOverride ?: files.prompt(id), date, appName()), SkillInputs.user(input, hotwords()))
                                     tokens += reply.promptTokens + reply.completionTokens
-                                    withContext(NonCancellable) { usage(SkillSchedule.date(started).toString(), reply.promptTokens, reply.completionTokens) }
+                                    withContext(NonCancellable) { usage(SkillSchedule.date(started).toString(), reply) }
                                     parsed = try { SkillOutput.parse(reply.content, skill, date, input, now(), manual = !auto) } catch (
                                         caught: SkillFormatException) {
                                             FailureNotes.record("skills/core/SkillExecution.kt:79", caught)
@@ -169,7 +169,7 @@ class SkillExecution(
     }
 }
 data class SkillAttempt(val result: SkillRunResult,val retryable: Boolean = false)
-data class SkillReply(val content: String,val promptTokens: Long,val completionTokens: Long)
+data class SkillReply(val content: String,val promptTokens: Long,val completionTokens: Long, val cachedTokens: Long = 0)
 interface SkillModel {
  val ready: Boolean
  suspend fun request(system: String,user: String): SkillReply

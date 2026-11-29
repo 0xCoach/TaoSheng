@@ -63,7 +63,7 @@ class DigestSplitRetryTest {
         assertNull(runner.last.value.second)
     }
 
-    @Test fun onlyUnsplittableHalfCountsTowardThreeFailuresBeforeMovingOn() = runBlocking {
+    @Test fun failedParentIsNotResentAndLeafKeepsThreeAttempts() = runBlocking {
         val prefs = context.getSharedPreferences("digest-state", 0)
         val calls = mutableListOf<List<Long>>()
         val runner = runner { _, _, _, _ ->
@@ -79,7 +79,7 @@ class DigestSplitRetryTest {
             assertTrue(db.redoData().events(0, 50_000).isEmpty())
         }
         assertFalse(runner.run())
-        assertEquals(listOf(40, 20, 40, 20, 40, 20, 20), calls.map { it.size })
+        assertEquals(listOf(40, 20, 20, 20, 20), calls.map { it.size })
         assertEquals(lines.drop(20).map { it.id }, calls.last())
         assertFalse(prefs.contains("fail-1"))
         assertFalse(prefs.contains("inflight"))

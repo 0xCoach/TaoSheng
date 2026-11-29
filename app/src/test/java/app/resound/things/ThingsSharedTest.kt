@@ -46,7 +46,7 @@ class ThingsSharedTest {
         val client=LlmClient()
         return DigestRunner(context,db.memory(),client,AndroidDigestSettings(context,client),{"整理"},{true},
             now={now},readKey={"synthetic"},thingExtraction=shared,
-            request={_,_,system,input->LlmReply(reply(system,input),100,20)})
+            request={_,_,system,input->LlmReply(reply(system,input),100,20,cachedTokens=75)})
     }
     @Test fun oneRequestStoresBothAndAskFindsRealSourceWithoutDoubleUsage()=runBlocking {
         seed(); var calls=0
@@ -62,7 +62,7 @@ class ThingsSharedTest {
         assertTrue(FindThingsTool(db,java.time.ZoneId.systemDefault()).execute(JSONObject().put("query","钥匙"),sources).toString().contains("鞋柜"))
         assertEquals(42L,sources.single().id)
         val usage=db.memory().usageByPurpose("0000","9999").first()
-        assertEquals(1,usage.size);assertEquals("Digest",usage.single().purpose)
+        assertEquals(1,usage.size);assertEquals("Digest",usage.single().purpose);assertEquals(75L,usage.single().cachedTokens)
     }
     @Test fun disabledDuringRequestDiscardsThingButKeepsTimeline()=runBlocking {
         seed()

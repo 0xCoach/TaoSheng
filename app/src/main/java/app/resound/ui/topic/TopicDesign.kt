@@ -195,12 +195,12 @@ import java.time.ZoneId
     }
 }
 
-@Composable internal fun TopicCompletedContent(card: app.resound.skills.SkillCard) {
+@Composable internal fun TopicCompletedContent(card: app.resound.skills.SkillCard, onQuote: ((app.resound.skills.CardQuote) -> Unit)? = null) {
     app.resound.ui.ReportCopyActions(blocks = { app.resound.ui.skillCardCopyBlocks(card) }) { app.resound.ui.skillCardCopyText(card) }
     SelectionContainer {
         Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (app.resound.ui.showReportSummary(card)) Text(card.summary, style = RsType.body, color = Rs.colors.textSecondary)
-            app.resound.ui.skills.SkillCardBody(card)
+            app.resound.ui.skills.SkillCardBody(card, onQuote)
         }
     }
 }

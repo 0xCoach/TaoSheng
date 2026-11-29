@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,17 +35,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.resound.AppGraph
 import app.resound.skills.CardQuote
 import app.resound.skills.FieldType
 import app.resound.skills.FieldValue
 import app.resound.skills.SkillCard
 import app.resound.skills.SkillField
+import app.resound.ui.ShellNav
+import app.resound.ui.settings.SettingsPage
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
+import app.resound.ui.transcript.PlayerNav
 import app.resound.ui.verify.springClick
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 /** 每种图标一个柔和的底色（日间 / 夜间各一套），线条日间用同色系深色、夜间用同色系亮色（深底上更清楚） */
 private data class Tint(val light: Color, val dark: Color, val ink: Color, val darkInk: Color)
@@ -201,6 +208,23 @@ fun SkillCardBody(card: SkillCard, onQuote: ((CardQuote) -> Unit)? = null) {
             } else FieldBlock(f, it, card.icon, onQuote)
         } }
     }
+}
+
+/**
+ * 卡片里原话引用的点击：切到原话页，停在这句所在的录音段（和搜索结果一样）。
+ * 原话已删或底层没装配时只切到那天。[before] 先于跳转执行，用来收起盖在上面的面板。
+ */
+@Composable
+fun quoteOpener(before: () -> Unit = {}): (CardQuote) -> Unit {
+    val scope = rememberCoroutineScope()
+    return { quote -> scope.launch {
+        val id = quote.lineId
+        val line = try { id?.takeIf { AppGraph.isMemoryReady }?.let { AppGraph.memory.sourceLines(it).firstOrNull { l -> l.id == id } } }
+        catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        PlayerNav.transcriptFocus = Instant.ofEpochMilli(line?.startAt ?: quote.at).atZone(ZoneId.systemDefault()).toLocalDate() to (line?.segmentId ?: 0L)
+        before()
+        ShellNav.openSettings(SettingsPage.Transcript)
+    } }
 }
 
 private fun FieldValue.isEmpty(type: FieldType) = when (type) {

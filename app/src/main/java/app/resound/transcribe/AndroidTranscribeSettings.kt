@@ -329,7 +329,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
         val ticket = customSettings.testTicket()
         val testedSource = source.value
         if (testedSource == TranscribeSource.OfficialCloud)
-            return@withContext Result.failure(IllegalStateException("请在官方额度设置管理官方转写服务"))
+            return@withContext Result.failure(IllegalStateException("请在“官方服务”里管理官方转写服务"))
         val key = try { credential() } catch (caught: Exception) {
             FailureNotes.record("transcribe/AndroidTranscribeSettings.kt:158", caught)
             return@withContext Result.failure(IllegalStateException("密钥安全读取失败，请重新填写")) }

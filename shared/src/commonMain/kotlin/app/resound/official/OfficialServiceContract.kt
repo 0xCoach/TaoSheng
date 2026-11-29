@@ -178,6 +178,9 @@ interface OfficialSettings {
 }
 
 /** 官方服务。所有方法失败时抛 [OfficialException]。 */
+/** 体验点预查结果：能领时 credits 为这台手机能领的点数 */
+data class TrialStatus(val available: Boolean, val credits: Int)
+
 interface OfficialService {
     /** 最近一次的钱包快照；未注册时为 null */
     val wallet: StateFlow<Wallet?>
@@ -194,6 +197,9 @@ interface OfficialService {
 
     /** 第一次使用官方服务时调用：注册设备（如未注册）并领体验点数；领不到不算失败 */
     suspend fun claimTrialIfEligible(): Wallet
+
+    /** 这台手机此刻能不能领体验点、能领多少（只查不发；未注册时会先注册）。查不到（网络等）返回 null */
+    suspend fun trialStatus(): TrialStatus? = null
 
     suspend fun ledger(beforeId: String?, limit: Int): List<LedgerEntry>
     suspend fun dailyUsage(days: Int): List<DailyUsage>

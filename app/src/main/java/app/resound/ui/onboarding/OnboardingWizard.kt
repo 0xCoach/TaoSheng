@@ -106,7 +106,7 @@ fun OnboardingWizard(capture: CaptureController, transcripts: TranscriptReposito
                         app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Backup)
                     })
                     1 -> Permissions(capture) { page = 2 }
-                    // 装了官方服务：先给“用官方额度”，自己的密钥是第二选择
+                    // 装了官方服务：先给“用官方服务”，自己的密钥是第二选择
                     2 -> if (app.resound.ui.official.officialCloudAvailable) ModelChoice(onNext = { page = 3 }, onLater = { record("key_skipped"); page = 3 }, onBuy = {
                             finish("wizard_buy"); app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Credits)
                         })
@@ -290,7 +290,10 @@ private fun ModelProgress(big: Boolean = false) {
     }
 }
 
-/** 第 3 页（有官方服务时）：默认用官方额度；也可以改填自己的密钥。 */
+/**
+ * 第 3 页（有官方服务时）：默认用官方服务；也可以改填自己的密钥。
+ * 先向服务端预查这台手机能不能领体验点：能领就写明送多少；领不了就完全不提体验点，直接给购买、兑换码、恢复码。
+ */
 @Composable
 private fun ColumnScope.ModelChoice(onNext: () -> Unit, onLater: () -> Unit, onBuy: () -> Unit) {
     var ownKey by rememberSaveable { mutableStateOf(false) }
@@ -306,7 +309,17 @@ private fun ColumnScope.ModelChoice(onNext: () -> Unit, onLater: () -> Unit, onB
     var done by remember { mutableStateOf<app.resound.official.Wallet?>(null) }
     var consent by remember { mutableStateOf<app.resound.official.Processors?>(null) }
     var redeeming by remember { mutableStateOf(false) }
+    var restoring by remember { mutableStateOf(false) }
+    var newRecovery by remember { mutableStateOf<String?>(null) }
+    // 体验点预查：checking=true 时还在查；trial=null 表示没查到（网络等），按旧流程“点了再领”
+    var checking by remember { mutableStateOf(service != null) }
+    var trial by remember { mutableStateOf<app.resound.official.TrialStatus?>(null) }
     LaunchedEffect(Unit) { runCatching { service?.refreshCatalog() } }
+    LaunchedEffect(service) {
+        if (service == null) return@LaunchedEffect
+        trial = kotlinx.coroutines.withTimeoutOrNull(8_000) { service.trialStatus() }
+        checking = false
+    }
     // 支付方式 = 服务端开放的 ∩ 渠道包允许的（∩ 装了拉起器的，购买才算可用）
     val allowed = catalog?.payments.orEmpty() intersect AppGraph.channelPayments
     val canBuy = (allowed - app.resound.official.PaymentKind.Redeem).any { it in AppGraph.paymentLaunchers.keys }
@@ -315,80 +328,103 @@ private fun ColumnScope.ModelChoice(onNext: () -> Unit, onLater: () -> Unit, onB
         providers?.activate(app.resound.digest.OfficialLlmProvider.ID)
         record("official_chosen")
     }
+    // 领到、兑换到或转入了额度：确认处理方（没同意过时），再设为整理模型
+    fun opened(wallet: app.resound.official.Wallet) {
+        done = wallet
+        if (wallet.totalMillicredits <= 0 || service == null || settings == null) return
+        scope.launch {
+            try {
+                val list = service.processors()
+                if (settings.consentedProcessorsRevision.value == list.revision) activate() else consent = list
+            } catch (e: app.resound.official.OfficialException) { error = app.resound.ui.official.describe(e) }
+        }
+    }
     fun start() {
-        if (service == null || settings == null || busy) return
+        if (service == null || busy) return
         busy = true; error = null
         scope.launch {
             try {
                 val wallet = service.claimTrialIfEligible()
-                val list = service.processors()
-                if (settings.consentedProcessorsRevision.value == list.revision) { activate(); done = wallet }
-                else { consent = list; done = wallet }
+                trial = app.resound.official.TrialStatus(false, 0) // 领过或领不到，之后都不再提体验点
+                opened(wallet)
             } catch (e: app.resound.official.OfficialException) {
                 error = app.resound.ui.official.describe(e)
             } finally { busy = false }
         }
     }
+    val offer = trial?.takeIf { it.available }
     Spacer(Modifier.height(20.dp))
     ModelProgress()
     Spacer(Modifier.height(20.dp))
     Text("配置整理模型", style = RsType.title, color = c.text)
     Spacer(Modifier.height(8.dp))
-    Text("涛声用大模型把原话整理成一件件事、待办和每日回顾。直接用官方额度就行，不用注册别的平台。",
+    Text("涛声用大模型把原话整理成一件件事、待办和每日回顾。直接用官方服务就行，不用注册别的平台。",
         style = RsType.body, color = c.textSecondary)
     Spacer(Modifier.height(20.dp))
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
         Text("官方整理服务", style = RsType.headline, color = c.text)
         Spacer(Modifier.height(6.dp))
-        val trial = catalog?.trialCredits ?: 0
-        Text(buildString {
-            append("按实际用量扣点，每一笔都能在明细里看到。")
-            if (trial > 0) append("新手机首次使用送体验额度。") // 不写点数：通过硬件证明与否发的不一样，领完显示实际到账
-            append("录音转写默认在本机完成，不扣点。")
-        }, style = RsType.subhead, color = c.textSecondary)
+        Text("按实际用量扣点，每一笔都能在明细里看到。录音转写默认在本机完成，不扣点。", style = RsType.subhead, color = c.textSecondary)
         val w = done
-        if (w != null && consent == null) {
-            Spacer(Modifier.height(10.dp))
-            Text(when {
-                w.trialMillicredits > 0 -> "✓ 已领取 ${app.resound.ui.official.points(w.trialMillicredits)} 点体验额度"
-                w.totalMillicredits > 0 -> "✓ 已开通，剩余 ${app.resound.ui.official.points(w.totalMillicredits)} 点"
-                else -> "这台手机暂时领不到体验额度。" + when {
-                    canBuy && canRedeem -> "你可以购买额度、用兑换码充值，或者用自己的大模型密钥。"
-                    canRedeem -> "你可以用兑换码充值，或者用自己的大模型密钥。"
-                    else -> "你可以用自己的大模型密钥。"
-                }
-            }, style = RsType.subhead, color = if (w.totalMillicredits > 0) c.good else c.text)
+        when {
+            w != null && w.totalMillicredits > 0 -> {
+                Spacer(Modifier.height(10.dp))
+                Text(if (w.trialMillicredits > 0 && w.paidMillicredits == 0L) "✓ 已领取 ${app.resound.ui.official.points(w.trialMillicredits)} 点体验额度"
+                    else "✓ 已开通，剩余 ${app.resound.ui.official.points(w.totalMillicredits)} 点", style = RsType.subhead, color = c.good)
+            }
+            offer != null -> {
+                Spacer(Modifier.height(10.dp))
+                Text("这台手机可以免费领 ${offer.credits} 点体验额度。", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent)
+            }
         }
         error?.let { Spacer(Modifier.height(10.dp)); Text(it, style = RsType.subhead, color = c.critical) }
     }
-    val empty = done?.let { it.totalMillicredits == 0L && consent == null } == true
-    if (!empty) {
+    val opened = done?.let { it.totalMillicredits > 0 } == true
+    // 领不了体验点：查到不能领，或点了没领到
+    val noTrial = !opened && !checking && (trial?.available == false || done != null)
+    if (!noTrial && !opened) {
         Spacer(Modifier.height(14.dp))
         Text("我有自己的大模型密钥", style = RsType.subhead, color = c.accent, textAlign = TextAlign.Center,
             modifier = Modifier.fillMaxWidth().springClick { ownKey = true })
     }
     Spacer(Modifier.weight(1f).heightIn(min = 28.dp))
     when {
-        // 领不到体验额度：购买（支付开放时）为主、兑换码为次、自己的密钥为文字链接
-        empty -> {
+        opened -> ActionButton("继续", ActionKind.Primary, Modifier.fillMaxWidth(), enabled = consent == null, onClick = onNext)
+        // 领不了：购买（支付开放时）为主、兑换码、恢复码为次、自己的密钥为文字链接
+        noTrial -> {
             if (canBuy) ActionButton("购买额度", ActionKind.Primary, Modifier.fillMaxWidth(), onClick = onBuy)
             if (canRedeem) {
                 if (canBuy) Spacer(Modifier.height(10.dp))
                 ActionButton("输入兑换码", if (canBuy) ActionKind.Secondary else ActionKind.Primary, Modifier.fillMaxWidth()) { redeeming = true }
             }
+            Spacer(Modifier.height(10.dp))
+            ActionButton("换过手机？用恢复码转入", ActionKind.Secondary, Modifier.fillMaxWidth()) { restoring = true }
             Text("用自己的大模型密钥", style = RsType.subhead, color = c.accent, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(top = 14.dp).springClick { ownKey = true })
         }
-        done != null && consent == null -> ActionButton("继续", ActionKind.Primary, Modifier.fillMaxWidth(), onClick = onNext)
-        else -> ActionButton(if (busy) "正在开通…" else "用官方额度", ActionKind.Primary, Modifier.fillMaxWidth(), enabled = !busy) { start() }
+        checking -> ActionButton("正在连接官方服务…", ActionKind.Primary, Modifier.fillMaxWidth(), enabled = false) {}
+        else -> {
+            ActionButton(when { busy -> "正在开通…"; offer != null -> "领取 ${offer.credits} 点体验"; else -> "用官方服务" },
+                ActionKind.Primary, Modifier.fillMaxWidth(), enabled = !busy) { start() }
+            Text("换过手机？用恢复码转入", style = RsType.subhead, color = c.accent, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 14.dp).springClick { restoring = true })
+        }
     }
-    if (redeeming && service != null) app.resound.ui.official.RedeemSheet(service, onDone = { w -> redeeming = false; done = w }, onDismiss = { redeeming = false })
+    if (redeeming && service != null) app.resound.ui.official.RedeemSheet(service, onDone = { w -> redeeming = false; opened(w) }, onDismiss = { redeeming = false })
+    if (restoring && service != null) app.resound.ui.official.RestoreSheet(service,
+        onRestored = { code -> restoring = false; newRecovery = code }, // 先存好新恢复码，再确认处理方
+        onDismiss = { restoring = false })
+    newRecovery?.let { code ->
+        app.resound.ui.official.SaveRecoverySheet(service!!, code, first = false) {
+            newRecovery = null; service.wallet.value?.let(::opened)
+        }
+    }
     Text("以后再说", style = RsType.caption, color = c.textTertiary, textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().padding(top = 14.dp).springClick(onLater))
     consent?.let { list ->
         app.resound.ui.official.ConsentSheet(list, onAgree = {
             settings?.consentProcessors(list.revision); consent = null; activate()
-        }, onDismiss = { consent = null; done = null })
+        }, onDismiss = { consent = null })
     }
 }
 
@@ -466,7 +502,7 @@ private fun ColumnScope.DeepSeek(onNext: () -> Unit, onLater: () -> Unit, onBack
     Spacer(Modifier.weight(1f).heightIn(min = 28.dp))
     if (result?.isSuccess == true) ActionButton("继续", ActionKind.Primary, Modifier.fillMaxWidth(), onClick = onNext)
     else ActionButton(if (busy) "正在测试…" else "保存并测试", ActionKind.Primary, Modifier.fillMaxWidth(), enabled = !busy && key.isNotBlank()) { save(key) }
-    if (onBack != null) Text("改用官方额度", style = RsType.subhead, color = c.accent, textAlign = TextAlign.Center,
+    if (onBack != null) Text("改用官方服务", style = RsType.subhead, color = c.accent, textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().padding(top = 14.dp).springClick(onBack))
     Text("以后再说", style = RsType.caption, color = c.textTertiary, textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().padding(top = 14.dp).springClick(onLater))

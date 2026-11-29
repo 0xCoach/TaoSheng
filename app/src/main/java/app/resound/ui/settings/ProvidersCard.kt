@@ -118,7 +118,7 @@ fun ProvidersCard(providers: LlmProviders) {
                     val rank = backups.indexOf(p.id)
                     if (p.id == officialId) Text(when {
                         officialBlocked != null -> "暂时不可用"
-                        else -> "官方额度" + (wallet?.let { " · 剩余 " + app.resound.ui.official.points(it.totalMillicredits) + " 点" } ?: "") +
+                        else -> "官方服务" + (wallet?.let { " · 剩余 " + app.resound.ui.official.points(it.totalMillicredits) + " 点" } ?: "") +
                             if (failoverOn && backups.indexOf(p.id) in 0..1) " · 备用 ${backups.indexOf(p.id) + 1}" else ""
                     }, style = RsType.caption, color = if (officialBlocked != null) c.warning else c.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     else Text(p.model + when {
@@ -184,7 +184,7 @@ fun ProvidersCard(providers: LlmProviders) {
                         !failoverOn -> "已关闭：只用当前模型"
                         backups.isEmpty() -> "再添加一个服务商并填好密钥，就能当备用"
                         else -> "当前模型断网、出错、余额不足或密钥失效时，按顺序换用备用模型。这时内容会发给备用服务商。" +
-                            if (official != null && !creditFallback) "官方整理服务要在“官方额度”里打开兜底才会当备用。" else ""
+                            if (official != null && !creditFallback) "官方整理服务要在“官方服务”里打开兜底才会当备用。" else ""
                     }, style = RsType.caption, color = c.textSecondary)
                 }
                 Spacer(Modifier.width(12.dp))

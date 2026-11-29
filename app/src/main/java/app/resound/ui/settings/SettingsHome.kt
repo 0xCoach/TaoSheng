@@ -147,6 +147,21 @@ internal fun SettingsList(
             }
             return@LazyColumn
         }
+        // ---------- 官方服务：唯一和钱有关的一项，单独一张放最上面，直接显示余额 ----------
+        officialService?.let { svc ->
+            item {
+                val w = svc.wallet.collectAsStateWithLifecycle().value
+                Group {
+                    SRow(SettingsGlyph.Bolt, Tints.credits, SettingsPage.Credits.title,
+                        when {
+                            w == null -> "整理、问问、云端转写，按用量扣点"
+                            w.totalMillicredits <= 0 -> "额度用完了，点这里充值"
+                            else -> "剩余 " + app.resound.ui.official.points(w.totalMillicredits) + " 点"
+                        },
+                        alert = if (w != null && w.totalMillicredits <= 0) c.warning else null) { onOpen(SettingsPage.Credits) }
+                }
+            }
+        }
         // ---------- 体检 ----------
         report?.let { r -> item { HealthCard(r, capture, onOpen) } }
 
@@ -214,13 +229,6 @@ internal fun SettingsList(
                 }
                 SRow(SettingsGlyph.Sparkle, Tints.model, SettingsPage.Model.title, modelLine,
                     alert = when { !llmKey || (bal != null && !bal.available) -> c.critical; low -> c.warning; else -> null }) { onOpen(SettingsPage.Model) }
-                officialService?.let { svc ->
-                    val w = svc.wallet.collectAsStateWithLifecycle().value
-                    Divider()
-                    SRow(SettingsGlyph.Bolt, Tints.credits, SettingsPage.Credits.title,
-                        w?.let { app.resound.ui.official.points(it.totalMillicredits) + " 点" } ?: "未使用",
-                        alert = if (w != null && w.totalMillicredits <= 0) c.warning else null) { onOpen(SettingsPage.Credits) }
-                }
                 Divider()
                 val skillList = app.resound.ui.skills.skillRepo().skills.collectAsStateWithLifecycle().value
                 SRow(SettingsGlyph.Grid, Tints.skills, SettingsPage.Skills.title, "开了 ${skillList.count { it.enabled && it.origin != app.resound.skills.SkillOrigin.Core }} 个") { onOpen(SettingsPage.Skills) }

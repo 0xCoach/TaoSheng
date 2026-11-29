@@ -53,7 +53,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /*
- * 官方额度页（卡 U1–U4）。方案：docs/方案/官方额度方案.md。
+ * 官方服务页（卡 U1–U4）。方案：docs/方案/官方额度方案.md。
  * 余额以服务端为准；所有价格、点数、换算说明都来自服务端目录，这里不写死。
  * 支付方式 = 渠道包允许的 ∩ 服务端开放的 ∩ 本机装配了拉起器的。
  */
@@ -101,6 +101,14 @@ fun CreditsPage(
         }
     }
     LaunchedEffect(service) { reload() }
+    // 体验点预查：钱包里还没有点数时才查（查询会注册设备，打开这页说明用户对官方服务有兴趣）
+    var trialOffer by remember { mutableStateOf<Int?>(null) }
+    var claiming by remember { mutableStateOf(false) }
+    LaunchedEffect(service, wallet?.totalMillicredits, wallet?.trialMillicredits) {
+        val w = wallet
+        trialOffer = if (w != null && (w.totalMillicredits > 0 || w.paidMillicredits > 0)) null
+            else service.trialStatus()?.takeIf { it.available }?.credits
+    }
     // 有充值点数却还没恢复码（例如在新手引导里兑换的）：进页面时提醒一次存好，否则换机会丢额度
     var recoveryPrompted by remember { mutableStateOf(false) }
     LaunchedEffect(wallet?.paidMillicredits, wallet?.hasRecoveryCode) {
@@ -123,7 +131,14 @@ fun CreditsPage(
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottom + 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         if (!available) Banner("官方服务暂时不可用。转写会用本机完成，整理稍后自动补做，录音不受影响。")
-        BalanceHero(wallet, catalog)
+        BalanceHero(wallet, catalog, trialOffer, claiming) {
+            claiming = true
+            scope.launch {
+                try { service.claimTrialIfEligible(); trialOffer = null; reload() }
+                catch (e: OfficialException) { error = describe(e) }
+                finally { claiming = false }
+            }
+        }
         error?.let { Text(it, style = RsType.caption, color = c.critical, modifier = Modifier.padding(horizontal = 4.dp)) }
 
         // 目录没拉到时，渠道允许兑换就照样给兑换入口（兑换不依赖目录）
@@ -137,9 +152,7 @@ fun CreditsPage(
 
         UseCard(settings, onOpenTranscript)
         RecoveryCard(wallet, onRestore = { sheet = Sheet.Restore }, onRegenerate = { sheet = Sheet.SaveRecovery(null) })
-        RulesCard(catalog, onProcessors = {
-            scope.launch { runCatching { service.processors() }.onSuccess { processors = it; sheet = Sheet.ProcessorList } }
-        })
+        RulesCard(catalog)
     }
 
     when (val s = sheet) {
@@ -147,7 +160,6 @@ fun CreditsPage(
         is Sheet.Consent -> processors?.let { p ->
             ConsentSheet(p, onAgree = { settings.consentProcessors(p.revision); sheet = s.then }, onDismiss = { sheet = null })
         }
-        Sheet.ProcessorList -> processors?.let { p -> ConsentSheet(p, onAgree = null, onDismiss = { sheet = null }) }
         is Sheet.Pay -> PaySheet(service, s.product, s.kind, launchers[s.kind],
             onDone = { w ->
                 sheet = if (!w.hasRecoveryCode) Sheet.SaveRecovery(null) else null
@@ -164,7 +176,6 @@ fun CreditsPage(
 
 private sealed interface Sheet {
     data class Consent(val then: Sheet) : Sheet
-    data object ProcessorList : Sheet
     data class Pay(val product: Product, val kind: PaymentKind) : Sheet
     data object Redeem : Sheet
     /** [code] 为 null 时进面板后再向服务端要一个新码；不为 null 表示恢复成功后服务端已给出新码 */
@@ -176,10 +187,10 @@ private sealed interface Sheet {
 // ---------- 余额 ----------
 
 @Composable
-private fun BalanceHero(wallet: Wallet?, catalog: Catalog?) {
+private fun BalanceHero(wallet: Wallet?, catalog: Catalog?, trialOffer: Int?, claiming: Boolean, onClaim: () -> Unit) {
     val c = Rs.colors
     RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
-        Text("官方额度", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.textSecondary)
+        Text("余额", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.textSecondary)
         Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(top = 6.dp)) {
             Text(wallet?.let { points(it.totalMillicredits) } ?: "—", style = RsType.largeTitle, color = c.text)
             Text(" 点", style = RsType.headline, color = c.textSecondary, modifier = Modifier.padding(bottom = 4.dp))
@@ -193,13 +204,16 @@ private fun BalanceHero(wallet: Wallet?, catalog: Catalog?) {
             if (parts.isNotEmpty()) Text(parts.joinToString(" · "), style = RsType.caption, color = c.textTertiary)
             val minutes = catalog?.minutesPerCredit?.get(OfficialFeature.Digest)
             if (minutes != null && w.totalMillicredits > 0) {
-                val hours = w.totalMillicredits / 1000.0 * minutes / 60
-                Text("约够整理 ${hoursText(hours)} 的说话", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 8.dp))
+                Text("约够整理 ${minutesText(w.totalMillicredits / 1000.0 * minutes)}的说话", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 8.dp))
             }
-            if (w.totalMillicredits <= 0) Text("额度用完了。整理会改用你自己的模型服务（如有），转写自动回到本机。",
+            if (w.totalMillicredits <= 0 && trialOffer == null) Text("额度用完了。整理会改用你自己的模型服务（如有），转写自动回到本机。",
                 style = RsType.subhead, color = c.warning, modifier = Modifier.padding(top = 8.dp))
-        } else {
-            Text("第一次使用官方服务时会送你一些体验点数。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 8.dp))
+        }
+        // 只有服务端确认这台手机能领时才提体验点；领不了就不提，下面直接是充值
+        if (trialOffer != null) {
+            Text("这台手机可以免费领 $trialOffer 点体验额度。", style = RsType.subhead, color = c.accent, modifier = Modifier.padding(top = 8.dp))
+            ActionButton(if (claiming) "正在领取…" else "领取 $trialOffer 点体验", ActionKind.Primary, Modifier.fillMaxWidth().padding(top = 12.dp),
+                enabled = !claiming, onClick = onClaim)
         }
     }
 }
@@ -256,7 +270,7 @@ private fun ProductTile(p: Product, cat: Catalog, selected: Boolean, modifier: M
         Text(yuan(p.priceFen), style = RsType.title, color = c.text)
         Text("$total 点", style = RsType.subhead, color = c.textSecondary)
         if (p.bonusCredits > 0) Text("含赠 ${p.bonusCredits}", style = RsType.caption, color = c.good)
-        if (minutes != null) Text("约 ${hoursText(total * minutes / 60.0)}", style = RsType.caption, color = c.textTertiary)
+        if (minutes != null) Text("约 ${minutesText(total * minutes.toDouble())}", style = RsType.caption, color = c.textTertiary)
     }
 }
 
@@ -428,7 +442,7 @@ private fun RecoveryCard(wallet: Wallet?, onRestore: () -> Unit, onRegenerate: (
 }
 
 @Composable
-private fun SaveRecoverySheet(service: OfficialService, given: String?, first: Boolean, onDone: () -> Unit) {
+internal fun SaveRecoverySheet(service: OfficialService, given: String?, first: Boolean, onDone: () -> Unit) {
     // 生成后钱包会刷新成“已有恢复码”，标题按打开时的状态定，不跟着变
     val first = remember { first }
     val c = Rs.colors
@@ -462,7 +476,7 @@ private fun SaveRecoverySheet(service: OfficialService, given: String?, first: B
 }
 
 @Composable
-private fun RestoreSheet(service: OfficialService, onRestored: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun RestoreSheet(service: OfficialService, onRestored: (String) -> Unit, onDismiss: () -> Unit) {
     val c = Rs.colors
     val scope = rememberCoroutineScope()
     var code by remember { mutableStateOf("") }
@@ -485,7 +499,7 @@ private fun RestoreSheet(service: OfficialService, onRestored: (String) -> Unit,
 // ---------- 规则与处理方 ----------
 
 @Composable
-private fun RulesCard(catalog: Catalog?, onProcessors: () -> Unit) {
+private fun RulesCard(catalog: Catalog?) {
     val c = Rs.colors
     val uri = LocalUriHandler.current
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
@@ -494,13 +508,12 @@ private fun RulesCard(catalog: Catalog?, onProcessors: () -> Unit) {
             "整理、问问、语音转写都按实际消耗扣点，每一笔都能在明细里看到。",
             "扣点标准公开；调整前会在这里提前公告，只影响之后的使用。",
             "调用失败会自动退回点数。",
-            "使用官方额度时，录音和文字经涛声服务器转发给模型服务商，不保存；用你自己的密钥时不经过涛声服务器。",
+            "使用官方服务时，录音和文字经官方服务器转发给模型服务商，不保存；用你自己的密钥时不经过官方服务器。",
         )
         lines.forEach { Text("· $it", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp)) }
         catalog?.notices?.forEach { n -> Text("公告：${n.text}", style = RsType.subhead, color = c.warning, modifier = Modifier.padding(top = 8.dp)) }
-        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            catalog?.pricingUrl?.let { url -> Pill("扣点标准", false) { runCatching { uri.openUri(url) } } }
-            Pill("数据经过谁", false, onProcessors)
+        catalog?.pricingUrl?.let { url ->
+            Row(Modifier.padding(top = 10.dp)) { Pill("扣点标准", false) { runCatching { uri.openUri(url) } } }
         }
     }
 }
@@ -510,7 +523,7 @@ internal fun ConsentSheet(p: Processors, onAgree: (() -> Unit)?, onDismiss: () -
     val c = Rs.colors
     val uri = LocalUriHandler.current
     RsSheet(if (onAgree != null) "使用前请确认" else "数据经过谁",
-        "使用官方额度时，你的录音和文字会交给下面这些处理方。它们只为完成本次请求处理数据" +
+        "使用官方服务时，你的录音和文字会交给下面这些处理方。它们只为完成本次请求处理数据" +
             if (p.trainingUse == "none") "，不会用于训练模型。" else "。", onDismiss = onDismiss) {
         p.items.forEach { it ->
             Row(Modifier.fillMaxWidth().springClick { runCatching { uri.openUri(it.privacyUrl) } }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -564,11 +577,8 @@ internal fun points(milli: Long): String {
 
 internal fun yuan(fen: Long) = if (fen % 100 == 0L) "¥${fen / 100}" else "¥%d.%02d".format(fen / 100, fen % 100)
 
-private fun hoursText(h: Double) = when {
-    h < 1 -> "${(h * 60).toInt().coerceAtLeast(1)} 分钟"
-    h < 10 -> "%.1f 小时".format(h).replace(".0 ", " ")
-    else -> "${h.toInt()} 小时"
-}
+/** 点数能用多久一律按分钟说（数字直观，和常见说法一致），不换算成小时 */
+internal fun minutesText(minutes: Double) = if (minutes < 1) "不到 1 分钟" else "${minutes.toLong()} 分钟"
 
 private fun groupCode(code: String) = code.filter { it.isLetterOrDigit() }.chunked(RecoveryCodeFormat.GROUP).joinToString("-")
 

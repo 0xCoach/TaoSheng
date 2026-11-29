@@ -92,6 +92,14 @@ class OfficialClient(
         refreshWallet()
     }
 
+    override suspend fun trialStatus(): TrialStatus? = try {
+        call("trial/status") { json, _ ->
+            val o = json.jsonObject
+            val credits = o.getValue("credits").jsonPrimitive.int
+            TrialStatus(o.getValue("available").jsonPrimitive.boolean && credits > 0, credits)
+        }
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+
     override suspend fun ledger(beforeId: String?, limit: Int): List<LedgerEntry> {
         val cursor = beforeId?.let { "&before=${it.encodeURLParameter()}" }.orEmpty()
         return try {

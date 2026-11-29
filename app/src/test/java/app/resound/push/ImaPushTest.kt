@@ -1,0 +1,237 @@
+package app.resound.push
+
+import android.app.Application
+import android.content.Context
+import app.resound.data.*
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.mockwebserver.*
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.Collections
+import java.util.UUID
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [29], manifest = Config.NONE, application = Application::class)
+class ImaPushTest {
+    @get:Rule val temp = TemporaryFolder()
+    private val context: Context get() = RuntimeEnvironment.getApplication()
+    private val zone = ZoneId.of("Asia/Shanghai")
+    private val date = LocalDate.of(2026, 10, 24)
+    private val at = date.atTime(10, 0).atZone(zone).toInstant().toEpochMilli()
+    private val ima = mapOf("clientId" to "fake-client-id", "apiKey" to "fake-api-key", "folder" to "涛声")
+    private val message = PushMessage("每日记忆文档 · $date", "$date 的记忆文档", PushTopic.DailyMemory, null, at)
+    private fun daily(markdown: String = "# 每日记忆文档 · $date\n\n正文", append: String? = null, noteId: String? = null): PushMessage {
+        val memory = JSONObject().put("type", "daily_memory").put("date", "$date").put("markdown", markdown)
+        append?.let { memory.put("imaAppend", it) }
+        noteId?.let { memory.put("imaNoteId", it) }
+        return message.copy(memory = memory)
+    }
+    private fun event(id: Long, title: String = "讨论测试方案") = MemoryEventEntity(id, at, at + 60_000, "工作", title, "确定虚构样例的验证范围",
+        "[\"采用模拟服务\"]", "[\"我\"]", null, null, null, true, false, at, "test", true, at)
+
+    /** 假的 ima 笔记接口：记下每篇笔记的内容；recent 是最近修改的那一页，search 决定按标题能搜到什么。 */
+    private class Ima : AutoCloseable {
+        val notes = mutableMapOf<String, String>()
+        var recent = JSONArray()
+        var listEnd = true
+        var search = JSONArray()
+        var refuseAppend: String? = null
+        var refuseImport: String? = null
+        var refuseAuth = false
+        var refuseAll: String? = null
+        val calls = Collections.synchronizedList(mutableListOf<Pair<String, JSONObject>>())
+        val originals = Collections.synchronizedList(mutableListOf<Request>())
+        val server = MockWebServer().apply { dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.requestUrl!!.encodedPath.substringAfterLast('/')
+                val body = JSONObject(request.body.readUtf8())
+                calls += path to body
+                fun ok(data: JSONObject) = MockResponse().setResponseCode(200).setBody(JSONObject().put("code", 0).put("msg", "成功").put("data", data).toString())
+                fun refuse(msg: String, code: Int = 210006) = MockResponse().setResponseCode(200).setBody(JSONObject().put("code", code).put("msg", msg).toString())
+                if (refuseAuth) return MockResponse().setResponseCode(401).setBody(JSONObject().put("code", 200002).put("msg", "skill auth failed").toString())
+                refuseAll?.let { return refuse(it) }
+                return when (path) {
+                    "import_doc" -> refuseImport?.let { refuse(it, 210003) } ?: run {
+                        val id = "n${notes.size + 1}"; notes[id] = body.getString("content"); ok(JSONObject().put("note_id", id))
+                    }
+                    "append_doc" -> refuseAppend?.let { refuse(it) } ?: run {
+                        val id = body.getString("note_id"); notes[id] = notes[id].orEmpty() + body.getString("content"); ok(JSONObject().put("note_id", id))
+                    }
+                    "list_note" -> ok(JSONObject().put("note_book_list", recent).put("is_end", listEnd))
+                    "search_note" -> ok(JSONObject().put("search_note_infos", search))
+                    else -> refuse("unknown $path")
+                }
+            }
+        }; start() }
+        // 保留并检查生产请求的地址，再只在测试里转到本地假服务器。
+        val transport = PushTransport(OkHttpClient.Builder().addInterceptor { chain ->
+            originals += chain.request()
+            chain.proceed(chain.request().newBuilder().url(server.url(chain.request().url.encodedPath)).build())
+        }.build())
+        override fun close() = server.shutdown()
+    }
+
+    @Test fun plainAndDayNotesGoToOfficialApiWithCredentialHeadersAndNotebook() = runBlocking {
+        Ima().use { f ->
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, message.copy(title = "测试推送", body = "## 内容\n**重点**", topic = null)).getOrThrow()
+            val create = f.calls.single()
+            assertEquals("import_doc", create.first)
+            assertEquals(1, create.second.getInt("content_format"))
+            assertEquals("# 测试推送\n\n## 内容\n**重点**", create.second.getString("content"))
+            assertEquals("涛声", create.second.getString("folder_name"))
+            val request = f.originals.single()
+            assertEquals("https://ima.qq.com/openapi/note/v1/import_doc", request.url.toString())
+            assertEquals("POST", request.method)
+            assertEquals("fake-client-id", request.header("ima-openapi-clientid"))
+            assertEquals("fake-api-key", request.header("ima-openapi-apikey"))
+            assertTrue(request.body!!.contentType().toString().startsWith("application/json"))
+
+            val day = daily("# 标题\n\n正文")
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, ima - "folder", day).getOrThrow()
+            // 没有笔记编号：先在最近的笔记里按标题找一次，找不到才新建
+            assertEquals(listOf("import_doc", "list_note", "import_doc"), f.calls.map { it.first })
+            assertEquals("# 标题\n\n正文", f.calls.last().second.getString("content"))
+            assertFalse(f.calls.last().second.has("folder_name"))
+            assertEquals("n2", day.memory!!.getString("imaNoteId"))
+
+            // 凭证放在请求头里：缺了、带换行或非 ASCII 都不发请求
+            listOf(ima - "apiKey", ima + ("apiKey" to "密钥"), ima + ("apiKey" to "fake-api-key\r\nX-Injected: 1")).forEach { values ->
+                assertTrue(f.transport.send(PushKind.Ima, PushFormat.Markdown, values, message).isFailure)
+            }
+            assertEquals(3, f.calls.size)
+        }
+    }
+
+    @Test fun appendsToKnownNoteAndRebuildsOnlyWhenNoteIsGone() = runBlocking {
+        Ima().use { f ->
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, daily(append = "新增", noteId = "n7")).getOrThrow()
+            val append = f.calls.single()
+            assertEquals("append_doc", append.first); assertEquals("n7", append.second.getString("note_id")); assertEquals("新增", append.second.getString("content"))
+            // 没有新内容就不连 ima
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, daily(noteId = "n7")).getOrThrow()
+            assertEquals(1, f.calls.size)
+            // 追加被拒、笔记被用户删了：按标题搜不到才重建
+            f.refuseAppend = "笔记已被删除"
+            val rebuilt = daily(append = "新增", noteId = "n7")
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, rebuilt).getOrThrow()
+            assertEquals(listOf("append_doc", "list_note", "import_doc"), f.calls.drop(1).map { it.first })
+            assertEquals("n2", rebuilt.memory!!.getString("imaNoteId"))
+            assertEquals("# 每日记忆文档 · $date\n\n正文", f.notes.getValue("n2"))
+            // 追加被拒但笔记还在（限频、断网）：照常报错，不另建一篇
+            f.recent = JSONArray().put(JSONObject().put("note_id", "n2").put("title", message.title))
+            val error = f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, daily(append = "新增", noteId = "n2")).exceptionOrNull()!!
+            assertTrue(error.message!!.contains("笔记已被删除"))
+            assertEquals(listOf("append_doc", "list_note"), f.calls.drop(4).map { it.first })
+        }
+    }
+
+    @Test fun findsTheExactTitleAmongRecentNotesThenBySearch() = runBlocking {
+        Ima().use { f ->
+            f.recent = JSONArray().put(JSONObject().put("note_id", "other").put("title", "${message.title} 备份"))
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, daily(append = "新增")).getOrThrow()
+            // 标题相近的不算；笔记不到一页时列表已是全部，不用再搜，直接新建
+            assertEquals(listOf("list_note", "import_doc"), f.calls.map { it.first })
+            f.recent.put(JSONObject().put("note_id", "recent").put("title", message.title))
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, daily(append = "新增")).getOrThrow()
+            assertEquals(listOf("list_note", "append_doc"), f.calls.drop(2).map { it.first }); assertEquals("recent", f.calls.last().second.getString("note_id"))
+            // 笔记超过一页：列表里没有的更早笔记再按标题搜
+            f.recent = JSONArray(); f.listEnd = false
+            f.search = JSONArray().put(JSONObject().put("note_book_info", JSONObject().put("note_id", "old").put("title", message.title)))
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, daily(append = "新增")).getOrThrow()
+            assertEquals(listOf("list_note", "search_note", "append_doc"), f.calls.drop(4).map { it.first }); assertEquals("old", f.calls.last().second.getString("note_id"))
+        }
+    }
+
+    @Test fun wrongCredentialsAndUnknownNotebookAreExplained() = runBlocking {
+        Ima().use { f ->
+            f.refuseAuth = true
+            assertEquals("ima 笔记：Client ID 或 API Key 不对或已过期，到 ima.qq.com/agent-interface 重新获取",
+                f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, message).exceptionOrNull()!!.message)
+            f.refuseAuth = false; f.refuseImport = "ImportDoc Markdown2Json fail"
+            assertEquals("ima 笔记：ImportDoc Markdown2Json fail；填了笔记本时，多半是这个笔记本在 ima 里不存在",
+                f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, message).exceptionOrNull()!!.message)
+            // 没填笔记本就不往这上面引
+            assertEquals("ima 笔记：ImportDoc Markdown2Json fail", f.transport.send(PushKind.Ima, PushFormat.Markdown, ima - "folder", message).exceptionOrNull()!!.message)
+        }
+    }
+
+    @Test fun refusedCodesAreReportedWithoutLeakingTheKey() = runBlocking {
+        Ima().use { f ->
+            f.refuseAll = "apikey auth failed fake-api-key fake-client-id https://ima.qq.com/openapi/note/v1/import_doc"
+            val error = f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, message).exceptionOrNull()!!
+            assertTrue(error.message!!.contains("ima 笔记：")); assertTrue(error.message!!.contains("auth failed"))
+            assertFalse(error.message!!.contains("fake-api-key")); assertFalse(error.message!!.contains("fake-client-id")); assertFalse(error.message!!.contains("https://"))
+        }
+    }
+
+    private suspend fun runtime(f: Ima, clock: () -> Long = { at }): Triple<SubscriptionRuntime, PushChannel, File> {
+        val sub = PushSubscription.ForAgents.copy(backfillDays = null, fullCheckAt = null)
+        val ch = PushChannel(1, PushKind.Ima, "测试", true, Subscriptions.topics(sub), PushFormat.Markdown, "", subscription = sub)
+        val directory = temp.newFolder()
+        val r = SubscriptionRuntime(context.getSharedPreferences(UUID.randomUUID().toString(), 0), directory, { ch }, { ch to ima }, f.transport, { _, _, _ -> }, { _, _, _ -> }, clock, { zone })
+        return Triple(r, ch, directory)
+    }
+
+    @Test fun subscriptionCreatesOneNotePerDayThenAppendsOnlyWhatChanged() = runBlocking {
+        Ima().use { f ->
+            var snapshot = PushSnapshot(events = listOf(event(1)), reviews = listOf(ReviewEntity(1, "daily", "$date", "$date", "完成讨论", "[]", at, "test")))
+            val (r, _, directory) = runtime(f)
+            r.source = { _, _ -> snapshot }
+            r.run(1).getOrThrow()
+            // 第一次没有笔记编号：先在最近的笔记里按标题找（重装后接着写同一篇），找不到才新建
+            assertEquals(listOf("list_note", "import_doc"), f.calls.map { it.first })
+            val create = f.calls.last().second.getString("content")
+            assertTrue(create.startsWith("# 每日记忆文档 · $date\n\n本文时间为"))
+            assertTrue(create.contains("E1")); assertTrue(create.contains("完成讨论")); assertFalse("不带文件头", create.contains("类型:"))
+            val path = MemoryFolder.dailyPath(date)
+            val state = PushSyncState(File(directory, "1.json"))
+            assertEquals("n1", state.files.getJSONObject(path).getString("noteId"))
+            assertEquals(setOf("event:1", "review:1"), state.files.getJSONObject(path).getJSONObject("records").keys().asSequence().toSet())
+
+            val count = f.calls.size; r.run(1).getOrThrow(); assertEquals("没变化不再连 ima", count, f.calls.size)
+            snapshot = snapshot.copy(events = listOf(event(1), event(2, "补一条")))
+            r.run(1).getOrThrow()
+            val append = f.calls.last()
+            assertEquals("append_doc", append.first); assertEquals("n1", append.second.getString("note_id"))
+            val content = append.second.getString("content")
+            assertTrue(content.contains("追加于")); assertTrue(content.contains("E2")); assertFalse(content.contains("### E1"))
+            assertEquals(count + 1, f.calls.size)
+            // 回顾内容变了：只追加回顾这一段
+            snapshot = snapshot.copy(reviews = listOf(ReviewEntity(1, "daily", "$date", "$date", "换个说法", "[]", at, "test")))
+            r.run(1).getOrThrow()
+            val review = f.calls.last().second.getString("content")
+            assertEquals("append_doc", f.calls.last().first); assertTrue(review.contains("换个说法")); assertFalse(review.contains("E2"))
+        }
+    }
+
+    @Test fun summaryPushAppendsOnlyTheReviewAndKeepsRecordFingerprints() = runBlocking {
+        Ima().use { f ->
+            var clock = at
+            var snapshot = PushSnapshot(events = listOf(event(1)))
+            val (r, ch, directory) = runtime(f) { clock }
+            r.source = { _, _ -> snapshot }
+            r.run(1).getOrThrow()
+            snapshot = snapshot.copy(events = listOf(event(1), event(2, "等整理结果自己的触发点")),
+                reviews = listOf(ReviewEntity(1, "daily", "$date", "$date", "新回顾", "[]", at, "test")))
+            // 摘要按“有新内容就推”的间隔（30 分钟）合并推：只追加回顾，新事件不跟着提前出去
+            clock += 30 * 60_000 + 1000; r.changed(ch, summary = true); assertFalse(r.scheduled(1))
+            val content = f.calls.last().second.getString("content")
+            assertEquals("append_doc", f.calls.last().first)
+            assertTrue(content.contains("新回顾")); assertFalse(content.contains("等整理结果自己的触发点"))
+            assertEquals(setOf("event:1", "review:1"), PushSyncState(File(directory, "1.json")).files.getJSONObject(MemoryFolder.dailyPath(date)).getJSONObject("records").keys().asSequence().toSet())
+        }
+    }
+}

@@ -113,8 +113,8 @@ internal class SubscriptionRuntime(
         if (channelById(id)?.enabled != true) return false
         if ((deadline(id) ?: Long.MAX_VALUE) > now()) { plan(id, true); return false }
         val result = run(id, manual = false)
-        // 卡 210：被坚果云等限流时不按 30 秒起的指数退避猛试（日志里 17:59/18:01/18:05 连撞），隔 10 分钟再续传
-        if (result.exceptionOrNull()?.message?.let { "限流" in it || "太频繁" in it } == true) {
+        // 卡 210：被坚果云等限流时不按 30 秒起的指数退避猛试（日志里 17:59/18:01/18:05 连撞），隔 10 分钟再续传；ima 的说法是“限频”
+        if (result.exceptionOrNull()?.message?.let { "限流" in it || "太频繁" in it || "限频" in it } == true) {
             change(id) { it.put("batchAt", now() + THROTTLE_MS) }
             plan(id, true)
             return false
@@ -229,8 +229,9 @@ internal class SubscriptionRuntime(
                             sendDocuments(channel, values, data, s, files, state, false, started).also { RecordDelta.acknowledge(current, state) }
                         }
                     }
-                    channel.kind in setOf(PushKind.Notion, PushKind.Telegram, PushKind.Email) -> sendDocuments(channel, values, if (dayFinal) PushSnapshot() else data, s, files, state, channel
-                        .kind == PushKind.Notion && (dayFinal || s.incremental && !rebuild), started)
+                    // ima 只能追加，没有“整篇重发”可言，始终按天比对。
+                    channel.kind in setOf(PushKind.Notion, PushKind.Ima, PushKind.Telegram, PushKind.Email) -> sendDocuments(channel, values, if (dayFinal) PushSnapshot() else data, s, files, state,
+                        channel.kind == PushKind.Ima || channel.kind == PushKind.Notion && (dayFinal || s.incremental && !rebuild), started, summaryOnly)
                     else -> throw PushFailure("这个通道只支持摘要和提醒")
                 }
                 if(channel.kind==PushKind.Webhook) {
@@ -327,14 +328,8 @@ internal class SubscriptionRuntime(
             old.keys().asSequence().associateWith { old.optInt(it) }, dates.groupingBy { it }.eachCount())
     }
     private suspend fun sendDocuments(channel: PushChannel, values: Map<String, String>, data: PushSnapshot, s: PushSubscription,
-        files: Map<String, String>, state: PushSyncState, incremental: Boolean, at: Long): String {
-        val documents = files.filterKeys { it.startsWith("daily/") }.toSortedMap()
-        data.reviews.filter { it.type != "daily" }.forEach { review ->
-            val date = LocalDate.parse(review.startDate)
-            val path = MemoryFolder.dailyPath(date)
-            val week = files[MemoryFolder.weekPath(date)] ?: return@forEach
-            documents[path] = (documents[path] ?: MemoryFolder.card("每日记录", "$date", "每周回顾", "$date · 每周回顾", 1, "")) + "\n" + week
-        }
+        files: Map<String, String>, state: PushSyncState, incremental: Boolean, at: Long, summariesOnly: Boolean = false): String {
+        val documents = dayDocuments(data, files)
         if (channel.kind == PushKind.Webhook) state.files.keys().asSequence().toList().filter { PushTrace.current()?.skipped.isNullOrEmpty() && it.startsWith("daily/") &&
             it !in documents }.forEach { path ->
             documents[path] = MemoryFolder.card("每日记录", path.substringAfterLast('/').take(10), "已删除或移出范围", "当天已无记录", 0, "")
@@ -353,17 +348,26 @@ internal class SubscriptionRuntime(
                     else -> day(record.optLong("start", record.optLong("at")), zone()).toString() == date
                 }
             }
+            val ima = if (channel.kind == PushKind.Ima) ImaAppend.build(data, s, records, state.files.optJSONObject(path), summariesOnly, LocalDate.parse(date), at, zone()) else null
+            // ima 的标题取自一级标题，要固定下来才搜得到；文件头是给智能体看的，不带。
             val payload = JSONObject().put("type", "daily_memory").put("version", 1).put("app", "resound").put("date", date).put("generatedAt", at)
                 .put("utcOffset", app.resound.platform.HistoricalZones.history().let { h -> h.offset(h.zonesOn(kotlinx.datetime.LocalDate.parse(date)).first().from) })
-                .put("markdown", body.replace(MemoryFolder.UPDATED, MemoryFolder.updatedText(at)))
+                .put("markdown", if (ima == null) body.replace(MemoryFolder.UPDATED, MemoryFolder.updatedText(at)) else "# 每日记忆文档 · $date\n\n" + imaBody(markdown, transcript))
                 .put("data", JSONObject().apply {
                     listOf("event" to "events", "item" to "items", "card" to "cards", "review" to "reviews", "line" to "lines").forEach { (kind, key) ->
                         if (kind != "line" || s.lines != LinesMode.Off) put(key, JSONArray(records.filterKeys { it.startsWith("$kind:") }.values.toList()))
                     }
                     put("review", records.filterKeys { it.startsWith("review:") }.values.firstOrNull() ?: JSONObject.NULL)
                 })
+            ima?.let { append ->
+                append.markdown?.let { payload.put("imaAppend", it) }
+                state.files.optJSONObject(path)?.optString("noteId")?.takeIf(String::isNotBlank)?.let { payload.put("imaNoteId", it) }
+            }
             transport.send(channel.kind, channel.format, values, PushMessage("每日记忆文档 · $date", "$date 的记忆文档", PushTopic.DailyMemory, null, at, memory = payload)).getOrThrow()
-            state.files.put(path, JSONObject().put("sourceHash", hash))
+            val fingerprint = JSONObject().put("sourceHash", hash)
+            // 记下已写进笔记的记录指纹和笔记编号，下次只追加变化；笔记编号由发送层写回。
+            ima?.let { fingerprint.put("records", JSONObject(it.hashes)); payload.optString("imaNoteId").takeIf(String::isNotBlank)?.let { id -> fingerprint.put("noteId", id) } }
+            state.files.put(path, fingerprint)
             state.templates.put(path, files[path] ?: markdown)
             files.filterKeys { it.startsWith("weekly/") }.forEach { (key, value) -> state.templates.put(key, value) }
             if (transcript.isNotEmpty()) state.templates.put(MemoryFolder.transcriptPath(LocalDate.parse(date)), transcript)

@@ -44,6 +44,8 @@ internal object PushFields {
                 required("password")
             }
             PushKind.Notion -> { ascii(required("token")); databaseId(required("databaseId")) }
+            // 凭证放在请求头里，只收可见 ASCII，杜绝换行注入。
+            PushKind.Ima -> { ascii(required("clientId")); ascii(required("apiKey")) }
             PushKind.LocalFolder -> {
                 val uri = android.net.Uri.parse(required("treeUri"))
                 if (uri.scheme != "content" || !android.provider.DocumentsContract.isTreeUri(uri)) throw PushFailure("文件夹不可用，请重新选择")

@@ -58,7 +58,7 @@ fun SkillCardSheet(card: SkillCard, repo: SkillRepository, onDismiss: () -> Unit
                     Text(card.summary, style = RsType.body, color = c.text,
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(if (card.skillId == "weekly") weeklyBackground() else skillInk(card.icon).copy(alpha = 0.08f)).padding(14.dp))
                 }
-                SkillCardBody(card)
+                SkillCardBody(card, quoteOpener(onDismiss))
             }
         }
         Spacer(Modifier.height(4.dp))

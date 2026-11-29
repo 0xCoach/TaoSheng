@@ -83,7 +83,8 @@ internal fun parseLedger(o: JsonObject) = o.rows("entries").map {
         it["deltaMillicredits"]?.jsonPrimitive?.long ?: (it.number("trialDelta") + it.number("paidDelta") +
             (it["subscriptionDelta"]?.jsonPrimitive?.longOrNull ?: 0L)),
         feature(it.optional("feature")), it.optional("note").orEmpty(),
-        CreditSource.entries.find { s -> s.wire == it.optional("source") })
+        CreditSource.entries.find { s -> s.wire == it.optional("source") },
+        MemberTier.entries.find { t -> t.wire == it.optional("tier") }, it["periods"]?.jsonPrimitive?.intOrNull ?: 0)
 }
 internal fun parseUsage(rows: List<JsonObject>) = rows.map {
     DailyUsage(it.text("date"), it.getValue("byFeature").jsonObject.features { value -> value.long })
@@ -92,9 +93,10 @@ internal fun parseProcessors(o: JsonObject) = Processors(o.text("revision"), o.r
     // 服务端对外不再公开名称和链接，缺省为空
     Processor(it.optional("name").orEmpty(), it.text("role"), it.text("country"), it.optional("privacyUrl").orEmpty())
 }, o.text("trainingUse"))
-internal fun parseOrder(o: JsonObject) = Order(o.text("id"), o.text("productId"),
-    PaymentKind.entries.first { it.wire == o.text("kind") }, o.number("priceFen"),
-    OrderState.entries.first { it.name.equals(o.text("state"), true) })
+internal fun parseOrder(o: JsonObject) = Order(o.optional("id") ?: o.text("orderId"), o.text("productId"),
+    PaymentKind.entries.first { it.wire == (o.optional("kind") ?: o.text("channel")) }, o.number("priceFen"),
+    OrderState.entries.first { it.name.equals(o.text("state"), true) },
+    (o["payParams"] as? JsonObject).orEmpty().mapValues { (_, v) -> v.jsonPrimitive.content })
 
 internal fun parseError(response: JsonObject): OfficialException {
     val error = response["error"]?.jsonObject

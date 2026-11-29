@@ -470,7 +470,11 @@ private fun LedgerSheet(service: OfficialService, onDismiss: () -> Unit) {
                         style = RsType.caption, color = c.textTertiary)
                 }
                 val plus = e.deltaMillicredits > 0
-                Text((if (plus) "+" else "−") + points(kotlin.math.abs(e.deltaMillicredits)), style = RsType.body.copy(fontWeight = FontWeight.Medium),
+                // 开通会员这一行本身不加点（每期到账另有一行），显示档位和期数
+                val tier = e.tier
+                if (e.deltaMillicredits == 0L && tier != null) Text("${tier.title} ${if (e.periods >= 3) "季卡" else "月卡"}",
+                    style = RsType.body.copy(fontWeight = FontWeight.Medium), color = c.accent)
+                else Text((if (plus) "+" else "−") + points(kotlin.math.abs(e.deltaMillicredits)), style = RsType.body.copy(fontWeight = FontWeight.Medium),
                     color = if (plus) c.good else c.text)
             }
         }

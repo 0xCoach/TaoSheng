@@ -81,6 +81,9 @@ data class LedgerEntry(
     val note: String,
     /** 从哪里扣、记到哪里：体验点、会员、加量包；旧服务端不给时为 null */
     val source: CreditSource? = null,
+    /** 兑换或购买会员时的档位与期数 */
+    val tier: MemberTier? = null,
+    val periods: Int = 0,
 )
 
 enum class LedgerKind { Trial, Redeem, Purchase, Charge, Refund, Adjust, Expire }
@@ -150,7 +153,9 @@ data class Processors(val revision: String, val items: List<Processor>, val trai
 data class Processor(val name: String, val role: String, val country: String, val privacyUrl: String)
 
 /** 订单（微信 / 支付宝）。 */
-data class Order(val id: String, val productId: String, val kind: PaymentKind, val priceFen: Long, val state: OrderState)
+data class Order(val id: String, val productId: String, val kind: PaymentKind, val priceFen: Long, val state: OrderState,
+    /** 拉起微信 / 支付宝 SDK 所需参数，服务端给出，原样交给 [PaymentLauncher] */
+    val payParams: Map<String, String> = emptyMap())
 enum class OrderState { Pending, Paid, Credited, Failed, Closed }
 
 /**

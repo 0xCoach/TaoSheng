@@ -123,7 +123,7 @@ class OfficialClient(
     }
     override suspend fun redeem(code: String) = call("redeem", fields("code" to code)) { json, _ -> walletResponse(json) }
     override suspend fun createOrder(productId: String, kind: PaymentKind) =
-        call("orders", fields("productId" to productId, "kind" to kind.wire), purchase = true) { json, _ -> parseOrder(json.jsonObject) }
+        call("orders", fields("productId" to productId, "channel" to kind.wire, "kind" to kind.wire), purchase = true) { json, _ -> parseOrder(json.jsonObject) }
     override suspend fun orderState(orderId: String) =
         call("orders/${orderId.encodeURLParameter()}") { json, _ -> parseOrder(json.jsonObject) }
     override suspend fun createRecoveryCode() = call("recovery/create", fields()) { json, _ -> recoveryCode(json.jsonObject) }

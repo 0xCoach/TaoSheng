@@ -54,3 +54,42 @@ class OfficialMembershipTest {
         assertEquals(LedgerKind.Adjust, rows[1].kind)
     }
 }
+
+/** 服务端 M10 实际返回（Plus 开 10 天后升 Pro，再过 31 天）的目录与钱包 */
+class OfficialMembershipServerFixtureTest {
+    private fun res(name: String) = Json.parseToJsonElement(javaClass.getResource("/official/$name")!!.readText()).jsonObject
+
+    @Test fun parsesServerCatalog() {
+        val c = parseCatalog(res("m10-catalog.json"))
+        assertEquals(listOf("cn.pack.s", "cn.pack.m", "cn.pack.l"), c.products.filter { it.kind == ProductKind.Pack }.map { it.id })
+        val plans = c.products.filter { it.kind == ProductKind.Plan }
+        assertEquals(listOf(MemberTier.Plus, MemberTier.Plus, MemberTier.Pro, MemberTier.Pro), plans.map { it.tier })
+        assertEquals(listOf(1, 3, 1, 3), plans.map { it.periods })
+        assertEquals(4000, plans.last().creditsPerPeriod)
+        assertEquals(setOf(PaymentKind.Redeem), c.payments)
+    }
+
+    @Test fun parsesServerWalletAndLedger() {
+        val o = res("m10-wallet.json")
+        val w = parseWallet(o)
+        val m = w.membership!!
+        assertEquals(MemberTier.Pro, m.tier)
+        assertEquals(1_200_000, m.periodTotalMillicredits)
+        assertEquals(1_200_000, m.periodLeftMillicredits)
+        assertEquals(500_000, w.paidMillicredits)
+        assertEquals(1_700_000, w.totalMillicredits)
+        val ledger = parseLedger(o)
+        assertEquals(LedgerKind.Adjust, ledger[0].kind); assertEquals(1_200_000, ledger[0].deltaMillicredits)
+        assertEquals(LedgerKind.Expire, ledger[1].kind); assertEquals(-4_000_000, ledger[1].deltaMillicredits)
+        assertEquals(CreditSource.Subscription, ledger[1].source)
+        assertEquals(CreditSource.Pack, ledger.last().source)
+    }
+}
+
+class OfficialOrderWireTest {
+    @Test fun parsesServerOrder() {
+        val o = parseOrder(Json.parseToJsonElement("""{"orderId":"o1","channel":"wechat","productId":"cn.plus.month","priceFen":1990,
+            "state":"pending","payParams":{"prepayid":"x"}}""").jsonObject)
+        assertEquals(Order("o1", "cn.plus.month", PaymentKind.Wechat, 1990, OrderState.Pending, mapOf("prepayid" to "x")), o)
+    }
+}

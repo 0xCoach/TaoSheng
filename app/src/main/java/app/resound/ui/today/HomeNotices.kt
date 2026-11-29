@@ -435,7 +435,7 @@ fun PlaybackHintNotice(topGap: Dp = 0.dp) {
     }
 }
 
-/** 卡 222：老用户升级后“整理前先思考”被默认打开，提示一次好处和怎么关 */
+/** 老用户升级后“整理前先思考”被默认关掉，提示一次为什么关、在哪再打开 */
 @Composable
 fun DeepThinkingNotice(topGap: Dp = 0.dp) {
     if (!AppGraph.isDigestSettingsReady) return
@@ -449,9 +449,9 @@ fun DeepThinkingNotice(topGap: Dp = 0.dp) {
             Text("💡", style = RsType.headline)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("已为你打开“整理前先思考”", style = RsType.body, color = c.text)
+                Text("已为你关掉“整理前先思考”", style = RsType.body, color = c.text)
                 Spacer(Modifier.height(4.dp))
-                Text("大模型会先想清楚再整理，分条更准，一件事一条，不容易切碎。费用约为原来的 3～5 倍，整理也会慢一些；不需要的话，可以在“设置 → 整理模型”里关掉。",
+                Text("实测关掉后整理记下的内容更完整，也更快，费用约为开着时的三分之一。想再打开，可以在“设置 → 整理模型”里打开。",
                     style = RsType.caption, color = c.textSecondary)
                 Spacer(Modifier.height(12.dp))
                 Row {

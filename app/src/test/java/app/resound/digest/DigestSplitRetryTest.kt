@@ -63,7 +63,7 @@ class DigestSplitRetryTest {
         assertNull(runner.last.value.second)
     }
 
-    @Test fun onlyUnsplittableHalfCountsTowardThreeFailuresBeforeMovingOn() = runBlocking {
+    @Test fun failedParentIsNotResentAndLeafRetriesOnlyOnce() = runBlocking {
         val prefs = context.getSharedPreferences("digest-state", 0)
         val calls = mutableListOf<List<Long>>()
         val runner = runner { _, _, _, _ ->
@@ -72,14 +72,12 @@ class DigestSplitRetryTest {
             if (ids.first() == 1L) throw LlmException(LlmError.Format)
             reply("后一半成功")
         }
-        repeat(2) { attempt ->
-            assertTrue(runner.run())
-            assertEquals(attempt + 1, prefs.getInt("fail-1", 0))
-            assertEquals(40, db.memory().undigestedLines().size)
-            assertTrue(db.redoData().events(0, 50_000).isEmpty())
-        }
+        assertTrue(runner.run())
+        assertEquals(1, prefs.getInt("fail-1", 0))
+        assertEquals(40, db.memory().undigestedLines().size)
+        assertTrue(db.redoData().events(0, 50_000).isEmpty())
         assertFalse(runner.run())
-        assertEquals(listOf(40, 20, 40, 20, 40, 20, 20), calls.map { it.size })
+        assertEquals(listOf(40, 20, 20, 20), calls.map { it.size })
         assertEquals(lines.drop(20).map { it.id }, calls.last())
         assertFalse(prefs.contains("fail-1"))
         assertFalse(prefs.contains("inflight"))

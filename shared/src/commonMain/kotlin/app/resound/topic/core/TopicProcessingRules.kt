@@ -26,16 +26,16 @@ object TopicProcessingRules {
             add(line.speakerName); add(line.speakerTag); add(line.voiceInputJson)
         }) } })
     }.toString()
-    fun <T> chunks(lines: List<T>, copyText: ((T, String) -> T)? = null, text: (T) -> String): List<List<T>> {
+    fun <T> chunks(lines: List<T>, copyText: ((T, String) -> T)? = null, maxChars: Int = CHARS, text: (T) -> String): List<List<T>> {
         val result = mutableListOf<MutableList<T>>()
         var size = 0
         val fragments = if (copyText == null) lines else lines.flatMap { line ->
             val raw = text(line)
-            if (raw.length <= CHARS - 80) listOf(line) else splitText(raw, CHARS - 80).map { copyText(line, it) }
+            if (raw.length <= maxChars - 80) listOf(line) else splitText(raw, maxChars - 80).map { copyText(line, it) }
         }
         for (line in fragments) {
             val length = text(line).length + 80
-            if (result.isEmpty() || size + length > CHARS) { result += mutableListOf<T>(); size = 0 }
+            if (result.isEmpty() || size + length > maxChars) { result += mutableListOf<T>(); size = 0 }
             result.last() += line; size += length
         }
         return result

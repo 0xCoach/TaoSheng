@@ -536,7 +536,7 @@ class Topic135Test {
         assertEquals(16, db.topics().lines(id).size)
     }
 
-    @Test fun truncatedLargeResponseSplitsWithoutCreatingSeveralEvents() = runBlocking {
+    @Test fun malformedResponseIsRepairedOnceBeforeTopicSummary() = runBlocking {
         val start = time; val id = repo.start(TopicKind.Normal, null, 15).topicId!!
         repeat(40) { i -> line(i + 1L, start + i * 1000) }; time += 42_000; repo.end()
         var calls = 0
@@ -544,7 +544,7 @@ class Topic135Test {
             if (system == app.resound.topic.core.TopicBlockGenerator.NORMAL_SUMMARY) LlmReply("{\"summary\":\"已确定下一步\"}", 1, 1)
             else if (calls == 1) LlmReply("{\"events\":[", 1, 1) else digestReply(user)
         }).run()
-        assertEquals(4, calls); assertEquals("Done", db.topics().get(id)!!.row.status)
+        assertEquals(3, calls); assertEquals("Done", db.topics().get(id)!!.row.status)
         assertEquals(40, db.memory().eventLines(db.topics().get(id)!!.row.eventId!!).first().size)
     }
 }

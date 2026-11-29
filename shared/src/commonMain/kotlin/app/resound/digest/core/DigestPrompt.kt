@@ -29,7 +29,11 @@ object DigestPrompt {
     }
 
     fun system(template: String, today: LocalDate, appName: String) =
-        template.replace("{{CALENDAR}}", calendar(today)).replace("{{APP_NAME}}", appName) + "\n\n" + VOICE_INPUT_RULES
+        template.replace("{{APP_NAME}}", appName).let { text ->
+            if (text.trimEnd().endsWith("# 日历\n{{CALENDAR}}"))
+                text.trimEnd().removeSuffix("# 日历\n{{CALENDAR}}") + VOICE_INPUT_RULES + "\n\n日历：\n" + calendar(today)
+            else text.replace("{{CALENDAR}}", calendar(today)) + "\n\n" + VOICE_INPUT_RULES
+        }
 
     /** 给原话编号（从 1 开始），不同录音之间加分隔行。返回正文和“编号 → 句子”。 */
     fun transcript(lines: List<TranscriptLineData>, zone: TimeZone, unseparated: Set<Long> = emptySet(), situationHeadings: Map<Int, String> = emptyMap()): Pair<String, List<TranscriptLineData>> {
@@ -68,7 +72,7 @@ object DigestPrompt {
     }
 
     fun doneHints(content: String, lines: List<TranscriptLineData>, allowed: Set<Long>): List<Pair<Long, Long>> {
-        val json = JSONObject(content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```"))
+        val json = digestObject(content)
         val hints = json.optJSONArray("done_hints") ?: return emptyList()
         return (0 until hints.length()).mapNotNull { i ->
             val hint = hints.optJSONObject(i) ?: return@mapNotNull null
@@ -119,15 +123,23 @@ object DigestPrompt {
      * 格式完全不对时抛 [LlmException]（Format）。
      */
     fun parse(content: String, lines: List<TranscriptLineData>, zone: TimeZone, unseparated: Set<Long> = emptySet()): Pair<List<ParsedEvent>, List<ParsedItem>> {
-        val json = try { JSONObject(content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```")) }
-        catch (_: Exception) { throw LlmException(LlmError.Format) }
+        val json = digestObject(content)
         val n = lines.size
         val rawEvents = json.optJSONArray("events") ?: throw LlmException(LlmError.Format)
         val ranges = mutableListOf<Pair<IntRange, JSONObject>>()
         for (i in 0 until rawEvents.length()) {
             val e = rawEvents.optJSONObject(i) ?: continue
-            val from = e.optInt("from", -1).coerceAtLeast(1)
-            val to = e.optInt("to", -1).coerceAtMost(n)
+            val range = e.optJSONArray("r")
+            val from: Int
+            val to: Int
+            if (range != null && !e.has("from") && !e.has("to")) {
+                if (range.length() != 2) continue
+                from = range.optString(0).toIntOrNull()?.coerceAtLeast(1) ?: continue
+                to = range.optString(1).toIntOrNull()?.coerceAtMost(n) ?: continue
+            } else {
+                from = e.optInt("from", -1).coerceAtLeast(1)
+                to = e.optInt("to", -1).coerceAtMost(n)
+            }
             if (from > n || to < from) continue
             ranges += (from..to) to e
         }
@@ -163,9 +175,10 @@ object DigestPrompt {
         if (parsedEvents.isNotEmpty()) for (i in 0 until rawItems.length()) {
             val it = rawItems.optJSONObject(i) ?: continue
             val category = it.optString("category")
-            val content = it.optString("content").trim()
+            val quote = it.optString("q").toIntOrNull()?.takeIf { q -> q in 1..n && !it.has("content") && !it.has("line") }
+            val content = quote?.let { q -> lines[q - 1].text.trim() } ?: it.optString("content").trim()
             if (category !in CATEGORIES || content.isEmpty()) continue
-            val line = it.optInt("line", -1).takeIf { l -> l in 1..n }
+            val line = quote ?: it.optInt("line", -1).takeIf { l -> l in 1..n }
             val eventIndex = line?.let { l -> events.indexOfFirst { (r, _) -> l in r } }?.takeIf { idx -> idx >= 0 }
                 ?: line?.let { l -> events.indices.minBy { idx -> minOf(kotlin.math.abs(events[idx].first.first - l), kotlin.math.abs(events[idx].first.last - l)) } }
                 ?: 0

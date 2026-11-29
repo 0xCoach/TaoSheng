@@ -52,11 +52,9 @@ internal fun CloudAsrEnableSheet(onEnabled: () -> Unit, onDismiss: () -> Unit) {
         ConsentSheet(p, onAgree = { settings.consentProcessors(p.revision); settings.setCloudAsrEnabled(true); onEnabled() }, onDismiss = onDismiss)
         return
     }
-    val minutes = catalog?.minutesPerCredit?.get(app.resound.official.OfficialFeature.Asr)
     RsSheet("用官方转写服务转写", "录音会上传到官方服务器，由云端模型识别，只用来完成这次转写：官方服务器不保存，也不会被用来训练模型。" +
         "比本机识别更准，但每段都要扣点，比整理扣得多。", onDismiss = onDismiss) {
         Text(buildString {
-            if (minutes != null && minutes > 0) append("1 点约可转写 $minutes 分钟录音。")
             estimate?.let { append(if (it > 0) "按你最近 7 天的录音，预计每天约扣 $it 点。" else "最近 7 天录音很少，预计每天扣点不多。") }
             append("点数用完、到了你设的每日上限或网络不通时，会自动改回本机转写，录音不会丢。")
         }, style = RsType.body, color = c.textSecondary)

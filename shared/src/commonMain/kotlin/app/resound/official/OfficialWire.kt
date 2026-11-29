@@ -27,7 +27,8 @@ internal fun parseCatalog(o: JsonObject) = Catalog(
             creditsPerPeriod = it["creditsPerPeriod"]?.jsonPrimitive?.intOrNull ?: 0,
             name = it.optional("name").orEmpty(), featured = it["featured"]?.jsonPrimitive?.booleanOrNull ?: false,
             tierName = it.optional("tierName"), tierRank = it["tierRank"]?.jsonPrimitive?.intOrNull ?: 0,
-            periodLabel = it.optional("periodLabel"), periodDays = it["periodDays"]?.jsonPrimitive?.intOrNull ?: 0)
+            periodLabel = it.optional("periodLabel"), periodDays = it["periodDays"]?.jsonPrimitive?.intOrNull ?: 0,
+            usageLine = it.optional("usageLine")?.takeIf { line -> line.isNotBlank() })
     },
     o.getValue("payments").jsonArray.mapNotNull { p -> PaymentKind.entries.find { it.wire == p.jsonPrimitive.content } }.toSet(),
     o.getValue("minutesPerCredit").jsonObject.features { it.int }, o.optional("pricingUrl"), o.notices(),
@@ -42,7 +43,7 @@ internal fun parseStorefront(s: JsonObject): Storefront {
         (s["periodLabels"] as? JsonObject).orEmpty().mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v.jsonPrimitive.content } }.toMap(),
         s["monthlyEquivalent"]?.jsonPrimitive?.booleanOrNull ?: false, t(r, "periodLowText"), t(r, "expiringSoonText"),
         parseDisplay(s["display"] as? JsonObject), parseCommunity(s["community"] as? JsonObject),
-        s.optional("redeemLabel")?.takeIf { it.isNotBlank() })
+        s.optional("redeemLabel")?.takeIf { it.isNotBlank() }, s.optional("usageNote")?.takeIf { it.isNotBlank() })
 }
 
 private fun parseDisplay(d: JsonObject?): StoreDisplay {

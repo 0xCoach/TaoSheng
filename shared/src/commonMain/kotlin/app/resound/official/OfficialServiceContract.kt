@@ -126,6 +126,8 @@ data class Storefront(
     val community: Community? = null,
     /** 兑换入口文字，如“有兑换码？去兑换” */
     val redeemLabel: String? = null,
+    /** 商品下面的用量说明（“分钟数按实际使用估算……”）；旧服务端没有 */
+    val usageNote: String? = null,
 )
 
 data class StoreDisplay(
@@ -173,6 +175,8 @@ data class Product(
     val periodLabel: String? = null,
     /** 每期天数 */
     val periodDays: Int = 0,
+    /** 服务端算好的用量说明，如“本机转写加整理约 6,000 分钟，或云端转写加整理约 1,200 分钟”；旧服务端没有 */
+    val usageLine: String? = null,
 )
 enum class ProductKind(val wire: String) { Pack("pack"), Plan("plan") }
 

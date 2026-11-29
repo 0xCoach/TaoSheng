@@ -46,6 +46,14 @@ class OfficialMembershipTest {
         assertEquals(1, plan.periods); assertEquals(1500, plan.creditsPerPeriod); assertEquals(0, plan.credits)
     }
 
+    @Test fun productUsageLineFromServer() {
+        val c = parseCatalog(json("""{"payments":["redeem"],"minutesPerCredit":{"digest":4,"asr":2},"trialCredits":200,"notices":[],
+            "products":[{"id":"cn.pack.xs","priceFen":490,"credits":150,"bonusCredits":0,"usageLine":"本机约 600 分钟 · 云端约 120 分钟"},
+              {"id":"cn.pack.s","priceFen":990,"credits":350,"bonusCredits":0}]}"""))
+        assertEquals("本机约 600 分钟 · 云端约 120 分钟", c.products[0].usageLine)
+        assertNull(c.products[1].usageLine)
+    }
+
     @Test fun ledgerExpireAndSource() {
         val rows = parseLedger(json("""{"entries":[{"sequence":"5","createdAt":10,"kind":"expire","trialDelta":0,"paidDelta":0,
             "subscriptionDelta":-200000,"source":"subscription"},{"sequence":"6","createdAt":11,"kind":"weird","trialDelta":1,"paidDelta":0}]}"""))

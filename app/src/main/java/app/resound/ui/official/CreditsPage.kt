@@ -321,6 +321,7 @@ private fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Paymen
                 }
             }
         }
+        store?.usageNote?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 10.dp)) }
         if (payable.isNotEmpty()) {
             if (payable.size > 1) Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 payable.forEach { k -> Pill(payName(k), k == kind) { kind = k } }
@@ -349,6 +350,14 @@ private fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Paymen
     }
 }
 
+/** 用量说明拆成两行：会员在“，或”处分开，加量包在“ · ”处分开；拆不开就整句一行 */
+internal fun usageParts(line: String): Pair<String, String?> {
+    for ((sep, lead) in listOf("，或" to "或", ", or " to "or "))
+        line.indexOf(sep).takeIf { it > 0 }?.let { return line.substring(0, it) to lead + line.substring(it + sep.length) }
+    line.indexOf(" · ").takeIf { it > 0 }?.let { return line.substring(0, it) to line.substring(it + 3) }
+    return line to null
+}
+
 /** “每月”或“每 N 天” */
 private fun perPeriod(days: Int) = if (days == 30 || days == 0) "每月" else "每 $days 天"
 
@@ -370,13 +379,21 @@ private fun PlanTile(p: Product, cat: Catalog, selected: Boolean, current: Boole
         if (display.showPrices) Text(yuan(p.priceFen), style = RsType.title, color = c.text, modifier = Modifier.padding(top = 4.dp))
         if (display.showPrices && p.periods > 1 && cat.storefront?.monthlyEquivalent == true)
             Text("折合${per} ${yuan(p.priceFen / p.periods)}", style = RsType.caption, color = c.textSecondary)
-        // 主信息是分钟数，点数放最后一行小字
-        if (digest != null) Text("${per}整理约 ${minutesText(p.creditsPerPeriod * digest.toDouble())}", style = RsType.subhead, color = c.text,
-            modifier = Modifier.padding(top = 6.dp))
-        Text(buildString {
-            if (asr != null) append("或云端转写约 ${minutesText(p.creditsPerPeriod * asr.toDouble())} · ")
-            append("${per} ${"%,d".format(p.creditsPerPeriod)} 点")
-        }, style = RsType.caption, color = c.textTertiary)
+        val usage = p.usageLine?.let(::usageParts)
+        if (usage != null) {
+            // 服务端算好的用量：本机一句为主，“或云端……”另起一行小一号
+            Text(usage.first, style = RsType.subhead, color = c.text, modifier = Modifier.padding(top = 6.dp))
+            usage.second?.let { Text(it, style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp)) }
+            Text("${per} ${"%,d".format(p.creditsPerPeriod)} 点", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp))
+        } else {
+            // 旧服务端：按每点分钟数自己算
+            if (digest != null) Text("${per}整理约 ${minutesText(p.creditsPerPeriod * digest.toDouble())}", style = RsType.subhead, color = c.text,
+                modifier = Modifier.padding(top = 6.dp))
+            Text(buildString {
+                if (asr != null) append("或云端转写约 ${minutesText(p.creditsPerPeriod * asr.toDouble())} · ")
+                append("${per} ${"%,d".format(p.creditsPerPeriod)} 点")
+            }, style = RsType.caption, color = c.textTertiary)
+        }
     }
 }
 
@@ -394,7 +411,11 @@ private fun ProductTile(p: Product, cat: Catalog, selected: Boolean, display: ap
         val badge = p.badge.takeIf { display.showBadges }
         Text(badge ?: p.name, style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = if (badge != null) c.accent else c.textSecondary, maxLines = 1)
         if (display.showPrices) Text(yuan(p.priceFen), style = RsType.title, color = c.text)
-        if (minutes != null) Text("整理约 ${minutesText(total * minutes.toDouble())}", style = RsType.subhead, color = c.text)
+        val usage = p.usageLine?.let(::usageParts)
+        if (usage != null) {
+            Text(usage.first, style = RsType.subhead, color = c.text, textAlign = TextAlign.Center)
+            usage.second?.let { Text(it, style = RsType.caption, color = c.textSecondary, textAlign = TextAlign.Center) }
+        } else if (minutes != null) Text("整理约 ${minutesText(total * minutes.toDouble())}", style = RsType.subhead, color = c.text)
         Text("%,d 点".format(total) + if (p.bonusCredits > 0) "（含赠 ${p.bonusCredits}）" else "", style = RsType.caption, color = c.textTertiary)
     }
 }

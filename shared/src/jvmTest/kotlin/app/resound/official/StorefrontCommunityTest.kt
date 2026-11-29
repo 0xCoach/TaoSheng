@@ -41,4 +41,10 @@ class StorefrontCommunityTest {
         val c = store(""","community":{"enabled":true,"imageUrl":"https://evil.example/qr.png"}""").community!!
         assertNull(c.imagePath)
     }
+
+    @Test fun usageNoteIsOptional() {
+        assertNull(store("").usageNote)
+        assertEquals("分钟数按实际使用估算", store(""","usageNote":"分钟数按实际使用估算"""").usageNote)
+        assertNull(store(""","usageNote":"  """").usageNote)
+    }
 }

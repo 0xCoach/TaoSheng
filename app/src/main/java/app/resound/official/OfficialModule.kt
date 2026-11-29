@@ -59,8 +59,7 @@ internal fun ResoundApp.installOfficialModule() {
     val requests = OfficialRequests(OfficialHttpTransport(chatClient = { androidNetwork(chatHttp) }) { androidNetwork(apiHttp) },
         AndroidOfficialIdentity(this), System::currentTimeMillis, { settings.consentedProcessorsRevision.value },
         audioTransport = OfficialAudioHttpTransport { androidNetwork(audioHttp) },
-        // 安卓只做中文：固定请求简体，不按手机语言取服务端的其他语言文案
-        language = { "zh-CN" })
+        language = { java.util.Locale.getDefault().toLanguageTag() })
     val service = OfficialClient(discovery, requests, Dispatchers.IO, BuildConfig.VERSION_CODE) {
         val end = System.currentTimeMillis()
         database.transcribe().recordedSpeechMillis(end - 7 * 86_400_000L, end)

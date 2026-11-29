@@ -19,7 +19,7 @@ enum class PaymentKind(val wire: String) { Redeem("redeem"), Wechat("wechat"), A
 data class Wallet(
     val trialMillicredits: Long,
     val paidMillicredits: Long,
-    /** 安卓 1.0 恒为 null（没有订阅），字段为与 iOS 协议一致而保留 */
+    /** 本期会员剩余（毫点）；没有会员时为 null */
     val subscriptionMillicredits: Long?,
     val revision: Long,
     /** 当前处理方名单版本；与本机已同意的版本不同时，要先重新征求同意 */
@@ -28,9 +28,32 @@ data class Wallet(
     val trialClaimed: Boolean,
     /** 是否已经生成过恢复码（第一次充值后为 true） */
     val hasRecoveryCode: Boolean,
+    /** 会员状态；没有会员时为 null */
+    val membership: Membership? = null,
 ) {
     val totalMillicredits: Long get() = trialMillicredits + paidMillicredits + (subscriptionMillicredits ?: 0)
 }
+
+/** 会员（Plus / Pro）。每期 30 天，期初发满 [periodTotalMillicredits]，期末清零。 */
+data class Membership(
+    val tier: MemberTier,
+    val periodStartedAt: Long,
+    /** 本期结束、下一期重置的时刻 */
+    val periodResetsAt: Long,
+    val periodUsedMillicredits: Long,
+    val periodTotalMillicredits: Long,
+    /** 会员（含排队中的）最后一期结束时刻 */
+    val expiresAt: Long,
+    /** 排在当前之后的会员（顺延、降档） */
+    val queue: List<QueuedMembership> = emptyList(),
+    val reminders: Set<MemberReminder> = emptySet(),
+) {
+    val periodLeftMillicredits: Long get() = (periodTotalMillicredits - periodUsedMillicredits).coerceAtLeast(0)
+}
+data class QueuedMembership(val tier: MemberTier, val startsAt: Long, val endsAt: Long)
+enum class MemberTier(val wire: String, val title: String) { Plus("plus", "Plus"), Pro("pro", "Pro") }
+/** 本期剩余不到 20%；会员 3 天内到期 */
+enum class MemberReminder(val wire: String) { PeriodLow("periodLow"), ExpiringSoon("expiringSoon") }
 
 /** 一次扣点（对应服务端回执 taoecho_credit_charge）。 */
 data class CreditCharge(
@@ -56,9 +79,12 @@ data class LedgerEntry(
     val feature: OfficialFeature?,
     /** 简短说明，如“兑换码”“微信支付 ¥29”，服务端给出，已本地化 */
     val note: String,
+    /** 从哪里扣、记到哪里：体验点、会员、加量包；旧服务端不给时为 null */
+    val source: CreditSource? = null,
 )
 
-enum class LedgerKind { Trial, Redeem, Purchase, Charge, Refund, Adjust }
+enum class LedgerKind { Trial, Redeem, Purchase, Charge, Refund, Adjust, Expire }
+enum class CreditSource(val wire: String) { Trial("trial"), Subscription("subscription"), Pack("pack") }
 
 /** 一天的分项合计，用于额度明细的按天视图。[date] 为本地日期 yyyy-MM-dd。 */
 data class DailyUsage(val date: String, val byFeature: Map<OfficialFeature, Long>)
@@ -85,7 +111,16 @@ data class Product(
     val bonusCredits: Int,
     /** 角标文案，如“最划算”，可为空 */
     val badge: String?,
+    /** 加量包或会员 */
+    val kind: ProductKind = ProductKind.Pack,
+    /** 会员档位（kind = Plan 时有值） */
+    val tier: MemberTier? = null,
+    /** 会员期数：月卡 1、季卡 3 */
+    val periods: Int = 0,
+    /** 会员每期点数 */
+    val creditsPerPeriod: Int = 0,
 )
+enum class ProductKind(val wire: String) { Pack("pack"), Plan("plan") }
 
 /**
  * 公告。旧格式只有 text 与 effectiveAt；后台发的公告另带标题、级别、结束时间和受众（all / trial / paid）。

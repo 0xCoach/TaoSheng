@@ -19,8 +19,12 @@ internal fun JsonObject.notices() = rows("notices").map {
 
 internal fun parseCatalog(o: JsonObject) = Catalog(
     o.rows("products").map {
-        Product(it.text("id"), it.number("priceFen"), it.getValue("credits").jsonPrimitive.int,
-            it.getValue("bonusCredits").jsonPrimitive.int, it.optional("badge"))
+        Product(it.text("id"), it.number("priceFen"), it["credits"]?.jsonPrimitive?.intOrNull ?: 0,
+            it["bonusCredits"]?.jsonPrimitive?.intOrNull ?: 0, it.optional("badge"),
+            kind = ProductKind.entries.find { k -> k.wire == it.optional("kind") } ?: ProductKind.Pack,
+            tier = MemberTier.entries.find { t -> t.wire == it.optional("tier") },
+            periods = it["periods"]?.jsonPrimitive?.intOrNull ?: 0,
+            creditsPerPeriod = it["creditsPerPeriod"]?.jsonPrimitive?.intOrNull ?: 0)
     },
     o.getValue("payments").jsonArray.mapNotNull { p -> PaymentKind.entries.find { it.wire == p.jsonPrimitive.content } }.toSet(),
     o.getValue("minutesPerCredit").jsonObject.features { it.int }, o.optional("pricingUrl"), o.notices(),
@@ -30,14 +34,32 @@ internal fun parseCatalog(o: JsonObject) = Catalog(
 internal fun parseWallet(o: JsonObject, previous: Wallet? = null): Wallet {
     val w = o["wallet"]?.jsonObject ?: o
     val entitlements = "trialTokensRemaining" in w
+    val membership = parseMembership(w)
     if (entitlements) require(w.text("allowanceUnit") == "millicredit")
     return Wallet(
         w.number(if (entitlements) "trialTokensRemaining" else "trialMillicredits"),
-        w.number(if (entitlements) "paidTokensRemaining" else "paidMillicredits"), null, w.number("revision"),
+        w.number(if (entitlements) "paidTokensRemaining" else "paidMillicredits"), membership?.periodLeftMillicredits, w.number("revision"),
         w.optional("processorsRevision"),
         w["trialClaimed"]?.jsonPrimitive?.boolean ?: previous?.trialClaimed ?: false,
         w["hasRecoveryCode"]?.jsonPrimitive?.boolean ?: previous?.hasRecoveryCode ?: false,
+        membership,
     )
+}
+
+/** 会员字段（M10）；没开会员或旧服务端时返回 null */
+internal fun parseMembership(w: JsonObject): Membership? {
+    if (w["subscriptionActive"]?.jsonPrimitive?.booleanOrNull != true) return null
+    val tier = MemberTier.entries.find { it.wire == w.optional("subscriptionTier") } ?: return null
+    fun long(key: String) = w[key]?.jsonPrimitive?.longOrNull ?: 0L
+    val total = long("subscriptionPeriodTotal")
+    val left = w["subscriptionMillicredits"]?.jsonPrimitive?.longOrNull ?: long("subscriptionTokensRemaining")
+    return Membership(tier, long("subscriptionPeriodStartedAt"), long("subscriptionPeriodResetsAt"),
+        w["subscriptionPeriodUsed"]?.jsonPrimitive?.longOrNull ?: (total - left).coerceAtLeast(0), total, long("subscriptionExpiresAt"),
+        (w["subscriptionQueue"] as? JsonArray).orEmpty().mapNotNull { q ->
+            val o = q.jsonObject
+            MemberTier.entries.find { it.wire == o.optional("tier") }?.let { QueuedMembership(it, o.number("startsAt"), o.number("endsAt")) }
+        },
+        (w["reminders"] as? JsonArray).orEmpty().mapNotNull { r -> MemberReminder.entries.find { it.wire == r.jsonPrimitive.contentOrNull } }.toSet())
 }
 
 /** 传入完整 JSON 或单条 SSE data 行，用途与接收时间由调用方提供。 */
@@ -57,9 +79,11 @@ fun parseOfficialCharge(data: String, feature: OfficialFeature, at: Long, previo
 
 internal fun parseLedger(o: JsonObject) = o.rows("entries").map {
     LedgerEntry(it.optional("id") ?: it.text("sequence"), it["at"]?.jsonPrimitive?.long ?: it.number("createdAt"),
-        if (it.text("kind") == "chat") LedgerKind.Charge else LedgerKind.entries.first { kind -> kind.name.equals(it.text("kind"), true) },
-        it["deltaMillicredits"]?.jsonPrimitive?.long ?: (it.number("trialDelta") + it.number("paidDelta")),
-        feature(it.optional("feature")), it.optional("note").orEmpty())
+        if (it.text("kind") == "chat") LedgerKind.Charge else LedgerKind.entries.firstOrNull { kind -> kind.name.equals(it.text("kind"), true) } ?: LedgerKind.Adjust,
+        it["deltaMillicredits"]?.jsonPrimitive?.long ?: (it.number("trialDelta") + it.number("paidDelta") +
+            (it["subscriptionDelta"]?.jsonPrimitive?.longOrNull ?: 0L)),
+        feature(it.optional("feature")), it.optional("note").orEmpty(),
+        CreditSource.entries.find { s -> s.wire == it.optional("source") })
 }
 internal fun parseUsage(rows: List<JsonObject>) = rows.map {
     DailyUsage(it.text("date"), it.getValue("byFeature").jsonObject.features { value -> value.long })

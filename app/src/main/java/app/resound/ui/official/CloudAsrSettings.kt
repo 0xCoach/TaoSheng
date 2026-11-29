@@ -58,7 +58,7 @@ internal fun CloudAsrEnableSheet(onEnabled: () -> Unit, onDismiss: () -> Unit) {
         Text(buildString {
             if (minutes != null && minutes > 0) append("1 点约可转写 $minutes 分钟录音。")
             estimate?.let { append(if (it > 0) "按你最近 7 天的录音，预计每天约扣 $it 点。" else "最近 7 天录音很少，预计每天扣点不多。") }
-            append("点数用完、到了每日上限或网络不通时，会自动改回本机转写，录音不会丢。")
+            append("点数用完、到了你设的每日上限或网络不通时，会自动改回本机转写，录音不会丢。")
         }, style = RsType.body, color = c.textSecondary)
         error?.let { Text(it, style = RsType.caption, color = c.critical) }
         ActionButton(if (busy) "请稍候…" else "开启", ActionKind.Primary) {
@@ -111,7 +111,7 @@ internal fun CloudAsrDetails(onOpenCredits: () -> Unit) {
                 style = RsType.caption, color = c.textSecondary)
         }
         Text("每天最多扣", style = RsType.body, color = c.text)
-        val options = listOf<Int?>(null, 5, 10, 20, 50)
+        val options = listOf<Int?>(null, 50, 100, 200, 500)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             options.forEach { v ->
                 Pill(v?.let { "$it 点" } ?: "不限", v == cap) { settings.setCloudAsrDailyCap(v) }

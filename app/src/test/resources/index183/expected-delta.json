@@ -39,25 +39,25 @@
   ],
   "version": {
     "oldLine": "user_version=33",
-    "newLine": "user_version=44",
+    "newLine": "user_version=45",
     "occurrences": 1
   },
   "identity": {
     "table": "room_master_table",
     "columns": "columns=[\"id\",\"identity_hash\"]",
     "oldRow": "[{\"integer\":42},{\"text\":\"c8e25a89cb4bb9cf5903037158d9d8d3\"}]",
-    "newRow": "[{\"integer\":42},{\"text\":\"f3a59463fda32166a86b20a4d1cf6695\"}]",
+    "newRow": "[{\"integer\":42},{\"text\":\"b523aa46663c2795694c26f9d3daeb1a\"}]",
     "occurrences": 1
   },
   "oldIdentityHash": "c8e25a89cb4bb9cf5903037158d9d8d3",
-  "newIdentityHash": "f3a59463fda32166a86b20a4d1cf6695",
+  "newIdentityHash": "b523aa46663c2795694c26f9d3daeb1a",
   "oldSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
     "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c8e25a89cb4bb9cf5903037158d9d8d3')"
   ],
   "newSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f3a59463fda32166a86b20a4d1cf6695')"
+    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b523aa46663c2795694c26f9d3daeb1a')"
   ],
   "indices": [
     {
@@ -505,6 +505,15 @@
       "insertSql": "ALTER TABLE asr_usage ADD COLUMN inputTokens INTEGER NOT NULL DEFAULT 0, outputTokens INTEGER NOT NULL DEFAULT 0",
       "masterFreshLine": "[\"table\",\"asr_usage\",\"asr_usage\",\"CREATE TABLE `asr_usage` (`day` TEXT NOT NULL, `sentMillis` INTEGER NOT NULL, `inputTokens` INTEGER NOT NULL DEFAULT 0, `outputTokens` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`day`))\"]",
       "note": "卡 212：转写 token 用量，旧数据默认 0"
+    },
+    {
+      "table": "llm_usage_v2",
+      "columnsOldLine": "columns=[\"day\",\"purpose\",\"promptTokens\",\"completionTokens\",\"calls\"]",
+      "columnsNewLine": "columns=[\"day\",\"purpose\",\"promptTokens\",\"completionTokens\",\"calls\",\"cachedTokens\"]",
+      "dataSuffix": ",{\"integer\":0}]",
+      "insertSql": "ALTER TABLE llm_usage_v2 ADD COLUMN cachedTokens INTEGER NOT NULL DEFAULT 0",
+      "masterFreshLine": "[\"table\",\"llm_usage_v2\",\"llm_usage_v2\",\"CREATE TABLE `llm_usage_v2` (`day` TEXT NOT NULL, `purpose` TEXT NOT NULL, `promptTokens` INTEGER NOT NULL, `completionTokens` INTEGER NOT NULL, `calls` INTEGER NOT NULL, `cachedTokens` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`day`, `purpose`))\"]",
+      "note": "卡 233：缓存命中输入 token"
     }
   ]
 }

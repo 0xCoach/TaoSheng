@@ -71,7 +71,7 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
                                         return@execute null
                                     }
                                     val json = runCatching { Obj(raw) }.getOrNull()
-                                    val usage = usage(json)
+                                    val usage = usage(json)?.also { trace?.usage(it) }
                                     if (status !in 200..299) throw NetLlmClient.httpError(status, usage, raw)
                                     val choice = json?.optJSONArray("choices")?.optJSONObject(0)
                                     val reason = choice?.optString("finish_reason")?.takeUnless { it.isBlank() || it == "null" }
@@ -84,7 +84,7 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
                                     progress?.update(thinking, content.length); trace?.content(content)
                                     if (reason == "length") throw truncated(usage)
                                     if (message == null || message.isNull("content")) throw NetLlmException(NetLlmError.Format, usage = usage)
-                                    NetReply(content, usage?.promptTokens ?: 0, usage?.completionTokens ?: 0)
+                                    usage?.copy(content = content) ?: NetReply(content, 0, 0)
                                 }
                             }
                         }
@@ -149,7 +149,7 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
             if (payload == "[DONE]") { done = true; return }
             val json = try { Obj(payload) } catch (_: Exception) { throw NetLlmException(NetLlmError.Format) }
             if (json.has("error")) throw NetLlmException(NetLlmError.Server)
-            usage(json)?.let { tokens = it }
+            usage(json)?.let { tokens = it; trace?.usage(it) }
             val choices = json.optJSONArray("choices") ?: return
             for (i in 0 until choices.length()) {
                 val choice = choices.optJSONObject(i) ?: continue
@@ -198,12 +198,10 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
             if (finish == "length") throw truncated(tokens)
             if (finish == null) throw NetLlmException(NetLlmError.Network, detail = "模型响应中断，稍后重试", usage = tokens)
             // 各家结束标记不统一（stop/eos/end_turn…），除截断外交给后面的 JSON 校验判断内容是否完整。
-            return NetReply(text.toString(), tokens?.promptTokens ?: 0, tokens?.completionTokens ?: 0)
+            return tokens?.copy(content = text.toString()) ?: NetReply(text.toString(), 0, 0)
         } finally { trace?.content(text.toString()) }
     }
-    private fun usage(json: Obj?) = json?.optJSONObject("usage")?.let {
-        NetReply("", it.optLong("prompt_tokens").coerceAtLeast(0), it.optLong("completion_tokens").coerceAtLeast(0))
-    }
+    private fun usage(json: Obj?) = json?.optJSONObject("usage")?.tokenUsage()
     private fun truncated(usage: NetReply?) = NetLlmException(NetLlmError.Truncated,
         detail = "回答没写完就被截断了，正在尝试缩小每批内容", usage = usage, truncated = true)
     companion object { const val IDLE_MS = 90_000L; const val PLAIN_IDLE_MS = 300_000L; const val TOTAL_MS = 600_000L }

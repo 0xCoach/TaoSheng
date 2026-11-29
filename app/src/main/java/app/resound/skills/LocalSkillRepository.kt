@@ -89,7 +89,7 @@ class LocalSkillRepository(
                 val content = runCatching { org.json.JSONObject(reply.content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()).toString() }.onFailure {
                     FailureNotes.record("skills/LocalSkillRepository.kt:84", it)
                 }.getOrDefault(reply.content)
-                return SkillReply(content,reply.promptTokens,reply.completionTokens)
+                return SkillReply(content,reply.promptTokens,reply.completionTokens,reply.cachedTokens)
             }
         }
     }

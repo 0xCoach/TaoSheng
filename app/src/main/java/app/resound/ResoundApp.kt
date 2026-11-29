@@ -282,7 +282,7 @@ class ResoundApp : Application() {
             diagnostics = app.resound.diagnostics.LlmDiagnostics(this), officialLlm = AppGraph.officialLlm)
         val digestSettings = AndroidDigestSettings(this, llm) { reply ->
             database.memory().addUsage(java.time.LocalDate.now().toString(), reply.promptTokens,
-                reply.completionTokens, app.resound.usage.UsagePurpose.Other)
+                reply.completionTokens, app.resound.usage.UsagePurpose.Other, reply.cachedTokens)
         }
         AppGraph.llmFailover = digestSettings.failover
         val (things, thingExtraction) = app.resound.things.createThings(this, database, scope, digestSettings) { AppGraph.prompts.text("things") }
@@ -353,7 +353,7 @@ class ResoundApp : Application() {
         AppGraph.manualTodos = RoomManualTodos(database.memory(), scope,
             { digestSettings.skillCredentials(null) }, digestSettings.failover.request("手动待办", database.memory(), app.resound.usage.UsagePurpose.Digest, todoLlm::chatJson), { reply ->
                 database.memory().addUsage(java.time.LocalDate.now().toString(), reply.promptTokens,
-                    reply.completionTokens, app.resound.usage.UsagePurpose.Digest)
+                    reply.completionTokens, app.resound.usage.UsagePurpose.Digest, reply.cachedTokens)
             }, hasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it) })
         AppGraph.todoVoice = AndroidTodoVoiceInput(controller, scope, cacheDir,
             asrProvider, settings::credential,

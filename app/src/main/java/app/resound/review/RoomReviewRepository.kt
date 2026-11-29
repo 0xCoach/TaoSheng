@@ -27,7 +27,7 @@ class RoomReviewRepository(
     private val store = ReviewStoreRepository(dao, memory,
         ReviewStoredSettings(prefs.getString("lastError", null), prefs.getInt("dailyAtMinutes", 22 * 60),
             prefs.getBoolean("pushEnabled", true), prefs.getString("lastErrorDate", null)),
-        credentials, { preset, key, system, input -> chat(preset, key, system, input).let { ReviewReply(it.content, it.promptTokens, it.completionTokens, it.actualModel) } },
+        credentials, { preset, key, system, input -> chat(preset, key, system, input).let { ReviewReply(it.content, it.promptTokens, it.completionTokens, it.actualModel, it.cachedTokens) } },
         template, appName, ::notify, reschedule, now, ZoneProvider { zone().id }, io,
         { dailyMemory(it.toJavaLocalDate()) }, beforeReview, hasBackup, LlmPreset::allowsEmptyKey, LlmInputBudget::inputChars,
         { (it as? LlmException)?.let { e -> ReviewFailure(e.detail, e.type.retryable) } },

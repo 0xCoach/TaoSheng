@@ -65,13 +65,13 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
             .currentTimeMillis() - 60L * 86_400_000))
         val reply = digestSettings.failover.request("重新整理", db.memory(), UsagePurpose.Digest, digestSettings.digestRequest(llm))(preset, key, contextPrompt.system(
             DigestPrompt.system(template(), LocalDate.now(), context.appName)), input)
-        withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Digest) }
+        withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Digest, reply.cachedTokens) }
         val (events, items) = DigestPrompt.parse(reply.content, indexed, diagnostics = reply.diagnostics).let { (parsed, extracted) ->
             DigestPrompt.coalesce(parsed, extracted) { _, parts ->
                 val merged = digestSettings.failover.request("合并事件", db.memory(), UsagePurpose.Digest, digestSettings.digestRequest(llm))(preset, key,
                     MergePrompt.system(mergeTemplate(), LocalDate.now(), context.appName),
                     app.resound.digest.core.DigestCoalesce.mergeInput(parts, kotlinx.datetime.TimeZone.currentSystemDefault()))
-                withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), merged.promptTokens, merged.completionTokens, UsagePurpose.Digest) }
+                withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), merged.promptTokens, merged.completionTokens, UsagePurpose.Digest, merged.cachedTokens) }
                 merged.content
             }
         }
@@ -93,7 +93,7 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
         val system = contextPrompt.system(MergePrompt.system(mergeTemplate(), LocalDate.now(), context.appName))
         val reply = request(preset, key, system, contextPrompt.merge(events))
         withContext(NonCancellable) {
-            memory.addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Digest)
+            memory.addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Digest, reply.cachedTokens)
         }
         val (event, details) = MergePrompt.parse(reply.content, lines.sortedBy { it.startAt })
         val created = System.currentTimeMillis()
@@ -141,7 +141,7 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
             val (preset, key) = digestSettings.skillCredentials(skill.presetId)
             val reply = digestSettings.failover.request("重做技能", db.memory(), UsagePurpose.Skill, llm::chatJson)(preset, key, SkillPrompt.system(skill, files.prompt(skill
                 .id), date), SkillInputs.user(input, hotwords()))
-            withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Skill) }
+            withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Skill, reply.cachedTokens) }
             val rows = SkillOutput.parse(reply.content, skill, date, input, System.currentTimeMillis(), false).rows
             val timed = rows.map { row ->
                 if (skill.gate == null) row else app.resound.skills.core.SkillCardTiming.complete(

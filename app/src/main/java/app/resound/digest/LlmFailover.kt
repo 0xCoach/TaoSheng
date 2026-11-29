@@ -180,7 +180,7 @@ class LlmFailover(
         call: suspend (LlmPreset, String, String, String) -> LlmReply,
     ): suspend (LlmPreset, String, String, String) -> LlmReply = { p, key, system, user ->
         suspend fun run() = chat(feature, p, key, system, user, call) {
-            dao.addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, purpose)
+            dao.addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, purpose, it.cachedTokens)
         }
         if (purpose == UsagePurpose.Ask) withContext(OfficialLlmRequest(OfficialFeature.Ask)) { run() } else run()
     }
@@ -193,7 +193,7 @@ class LlmFailover(
         var askFallback = false
     }
     suspend fun stream(feature: String, session: StreamSession, messages: JSONArray, tools: JSONArray,
-        client: LlmClient, onText: (String) -> Unit, usage: suspend (Long, Long) -> Unit, allowTools: Boolean,
+        client: LlmClient, onText: (String) -> Unit, usage: suspend (Long, Long, Long) -> Unit, allowTools: Boolean,
     ): LlmStreamReply {
         val (reply, actual) = execute(feature, session.primary, session.key, session.selected, OfficialFeature.Ask, { !session.emitted }) { p, secret ->
             if (session.askFallback && tools.length() > 0 && p.id == OfficialLlmProvider.ID) {
@@ -205,13 +205,13 @@ class LlmFailover(
                 session.primary = p; session.key = secret
                 throw AskPrefetchRequired(it.reason, actualFailure = false)
             }
-            var prompt = 0L; var completion = 0L
+            var prompt = 0L; var completion = 0L; var cached = 0L
             try {
                 if (secret.isBlank() && !p.allowsEmptyKey() && !providers.hasHeaderAuth(p.id)) throw LlmException(LlmError.Auth)
                 val result = client.streamChat(p, secret, messages, tools, { delta ->
                     if (delta.isNotEmpty()) session.emitted = true
                     onText(delta)
-                }, { a, b -> prompt = a; completion = b }, allowTools)
+                }, { a, b -> prompt = a; completion = b }, allowTools) { cached = it }
                 session.key = secret
                 result
             } catch (e: LlmException) {
@@ -219,7 +219,7 @@ class LlmFailover(
                     session.primary = p; session.key = secret; session.emitted = true
                 }
                 throw e
-            } finally { withContext(NonCancellable) { usage(prompt, completion) } }
+            } finally { withContext(NonCancellable) { usage(prompt, completion, cached) } }
         }
         session.primary = actual
         return reply

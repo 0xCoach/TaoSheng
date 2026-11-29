@@ -61,14 +61,16 @@ internal fun CommunityEntry(community: Community, service: OfficialService) {
     val scope = rememberCoroutineScope()
     // 每次进页面都从配置的默认状态开始，不记住上次点开过
     var open by remember(community) { mutableStateOf(!community.collapsed) }
-    var bytes by remember(community.imagePath) { mutableStateOf<ByteArray?>(null) }
+    var bytes by remember(community.imagePath) { mutableStateOf(community.imagePath?.let { AssetCache.memory(it) }) }
     var failed by remember(community.imagePath) { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
-    LaunchedEffect(open, community.imagePath, attempt) {
+    // 进页面就在后台取（先读本地缓存），点开时通常已经好了
+    LaunchedEffect(community.imagePath, attempt) {
         val path = community.imagePath ?: return@LaunchedEffect
-        if (!open || bytes != null) return@LaunchedEffect
+        if (bytes != null) return@LaunchedEffect
         failed = false
-        bytes = try { service.asset(path) } catch (e: CancellationException) { throw e } catch (_: Exception) { failed = true; null }
+        bytes = try { AssetCache.get(context, path) { service.asset(path) } }
+            catch (e: CancellationException) { throw e } catch (_: Exception) { failed = true; null }
     }
     val image = remember(bytes) { bytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() } }
 
@@ -110,6 +112,32 @@ internal fun CommunityEntry(community: Community, service: OfficialService) {
                     }.padding(6.dp))
             }
         }
+    }
+}
+
+/**
+ * 官方图片缓存：资源编号是内容哈希，同号即同图，存下来就不用再下载。
+ * 内存一份（本次运行），磁盘一份（cacheDir/official-assets，系统空间紧张时可清）。
+ */
+internal object AssetCache {
+    private val mem = java.util.concurrent.ConcurrentHashMap<String, ByteArray>()
+    private fun key(path: String) = path.substringAfterLast('/')
+    fun memory(path: String): ByteArray? = mem[key(path)]
+    suspend fun get(context: Context, path: String, fetch: suspend () -> ByteArray): ByteArray {
+        val k = key(path)
+        mem[k]?.let { return it }
+        val file = java.io.File(context.cacheDir, "official-assets/$k")
+        withContext(Dispatchers.IO) { file.takeIf { it.isFile && it.length() > 0 }?.readBytes() }?.let { mem[k] = it; return it }
+        val data = fetch()
+        mem[k] = data
+        withContext(Dispatchers.IO) {
+            runCatching {
+                file.parentFile?.mkdirs()
+                val tmp = java.io.File(file.parentFile, "$k.tmp")
+                tmp.writeBytes(data); tmp.renameTo(file)
+            }
+        }
+        return data
     }
 }
 

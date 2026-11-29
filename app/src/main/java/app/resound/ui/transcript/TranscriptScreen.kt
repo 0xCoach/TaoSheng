@@ -150,6 +150,11 @@ fun TranscriptScreen(
     val order = remember(segments) { segments.orEmpty().map { it.segmentId } }
     LaunchedEffect(order) { selection.retain(order); if (order.isEmpty() && selection.active) selection.exit() }
     androidx.activity.compose.BackHandler(selection.active) { selection.exit() }
+    // 原话多选：长按一句选“多选”，勾选几组话（可跨录音段），一起指定是谁说的；进入录音多选就退出
+    val pick = remember(date) { app.resound.ui.today.TimelineSelection() }
+    val pickOrder = remember(segments) { speakerPickOrder(segments.orEmpty()) }
+    LaunchedEffect(pickOrder) { pick.retain(pickOrder) }
+    androidx.activity.compose.BackHandler(pick.active) { pick.exit() }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     // 录音段之前依次是：队列卡、转写设置、[热词]、“录音原话”标题、环境音行
     fun segmentItemIndex(i: Int) = i + 4 + (if (app.resound.AppGraph.isHotwordsReady) 1 else 0)
@@ -159,7 +164,7 @@ fun TranscriptScreen(
             .map { (h, segs) -> app.resound.ui.items.HourSlot(h, segs.map { s ->
                 app.resound.ui.items.RailEntry(s.segmentId, "${formatClock(s.startAt)}  ${s.lines.firstOrNull()?.text ?: "没有原话"}") }) }
     }
-    val showIndex = !selection.active && segments.orEmpty().size >= 6 && hourSlots.size >= 3
+    val showIndex = !selection.active && !pick.active && segments.orEmpty().size >= 6 && hourSlots.size >= 3
     // 播放卡片“回到原话”：切到那天并滚到正在播的那段
     val focus = PlayerNav.transcriptFocus
     LaunchedEffect(focus) {
@@ -194,13 +199,17 @@ fun TranscriptScreen(
     var deleting by remember { mutableStateOf<List<Long>?>(null) }
     var retranscribing by remember { mutableStateOf<List<Long>?>(null) }
     retranscribing?.let { ids -> app.resound.ui.redo.RedoSheet(segmentIds = ids) { retranscribing = null } }
+    // 原话多选后点“这是谁”：选中的几组话（各用第一句代表）交给弹窗
+    var assigning by remember { mutableStateOf<List<Long>?>(null) }
     val chosen = segments.orEmpty().filter { it.segmentId in selection.ids }.sortedBy { it.startAt }
     Box(Modifier.fillMaxSize().background(c.background).onGloballyPositioned { boxTop = it.boundsInRoot().top }) {
     LazyColumn(
         Modifier.fillMaxSize().onGloballyPositioned { viewport = it.boundsInRoot() },
         state = listState,
         // 有小时刻度时右边多留出刻度的宽度
-        contentPadding = PaddingValues(start = 16.dp, end = if (showIndex) 40.dp else 16.dp, top = 8.dp, bottom = bottomPadding + 24.dp + if (selection.active) 120.dp else 0.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = if (showIndex) 40.dp else 16.dp, top = 8.dp,
+            // 两种多选的底部操作栏高度不同
+            bottom = bottomPadding + 24.dp + when { selection.active -> 120.dp; pick.active -> 80.dp; else -> 0.dp }),
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
         item {
@@ -242,7 +251,8 @@ fun TranscriptScreen(
             }
         }
         items(list.orEmpty(), key = { it.segmentId }) { seg ->
-          androidx.compose.runtime.CompositionLocalProvider(LocalPlaySource provides PlaySource.Transcript(date)) {
+          androidx.compose.runtime.CompositionLocalProvider(LocalPlaySource provides PlaySource.Transcript(date),
+              LocalSpeakerPick provides SpeakerPick(pick, pickOrder)) {
             val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
             val id = seg.segmentId
             SegmentCard(seg, Modifier.animateItem().then(if (selection.active) Modifier.trackRow(selection, id) else Modifier),
@@ -251,6 +261,7 @@ fun TranscriptScreen(
                 selected = if (selection.active) id in selection.ids else null,
                 onLongPress = {
                     haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                    pick.exit()
                     if (selection.active) selection.rangeTo(id, order) else selection.start(id)
                 },
                 onTap = { selection.toggle(id, order) },
@@ -261,12 +272,12 @@ fun TranscriptScreen(
                         .setPrimaryClip(android.content.ClipData.newPlainText("原话", text))
                     Toast.makeText(context, "已复制这段原话", Toast.LENGTH_SHORT).show()
                 },
-                onSelect = { selection.start(id) })
+                onSelect = { pick.exit(); selection.start(id) })
           }
         }
     }
     // 原话很长时滑下去要上滑很久：右侧淡入“↑”，点一下回到顶部；多选时让给底部操作栏
-    if (!selection.active) ScrollTopButton(listState, bottomPadding, end = if (showIndex) 52.dp else 20.dp)
+    if (!selection.active && !pick.active) ScrollTopButton(listState, bottomPadding, end = if (showIndex) 52.dp else 20.dp)
     if (showIndex) {
         val scope = rememberCoroutineScope()
         val currentKey by remember { androidx.compose.runtime.derivedStateOf { listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key is Long }?.key } }
@@ -295,6 +306,11 @@ fun TranscriptScreen(
             selection.exit()
         },
         onDelete = { deleting = chosen.map { it.segmentId } })
+    // 原话多选的底栏：✕ · 已选 N 组话 · 这是谁
+    SpeakerPickBar(pick, bottomPadding) { assigning = pick.ids.toList() }
+    }
+    androidx.compose.foundation.text.selection.DisableSelection {
+        assigning?.let { ids -> LocalVoiceprint.current?.let { app.resound.ui.voiceprint.AssignPersonDialog(it, ids) { assigning = null; pick.exit() } } }
     }
     exporting?.let { (ids, title) -> ExportSheet(ids, title) { exporting = null; selection.exit() } }
     deleting?.let { ids -> DeleteSegmentsSheet(ids.size, onConfirm = {
@@ -903,19 +919,30 @@ fun ProgressRing(done: Int, total: Int, color: Color, modifier: Modifier) {
 /** “转写中 3/37” */
 fun runLabel(done: Int, total: Int, verb: String = "转写中") = if (total > 0) "$verb ${minOf(done + 1, total)}/$total" else verb
 
+/** 同一录音段里同一说话人的连续句子并成一组；没标说话人的各成一组 */
+internal fun speakerGroups(lines: List<TranscriptLine>): List<List<TranscriptLine>> =
+    lines.fold(mutableListOf<MutableList<TranscriptLine>>()) { acc, line ->
+        val last = acc.lastOrNull()
+        if (last != null && last.first().segmentId == line.segmentId && last.first().speakerKey() == line.speakerKey() && (line.speakerTag != null || line.speakerName != null)) last += line else acc += mutableListOf(line)
+        acc
+    }
+
+/** 原话多选的可选项：这天每组话用第一句代表，按先后顺序。只列转写完成的录音（只有这些显示原话）；语音输入固定是“我”，不给选 */
+internal fun speakerPickOrder(segments: List<SegmentTranscript>): List<Long> =
+    segments.filter { it.status == TranscriptStatus.Done }.flatMap { speakerGroups(it.lines) }.filter { it.first().voiceInput == null }.map { it.first().id }
+
+/** 原话页提供的多选状态；别的页面用 SpeakerLines 时不提供，就没有“多选” */
+internal data class SpeakerPick(val selection: app.resound.ui.today.TimelineSelection, val order: List<Long>)
+internal val LocalSpeakerPick = androidx.compose.runtime.compositionLocalOf<SpeakerPick?> { null }
+
 /** 原话：同一说话人连续的句子并成一组，左侧是说话人标记。 */
 @Composable
 fun SpeakerLines(lines: List<TranscriptLine>) {
     val c = Rs.colors
     val voiceprint = LocalVoiceprint.current
     val context = LocalContext.current
-    val groups = remember(lines) {
-        lines.fold(mutableListOf<MutableList<TranscriptLine>>()) { acc, line ->
-            val last = acc.lastOrNull()
-            if (last != null && last.first().segmentId == line.segmentId && last.first().speakerKey() == line.speakerKey() && (line.speakerTag != null || line.speakerName != null)) last += line else acc += mutableListOf(line)
-            acc
-        }
-    }
+    val pick = LocalSpeakerPick.current
+    val groups = remember(lines) { speakerGroups(lines) }
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val multi = lines.mapNotNull { it.speakerKey() }.distinct().size > 1
     var menuFor by remember { mutableStateOf<Long?>(null) }
@@ -967,24 +994,32 @@ fun SpeakerLines(lines: List<TranscriptLine>) {
         }
     }
     androidx.compose.foundation.text.selection.DisableSelection {
-        assignFor?.let { id -> voiceprint?.let { app.resound.ui.voiceprint.AssignPersonDialog(it, id) { assignFor = null } } }
+        assignFor?.let { id -> voiceprint?.let { app.resound.ui.voiceprint.AssignPersonDialog(it, listOf(id)) { assignFor = null } } }
     }
     // 声纹弹出菜单在独立窗口，不能继承详情页的文本选择注册器。
     androidx.compose.foundation.text.selection.DisableSelection {
+    val picking = pick?.takeIf { it.selection.active }
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         groups.forEach { group ->
             val first = group.first()
             val labeled = multi || first.speakerTag != null || first.speakerName != null || first.maybeMe()
+            // 多选时：点这组 = 勾选，长按 = 从起点选到这组；点句子不再播放
+            val pickable = if (first.voiceInput == null) picking else null
+            val picked = pickable?.selection?.ids?.contains(first.id) == true
             Box {
                 // 长按一段话：纠正“这是我 / 不是我”，声纹会记住
                 Row(
-                    Modifier.fillMaxWidth().combinedClickable(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(if (picked) c.accentSoft else Color.Transparent).combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = {},
-                        onLongClick = { menuFor = first.id },
+                        onClick = { if (pickable != null) pickable.selection.toggle(first.id, pickable.order) },
+                        onLongClick = { if (pickable != null) pickable.selection.rangeTo(first.id, pickable.order) else menuFor = first.id },
                     ),
                 ) {
+                    if (pickable != null) {
+                        app.resound.ui.today.SelectCircle(picked)
+                        Spacer(Modifier.width(10.dp))
+                    }
                     if (labeled) {
                         SpeakerBadge(first)
                         Spacer(Modifier.width(10.dp))
@@ -1031,7 +1066,8 @@ fun SpeakerLines(lines: List<TranscriptLine>) {
                                 Text(shown, style = RsType.body, color = if (now) c.accent else c.text, modifier = Modifier.fillMaxWidth()
                                     .bringIntoViewRequester(seen).clip(RoundedCornerShape(8.dp)).background(bg).combinedClickable(
                                     interactionSource = remember(line.id) { MutableInteractionSource() }, indication = null,
-                                    onClick = { tap(line) }, onLongClick = { menuFor = line.id },
+                                    onClick = { if (pickable != null) pickable.selection.toggle(first.id, pickable.order) else tap(line) },
+                                    onLongClick = { if (pickable != null) pickable.selection.rangeTo(first.id, pickable.order) else menuFor = line.id },
                                 ).padding(vertical = 2.dp, horizontal = if (now) 6.dp else 0.dp))
                                 line.voiceInput?.let { VoiceInputContext(it) }
                             }
@@ -1059,6 +1095,9 @@ fun SpeakerLines(lines: List<TranscriptLine>) {
                         })
                         // 语音输入的句子本来就是你说的，不用纠正说话人
                         if (voiceprint != null && selected.voiceInput == null) {
+                        if (pick != null) DropdownMenuItem(text = { Text("多选（一起指定是谁说的）", style = RsType.body, color = c.text) }, onClick = {
+                            pick.selection.start(first.id); menuFor = null
+                        })
                         DropdownMenuItem(text = { Text("这是谁 / 输入名字", style = RsType.body, color = c.text) }, onClick = {
                             assignFor = selected.id; menuFor = null
                         })
@@ -1178,6 +1217,23 @@ private fun BoxScope.SegmentSelectBar(selection: app.resound.ui.today.TimelineSe
                 if (app.resound.AppGraph.isRedoReady) BarAction("重新转写", c.fill, c.text, n > 0, Modifier.weight(1.4f), onRetranscribe)
                 BarAction("删除", c.critical.copy(alpha = 0.1f), c.critical, n > 0, Modifier.weight(1f), onDelete)
             }
+        }
+    }
+}
+
+/** 原话多选的底栏（一行）：✕ · 已选 N 组话 · 这是谁 */
+@Composable
+internal fun BoxScope.SpeakerPickBar(pick: app.resound.ui.today.TimelineSelection, bottomPadding: androidx.compose.ui.unit.Dp, onAssign: () -> Unit) {
+    val c = Rs.colors
+    AnimatedVisibility(pick.active, Modifier.align(Alignment.BottomCenter)) {
+        val n = pick.ids.size
+        Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = bottomPadding + 12.dp).fillMaxWidth()
+            .shadow(if (c.isDark) 0.dp else 16.dp, RoundedCornerShape(26.dp), ambientColor = c.shadow, spotColor = c.shadow)
+            .clip(RoundedCornerShape(26.dp)).background(c.card).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("✕", style = RsType.headline, color = c.textSecondary, modifier = Modifier.clip(CircleShape).springClick { pick.exit() }.padding(horizontal = 12.dp, vertical = 6.dp))
+            Text(if (n == 0) "点选要指定的话" else "已选 $n 组话", style = RsType.body.copy(fontWeight = FontWeight.SemiBold),
+                color = c.text, maxLines = 1, modifier = Modifier.weight(1f))
+            BarAction("这是谁", c.accent, c.onAccent, n > 0, Modifier.width(120.dp), onAssign)
         }
     }
 }

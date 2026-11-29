@@ -354,6 +354,10 @@ private fun QueueCard(repo: TranscriptRepository, hasKey: Boolean, realtime: Boo
             color = if (hasKey && q.lastError != null && !q.running) c.critical else c.textSecondary,
             modifier = Modifier.padding(start = 17.dp),
         )
+        val fallback by app.resound.transcribe.LocalFallbackNotice.last.collectAsStateWithLifecycle()
+        app.resound.transcribe.LocalFallbackNotice.text(fallback, now)?.let {
+            Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(start = 17.dp, top = 4.dp))
+        }
         AnimatedVisibility(q.running) {
             ProgressSweep(Modifier.fillMaxWidth().padding(top = 14.dp).height(4.dp))
         }

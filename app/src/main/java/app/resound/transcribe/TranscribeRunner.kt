@@ -37,6 +37,9 @@ class TranscribeRunner(
     private val topicTraining: suspend (Long) -> Boolean = { false },
     private val doubaoFallback: () -> Boolean = { false },
     private val customFallbackCredential: () -> String? = { null },
+    /** 本机模型是否可用；可用时云端服务出错改用本机转写。 */
+    private val localFallbackReady: () -> Boolean = { false },
+    private val onLocalFallback: (TranscribeSource, String) -> Unit = { _, _ -> },
 ) {
     internal var localResume: app.resound.transcribe.local.LocalResumeQueue? = null
 
@@ -123,7 +126,8 @@ class TranscribeRunner(
                     }
                     suspend fun recognize() = if (selected != null && provider is SourceAsrProvider)
                         provider.recognize(selected, audio, credential, ::reserve) else provider.recognize(audio, credential, ::reserve)
-                    val primary = when (selected) {
+                    var fellBack: AsrException? = null
+                    val primary = try { when (selected) {
                         TranscribeSource.Local -> heavy.withLock { recognize() }
                         TranscribeSource.OfficialCloud -> {
                             val scope = "segment:${candidate.id}:${candidate.startAt}:${candidate.endAt}"
@@ -135,12 +139,23 @@ class TranscribeRunner(
                             }
                         }
                         else -> recognize()
+                    } } catch (cloudError: AsrException) {
+                        val routed = provider as? SourceAsrProvider
+                        if (routed == null || !TranscribePolicy.shouldFallBackToLocal(selected, candidate.redoPending, cloudError.type, running.attempts)
+                            || !localFallbackReady()) throw cloudError
+                        // 先记下云端这次失败，再交给本机；本机也失败时仍按云端的错误走重试。
+                        dao.attempt(AsrAttemptEntity(segmentId = candidate.id, at = began, result = "Failed", errorType = cloudError.type.name,
+                            elapsedMillis = (now() - began).coerceAtLeast(0), sentMillis = reserved, logId = TranscribePolicy.safeLogId(cloudError.logId, credential)))
+                        fellBack = cloudError
+                        try { heavy.withLock { routed.recognize(TranscribeSource.Local, audio, "") {} } }
+                        catch (local: CancellationException) { throw local }
+                        catch (_: Exception) { throw cloudError }
                     }
                     val primaryElapsed = (now() - began).coerceAtLeast(0)
-                    if (selected != TranscribeSource.OfficialCloud) withContext(NonCancellable) { dao.recordTokens(today(), primary.inputTokens, primary.outputTokens) }
-                    if (selected != TranscribeSource.OfficialCloud) recordSpeed(selected, audio.durationMillis, primaryElapsed.coerceAtLeast(1))
+                    if (selected != TranscribeSource.OfficialCloud && fellBack == null) withContext(NonCancellable) { dao.recordTokens(today(), primary.inputTokens, primary.outputTokens) }
+                    if (selected != TranscribeSource.OfficialCloud && fellBack == null) recordSpeed(selected, audio.durationMillis, primaryElapsed.coerceAtLeast(1))
                     logId = TranscribePolicy.safeLogId(primary.logId, credential)
-                    val replacement = requestFallback(candidate, selected, primary, audio) {
+                    val replacement = if (fellBack != null) null else requestFallback(candidate, selected, primary, audio) {
                         dao.attempt(AsrAttemptEntity(segmentId = candidate.id, at = began, result = "Empty",
                             errorType = null, elapsedMillis = primaryElapsed, sentMillis = reserved, logId = logId))
                         primaryAttemptRecorded = true
@@ -158,6 +173,8 @@ class TranscribeRunner(
                         if (current.redoPending) dao.completeRedo(completed, lines, now()) else dao.complete(completed, lines)
                         if (usedLocal || selected == TranscribeSource.OfficialCloud) localResume?.success(candidate.id)
                         if (lines.isNotEmpty()) producedLines = true }
+                    fellBack?.let { cloudError -> selected?.let { onLocalFallback(it, cloudError.detail?.takeIf { d -> d != cloudError.type.human } ?: when (cloudError.type) {
+                        AsrError.Server -> "服务暂时不可用"; AsrError.Timeout -> "转写超时"; else -> cloudError.type.human }) } }
                 } catch (e: Exception) {
                     error = when (e) {
                         is CancellationException -> AsrError.Interrupted

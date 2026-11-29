@@ -246,6 +246,8 @@ class ResoundApp : Application() {
             sourceReady = settings::ready, sourceKey = settings::credential, sourceNetwork = sourceNetwork, recordSpeed = asrChooser::record,
             doubaoFallback = { fallbackEnabled.value },
             customFallbackCredential = settings::customFallbackCredential,
+            localFallbackReady = { settings.ready(TranscribeSource.Local) },
+            onLocalFallback = { source, reason -> app.resound.transcribe.LocalFallbackNotice.record(source, reason) },
             recordTiming = { PipelineTimes.recordSegment(this, it) },
             defaultSource = { settings.queueSource }, separateSpeakers = asrSpeed::effectiveSeparateSpeakers, topicTraining = database.topics()::trainingAt,
             beforeTranscribe = envSound::beforeTranscribe,

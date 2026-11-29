@@ -242,6 +242,8 @@ abstract class MemoryDao {
     abstract suspend fun addUsageRow(day: String, purpose: String, p: Long, c: Long)
     @Transaction
     open suspend fun addUsage(day: String, prompt: Long, completion: Long, purpose: UsagePurpose = UsagePurpose.Other) {
+        // 没有 token 数（官方服务按点数计费、或服务商没回报用量）不记，用量卡只统计按 token 计费的调用
+        if (prompt <= 0 && completion <= 0) return
         insertUsage(LlmUsageV2Entity(day, purpose.name, 0, 0, 0))
         addUsageRow(day, purpose.name, prompt, completion)
     }

@@ -117,7 +117,9 @@ class TranscribeRunner(
                     suspend fun reserve() {
                         check(dao.findSegment(candidate.id) != null)
                         reserved = audio.durationMillis
-                        dao.reserveAudio(today(), reserved, candidate.id)
+                        // 官方转写按点数计费，不计入“云端转写用量”（分钟与 token），只记这段已发送
+                        if (selected == TranscribeSource.OfficialCloud) dao.addSegmentUsage(candidate.id, reserved)
+                        else dao.reserveAudio(today(), reserved, candidate.id)
                     }
                     suspend fun recognize() = if (selected != null && provider is SourceAsrProvider)
                         provider.recognize(selected, audio, credential, ::reserve) else provider.recognize(audio, credential, ::reserve)
@@ -135,7 +137,7 @@ class TranscribeRunner(
                         else -> recognize()
                     }
                     val primaryElapsed = (now() - began).coerceAtLeast(0)
-                    withContext(NonCancellable) { dao.recordTokens(today(), primary.inputTokens, primary.outputTokens) }
+                    if (selected != TranscribeSource.OfficialCloud) withContext(NonCancellable) { dao.recordTokens(today(), primary.inputTokens, primary.outputTokens) }
                     if (selected != TranscribeSource.OfficialCloud) recordSpeed(selected, audio.durationMillis, primaryElapsed.coerceAtLeast(1))
                     logId = TranscribePolicy.safeLogId(primary.logId, credential)
                     val replacement = requestFallback(candidate, selected, primary, audio) {

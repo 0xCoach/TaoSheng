@@ -80,6 +80,11 @@ object DigestPrompt {
         }
     }
 
+    /** 相邻碎事件兜底合并，规则见 [app.resound.digest.core.DigestCoalesce]。 */
+    suspend fun coalesce(events: List<ParsedEvent>, items: List<ParsedItem>,
+        merge: (suspend (Int, List<Core.ParsedEvent>) -> String?)? = null): Pair<List<ParsedEvent>, List<ParsedItem>> =
+        app.resound.digest.core.DigestCoalesce.coalesce(events.map { it.core() }, items.map { it.core() }, merge)
+            .let { (e, i) -> e.map { it.android() } to i.map { it.android() } }
 }
 /** 取字符串数组里的非空项。放在文件顶层，方便 [MergePrompt] 等同包代码复用。 */
 internal fun JSONArray?.strings(): List<String> =
@@ -90,5 +95,9 @@ internal fun JSONObject.optStringOrNull(name: String): String? =
     if (isNull(name)) null else optString(name).trim().takeIf { it.isNotEmpty() && it != "null" }
 
 internal fun Core.ParsedEvent.android() = DigestPrompt.ParsedEvent(lineIds, startAt, endAt, scene, title, summary, points, people, place, emotion, intensity, important)
+
+internal fun DigestPrompt.ParsedEvent.core() = Core.ParsedEvent(lineIds, startAt, endAt, scene, title, summary, points, people, place, emotion, intensity, important)
+
+internal fun DigestPrompt.ParsedItem.core() = Core.ParsedItem(eventIndex, category, kind, content, dueText, dueAt, who, lineId)
 
 internal fun Core.ParsedItem.android() = DigestPrompt.ParsedItem(eventIndex, category, kind, content, dueText, dueAt, who, lineId)

@@ -293,6 +293,7 @@ class ResoundApp : Application() {
             client = llm,
             settings = digestSettings,
             template = digestTemplate,
+            mergeTemplate = { prompts.text("merge") },
             networkAllowed = { activeNetwork()?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true },
             situation = situation,
             marks = database.marks()::overlapping,
@@ -354,7 +355,8 @@ class ResoundApp : Application() {
             }, hasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it) })
         AppGraph.todoVoice = AndroidTodoVoiceInput(controller, scope, cacheDir,
             asrProvider, settings::credential,
-            recordTokens = { result -> database.transcribe().recordTokens(java.time.LocalDate.now().toString(), result.inputTokens, result.outputTokens) })
+            recordTokens = { result -> if (settings.source.value != app.resound.transcribe.TranscribeSource.OfficialCloud)
+                database.transcribe().recordTokens(java.time.LocalDate.now().toString(), result.inputTokens, result.outputTokens) })
         scheduler.digestMinutes = { digestSettings.intervalMinutes.value }
         digestSettings.onIntervalChanged = { scheduler.scheduleDigest() }
         val reviewScheduler = app.resound.review.ReviewScheduler(this)

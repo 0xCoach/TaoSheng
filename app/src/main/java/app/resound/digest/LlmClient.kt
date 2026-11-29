@@ -94,14 +94,14 @@ class LlmClient(
         override fun content(text: String) = t.content(text)
         override fun finishReason(reason: String?) = t.finishReason(reason)
     } }
-    private fun error(e: NetLlmException): LlmException {
+    private fun error(e: NetLlmException, official: Boolean = false): LlmException {
         val type = LlmError.valueOf(e.type.name)
-        return LlmException(type, e.status, e.detail ?: type.human, e.usage?.let { LlmReply(it.content, it.promptTokens, it.completionTokens) },
+        return LlmException(type, e.status, e.detail ?: type.human, e.usage?.let { if (official) LlmReply(it.content, 0, 0) else LlmReply(it.content, it.promptTokens, it.completionTokens) },
             e.truncated, e.silent, e.officialError)
     }
-    private fun safeError(e: Throwable) = when (e) {
+    private fun safeError(e: Throwable, official: Boolean = false) = when (e) {
         is OfficialException -> e.error.toLlmException()
-        is NetLlmException -> error(e)
+        is NetLlmException -> error(e, official)
         else -> e
     }
     private fun official() = officialLlm ?: throw OfficialException(OfficialError.FeatureDisabled)
@@ -129,9 +129,11 @@ class LlmClient(
                 }
             }
             t?.complete()
-            LlmReply(reply.content, reply.promptTokens, reply.completionTokens, diagnostics = t, reasoningChars = reasoningChars)
+            // 官方服务按点数计费，token 不计入用量（点数明细在官方服务页）
+            if (preset.id == OfficialLlmProvider.ID) LlmReply(reply.content, 0, 0, diagnostics = t, reasoningChars = reasoningChars)
+            else LlmReply(reply.content, reply.promptTokens, reply.completionTokens, diagnostics = t, reasoningChars = reasoningChars)
         } catch (e: Throwable) {
-            val safe = safeError(e)
+            val safe = safeError(e, preset.id == OfficialLlmProvider.ID)
             t?.complete(safe); throw safe
         }
     }
@@ -143,14 +145,14 @@ class LlmClient(
             }.getOrNull()
         try {
             val r = if (preset.id == OfficialLlmProvider.ID) {
-                official().stream(messages.toString(), onText, onUsage, trace(t))
+                official().stream(messages.toString(), onText, { _, _ -> }, trace(t))
             } else {
                 core(network(preset), preset).stream(preset, key, requestHeaders(preset), messages.toString(), tools.toString(), onText, onUsage, allowTools, trace(t))
             }
             t?.content(r.content); t?.complete()
             return LlmStreamReply(r.content, r.calls.map { LlmToolCall(it.id, it.name, it.arguments, it.extraContent?.let(::JSONObject)) }, r.reasoningContent, t)
         } catch(e: Throwable) {
-            val safe = safeError(e)
+            val safe = safeError(e, preset.id == OfficialLlmProvider.ID)
             t?.complete(safe); throw safe
         }
     }

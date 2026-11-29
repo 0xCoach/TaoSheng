@@ -53,6 +53,8 @@ class DigestRunner(
     private val request: suspend (LlmPreset, String, String, String) -> LlmReply = settings.digestRequest(client),
     private val situation: app.resound.context.SituationLookup? = null,
     private val marks: suspend (Long, Long) -> List<app.resound.marks.MarkRow> = { _, _ -> emptyList() },
+    /** 合并提示词；空表示相邻碎事件只机械拼接，不请模型重写 */
+    private val mergeTemplate: () -> String = { "" },
 ) {
     private val diagnostics = app.resound.diagnostics.LlmDiagnostics(context)
     private val responseTraces = mutableMapOf<String, app.resound.diagnostics.LlmResponseTrace>()
@@ -127,11 +129,15 @@ class DigestRunner(
         return DigestOutcome.NeedsUser(reason)
     }
 
+    private suspend fun official(preset: LlmPreset) = preset.id == OfficialLlmProvider.ID || settings.failover.expected(preset).id == OfficialLlmProvider.ID
+    private suspend fun batchLines(preset: LlmPreset) = if (official(preset)) DigestBatches.OFFICIAL_MAX_LINES else DigestBatches.MAX_LINES
+
     /** 按这一轮预计实际用的模型分批：主模型冷却、实际走备用模型时，用两者中较小的预算。 */
     private suspend fun batchChars(preset: LlmPreset): Int {
         val primary = settings.batchBudget.current(preset, settings.deepThinking.value)
         val actual = settings.failover.expected(preset)
-        return if (actual.id == preset.id) primary else minOf(primary, settings.batchBudget.current(actual, settings.deepThinking.value))
+        val chars = if (actual.id == preset.id) primary else minOf(primary, settings.batchBudget.current(actual, settings.deepThinking.value))
+        return if (official(preset)) minOf(chars, DigestBatches.OFFICIAL_MAX_CHARS) else chars
     }
     private suspend fun replayUnsavedReply() {
         // rememberDigest 可能返回 false（来源已删除）；必须等调用完成后才能清内存与在途状态。
@@ -164,7 +170,7 @@ class DigestRunner(
         val replayIds = chunks.flatten().map { it.id }.toSet()
         for (session in sessions(undigested.filterNot { it.id in replayIds }, gapMillis())) {
             val ready = if (closed(session, force)) session else settledPrefix(session)
-            chunks.addAll(DigestBatches.batches(ready, batchChars(preset)) { it.text })
+            chunks.addAll(DigestBatches.batches(ready, batchChars(preset), batchLines(preset)) { it.text })
         }
     }
 
@@ -188,6 +194,21 @@ class DigestRunner(
             }
         }
         return if (chunks.isEmpty()) DigestOutcome.NothingToDo else DigestOutcome.Done
+    }
+
+    /** 模型把一场对话按话题切碎时，请它把相邻的几段写成一件事；拿不到就由调用方机械拼接。 */
+    private suspend fun mergeReply(batchId: String, index: Int, parts: List<app.resound.digest.core.DigestPrompt.ParsedEvent>, preset: LlmPreset, key: String): String? {
+        val template = mergeTemplate().takeIf { it.isNotBlank() } ?: return null
+        if (!networkAllowed()) return null
+        val system = app.resound.digest.MergePrompt.system(template, LocalDate.now(), appName)
+        val input = app.resound.digest.core.DigestCoalesce.mergeInput(parts, kotlinx.datetime.TimeZone.currentSystemDefault())
+        val reply = kotlinx.coroutines.withContext(OfficialLlmRequest(OfficialFeature.Digest, "$batchId-merge-$index")) {
+            request(preset, key, system, input)
+        }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            dao.addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, app.resound.usage.UsagePurpose.Digest)
+        }
+        return reply.content
     }
 
     internal suspend fun withIdle(block: suspend () -> Unit) { gate.lock(); try { block() } finally { gate.unlock() } }
@@ -223,7 +244,7 @@ class DigestRunner(
         return try {
             // 当前轮后续批次也读取最新预算；已经付费并缓存的结果必须直接重放。
             if (cached(lines, preset) == null) {
-                val resized = DigestBatches.batches(lines, batchChars(preset)) { it.text }
+                val resized = DigestBatches.batches(lines, batchChars(preset), batchLines(preset)) { it.text }
                 if (resized.size > 1) {
                     for (part in resized) digest(part, preset, key, onEvents)?.let { return it }
                     return null
@@ -291,7 +312,9 @@ class DigestRunner(
             val trace = responseTraces.remove(batchId) ?: runCatching {
                 diagnostics.start("整理（缓存解析）", preset.copy(name = "暂无（历史缓存）", model = "暂无")).also { it.content(reply.content) }
             }.getOrNull()
-            val (events, items) = DigestPrompt.parse(reply.content, indexed, diagnostics = trace)
+            val (events, items) = DigestPrompt.parse(reply.content, indexed, diagnostics = trace).let { (parsed, extracted) ->
+                DigestPrompt.coalesce(parsed, extracted) { index, parts -> mergeReply(storedId, index, parts, preset, key) }
+            }
             val at = now()
             val save: suspend () -> Unit = { dao.saveDigest(
                 events = events.mapIndexed { eventIndex, e ->

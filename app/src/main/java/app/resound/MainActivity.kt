@@ -214,7 +214,8 @@ class MainActivity : ComponentActivity() {
                                         }
                                         // 余额已并入服务商卡片；没有服务商列表时仍用单独的余额卡
                                         if (!AppGraph.isLlmProvidersReady && AppGraph.isLlmBalanceReady) (digestSettings as? app.resound.digest.AndroidDigestSettings)?.let { app.resound.ui.settings.BalanceCard(AppGraph.llmBalance, it) }
-                                        if (AppGraph.isUsageReady) app.resound.ui.settings.LlmUsageCard(AppGraph.usage)
+                                        if (AppGraph.isUsageReady) app.resound.ui.settings.LlmUsageCard(AppGraph.usage,
+                                            officialActive = digestSettings.presetId.collectAsStateWithLifecycle().value == app.resound.digest.OfficialLlmProvider.ID)
                                     }
                                     // 底部要给底栏留空，否则内容长了最后几行被挡住
                                     SettingsPage.Voiceprint -> LocalVoiceprint.current?.let { Box(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottom + 24.dp)) { VoiceprintCard(it) } }

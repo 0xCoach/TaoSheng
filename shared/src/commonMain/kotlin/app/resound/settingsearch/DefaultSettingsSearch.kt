@@ -103,7 +103,7 @@ internal object SettingsIndex {
             item("技能模型与推送", "skill-model", "技能模型 生成后推送 单独模型")
         }
         page("Push", "推送通道", "发送 通知 消息 同步") {
-            item("添加推送通道", "push-channels", "微信 飞书 钉钉 邮件 Webhook")
+            item("添加推送通道", "push-channels", "微信 飞书 钉钉 邮件 ima Webhook")
             item("同步文件夹", "sync-folder", "智能体 文件同步 WebDAV 本地文件夹")
             item("推送内容", "push-content", "原话推送 只推我说的 记忆文档 录音上传")
             item("最近推送", "push-history", "发送失败 推送记录 测试推送")

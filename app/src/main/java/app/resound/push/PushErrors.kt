@@ -19,7 +19,7 @@ internal object PushErrors {
 
     fun clean(text: String, values: Map<String, String>): String {
         val secrets = mutableSetOf<String>()
-        listOf("token", "sendKey", "password", "signSecret", "authorization", "webhook").forEach { key ->
+        listOf("token", "sendKey", "password", "signSecret", "authorization", "webhook", "clientId", "apiKey").forEach { key ->
             values[key]?.takeIf(String::isNotBlank)?.let { secrets += it }
         }
         values["authorization"]?.substringAfter(' ', "")?.takeIf(String::isNotBlank)?.let { secrets += it }

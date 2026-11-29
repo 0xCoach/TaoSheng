@@ -284,7 +284,7 @@ fun AssignPersonDialog(repo: VoiceprintRepository, lineIds: List<Long>, onDismis
         SheetInput(name, "或输入新名字") { if (!saving) name = it.take(30) }
         error?.let { Text(it, style = RsType.caption, color = c.critical) }
         ActionButton(when {
-            saving && many -> savingLabel(saved, lineIds.size)
+            saving && many -> "正在保存 ${saved + 1}/$lineIds.size…"
             saving -> "正在保存…"
             else -> "就是${name.trim().ifEmpty { "他/她" }}"
         }, ActionKind.Primary, enabled = name.isNotBlank() && !saving) {
@@ -301,9 +301,6 @@ fun AssignPersonDialog(repo: VoiceprintRepository, lineIds: List<Long>, onDismis
         ActionButton("不确定，先标成未知", ActionKind.Secondary) { if (!saving) { lineIds.forEach(repo::clearIdentity); onDismiss() } }
     }
 }
-
-/** 多组保存中的按钮文字：“正在保存 2/5…” */
-internal fun savingLabel(saved: Int, total: Int) = "正在保存 ${minOf(saved + 1, total)}/$total…"
 
 /** 逐组保存，成功的去掉；遇到失败就停下，返回还没保存的（失败那组在第一个），重试时从这里接着存 */
 internal suspend fun saveInTurn(ids: List<Long>, save: suspend (Long) -> Boolean, onSaved: () -> Unit = {}): List<Long> {

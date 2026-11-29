@@ -422,11 +422,11 @@ In Android Studio, set the Gradle JDK to **JDK 21** and install Android SDK Plat
 
 ---
 
-## 🤖 An app written by AI
+## About development
 
-Almost all of TaoSheng's code was written by AI: **Claude** did architecture, contracts and every screen; **Codex** did capture, ASR, database, push, backup and the rest of the plumbing. The human did one thing — wrote requirements, tested on a real phone and said what was wrong.
+The author leads TaoSheng’s product planning, feature design, and overall architecture, with AI tools assisting in code implementation.
 
-More than two hundred task cards and their delivery notes are public in [`docs/任务卡/`](docs/任务卡) (Chinese), including the pitfalls (an Android regex stricter than the desktop one crashing the app at launch, Nutstore returning 503 after too many requests). Start there to see how AI-driven development moves forward step by step.
+More than two hundred task cards and their delivery notes are public in [`docs/任务卡/`](docs/任务卡) (Chinese), including the pitfalls (an Android regex stricter than the desktop one crashing the app at launch, Nutstore returning 503 after too many requests). Start there to see how AI-assisted development moves forward step by step.
 
 ## 🗺 Roadmap
 

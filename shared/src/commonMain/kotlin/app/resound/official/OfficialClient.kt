@@ -121,6 +121,11 @@ class OfficialClient(
     override suspend fun dailyUsage(days: Int) = call("usage/daily?days=$days") { json, _ ->
         parseUsage(if (json is JsonArray) json.map { it.jsonObject } else json.jsonObject.rows("days"))
     }
+    override suspend fun asset(path: String): ByteArray {
+        if (!ASSET_PATH.matches(path)) throw OfficialException(OfficialError.FeatureDisabled)
+        val config = resolveConfig()
+        return requests.bytes(config.api, path)
+    }
     override suspend fun redeem(code: String) = call("redeem", fields("code" to code)) { json, _ -> walletResponse(json) }
     override suspend fun createOrder(productId: String, kind: PaymentKind) =
         call("orders", fields("productId" to productId, "channel" to kind.wire, "kind" to kind.wire), purchase = true) { json, _ -> parseOrder(json.jsonObject) }

@@ -120,6 +120,30 @@ data class Storefront(
     val monthlyEquivalent: Boolean,
     /** 提醒文案，占位符 {tier}、{date} */
     val periodLowText: String, val expiringSoonText: String,
+    /** 购买页显示什么；旧服务端没有这一项时全部显示（与 M12 之前一致） */
+    val display: StoreDisplay = StoreDisplay(),
+    /** 内测社群入口（公众号二维码）；没有或关闭时为 null */
+    val community: Community? = null,
+    /** 兑换入口文字，如“有激活码？去激活” */
+    val redeemLabel: String? = null,
+)
+
+data class StoreDisplay(
+    val showPrices: Boolean = true, val showBadges: Boolean = true,
+    val showPeriods: Boolean = true, val showPurchase: Boolean = true,
+)
+
+data class Community(
+    /** 默认折叠，点开才显示二维码 */
+    val collapsed: Boolean,
+    /** 有会员或付费点数的设备不显示 */
+    val hideForMembers: Boolean,
+    val rowTitle: String, val body: String,
+    /** 公众号名称（复制用）与回复关键词 */
+    val accountName: String, val keyword: String,
+    val scanHint: String,
+    /** 服务端资源路径 /v1/assets/<id>，用 [OfficialService.asset] 取 */
+    val imagePath: String?,
 )
 
 data class Product(
@@ -272,6 +296,8 @@ interface OfficialService {
     suspend fun dailyUsage(days: Int): List<DailyUsage>
 
     suspend fun redeem(code: String): Wallet
+    /** 取服务端图片资源（如公众号二维码）；只接受 /v1/assets/<id> */
+    suspend fun asset(path: String): ByteArray = throw OfficialException(OfficialError.FeatureDisabled)
     suspend fun createOrder(productId: String, kind: PaymentKind): Order
     suspend fun orderState(orderId: String): Order
 

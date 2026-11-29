@@ -6,6 +6,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
 import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -91,6 +92,23 @@ class OfficialRequests(
         if (!signed) return send(url, consentHeader, body)
         return signed(api, path, body, consentHeader) { headers -> send(url, headers, body) }
     }
+
+    /** 取服务端图片资源（不签名），超过 [limit] 字节或状态不是 2xx 都算失败 */
+    suspend fun bytes(api: String, path: String, limit: Int = 1024 * 1024): ByteArray = try {
+        transport.consume(api + path, emptyList(), null) { status, _, channel ->
+            if (status !in 200..299) throw OfficialException(OfficialError.Network)
+            var out = ByteArray(0)
+            val buffer = ByteArray(8 * 1024)
+            while (!channel.isClosedForRead) {
+                val n = channel.readAvailable(buffer, 0, buffer.size)
+                if (n > 0) out += buffer.copyOf(n)
+                if (out.size > limit) throw OfficialException(OfficialError.Network)
+            }
+            out
+        }
+    } catch (e: CancellationException) { throw e }
+    catch (e: OfficialException) { throw e }
+    catch (_: Exception) { throw OfficialException(OfficialError.Network) }
 
     internal suspend fun <T> chat(api: String, payload: JsonObject, revision: String,
                                   read: suspend (Int, String?, ByteReadChannel) -> T): T {

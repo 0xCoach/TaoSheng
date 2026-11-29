@@ -40,8 +40,27 @@ internal fun parseStorefront(s: JsonObject): Storefront {
     fun t(o: JsonObject?, key: String) = o?.optional(key).orEmpty()
     return Storefront(t(s, "planTitle"), t(s, "packTitle"), t(s, "planNote"), t(s, "packNote"), t(s, "refundNote"), t(s, "upgradeNote"),
         (s["periodLabels"] as? JsonObject).orEmpty().mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v.jsonPrimitive.content } }.toMap(),
-        s["monthlyEquivalent"]?.jsonPrimitive?.booleanOrNull ?: false, t(r, "periodLowText"), t(r, "expiringSoonText"))
+        s["monthlyEquivalent"]?.jsonPrimitive?.booleanOrNull ?: false, t(r, "periodLowText"), t(r, "expiringSoonText"),
+        parseDisplay(s["display"] as? JsonObject), parseCommunity(s["community"] as? JsonObject),
+        s.optional("redeemLabel")?.takeIf { it.isNotBlank() })
 }
+
+private fun parseDisplay(d: JsonObject?): StoreDisplay {
+    if (d == null) return StoreDisplay()
+    fun flag(key: String) = d[key]?.jsonPrimitive?.booleanOrNull ?: true
+    return StoreDisplay(flag("showPrices"), flag("showBadges"), flag("showPeriods"), flag("showPurchase"))
+}
+
+internal fun parseCommunity(o: JsonObject?): Community? {
+    if (o == null || o["enabled"]?.jsonPrimitive?.booleanOrNull != true) return null
+    fun t(key: String) = o.optional(key).orEmpty()
+    val path = o.optional("imageUrl")?.takeIf { ASSET_PATH.matches(it) }
+    return Community(o["collapsed"]?.jsonPrimitive?.booleanOrNull ?: true, o["hideForMembers"]?.jsonPrimitive?.booleanOrNull ?: true,
+        t("rowTitle"), t("body"), t("accountName"), t("keyword"), t("scanHint"), path)
+}
+
+/** 服务端图片资源路径：/v1/assets/ 加 32 位十六进制 */
+internal val ASSET_PATH = Regex("/v1/assets/[0-9a-f]{32}")
 
 internal fun parseWallet(o: JsonObject, previous: Wallet? = null): Wallet {
     val w = o["wallet"]?.jsonObject ?: o

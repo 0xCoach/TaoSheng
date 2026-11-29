@@ -1,0 +1,44 @@
+package app.resound.official
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.*
+import org.junit.Test
+
+/** M12：购买页显示开关与内测社群入口由服务端下发 */
+class StorefrontCommunityTest {
+    private fun store(extra: String) = parseStorefront(Json.parseToJsonElement("""
+        {"planTitle":"会员","packTitle":"加量包","planNote":"","packNote":"","refundNote":"","upgradeNote":"",
+         "periodLabels":{"1":"月卡"},"monthlyEquivalent":true,
+         "reminders":{"periodLowRatio":0.2,"expiringSoonDays":3,"periodLowText":"a","expiringSoonText":"b"}$extra}
+    """).jsonObject)
+
+    @Test fun oldServerShowsEverythingAndNoCommunity() {
+        val s = store("")
+        assertEquals(StoreDisplay(), s.display)
+        assertTrue(s.display.showPrices && s.display.showPurchase)
+        assertNull(s.community)
+        assertNull(s.redeemLabel)
+    }
+
+    @Test fun betaConfigHidesPricesAndCarriesCommunity() {
+        val s = store(""","display":{"showPrices":false,"showBadges":false,"showPeriods":false,"showPurchase":false},
+            "community":{"enabled":true,"collapsed":true,"hideForMembers":true,"rowTitle":"官方服务内测中 · 如何加入",
+              "body":"关注公众号“阿涛实验室”，回复“涛声内测”进内测群","accountName":"阿涛实验室","keyword":"涛声内测",
+              "scanHint":"先保存二维码","imageUrl":"/v1/assets/0123456789abcdef0123456789abcdef"},
+            "redeemLabel":"有激活码？去激活"""")
+        assertEquals(StoreDisplay(false, false, false, false), s.display)
+        val c = s.community!!
+        assertTrue(c.collapsed && c.hideForMembers)
+        assertEquals("阿涛实验室", c.accountName)
+        assertEquals("涛声内测", c.keyword)
+        assertEquals("/v1/assets/0123456789abcdef0123456789abcdef", c.imagePath)
+        assertEquals("有激活码？去激活", s.redeemLabel)
+    }
+
+    @Test fun disabledCommunityOrForeignImagePathIsIgnored() {
+        assertNull(store(""","community":{"enabled":false,"rowTitle":"x"}""").community)
+        val c = store(""","community":{"enabled":true,"imageUrl":"https://evil.example/qr.png"}""").community!!
+        assertNull(c.imagePath)
+    }
+}

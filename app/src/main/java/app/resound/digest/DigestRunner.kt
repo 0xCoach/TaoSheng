@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import org.json.JSONArray
 import java.time.LocalDate
-import kotlinx.datetime.toKotlinLocalDate
 
 
 
@@ -271,21 +270,8 @@ class DigestRunner(
             val cached = cached(lines, preset)
             storedId = cached?.id ?: batchId
             val stored = cached ?: run {
-                val today = LocalDate.now()
-                val prompt = template()
-                val stable = app.resound.digest.core.DigestPrompt.stableSystem(prompt, appName)
-                val system = stable ?: contextPrompt.system(DigestPrompt.system(prompt, today, appName)) +
-                    (thingBatch?.system?.let { "\n\n$it" } ?: "")
-                val user = buildString {
-                    if (stable != null) {
-                        appendLine(app.resound.digest.core.DigestPrompt.batchCalendar(today.toKotlinLocalDate()))
-                        appendLine(contextPrompt.system("").trim())
-                        thingBatch?.let { appendLine(it.system) }
-                        appendLine("【本批资料开始】")
-                    }
-                    thingBatch?.let { appendLine(it.input); appendLine("以下为本次新原话与整理参考：") }
-                    append(input)
-                }
+                val system = contextPrompt.system(DigestPrompt.system(template(), LocalDate.now(), appName)) + (thingBatch?.system?.let { "\n\n$it" } ?: "")
+                val user = (thingBatch?.input?.let { "$it\n\n以下为本次新原话与整理参考：\n" } ?: "") + input
                 check(prefs.edit().putString("inflight", batchId).putString("inflight-lines", lines.joinToString(",") { it.id.toString() }).commit())
                 val received = try {
                     val adaptiveRequest: suspend (LlmPreset, String, String, String) -> LlmReply = { p, secret, a, b ->
@@ -424,7 +410,7 @@ class DigestRunner(
         } catch (_: Exception) {
             val failures = prefs.getInt("local-$batchId", 0) + 1
             prefs.edit().putInt("local-$batchId", failures).apply()
-            retryFailure = failures < MAX_LOCAL_FAILURES
+            retryFailure = failures < MAX_FORMAT_FAILURES
             failureDetail = "整理结果本地保存失败，将保留结果重试，不重复请求模型"
             LlmError.Format
         }
@@ -474,8 +460,7 @@ class DigestRunner(
          * 实测 600 句（约 2.1 万字）不思考回答约 4600 token、思考约 1.8 万，都在上限内；再超出还有拆小重试兜底。
          */
         const val MAX_LINES = 600
-        const val MAX_FORMAT_FAILURES = 2
-        private const val MAX_LOCAL_FAILURES = 3
+        const val MAX_FORMAT_FAILURES = 3
         internal const val PROBE_SYSTEM = "你是格式检测助手，只输出 JSON。"
         internal const val PROBE_USER = "请原样返回这个 JSON：{\"ok\":true}"
         const val MAX_BATCH_CHARS = 40_000

@@ -58,21 +58,14 @@ class TopicBlockGenerator(
         val organized = mutableListOf<String>(); val verbatim = mutableListOf<String>()
         val visibleLines = if (kind == TopicKind.Training) lines.map { it.copy(speakerName = null, speakerTag = null) } else lines
         val chunks = TopicProcessingRules.chunks(visibleLines, { line, text -> line.copy(text = text) }) { it.text }
-        // 每个十分钟块的事件提取可一起读；纪要仍保留原先的分段粒度和引用。
-        val digestChunks = TopicProcessingRules.chunks(visibleLines, { l, text -> l.copy(text = text) }, maxChars = 7200) { it.text }
         val header = TopicGenerationRules.context(g, lines) + "\n$extra\n" + prior(previous)
-        session.phase("提取要点", digestChunks.size)
-        for (chunk in digestChunks) {
+        session.phase("提取要点", chunks.size)
+        for (chunk in chunks) {
             val results = session.splitRead(chunk) { part ->
                 val plain = DigestPrompt.transcript(part, zone(), if (kind == TopicKind.Training) part.map { it.segmentId }.toSet() else unseparated).first
                 val mapping = part.mapIndexed { i, line -> "L${line.id}=[${i + 1}]" }.joinToString("、")
-                val date = date(part.first().startAt)
-                val template = digestTemplate()
-                val stable = DigestPrompt.stableSystem(template, appName)
-                val input = "$header\n重点资料 L 编号与本批对应：$mapping。输出 from/to/line 必须使用本批方括号数字。\n$todoContext\n" +
-                    DigestPrompt.withHotwords(plain, words(g))
-                val user = if (stable == null) input else DigestPrompt.batchCalendar(date) + "\n【本批资料开始】\n" + input
-                val system = (stable ?: DigestPrompt.system(template, date, appName)) + TopicGenerationRules.DIGEST_SUFFIX
+                val user = "$header\n重点资料 L 编号与本批对应：$mapping。输出 from/to/line 必须使用本批方括号数字。\n$todoContext\n" + DigestPrompt.withHotwords(plain, words(g))
+                val system = DigestPrompt.system(digestTemplate(), date(part.first().startAt), appName) + TopicGenerationRules.DIGEST_SUFFIX
                 val text = session.request(system, user, request, { DigestPrompt.parse(it, part, zone(), unseparated) })
                 DigestPrompt.parse(text, part, zone(), unseparated)
             }

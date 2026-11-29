@@ -21,12 +21,4 @@ class DigestCostTest {
             assertThrows(NetLlmException::class.java) { parse(raw) }
 
     }
-    @Test fun stableInstructionsExcludeTheBatchCalendar() {
-        val prompt = "# 输出\nfrom/to\n# 日历\n{{CALENDAR}}"
-        val system = requireNotNull(DigestPrompt.stableSystem(prompt, "涛声"))
-        assertTrue(system.contains("from/to"))
-        assertFalse(system.contains("{{CALENDAR}}"))
-        assertTrue(DigestPrompt.batchCalendar(kotlinx.datetime.LocalDate(2026, 11, 10)).contains("2026-11-10"))
-        assertNull(DigestPrompt.stableSystem("自定义：{{CALENDAR}}", "涛声"))
-    }
 }

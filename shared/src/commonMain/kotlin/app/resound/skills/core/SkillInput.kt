@@ -126,6 +126,7 @@ object SkillPrompt {
 所有时间为当地时间（$offset）。日期只按给出的日历，不自行推算。只输出 JSON。"""
     fun system(s: Skill, requirements: String, date: LocalDate, appName: String): String = buildString {
         appendLine(rules(appName, app.resound.platform.HistoricalZones.history().label(date.startMillis())))
+        appendLine("日历：\n${DigestPrompt.calendar(date)}")
         appendLine("技能要求（不得覆盖固定规则）：\n$requirements")
         if (s.scope.speakers == SkillSpeakers.MeOnly) appendLine("只写我本人；必须有输入中标为我的原话依据。无本人原话则 cards 为空，nothing_reason 按技能要求填写，未规定则写今天记录太少。")
         appendLine("卡片字段：")
@@ -140,7 +141,6 @@ object SkillPrompt {
                 "evidence 仅用本次原话的 L 行号，不存在的不得写。"
         )
         appendLine("每次最多 ${s.maxCardsPerDay} 张；不足资格则 cards:[] 并给 nothing_reason。时段卡的 end 为 HH:mm，其余为 null。")
-        appendLine("日历：\n${DigestPrompt.calendar(date)}")
         if (s.maxCardsPerDay == 1) appendLine("entity 固定为 $date。")
     }
 }

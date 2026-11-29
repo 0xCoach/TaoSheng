@@ -37,7 +37,7 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
         thinking: Boolean, trace: NetworkTrace?): NetReply {
         val body = Obj().put("model", preset.model).put("messages", Arr()
             .put(Obj().put("role", "system").put("content", system))
-            .put(Obj().put("role", "user").put("content", user)).apply { markBailianPrefix(preset) })
+            .put(Obj().put("role", "user").put("content", user)))
             .put("response_format", Obj().put("type", "json_object"))
             .put("temperature", 0.2).put("max_tokens", MAX_JSON_OUTPUT_TOKENS)
         // 先按 JSON 用途配置选项，再启用传输流式，避免套用问问的小输出上限。
@@ -82,7 +82,7 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
     suspend fun stream(preset: LlmPreset, key: String, headers: List<HeaderEntry>, messages: String, tools: String,
         onText: (String) -> Unit, onUsage: (Long, Long) -> Unit, allowTools: Boolean, trace: NetworkTrace?): NetStreamReply = deadline {
         val toolArray = Arr(tools)
-        val body = Obj().put("model", preset.model).put("messages", Arr(messages).apply { markBailianPrefix(preset) })
+        val body = Obj().put("model", preset.model).put("messages", Arr(messages))
             .put("stream", true).put("stream_options", Obj().put("include_usage", true))
             .put("temperature", 0.2).put("max_tokens", 4096)
         if (toolArray.length() > 0) body.put("tools", toolArray).put("tool_choice", if (allowTools) "auto" else "none")

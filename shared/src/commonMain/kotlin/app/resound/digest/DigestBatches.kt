@@ -5,7 +5,7 @@ object DigestBatches {
         /** 官方服务的模型输出上限 8192 token：密集对话 600 句一批会写不完，减半 */
         const val OFFICIAL_MAX_LINES = 300
         const val OFFICIAL_MAX_CHARS = 20_000
-        const val MAX_FORMAT_FAILURES = 2
+        const val MAX_FORMAT_FAILURES = 3
         const val PROBE_SYSTEM = "你是格式检测助手，只输出 JSON。"
         const val PROBE_USER = "请原样返回这个 JSON：{\"ok\":true}"
         const val MAX_BATCH_CHARS = 40_000

@@ -170,7 +170,7 @@ class DigestRunner(
         val replayIds = chunks.flatten().map { it.id }.toSet()
         for (session in sessions(undigested.filterNot { it.id in replayIds }, gapMillis())) {
             val ready = if (closed(session, force)) session else settledPrefix(session)
-            chunks.addAll(DigestBatches.batches(ready, batchChars(preset), batchLines(preset)) { it.text })
+            chunks.addAll(DigestBatches.batches(ready, batchChars(preset), batchLines(preset), { it.startAt }) { it.text })
         }
     }
 
@@ -244,7 +244,7 @@ class DigestRunner(
         return try {
             // 当前轮后续批次也读取最新预算；已经付费并缓存的结果必须直接重放。
             if (cached(lines, preset) == null) {
-                val resized = DigestBatches.batches(lines, batchChars(preset), batchLines(preset)) { it.text }
+                val resized = DigestBatches.batches(lines, batchChars(preset), batchLines(preset), { it.startAt }) { it.text }
                 if (resized.size > 1) {
                     for (part in resized) digest(part, preset, key, onEvents)?.let { return it }
                     return null

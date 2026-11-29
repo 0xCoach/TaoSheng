@@ -7,7 +7,6 @@ import app.resound.AppGraph
 import app.resound.PipelineProgress
 import app.resound.PipelineProgress.Stage
 import app.resound.ResoundApp
-import app.resound.data.retryFailed
 import app.resound.digest.core.DigestOutcome
 import app.resound.scheduling.PipelineCoordinator
 import app.resound.scheduling.PipelineModes
@@ -35,8 +34,7 @@ internal class AndroidPipeline(private val app: ResoundApp) : PipelineStages {
 
     override suspend fun transcribe(retryFailed: Boolean): Boolean {
         PipelineProgress.stage(Stage.Transcribe)
-        if (retryFailed) app.database.transcribe().retryFailed()
-        return app.transcribeRunner.run()
+        return app.transcribeRunner.run(retryLocalFailures = retryFailed)
     }
 
     override suspend fun voiceprint(): Boolean {

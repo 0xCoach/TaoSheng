@@ -68,7 +68,7 @@ object DigestPrompt {
     }
 
     fun doneHints(content: String, lines: List<TranscriptLineData>, allowed: Set<Long>): List<Pair<Long, Long>> {
-        val json = JSONObject(content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```"))
+        val json = digestObject(content)
         val hints = json.optJSONArray("done_hints") ?: return emptyList()
         return (0 until hints.length()).mapNotNull { i ->
             val hint = hints.optJSONObject(i) ?: return@mapNotNull null
@@ -119,8 +119,7 @@ object DigestPrompt {
      * 格式完全不对时抛 [LlmException]（Format）。
      */
     fun parse(content: String, lines: List<TranscriptLineData>, zone: TimeZone, unseparated: Set<Long> = emptySet()): Pair<List<ParsedEvent>, List<ParsedItem>> {
-        val json = try { JSONObject(content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```")) }
-        catch (_: Exception) { throw LlmException(LlmError.Format) }
+        val json = digestObject(content)
         val n = lines.size
         val rawEvents = json.optJSONArray("events") ?: throw LlmException(LlmError.Format)
         val ranges = mutableListOf<Pair<IntRange, JSONObject>>()

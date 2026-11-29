@@ -83,7 +83,7 @@ class SkillStoreRepository(
     override suspend fun draft(conversation: List<DraftTurn>) = SkillDrafting.draft(
         conversation, NowMillis(now), appName(),
         model = draftModel,
-        usage = { date,prompt,completion -> memory.addUsage(date,prompt,completion,UsagePurpose.Draft) },
+        usage = { date, reply -> memory.addUsage(date, reply.promptTokens, reply.completionTokens, UsagePurpose.Draft, reply.cachedTokens) },
     )
     override suspend fun runNow(skillId: String, date: LocalDate) = run(skillId, date, CoreSchedule.MANUAL).result
     override suspend fun trial(skillId: String, date: LocalDate, promptOverride: String?) = run(skillId, date, CoreSchedule.TRIAL, promptOverride).result
@@ -91,7 +91,7 @@ class SkillStoreRepository(
     private val execution = SkillExecution(
         files, runStore, NowMillis(now),
         models = models, hotwords = hotwords, appName = appName,
-        usage = { date,prompt,completion -> memory.addUsage(date,prompt,completion,UsagePurpose.Skill) },
+        usage = { date, reply -> memory.addUsage(date, reply.promptTokens, reply.completionTokens, UsagePurpose.Skill, reply.cachedTokens) },
         push = { card -> push(CorePush.title(card), pushBody(card), "resound://card?open=card&id=${card.id}") },
         decorate = decorate,
         beforeWeeklyReview = beforeWeeklyReview,

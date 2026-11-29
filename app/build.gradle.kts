@@ -1,4 +1,6 @@
+import com.android.build.gradle.api.ApkVariantOutput
 import java.util.Properties
+import java.net.URI
 
 plugins {
     id("com.android.application")
@@ -6,13 +8,25 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val appChannel = providers.gradleProperty("channel").getOrElse("direct")
+require(appChannel in setOf("direct", "store")) { "channel 必须为 direct 或 store：$appChannel" }
+val storeBuild = appChannel == "store"
+if (storeBuild) layout.buildDirectory.set(layout.projectDirectory.dir("build/store"))
+
 android {
     namespace = "app.resound"
     sourceSets.getByName("main").java.srcDir("vendor/tinypinyin/java")
     compileSdk = 36
 
     defaultConfig {
-        applicationId = if (project.hasProperty("localAsrValidation")) "app.resound.validation" else "app.resound"
+        applicationId = when {
+            project.hasProperty("localAsrValidation") -> "app.resound.validation"
+            // 官方额度真机联调：独立包名与正式版并装，不动用户数据（只在 debug 配合 -PofficialApi 使用）
+            project.hasProperty("officialE2E") -> "app.resound.e2e"
+            else -> "app.resound"
+        }
+        buildConfigField("String", "APP_CHANNEL", "\"$appChannel\"")
+        buildConfigField("String", "OFFICIAL_API", "\"\"")
         // 使用 Room 导出的当前实体名，失效统计随 schema 自动更新。
         val schema = rootProject.file("shared/schemas/app.resound.data.CaptureDatabase").listFiles()!!
             .filter { it.extension == "json" }.maxBy { it.nameWithoutExtension.toInt() }
@@ -23,8 +37,8 @@ android {
         minSdk = 29
         targetSdk = 35
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 104
-        versionName = "0.6.0" + (providers.gradleProperty("previewNumber").orNull?.let {
+        versionCode = 105
+        versionName = "0.7.0" + (providers.gradleProperty("previewNumber").orNull?.let {
             require(it.matches(Regex("[1-9][0-9]*"))) { "previewNumber 必须为正整数" }
             "-preview.$it"
         } ?: "")
@@ -54,6 +68,15 @@ android {
     testBuildType = (project.findProperty("testBuildType") as String?) ?: "debug"
 
     buildTypes {
+        debug {
+            val api = providers.gradleProperty("officialApi").orNull
+            if (api != null) {
+                val uri = URI(api)
+                require(uri.scheme in setOf("http", "https") && uri.host != null && uri.userInfo == null &&
+                    uri.rawQuery == null && uri.rawFragment == null) { "officialApi 需要提供接口根地址" }
+                buildConfigField("String", "OFFICIAL_API", "\"$api\"")
+            }
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName(if (releaseSigning != null) "release" else "debug")
@@ -66,9 +89,17 @@ android {
     }
 
     buildFeatures {
+        buildConfig = true
         compose = true
     }
     testOptions.unitTests.isIncludeAndroidResources = true
+
+    if (storeBuild) {
+        applicationVariants.all {
+            val type = buildType.name
+            outputs.all { (this as ApkVariantOutput).outputFileName = "app-$type-store.apk" }
+        }
+    }
 }
 
 kotlin {
@@ -144,5 +175,8 @@ val changelogAsset = tasks.register<ChangelogAsset>("changelogAsset") {
     source.set(rootProject.layout.projectDirectory.file("CHANGELOG.md"))
 }
 androidComponents {
-    onVariants { variant -> variant.sources.assets?.addGeneratedSourceDirectory(changelogAsset, ChangelogAsset::output) }
+    onVariants { variant ->
+        variant.sources.assets?.addGeneratedSourceDirectory(changelogAsset, ChangelogAsset::output)
+        if (storeBuild) variant.sources.manifests.addStaticManifestFile("src/store/AndroidManifest.xml")
+    }
 }

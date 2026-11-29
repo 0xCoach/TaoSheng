@@ -18,14 +18,16 @@ interface NetworkTrace {
     fun http(status: Int)
     fun content(text: String)
     fun finishReason(reason: String?)
+    fun usage(reply: NetReply) {}
 }
-enum class NetLlmError { Auth, Quota, RateLimit, Network, Server, Format, TooSlow, Truncated }
-data class NetReply(val content: String, val promptTokens: Long, val completionTokens: Long)
+enum class NetLlmError { Auth, Quota, RateLimit, Network, Server, Format, TooSlow, Truncated, OfficialNeedsUser, OfficialTemporary }
+data class NetReply(val content: String, val promptTokens: Long, val completionTokens: Long, val cachedTokens: Long = 0)
 data class NetToolCall(val id: String, val name: String, val arguments: String, val extraContent: String?)
 data class NetStreamReply(val content: String, val calls: List<NetToolCall>, val reasoningContent: String?)
 /** [silent]：超时前模型一个字（含思考）都没输出，说明服务卡住了，切小重发没用。 */
 class NetLlmException(val type: NetLlmError, val status: Int = 0, val detail: String? = null,
-    val usage: NetReply? = null, val truncated: Boolean = false, val silent: Boolean = false) : Exception(detail) {
+    val usage: NetReply? = null, val truncated: Boolean = false, val silent: Boolean = false,
+    val officialError: app.resound.official.OfficialError? = null) : Exception(detail) {
     companion object { const val TRUNCATED = "回答没写完就被截断了：模型思考太久，可在设置里关掉深度思考或换个模型" }
 }
 /** client 和已校验的候选地址由平台装配；不会读取设置、时钟、密钥或创建平台实现。 */
@@ -62,13 +64,13 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
                     val json = runCatching { Obj(raw) }.onFailure {
                         FailureNotes.record("net/NetLlmClient.kt:43", it)
                     }.getOrNull()
-                    val usage = json?.optJSONObject("usage")?.let { NetReply("", it.optLong("prompt_tokens"), it.optLong("completion_tokens")) }
+                    val usage = json?.optJSONObject("usage")?.tokenUsage()?.also { trace?.usage(it) }
                     if (response.status.value !in 200..299) throw httpError(response.status.value, usage, raw)
                     trace?.finishReason(json?.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason")?.takeUnless { it == "null" })
                     val content = json?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
                         ?: throw NetLlmException(NetLlmError.Format, usage = usage)
                     trace?.content(content)
-                    NetReply(content, usage?.promptTokens ?: 0, usage?.completionTokens ?: 0)
+                    usage?.copy(content = content) ?: NetReply(content, 0, 0)
                 }
                 if (result != null) return@deadline result
             }
@@ -96,7 +98,7 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
                         val raw = runCatching { response.bodyAsText() }.getOrDefault("")
                         runCatching { Obj(raw).optJSONObject("usage") }.onFailure {
                             FailureNotes.record("net/NetLlmClient.kt:75", it)
-                        }.getOrNull()?.let { onUsage(it.optLong("prompt_tokens"), it.optLong("completion_tokens")) }
+                        }.getOrNull()?.tokenUsage()?.let { trace?.usage(it); onUsage(it.promptTokens, it.completionTokens) }
                         throw httpError(status, raw = raw)
                     }
                     val context = currentCoroutineContext()

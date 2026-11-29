@@ -144,8 +144,8 @@ internal class PipelineScheduler(private val app: ResoundApp) {
         var waiting: PipelineDue.Decision = PipelineDue.Decision.NotDue
         for (mode in modes) {
             val onlyTranscribe = mode == transcription
-            if (onlyTranscribe && !settings.ready.value) continue
-            val local = onlyTranscribe && settings.source.value == TranscribeSource.Local
+            if (onlyTranscribe && !settings.queueReady) continue
+            val local = onlyTranscribe && settings.queueCanRunOffline
             val result = PipelineDue.decide(PipelineDue.Input(mode, now,
                 if (onlyTranscribe) settings.intervalMinutes.value else (AppGraph.digestSettings as AndroidDigestSettings).intervalMinutes.value,
                 store.history(mode), pending.value, false, online || local, settings.wifiOnly.value && !local, unmetered,

@@ -37,6 +37,10 @@ data class SegmentPlayback(val id: Long, val playbackMillis: Long, val speakerIn
 
 @Dao
 abstract class TranscribeDao {
+    @Query("""SELECT COALESCE(SUM(MAX(0, MIN(endAt, :until) - MAX(startAt, :since))), 0)
+        FROM segments WHERE endAt > :since AND startAt < :until AND sourceId NOT IN ('import', 'voice-input') AND importRecordId IS NULL AND importChannel IS NULL""")
+    abstract suspend fun recordedSpeechMillis(since: Long, until: Long): Long
+
     @Transaction open suspend fun <T> transaction(block: suspend () -> T): T = block()
     @Query("""SELECT EXISTS(SELECT 1 FROM segments WHERE (sourceId='mic' OR speakerIntervals IS NOT NULL) AND status='Done' AND playbackMillis>0
         GROUP BY date(startAt/1000, 'unixepoch', 'localtime') HAVING SUM(playbackMillis)>1800000)""")
@@ -124,11 +128,28 @@ abstract class TranscribeDao {
     abstract suspend fun pendingMillis(): Long
     @Query("SELECT COALESCE(SUM(endAt - startAt), 0) FROM segments WHERE status = 'Pending' OR (status = 'Failed' AND attempts < 5)")
     abstract fun observePendingMillis(): Flow<Long>
+    @Query("SELECT EXISTS(SELECT 1 FROM segments WHERE asrSource = :source AND (status = 'Pending' OR (status = 'Failed' AND attempts < 5 AND nextRetryAt IS NOT NULL)))")
+    abstract fun observeQueuedSource(source: String): Flow<Boolean>
     @Query("SELECT MIN(nextRetryAt) FROM segments WHERE status = 'Failed' AND attempts < 5 AND nextRetryAt IS NOT NULL")
     abstract suspend fun earliestRetry(): Long?
-    // Running 的尝试未完成，不占失败次数；已发送的用量仍保留，第五次中断也可恢复。
-    @Query("UPDATE segments SET status = 'Failed', error = '任务中断，等待重试', nextRetryAt = :now, firstFailedAt = COALESCE(firstFailedAt, :now), attempts = MAX(attempts - 1, 0) WHERE status = 'Running'")
-    abstract suspend fun recoverInterrupted(now: Long)
+    // 云端请求可能已经计费，进程退出后保留当次。纯本机仍可恢复未完成的第五次。
+    @Query("""UPDATE segments SET status = 'Failed', error = '任务中断，等待重试',
+        nextRetryAt = CASE WHEN COALESCE(asrSource, :defaultSource) IN ('Custom', 'Doubao', 'OfficialCloud')
+            AND attempts >= 5 THEN NULL ELSE :now END,
+        firstFailedAt = COALESCE(firstFailedAt, :now),
+        attempts = CASE WHEN COALESCE(asrSource, :defaultSource) IN ('Custom', 'Doubao', 'OfficialCloud')
+            THEN attempts ELSE MAX(attempts - 1, 0) END WHERE status = 'Running'""")
+    abstract suspend fun recoverInterrupted(now: Long, defaultSource: String? = null)
+    @Query("UPDATE segments SET nextRetryAt = :now WHERE status = 'Failed' AND attempts < 5 AND nextRetryAt > :now")
+    abstract suspend fun expediteRetries(now: Long)
+    @Query("""UPDATE segments SET status = 'Pending', attempts = 0, nextRetryAt = NULL, error = NULL, completedAt = NULL
+        WHERE status = 'Failed' AND COALESCE(asrSource, :defaultSource) = 'Local'""")
+    protected abstract suspend fun resetLocalFailures(defaultSource: String?)
+    @Transaction
+    open suspend fun retryLocalFailures(now: Long, defaultSource: String?) {
+        refreshFailures(now)
+        resetLocalFailures(defaultSource)
+    }
     @Query("UPDATE segments SET status = 'Pending', attempts = 0, nextRetryAt = NULL, error = NULL, completedAt = NULL WHERE status = 'Failed'")
     protected abstract suspend fun resetFailed()
     @Transaction

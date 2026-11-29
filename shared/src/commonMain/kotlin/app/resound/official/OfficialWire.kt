@@ -1,0 +1,137 @@
+package app.resound.official
+
+import kotlinx.serialization.json.*
+
+internal fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
+private fun JsonObject.optional(key: String) = get(key)?.jsonPrimitive?.contentOrNull
+private fun JsonObject.number(key: String) = getValue(key).jsonPrimitive.long
+internal fun JsonObject.rows(key: String) = getValue(key).jsonArray.map { it.jsonObject }
+private fun feature(value: String?) = OfficialFeature.entries.find { it.wire == value }
+private fun <T> JsonObject.features(parse: (JsonPrimitive) -> T) = entries.mapNotNull { (key, value) ->
+    feature(key)?.let { it to parse(value.jsonPrimitive) }
+}.toMap()
+
+internal fun JsonObject.notices() = rows("notices").map {
+    Notice(it.text("id"), it.text("text"), it["effectiveAt"]?.jsonPrimitive?.longOrNull,
+        title = it.optional("title").orEmpty(), important = it.optional("level") == "important",
+        endsAt = it["endsAt"]?.jsonPrimitive?.longOrNull, audience = it.optional("audience") ?: "all")
+}
+
+internal fun parseCatalog(o: JsonObject) = Catalog(
+    o.rows("products").map {
+        Product(it.text("id"), it.number("priceFen"), it["credits"]?.jsonPrimitive?.intOrNull ?: 0,
+            it["bonusCredits"]?.jsonPrimitive?.intOrNull ?: 0, it.optional("badge"),
+            kind = ProductKind.entries.find { k -> k.wire == it.optional("kind") } ?: ProductKind.Pack,
+            tier = MemberTier.entries.find { t -> t.wire == it.optional("tier") },
+            periods = it["periods"]?.jsonPrimitive?.intOrNull ?: 0,
+            creditsPerPeriod = it["creditsPerPeriod"]?.jsonPrimitive?.intOrNull ?: 0,
+            name = it.optional("name").orEmpty(), featured = it["featured"]?.jsonPrimitive?.booleanOrNull ?: false,
+            tierName = it.optional("tierName"), tierRank = it["tierRank"]?.jsonPrimitive?.intOrNull ?: 0,
+            periodLabel = it.optional("periodLabel"), periodDays = it["periodDays"]?.jsonPrimitive?.intOrNull ?: 0,
+            usageLine = it.optional("usageLine")?.takeIf { line -> line.isNotBlank() })
+    },
+    o.getValue("payments").jsonArray.mapNotNull { p -> PaymentKind.entries.find { it.wire == p.jsonPrimitive.content } }.toSet(),
+    o.getValue("minutesPerCredit").jsonObject.features { it.int }, o.optional("pricingUrl"), o.notices(),
+    o.getValue("trialCredits").jsonPrimitive.int,
+    (o["storefront"] as? JsonObject)?.let(::parseStorefront),
+)
+
+internal fun parseStorefront(s: JsonObject): Storefront {
+    val r = s["reminders"] as? JsonObject
+    fun t(o: JsonObject?, key: String) = o?.optional(key).orEmpty()
+    return Storefront(t(s, "planTitle"), t(s, "packTitle"), t(s, "planNote"), t(s, "packNote"), t(s, "refundNote"), t(s, "upgradeNote"),
+        (s["periodLabels"] as? JsonObject).orEmpty().mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v.jsonPrimitive.content } }.toMap(),
+        s["monthlyEquivalent"]?.jsonPrimitive?.booleanOrNull ?: false, t(r, "periodLowText"), t(r, "expiringSoonText"),
+        parseDisplay(s["display"] as? JsonObject), parseCommunity(s["community"] as? JsonObject),
+        s.optional("redeemLabel")?.takeIf { it.isNotBlank() }, s.optional("usageNote")?.takeIf { it.isNotBlank() })
+}
+
+private fun parseDisplay(d: JsonObject?): StoreDisplay {
+    if (d == null) return StoreDisplay()
+    fun flag(key: String) = d[key]?.jsonPrimitive?.booleanOrNull ?: true
+    return StoreDisplay(flag("showPrices"), flag("showBadges"), flag("showPeriods"), flag("showPurchase"))
+}
+
+internal fun parseCommunity(o: JsonObject?): Community? {
+    if (o == null || o["enabled"]?.jsonPrimitive?.booleanOrNull != true) return null
+    fun t(key: String) = o.optional(key).orEmpty()
+    val path = o.optional("imageUrl")?.takeIf { ASSET_PATH.matches(it) }
+    return Community(o["collapsed"]?.jsonPrimitive?.booleanOrNull ?: true, o["hideForMembers"]?.jsonPrimitive?.booleanOrNull ?: true,
+        t("rowTitle"), t("body"), t("accountName"), t("keyword"), t("scanHint"), path)
+}
+
+/** 服务端图片资源路径：/v1/assets/ 加 32 位十六进制 */
+internal val ASSET_PATH = Regex("/v1/assets/[0-9a-f]{32}")
+
+internal fun parseWallet(o: JsonObject, previous: Wallet? = null): Wallet {
+    val w = o["wallet"]?.jsonObject ?: o
+    val entitlements = "trialTokensRemaining" in w
+    val membership = parseMembership(w)
+    if (entitlements) require(w.text("allowanceUnit") == "millicredit")
+    return Wallet(
+        w.number(if (entitlements) "trialTokensRemaining" else "trialMillicredits"),
+        w.number(if (entitlements) "paidTokensRemaining" else "paidMillicredits"), membership?.periodLeftMillicredits, w.number("revision"),
+        w.optional("processorsRevision"),
+        w["trialClaimed"]?.jsonPrimitive?.boolean ?: previous?.trialClaimed ?: false,
+        w["hasRecoveryCode"]?.jsonPrimitive?.boolean ?: previous?.hasRecoveryCode ?: false,
+        membership,
+    )
+}
+
+/** 会员字段（M10）；没开会员或旧服务端时返回 null */
+internal fun parseMembership(w: JsonObject): Membership? {
+    if (w["subscriptionActive"]?.jsonPrimitive?.booleanOrNull != true) return null
+    val tier = MemberTier.entries.find { it.wire == w.optional("subscriptionTier") } ?: return null
+    fun long(key: String) = w[key]?.jsonPrimitive?.longOrNull ?: 0L
+    val total = long("subscriptionPeriodTotal")
+    val left = w["subscriptionMillicredits"]?.jsonPrimitive?.longOrNull ?: long("subscriptionTokensRemaining")
+    return Membership(tier, w.optional("subscriptionTierName") ?: tier.wire, long("subscriptionPeriodStartedAt"), long("subscriptionPeriodResetsAt"),
+        w["subscriptionPeriodUsed"]?.jsonPrimitive?.longOrNull ?: (total - left).coerceAtLeast(0), total, long("subscriptionExpiresAt"),
+        (w["subscriptionQueue"] as? JsonArray).orEmpty().mapNotNull { q ->
+            val o = q.jsonObject
+            MemberTier.entries.find { it.wire == o.optional("tier") }?.let { QueuedMembership(it, o.number("startsAt"), o.number("endsAt"), o.optional("tierName") ?: it.wire) }
+        },
+        (w["reminders"] as? JsonArray).orEmpty().mapNotNull { r -> MemberReminder.entries.find { it.wire == r.jsonPrimitive.contentOrNull } }.toSet())
+}
+
+/** 传入完整 JSON 或单条 SSE data 行，用途与接收时间由调用方提供。 */
+fun parseOfficialCharge(data: String, feature: OfficialFeature, at: Long, previous: Wallet? = null): CreditCharge? {
+    val payload = data.removePrefix("data:").trim()
+    if (payload == "[DONE]" || payload.isEmpty()) return null
+    val charge = Json.parseToJsonElement(payload).jsonObject["taoecho_credit_charge"]?.jsonObject ?: return null
+    val sources = charge.getValue("sources").jsonObject
+    val charged = charge.number("chargedMillicredits")
+    val trial = sources.number("trial")
+    val paid = sources.number("creditPack")
+    val subscription = sources.number("subscription")
+    require(trial in 0..charged && paid in 0..charged - trial && subscription == charged - trial - paid)
+    return CreditCharge(charge.text("requestId"), feature, charged, trial, paid, at,
+        parseWallet(charge.getValue("entitlements").jsonObject, previous))
+}
+
+internal fun parseLedger(o: JsonObject) = o.rows("entries").map {
+    LedgerEntry(it.optional("id") ?: it.text("sequence"), it["at"]?.jsonPrimitive?.long ?: it.number("createdAt"),
+        if (it.text("kind") == "chat") LedgerKind.Charge else LedgerKind.entries.firstOrNull { kind -> kind.name.equals(it.text("kind"), true) } ?: LedgerKind.Adjust,
+        it["deltaMillicredits"]?.jsonPrimitive?.long ?: (it.number("trialDelta") + it.number("paidDelta") +
+            (it["subscriptionDelta"]?.jsonPrimitive?.longOrNull ?: 0L)),
+        feature(it.optional("feature")), it.optional("note").orEmpty(),
+        CreditSource.entries.find { s -> s.wire == it.optional("source") },
+        MemberTier.entries.find { t -> t.wire == it.optional("tier") }, it["periods"]?.jsonPrimitive?.intOrNull ?: 0)
+}
+internal fun parseUsage(rows: List<JsonObject>) = rows.map {
+    DailyUsage(it.text("date"), it.getValue("byFeature").jsonObject.features { value -> value.long })
+}
+internal fun parseProcessors(o: JsonObject) = Processors(o.text("revision"), o.rows("processors").map {
+    // 服务端对外不再公开名称和链接，缺省为空
+    Processor(it.optional("name").orEmpty(), it.text("role"), it.text("country"), it.optional("privacyUrl").orEmpty())
+}, o.text("trainingUse"))
+internal fun parseOrder(o: JsonObject) = Order(o.optional("id") ?: o.text("orderId"), o.text("productId"),
+    PaymentKind.entries.first { it.wire == (o.optional("kind") ?: o.text("channel")) }, o.number("priceFen"),
+    OrderState.entries.first { it.name.equals(o.text("state"), true) },
+    (o["payParams"] as? JsonObject).orEmpty().mapValues { (_, v) -> v.jsonPrimitive.content })
+
+internal fun parseError(response: JsonObject): OfficialException {
+    val error = response["error"]?.jsonObject
+    return OfficialException(OfficialError.fromWire(error?.optional("code")),
+        (response["serverTime"] ?: error?.get("serverTime"))?.jsonPrimitive?.longOrNull)
+}

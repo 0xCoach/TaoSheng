@@ -54,7 +54,7 @@ internal class TopicFeature(val repository: RoomTopicRepository, val engine: Top
                 val (preset, key) = settings.skillCredentials(null)
                 if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset)) throw LlmException(LlmError.Auth)
                 val reply = settings.failover.request("专题整理", db.memory(), UsagePurpose.Digest, settings.digestRequest(llm))(preset, key, system, user)
-                withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Digest) }
+                withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Digest, reply.cachedTokens) }
                 reply
             }, hotwords, marks = db.marks()::overlapping)
             val engine = TopicEngine(db, repository, generator, app.voiceprintRepository::isReady,

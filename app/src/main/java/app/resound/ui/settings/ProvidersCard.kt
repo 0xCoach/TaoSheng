@@ -76,7 +76,30 @@ fun ProvidersCard(providers: LlmProviders) {
     val failoverOn = failover?.enabled?.collectAsStateWithLifecycle()?.value == true
     val lastSwitch = failover?.latestSwitch?.collectAsStateWithLifecycle()?.value
     // 与切换层一致：当前之外、可用的服务商按列表顺序当备用，每次最多再试两个。
-    val backups = saved.filter { it.id != active && it.hasKey }.map { it.id }
+    // 卡 U6：官方整理服务不需要密钥；当备用要用户开“允许用点数兜底”
+    val officialId = app.resound.digest.OfficialLlmProvider.ID
+    val official = app.resound.AppGraph.official
+    val officialSettings = app.resound.AppGraph.officialSettings
+    val creditFallback = officialSettings?.allowCreditFallback?.collectAsStateWithLifecycle()?.value == true
+    val wallet = official?.wallet?.collectAsStateWithLifecycle()?.value
+    val blockers = app.resound.AppGraph.officialLlm?.featureBlockers?.collectAsStateWithLifecycle()?.value
+    val officialBlocked = blockers?.get(app.resound.official.OfficialFeature.Digest)
+    val needsConsent = app.resound.AppGraph.officialLlm?.needsProcessorsConsent?.collectAsStateWithLifecycle(false)?.value == true
+    var consent by remember { mutableStateOf<app.resound.official.Processors?>(null) }
+    var officialError by remember { mutableStateOf<String?>(null) }
+    fun usable(p: SavedProvider) = p.hasKey || p.id == officialId
+    val backups = saved.filter { it.id != active && (it.hasKey || (it.id == officialId && creditFallback && officialBlocked == null)) }.map { it.id }
+    fun pick(p: SavedProvider) {
+        if (p.id != officialId || official == null) { providers.activate(p.id); return }
+        officialError = null
+        scope.launch {
+            try {
+                official.claimTrialIfEligible()
+                if (needsConsent || officialSettings?.consentedProcessorsRevision?.value == null) consent = official.processors()
+                else providers.activate(p.id)
+            } catch (e: app.resound.official.OfficialException) { officialError = app.resound.ui.official.describe(e) }
+        }
+    }
     RsCard(Modifier.animateContentSize(), padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
         Text("整理用的大模型", style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.text)
         Text("点一下切换；整理、问问、回顾都用当前这个，技能可以另选。", style = RsType.caption, color = c.textTertiary)
@@ -84,7 +107,7 @@ fun ProvidersCard(providers: LlmProviders) {
         saved.forEachIndexed { i, p ->
             if (i > 0) Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.separator))
             val on = p.id == active
-            Row(Modifier.fillMaxWidth().springClick { if (!on) providers.activate(p.id) }.padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().springClick { if (!on) pick(p) }.padding(vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(20.dp).clip(CircleShape).then(if (on) Modifier.background(c.accent) else Modifier.border(1.5.dp, c.separator, CircleShape)),
                     contentAlignment = Alignment.Center) {
                     if (on) Box(Modifier.size(8.dp).clip(CircleShape).background(c.onAccent))
@@ -93,7 +116,12 @@ fun ProvidersCard(providers: LlmProviders) {
                 Column(Modifier.weight(1f)) {
                     Text(p.name, style = RsType.body, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val rank = backups.indexOf(p.id)
-                    Text(p.model + when {
+                    if (p.id == officialId) Text(when {
+                        officialBlocked != null -> "暂时不可用"
+                        else -> "官方服务" + (wallet?.let { " · 剩余 " + app.resound.ui.official.points(it.totalMillicredits) + " 点" } ?: "") +
+                            if (failoverOn && backups.indexOf(p.id) in 0..1) " · 备用 ${backups.indexOf(p.id) + 1}" else ""
+                    }, style = RsType.caption, color = if (officialBlocked != null) c.warning else c.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    else Text(p.model + when {
                         !p.hasKey -> " · 未填密钥"
                         failoverOn && rank in 0..1 -> " · 备用 ${rank + 1}"
                         else -> ""
@@ -118,11 +146,16 @@ fun ProvidersCard(providers: LlmProviders) {
                         // 移到前一个备用之前；列表里夹着的当前模型不影响备用次序。
                         providers.move(p.id, saved.indexOfFirst { it.id == backups[rank - 1] })
                     }.padding(horizontal = 8.dp, vertical = 6.dp))
-                Text("编辑", style = RsType.subhead, color = c.accent,
-                    modifier = Modifier.clip(CircleShape).springClick { editing = p }.padding(horizontal = 10.dp, vertical = 6.dp))
+                Text(if (p.id == officialId) "额度" else "编辑", style = RsType.subhead, color = c.accent,
+                    modifier = Modifier.clip(CircleShape).springClick {
+                        if (p.id == officialId) app.resound.ui.ShellNav.openSettings(SettingsPage.Credits) else editing = p
+                    }.padding(horizontal = 10.dp, vertical = 6.dp))
             }
         }
-        if (saved.any { it.id == active && it.hasKey }) {
+        officialError?.let { Text(it, style = RsType.caption, color = c.critical, modifier = Modifier.padding(start = 32.dp, bottom = 6.dp)) }
+        if (active == officialId && needsConsent) Text("处理方名单有更新，确认后才能继续用官方整理服务 ›", style = RsType.caption, color = c.warning,
+            modifier = Modifier.padding(start = 32.dp, bottom = 6.dp).springClick { scope.launch { consent = runCatching { official?.processors() }.getOrNull() } })
+        if (saved.any { it.id == active && usable(it) }) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(start = 32.dp, bottom = 8.dp)) {
                 SmallChip(if (checking) "检测中…" else "检测") {
                     if (checking || !app.resound.AppGraph.isMemoryReady) return@SmallChip
@@ -150,7 +183,8 @@ fun ProvidersCard(providers: LlmProviders) {
                     Text(when {
                         !failoverOn -> "已关闭：只用当前模型"
                         backups.isEmpty() -> "再添加一个服务商并填好密钥，就能当备用"
-                        else -> "当前模型断网、出错、余额不足或密钥失效时，按顺序换用备用模型。这时内容会发给备用服务商。"
+                        else -> "当前模型断网、出错、余额不足或密钥失效时，按顺序换用备用模型。这时内容会发给备用服务商。" +
+                            if (official != null && !creditFallback) "官方整理服务要在“官方服务”里打开兜底才会当备用。" else ""
                     }, style = RsType.caption, color = c.textSecondary)
                 }
                 Spacer(Modifier.width(12.dp))
@@ -176,6 +210,11 @@ fun ProvidersCard(providers: LlmProviders) {
     }
     if (editingLine && checker != null) ThresholdSheet(threshold, { checker.setThreshold(it); editingLine = false }) { editingLine = false }
     if (adding) AddProviderSheet(providers, onPicked = { t -> adding = false; editing = draft(t) }) { adding = false }
+    consent?.let { list ->
+        app.resound.ui.official.ConsentSheet(list, onAgree = {
+            officialSettings?.consentProcessors(list.revision); consent = null; providers.activate(officialId)
+        }, onDismiss = { consent = null })
+    }
     editing?.let { p -> ProviderSheet(providers, p, isNew = saved.none { it.id == p.id }, isActive = p.id == active) { editing = null } }
 }
 

@@ -23,7 +23,8 @@ enum class AskFailure(val human: String) {
     Empty("没有收到回答，请重试"),
     Truncated(LlmException.TRUNCATED),
     Auth(LlmError.Auth.human), Quota(LlmError.Quota.human), RateLimit(LlmError.RateLimit.human),
-    Network(LlmError.Network.human), Server(LlmError.Server.human);
+    Network(LlmError.Network.human), Server(LlmError.Server.human),
+    OfficialNeedsUser(LlmError.OfficialNeedsUser.human), OfficialTemporary(LlmError.OfficialTemporary.human);
 
     companion object {
         fun from(error: LlmException, withTools: Boolean = true): AskFailure =

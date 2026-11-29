@@ -49,6 +49,9 @@ import app.resound.ui.theme.RsType
 import app.resound.ui.theme.ThemeMode
 import app.resound.ui.verify.springClick
 import app.resound.ui.voiceprint.LocalVoiceprint
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /*
  * 设置首页（11-12 改版）：
@@ -64,7 +67,7 @@ private object Tints {
     val voiceprint = Color(0xFFE06A50); val env = Color(0xFFD4A017); val location = Color(0xFFC9643A)
     val screenTime = Color(0xFFB07048); val night = Color(0xFF6E6AD8)
     // 整理：紫蓝系
-    val model = Color(0xFF7C5CC4); val skills = Color(0xFF5B5BD6); val push = Color(0xFF3B82C4)
+    val model = Color(0xFF7C5CC4); val credits = Color(0xFFE8A317); val skills = Color(0xFF5B5BD6); val push = Color(0xFF3B82C4)
     // 数据：绿
     val backup = Color(0xFF34A853)
     // 通用：灰系
@@ -90,6 +93,17 @@ internal fun SettingsList(
     var query by rememberSaveable { mutableStateOf("") }
     val report = if (AppGraph.isHealthReady) AppGraph.health.report.collectAsStateWithLifecycle().value else null
     LaunchedEffect(Unit) { if (AppGraph.isHealthReady) AppGraph.health.refresh() }
+    val officialService = AppGraph.official
+    LaunchedEffect(officialService) {
+        val service = officialService ?: return@LaunchedEffect
+        try {
+            if (withContext(Dispatchers.IO) { service.registered }) service.refreshWallet()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 首页继续显示已有余额，失败详情由额度页处理。
+        }
+    }
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     app.resound.ui.ScrollToTopOnReselect(listState)
@@ -110,7 +124,7 @@ internal fun SettingsList(
         }
         // ---------- 搜索结果 ----------
         if (query.isNotBlank() && AppGraph.isSettingsSearchReady) {
-            val hits = AppGraph.settingsSearch.search(query)
+            val hits = AppGraph.settingsSearch.search(query).filter { AppGraph.channel.selfUpdateEnabled || it.page != SettingsPage.Update.name }
             item {
                 if (hits.isEmpty()) Text("没找到“${query.trim()}”，换个说法试试", style = RsType.subhead, color = c.textTertiary, modifier = Modifier.padding(horizontal = 4.dp))
                 else Group {
@@ -132,6 +146,21 @@ internal fun SettingsList(
                 }
             }
             return@LazyColumn
+        }
+        // ---------- 官方服务：唯一和钱有关的一项，单独一张放最上面，直接显示余额 ----------
+        officialService?.let { svc ->
+            item {
+                val w = svc.wallet.collectAsStateWithLifecycle().value
+                Group {
+                    SRow(SettingsGlyph.Bolt, Tints.credits, SettingsPage.Credits.title,
+                        when {
+                            w == null -> "整理、问问、云端转写，按用量扣点"
+                            w.totalMillicredits <= 0 -> "额度用完了，点这里充值"
+                            else -> "剩余 " + app.resound.ui.official.points(w.totalMillicredits) + " 点"
+                        },
+                        alert = if (w != null && w.totalMillicredits <= 0) c.warning else null) { onOpen(SettingsPage.Credits) }
+                }
+            }
         }
         // ---------- 体检 ----------
         report?.let { r -> item { HealthCard(r, capture, onOpen) } }
@@ -250,7 +279,7 @@ internal fun SettingsList(
                     Divider()
                     SRow(SettingsGlyph.Cloud, Tints.backup, SettingsPage.Backup.title, value, alert = if (failed) c.critical else null) { onOpen(SettingsPage.Backup) }
                 }
-                if (AppGraph.isUpdaterReady) {
+                if (AppGraph.isUpdaterReady && AppGraph.channel.selfUpdateEnabled) {
                     val updater = AppGraph.updater
                     val (summary, fresh) = updateSummary(updater.currentVersion, updater.state.collectAsStateWithLifecycle().value)
                     Divider()

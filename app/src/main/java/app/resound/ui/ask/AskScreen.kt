@@ -40,6 +40,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -163,7 +165,8 @@ internal fun AnswerCard(m: AskMessage, onConfirm: () -> Unit, onCancel: () -> Un
             error != null -> Text(error, style = RsType.body, color = c.critical)
             m.text.isEmpty() && progress != null -> Progress(progress)
             else -> {
-                AnswerText(m.text)
+                // 长按可以选中任意一段复制
+                SelectionContainer { AnswerText(m.text) }
                 if (m.streaming && progress != null) { Spacer(Modifier.height(8.dp)); Progress(progress) }
             }
         }
@@ -171,10 +174,15 @@ internal fun AnswerCard(m: AskMessage, onConfirm: () -> Unit, onCancel: () -> Un
             Spacer(Modifier.height(14.dp))
             ActionCard(a, onConfirm, onCancel)
         }
-        // 模型不会自己查记录时由程序代查；只在这种情况标一句，平常不占地方
-        if (m.mode == app.resound.ask.AskMode.Prefetch && m.error == null && !m.streaming && m.text.isNotEmpty()) {
+        // 回答写完才给复制；模型不会自己查记录时由程序代查，同一行左边标一句
+        if (m.error == null && !m.streaming && m.text.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
-            Text("由程序先查记录后回答", style = RsType.caption, color = c.textTertiary)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    if (m.mode == app.resound.ask.AskMode.Prefetch) Text("由程序先查记录后回答", style = RsType.caption, color = c.textTertiary)
+                }
+                CopyAnswer(m.text)
+            }
         }
         if (m.sources.isNotEmpty()) {
             Spacer(Modifier.height(14.dp))
@@ -187,6 +195,25 @@ internal fun AnswerCard(m: AskMessage, onConfirm: () -> Unit, onCancel: () -> Un
             }
         }
     }
+}
+
+/** 复制整段回答（纯文本，不带 Markdown 记号和出处小数字）；点完变成“已复制”一会儿 */
+@Composable
+private fun CopyAnswer(text: String) {
+    val c = Rs.colors
+    val clipboard = LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var copied by remember { mutableStateOf(false) }
+    LaunchedEffect(copied) { if (copied) { kotlinx.coroutines.delay(1500); copied = false } }
+    Text(if (copied) "✓ 已复制" else "复制", style = RsType.caption.copy(fontWeight = FontWeight.Medium),
+        color = if (copied) c.good else c.textSecondary,
+        modifier = Modifier.clip(CircleShape).background(c.fill).springClick {
+            clipboard.setText(AnnotatedString(AnswerMarkdown.plain(text)))
+            copied = true
+            // Android 13 起系统自己会提示已复制，再弹一次就重复了
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU)
+                android.widget.Toast.makeText(context, "已复制", android.widget.Toast.LENGTH_SHORT).show()
+        }.padding(horizontal = 12.dp, vertical = 5.dp))
 }
 
 /** 改数据前的确认卡：浅橙底，一句话 + 前后对比；确认后变成结果 */

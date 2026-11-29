@@ -23,7 +23,8 @@ import java.time.LocalDate
 
 internal fun createThings(context: Context, db: CaptureDatabase, scope: CoroutineScope, settings: AndroidDigestSettings,
     template: () -> String): Pair<RoomThingRepository, DigestThingExtraction> {
-    val manualClient = LlmClient(requestHeaders = settings.providers::requestHeaders, streamSupport = settings.jsonStreamSupport)
+    val manualClient = LlmClient(requestHeaders = settings.providers::requestHeaders,
+        streamSupport = settings.jsonStreamSupport, officialLlm = settings.providers.officialLlm)
     suspend fun detect(lines: List<TranscriptLineEntity>, known: List<Thing>): List<ThingProposal> {
         val preset = settings.preset; val key = settings.readKey()
         if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset)) throw LlmException(LlmError.Auth)
@@ -41,7 +42,7 @@ internal fun createThings(context: Context, db: CaptureDatabase, scope: Coroutin
             }
         } finally {
             withContext(NonCancellable) {
-                reply?.let { db.memory().addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, UsagePurpose.Things) }
+                reply?.let { db.memory().addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, UsagePurpose.Things, it.cachedTokens) }
                 // 仅记录计数，不写原话、物品名、密钥或模型回复。
                 runCatching { db.capture().event(EventEntity(at = System.currentTimeMillis(),
                     type = "ThingsUsage", detail = "mode=manual outcome=$outcome lines=${lines.size} context=${nearby.size} known=${selected.size} inputChars=${system

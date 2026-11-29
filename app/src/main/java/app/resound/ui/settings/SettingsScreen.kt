@@ -66,7 +66,7 @@ enum class SettingsPage(val title: String) {
     // 设置首页统一四字名：记录 / 线索 / 整理 / 通用 四组，名字只说是什么，状态写在小字里
     Skills("整理技能"), Capture("录音管理"), Devices("外接设备"), Advanced("高级诊断"),
     Transcript("语音转写"), Model("整理模型"), Voiceprint("人物声纹"), Review("每日回顾"),
-    Push("推送通道"), Prompts("整理指令"), Hotwords("热词识别"), EnvSound("环境声音"), Location("位置足迹"),
+    Push("推送通道"), Credits("官方服务"), Prompts("整理指令"), Hotwords("热词识别"), EnvSound("环境声音"), Location("位置足迹"),
     ScreenTime("屏幕时间"), Night("夜间睡眠"), Backup("备份恢复"), Update("版本更新"), About("关于涛声")
 }
 

@@ -28,4 +28,9 @@ class AnswerMarkdownTest {
         assertEquals("周五", s.text.substring(bold.start, bold.end))
         assertTrue(AnswerMarkdown.inline("末尾半截[^", Color.Red, Color.Gray).text == "末尾半截")
     }
+
+    @Test fun plainTextForCopyDropsMarkersAndCitations() {
+        val p = AnswerMarkdown.plain("## 结论\n你答应了**周五**交报告 [^1]，用 `飞书` 发。\n\n- 第一条[^2]\n  - 子项\n2. 第二步\n> 引用\n---\n| 时间 | 事 |\n|---|---|\n| 周五 | 交报告 |")
+        assertEquals("结论\n你答应了周五交报告，用 飞书 发。\n• 第一条\n  • 子项\n2. 第二步\n> 引用\n\n时间 · 事\n周五 · 交报告", p)
+    }
 }

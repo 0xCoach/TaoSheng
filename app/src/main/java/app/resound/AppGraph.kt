@@ -4,6 +4,7 @@ import app.resound.capture.CaptureController
 import app.resound.capture.CaptureStatsRepository
 import app.resound.capture.PlaybackMonitor
 import app.resound.capture.SetupGuide
+import app.resound.channel.AppChannel
 import app.resound.digest.DigestSettings
 import app.resound.digest.MemoryRepository
 import app.resound.location.LocationRepository
@@ -35,6 +36,8 @@ private class ServiceSlot<T : Any> {
  * 底层实现完成前，界面用 ui/preview 里的假数据开发。
  */
 object AppGraph {
+    val channel: AppChannel = AppChannel.fromId(BuildConfig.APP_CHANNEL)
+
     lateinit var searchHistory: app.resound.search.SearchHistory
     val isSearchHistoryReady: Boolean get() = ::searchHistory.isInitialized
     lateinit var marks: app.resound.marks.MarkRepository
@@ -66,8 +69,25 @@ object AppGraph {
     val isMarksReady: Boolean get() = ::marks.isInitialized && ::markSettings.isInitialized
     lateinit var asrSpeed: app.resound.transcribe.AsrSpeedSettings
     lateinit var llmBalance: app.resound.usage.LlmBalanceChecker
+    /** 官方额度（卡 A2 装配；未装配时设置里不显示入口） */
+    var official: app.resound.official.OfficialService? = null
+    var officialSettings: app.resound.official.OfficialSettings? = null
+    var officialLlm: app.resound.official.OfficialLlm? = null
+    /** 支付拉起器（卡 A5 装配）：只有装配了的支付方式才会显示 */
+    var paymentLaunchers: Map<app.resound.official.PaymentKind, app.resound.official.PaymentLauncher> = emptyMap()
+    /** 渠道包允许的支付方式（来自 AppChannel） */
+    val channelPayments: Set<app.resound.official.PaymentKind> get() = channel.paymentChannels.let { p ->
+        buildSet {
+            if (p.redemptionCode) add(app.resound.official.PaymentKind.Redeem)
+            if (p.wechat) add(app.resound.official.PaymentKind.Wechat)
+            if (p.alipay) add(app.resound.official.PaymentKind.Alipay)
+        }
+    }
     val isLlmBalanceReady: Boolean get() = ::llmBalance.isInitialized
     val isAsrSpeedReady: Boolean get() = ::asrSpeed.isInitialized
+
+    var officialCloudAsr: app.resound.official.OfficialCloudAsr? = null
+        internal set
 
     // 卡 052–054：界面先按约定接好，底层合并后由 ResoundApp 装配
     // 卡 064：今日节奏的“平时”

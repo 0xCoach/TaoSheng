@@ -280,6 +280,7 @@ fun TodayScreen(
                     DeepThinkingNotice(topGap = 12.dp)
                     DefaultBackupNotice(topGap = 12.dp)
                     RemoteNoticeCards(topGap = 12.dp)
+                    OfficialNoticeCards(topGap = 12.dp)
                     // 卡 219：最近一次重做/合并，关掉任务后也能撤销
                     app.resound.ui.redo.RedoUndoCard(transcribe = false, topGap = 12.dp)
                     ScreenTimePermissionNotice(topGap = 12.dp)

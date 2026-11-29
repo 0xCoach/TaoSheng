@@ -97,7 +97,7 @@ class AndroidImportKinds internal constructor(
                 val (preset, key) = settings.skillCredentials(null)
                 if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset)) throw LlmException(LlmError.Auth)
                 val reply = settings.failover.request("导入纪要", db.memory(), UsagePurpose.Skill, llm::chatJson)(preset, key, system, user)
-                withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Skill) }
+                withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Skill, reply.cachedTokens) }
                 reply
             })
             return AndroidImportKinds(context, db, importer, scope,

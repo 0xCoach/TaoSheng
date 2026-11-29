@@ -77,7 +77,8 @@ data class RhythmSnapshot(val lines: List<RhythmSpan>, val media: List<RhythmSpa
 data class LlmUsageEntity(val day: String, val promptTokens: Long, val completionTokens: Long, val calls: Int)
 
 @Entity(tableName = "llm_usage_v2", primaryKeys = ["day", "purpose"])
-data class LlmUsageV2Entity(val day: String, val purpose: String, val promptTokens: Long, val completionTokens: Long, val calls: Int)
+data class LlmUsageV2Entity(val day: String, val purpose: String, val promptTokens: Long, val completionTokens: Long, val calls: Int,
+    @ColumnInfo(defaultValue = "0") val cachedTokens: Long = 0)
 
 @Dao
 abstract class MemoryDao {
@@ -228,22 +229,24 @@ abstract class MemoryDao {
     @Query("DELETE FROM digest_pending WHERE id = :id") abstract suspend fun removePendingDigest(id: String)
     /** 响应和用量同事务；重放本地提交不会再次累计付费用量。 */
     @Transaction
-    open suspend fun rememberDigest(row: PendingDigest): Boolean {
+    open suspend fun rememberDigest(row: PendingDigest, cachedTokens: Long = 0): Boolean {
         // 请求进行中来源可能已被删除；记实际用量，但不能重新保存已删除内容的响应。
         if (refreshLines(row.ids()).size != row.ids().size) {
-            addUsage(row.day, row.promptTokens, row.completionTokens, UsagePurpose.Digest)
+            addUsage(row.day, row.promptTokens, row.completionTokens, UsagePurpose.Digest, cachedTokens)
             return false
         }
         if (insertPendingDigest(row) != -1L)
-            addUsage(row.day, row.promptTokens, row.completionTokens, UsagePurpose.Digest)
+            addUsage(row.day, row.promptTokens, row.completionTokens, UsagePurpose.Digest, cachedTokens)
         return true
     }
-    @Query("UPDATE llm_usage_v2 SET promptTokens = promptTokens + :p, completionTokens = completionTokens + :c, calls = calls + 1 WHERE day = :day AND purpose = :purpose")
-    abstract suspend fun addUsageRow(day: String, purpose: String, p: Long, c: Long)
+    @Query("UPDATE llm_usage_v2 SET promptTokens = promptTokens + :p, completionTokens = completionTokens + :c, cachedTokens = cachedTokens + :cached, calls = calls + 1 WHERE day = :day AND purpose = :purpose")
+    abstract suspend fun addUsageRow(day: String, purpose: String, p: Long, c: Long, cached: Long)
     @Transaction
-    open suspend fun addUsage(day: String, prompt: Long, completion: Long, purpose: UsagePurpose = UsagePurpose.Other) {
+    open suspend fun addUsage(day: String, prompt: Long, completion: Long, purpose: UsagePurpose = UsagePurpose.Other, cachedTokens: Long = 0) {
+        // 没有 token 数（官方服务按点数计费、或服务商没回报用量）不记，用量卡只统计按 token 计费的调用
+        if (prompt <= 0 && completion <= 0) return
         insertUsage(LlmUsageV2Entity(day, purpose.name, 0, 0, 0))
-        addUsageRow(day, purpose.name, prompt, completion)
+        addUsageRow(day, purpose.name, prompt, completion, cachedTokens.coerceIn(0, prompt.coerceAtLeast(0)))
     }
     @Query("SELECT day, SUM(promptTokens) AS promptTokens, SUM(completionTokens) AS completionTokens, SUM(calls) AS calls FROM llm_usage_v2 GROUP BY day ORDER BY day")
     abstract fun observeUsage(): Flow<List<LlmUsageEntity>>

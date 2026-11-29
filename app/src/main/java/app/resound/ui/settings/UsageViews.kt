@@ -72,9 +72,11 @@ private fun purposeColor(p: UsagePurpose): Color = when (p) {
 
 /**
  * 整理模型页底部的“用量”卡片：今天 / 本周 / 本月合计、估算花费、近 30 天柱状图、按用途拆分。
+ * 只统计用自己密钥、按 token 计费的调用；官方服务按点数计费，明细在官方服务页。
+ * [officialActive]：当前用的是官方服务。近 30 天又没有按 token 计费的用量时，整张卡换成一行去官方服务页的入口。
  */
 @Composable
-fun LlmUsageCard(repo: UsageRepository) {
+fun LlmUsageCard(repo: UsageRepository, officialActive: Boolean = false) {
     val c = Rs.colors
     val today = remember { LocalDate.now() }
     val rows by remember { repo.llm(today.minusDays(29).toKotlinLocalDate(), today.toKotlinLocalDate()) }.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -85,6 +87,16 @@ fun LlmUsageCard(repo: UsageRepository) {
     val picked = rows.filter { !it.date.toJavaLocalDate().isBefore(from) }
     val prompt = picked.sumOf { it.promptTokens }
     val completion = picked.sumOf { it.completionTokens }
+
+    if (officialActive && rows.none { it.promptTokens + it.completionTokens > 0 }) {
+        RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
+            Text("用量", style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.text)
+            Text("官方服务按点数计费，每一笔扣点都在官方服务里。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp))
+            Text("查看点数明细 ›", style = RsType.subhead, color = c.accent, modifier = Modifier.padding(top = 6.dp)
+                .springClick { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Credits) })
+        }
+        return
+    }
 
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -134,7 +146,9 @@ fun LlmUsageCard(repo: UsageRepository) {
                     .clip(RoundedCornerShape(2.dp)).background(if (v == 0L) c.separator else if (i == 29) c.accent else c.accent.copy(alpha = 0.35f)))
             }
         }
-        Text("自动寻物与时间线共用一次整理，用量计入“整理”；“寻物”包含手动添加和旧版自动识别的用量。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 8.dp))
+        Text("只统计用自己密钥的调用；官方服务按点数计费，不计入这里。自动寻物与时间线共用一次整理，用量计入“整理”。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 8.dp))
+        if (officialActive) Text("查看官方服务点数明细 ›", style = RsType.caption, color = c.accent, modifier = Modifier.padding(top = 4.dp)
+            .springClick { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Credits) })
     }
     if (editing) PriceSheet(repo, price) { editing = false }
 }

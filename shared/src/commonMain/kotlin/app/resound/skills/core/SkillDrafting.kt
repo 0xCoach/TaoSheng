@@ -11,7 +11,7 @@ import kotlinx.coroutines.withContext
 object SkillDrafting {
     suspend fun draft(
         conversation: List<DraftTurn>, clock: NowMillis, appName: String,
-        model: () -> SkillModel, usage: suspend (String, Long, Long) -> Unit,
+        model: () -> SkillModel, usage: suspend (String, SkillReply) -> Unit,
     ): Result<DraftStep> {
         if (conversation.firstOrNull { it.fromUser }?.text.isNullOrBlank()) return Result.failure(IllegalArgumentException("先描述一下想要什么"))
         val mustFinish = conversation.count { it.fromUser } > SkillDrafter.MAX_ASKS
@@ -21,7 +21,7 @@ object SkillDrafting {
         for (attempt in 0..1) {
             try {
                 val reply = selected.request(SkillDrafter.system(appName, app.resound.platform.HistoricalZones.history().label(clock.now())), SkillDrafter.user(conversation))
-                withContext(NonCancellable) { usage(SkillSchedule.date(clock.now()).toString(), reply.promptTokens, reply.completionTokens) }
+                withContext(NonCancellable) { usage(SkillSchedule.date(clock.now()).toString(), reply) }
                 return Result.success(SkillDrafter.step(reply.content, id, mustFinish))
             } catch (e: CancellationException) { throw e }
             catch (e: SkillCallException) {

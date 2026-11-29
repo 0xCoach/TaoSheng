@@ -29,6 +29,11 @@ internal object UpdateNotifications {
         Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     fun dismiss(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(AVAILABLE)
     fun dismissConfirmation(context: Context) = context.getSystemService(NotificationManager::class.java).cancel(CONFIRM)
+    fun dismissAll(context: Context) = context.getSystemService(NotificationManager::class.java).apply {
+        cancel(AVAILABLE)
+        cancel(CONFIRM)
+        cancel(VOICE)
+    }
 
     private fun post(context: Context, id: Int, title: String, body: String, intent: Intent): Boolean {
         val manager = context.getSystemService(NotificationManager::class.java)

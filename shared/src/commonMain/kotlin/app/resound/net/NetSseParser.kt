@@ -7,6 +7,7 @@ class NetSseParser(
     private val onText: (String) -> Unit,
     private val onUsage: (Long, Long) -> Unit,
     private val diagnostics: NetworkTrace? = null,
+    private val inspectFrame: (String) -> Unit = {},
 ) {
     private val data = StringBuilder()
     private val text = StringBuilder()
@@ -31,9 +32,10 @@ class NetSseParser(
         val payload = data.toString().trim(); data.clear()
         if (payload.isEmpty()) return
         if (payload == "[DONE]") { done = true; return }
+        inspectFrame(payload)
         try {
             val json = Obj(payload)
-            json.optJSONObject("usage")?.let { onUsage(it.optLong("prompt_tokens").coerceAtLeast(0), it.optLong("completion_tokens").coerceAtLeast(0)) }
+            json.optJSONObject("usage")?.tokenUsage()?.let { diagnostics?.usage(it); onUsage(it.promptTokens, it.completionTokens) }
             if (json.has("error")) throw NetLlmException(NetLlmError.Server)
             val choices = json.optJSONArray("choices") ?: return
             for (i in 0 until choices.length()) {

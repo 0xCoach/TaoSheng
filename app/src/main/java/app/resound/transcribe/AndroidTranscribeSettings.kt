@@ -37,6 +37,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     override fun headers(presetId: String) = headerStore.headers(presetId)
     override fun saveHeaders(presetId: String, headers: List<HeaderEntry>) {
         require(TranscribeSource.entries.any { it.name == presetId }) { "转写服务不存在" }
+        require(presetId != TranscribeSource.OfficialCloud.name) { "官方转写服务使用设备签名" }
         headerStore.save(presetId, headers)
         if (presetId == TranscribeSource.Custom.name) customSettings.invalidateAll()
         refreshReady(); onChanged()
@@ -138,6 +139,11 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
         { localPrefs.edit().remove("npuCheck").apply() },
         ::sourceChanged, ::refreshReady, { prefs.contains("encryptedKey") || prefs.contains("planEncryptedKey") })
     val source get() = preferences.source
+    internal var cloudAsrEnabled: () -> Boolean = { false }
+    internal var hasQueuedOfficialAsr: () -> Boolean = { false }
+    internal val queueSource get() = if (cloudAsrEnabled()) TranscribeSource.OfficialCloud else source.value
+    internal val queueReady get() = queueSource == TranscribeSource.OfficialCloud || ready.value || hasQueuedOfficialAsr()
+    internal val queueCanRunOffline get() = queueSource.canRunOffline || hasQueuedOfficialAsr()
     val backend get() = preferences.backend
     val language get() = preferences.language
     val modelRevision get() = preferences.modelRevision
@@ -218,6 +224,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     private fun validateEndpoint(endpoint: String, mode: CustomEndpointMode) {
         transcriptionEndpoints(endpoint, mode)
     }
+    internal fun queueIdentity() = if (queueSource == TranscribeSource.OfficialCloud) queueSource.name else identity()
     fun identity() = "${customApi.value}:${customSpeakerFormat.value}:${source.value}:${backend.value}:${endpointMode.value.storedValue}:$customEndpoint:$customModel:${keyFingerprint(if(source.value==TranscribeSource
         .Local) "" else readKey())}:${keyFingerprint(org.json.JSONArray(headers(source.value.name).map { listOf(it.name, it.value) }).toString())}" +
         (if (source.value == TranscribeSource.Local) ":${language.value.code}" else "") +
@@ -225,6 +232,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     internal fun credential(source: TranscribeSource) = if (source == TranscribeSource.Local) "local-model" else readKey(source)
     internal fun ready(source: TranscribeSource): Boolean = when (source) {
         TranscribeSource.Local -> LocalEngine.choose(localFacts()) != null
+        TranscribeSource.OfficialCloud -> true
         TranscribeSource.Doubao -> runCatching { readKey(source).isNotBlank() || headers(source.name).any { it.value.isNotBlank() } }.onFailure {
             FailureNotes.record("transcribe/AndroidTranscribeSettings.kt:88", it)
         }.getOrDefault(false)
@@ -241,15 +249,18 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     }
     fun refreshReady() {
         refreshLocal(localFacts())
-        if (source.value != TranscribeSource.Local) _ready.value = usable()
+        if (source.value != TranscribeSource.Local) _ready.value = source.value == TranscribeSource.OfficialCloud || usable()
         _hasKey.value = usable()
         customSettings.refresh()
     }
-    private fun usable() = (source.value == TranscribeSource.Custom && customEndpoint.isNotBlank() && customModel.isNotBlank()) || runCatching {
-        readKey().isNotBlank() || headers(source.value.name).any { it.value.isNotBlank() }
-    }.onFailure {
-        FailureNotes.record("transcribe/AndroidTranscribeSettings.kt:99", it)
-    }.getOrDefault(false)
+    private fun usable(): Boolean {
+        if (source.value == TranscribeSource.OfficialCloud) return false
+        return (source.value == TranscribeSource.Custom && customEndpoint.isNotBlank() && customModel.isNotBlank()) || runCatching {
+            readKey().isNotBlank() || headers(source.value.name).any { it.value.isNotBlank() }
+        }.onFailure {
+            FailureNotes.record("transcribe/AndroidTranscribeSettings.kt:99", it)
+        }.getOrDefault(false)
+    }
     private val _hasKey = MutableStateFlow(usable())
     override val hasKey = _hasKey.asStateFlow()
     override val intervalMinutes get() = preferences.intervalMinutes
@@ -274,6 +285,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     @Synchronized
     internal fun readKey(): String = readKey(source.value)
     @Synchronized internal fun readKey(source: TranscribeSource): String {
+        if (source == TranscribeSource.OfficialCloud) return ""
         val encoded = prefs.getString(keyFieldFor(source), null) ?: return ""
         val bytes = Base64.decode(encoded, Base64.NO_WRAP)
         require(bytes.size > 12)
@@ -285,6 +297,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     @Synchronized
     override fun saveKey(key: String): Unit = saveKeyFor(source.value, key)
     private fun saveKeyFor(source: TranscribeSource, key: String) {
+        require(source != TranscribeSource.OfficialCloud) { "官方转写服务使用设备签名" }
         val value = key.trim()
         if (value.isEmpty()) { clearKey(); return }
         // 请求头不得带换行；任何校验错误均不回显输入。
@@ -303,6 +316,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     }
     @Synchronized
     override fun clearKey() {
+        if (source.value == TranscribeSource.OfficialCloud) return
         check(prefs.edit().remove(keyField()).commit()) { "密钥清除失败，请重试" }
         _hasKey.value = false
         if (source.value == TranscribeSource.Custom) customSettings.invalidate(customApi.value)
@@ -314,6 +328,8 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     override suspend fun test(): Result<String> = withContext(Dispatchers.IO) {
         val ticket = customSettings.testTicket()
         val testedSource = source.value
+        if (testedSource == TranscribeSource.OfficialCloud)
+            return@withContext Result.failure(IllegalStateException("请在“官方服务”里管理官方转写服务"))
         val key = try { credential() } catch (caught: Exception) {
             FailureNotes.record("transcribe/AndroidTranscribeSettings.kt:158", caught)
             return@withContext Result.failure(IllegalStateException("密钥安全读取失败，请重新填写")) }

@@ -54,8 +54,12 @@ fun StartChecklist(capture: CaptureController, hasLlmKey: Boolean, topGap: andro
     if (dismissed) return
     val status by capture.status.collectAsStateWithLifecycle()
     val settings = if (AppGraph.isTranscribeReady) AppGraph.transcribeSettings as? AndroidTranscribeSettings else null
-    val transcribeReady = settings?.ready?.collectAsStateWithLifecycle()?.value ?: false
-    val local = settings?.source?.collectAsStateWithLifecycle()?.value == TranscribeSource.Local
+    // 开了官方云端转写：转写这一步算完成，分人由云端做
+    val official = app.resound.ui.official.officialCloudAvailable
+    val cloudOn = (if (official) AppGraph.officialSettings?.cloudAsrEnabled?.collectAsStateWithLifecycle()?.value else null) ?: false
+    var enablingCloud by remember { mutableStateOf(false) }
+    val transcribeReady = (settings?.ready?.collectAsStateWithLifecycle()?.value ?: false) || cloudOn
+    val local = settings?.source?.collectAsStateWithLifecycle()?.value == TranscribeSource.Local && !cloudOn
     val backend = settings?.backend?.collectAsStateWithLifecycle()?.value ?: LocalBackend.Cpu
     // 下载进度写在 local-asr 里，每次变化 modelRevision 都会加一；跟着它重算，不用定时轮询
     val revision = settings?.modelRevision?.collectAsStateWithLifecycle()?.value ?: 0
@@ -85,15 +89,25 @@ fun StartChecklist(capture: CaptureController, hasLlmKey: Boolean, topGap: andro
             prefs.edit().putBoolean(AUTO_PREPARED, true).apply(); prepare()
         }
     }
+    if (enablingCloud) app.resound.ui.official.CloudAsrEnableSheet(onEnabled = { enablingCloud = false }, onDismiss = { enablingCloud = false })
     val steps = listOf(
         Step("开始聆听", "允许麦克风和通知，有人说话才会录", listening, SettingsPage.Capture),
         Step("选择转写方式",
-            if (asrDownloading) "正在准备本机转写" else "本机转写免费、录音不出手机（约 ${if (LocalModels.npuSupported()) 330 else 170} MB，建议连 WiFi）；或用豆包云端",
+            when {
+                asrDownloading -> "正在准备本机转写"
+                official -> "本机转写免费、录音不出手机（约 ${if (LocalModels.npuSupported()) 330 else 170} MB，建议连 WiFi）；官方云端转写更准，按点数扣"
+                else -> "本机转写免费、录音不出手机（约 ${if (LocalModels.npuSupported()) 330 else 170} MB，建议连 WiFi）；或用豆包云端"
+            },
             transcribeReady, SettingsPage.Transcript,
             progress = if (local && (asrDownloading || !transcribeReady)) downloadLine(settings, backend, asrPrefs) else null,
             actions = if (transcribeReady || asrDownloading) null else ({
                 SmallAction("一键准备本机转写", filled = true, onClick = prepare)
-                SmallAction("用豆包云端", filled = false) { ShellNav.openSettings(SettingsPage.Transcript) }
+                // 带官方服务的版本：第二个按钮给官方云端转写，豆包等其他云端收进“其他云端服务”
+                if (official) {
+                    SmallAction("用官方云端转写", filled = false) { enablingCloud = true }
+                    Text("其他云端服务", style = RsType.subhead, color = Rs.colors.textSecondary,
+                        modifier = Modifier.align(Alignment.CenterVertically).springClick { ShellNav.openSettings(SettingsPage.Transcript) }.padding(horizontal = 4.dp, vertical = 6.dp))
+                } else SmallAction("用豆包云端", filled = false) { ShellNav.openSettings(SettingsPage.Transcript) }
             })),
         // 云端转写自己分人，这一步只对本机转写有意义
         Step("区分说话人",
@@ -110,7 +124,7 @@ fun StartChecklist(capture: CaptureController, hasLlmKey: Boolean, topGap: andro
                 !speakersOn -> ({ SmallAction("打开", filled = true) { asrPrefs.edit().putBoolean("speakers-enabled", true).apply() } })
                 else -> null
             }),
-        Step("设置整理模型", "填一个大模型密钥，把原话整理成事和待办", hasLlmKey, SettingsPage.Model),
+        Step("设置整理模型", if (app.resound.ui.official.officialCloudAvailable) "用官方服务或自己的大模型密钥，把原话整理成事和待办" else "填一个大模型密钥，把原话整理成事和待办", hasLlmKey, SettingsPage.Model),
         Step("后台不被关掉", "按清单关掉电池优化等，保证全天收音", setupDone, SettingsPage.Capture),
     )
     // 0.2.21：走过开箱向导的用户，前面几项已在向导里做完，这里改成“继续完善”的可选项

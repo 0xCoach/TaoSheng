@@ -7,7 +7,7 @@ internal class AskPrefetch(
     search: suspend (String, JSONObject, MutableList<AskSource>) -> JSONObject,
     today: () -> LocalDate = LocalDate::now,
 ) {
-    private val core = AskPrefetchCore({ name, args, sources -> search(name, JSONObject(args), sources).toString() },
+    val core = AskPrefetchCore({ name, args, sources -> search(name, JSONObject(args), sources).toString() },
         { kotlinx.datetime.LocalDate.parse(today().toString()) })
     suspend fun read(question: String, context: AskContext?) = core.read(question, context)
     companion object {

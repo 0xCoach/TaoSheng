@@ -9,6 +9,7 @@ import app.resound.net.qwenRecognize
 import app.resound.net.defaultAndroidHttp
 
 import android.content.Context
+import app.resound.official.OfficialCloudAsr
 import app.resound.transcribe.local.LocalAsrProvider
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
@@ -31,7 +32,8 @@ class CustomAsrProvider(private val settings: AndroidTranscribeSettings, private
         // 议题 #46：慢速链路（如约 7 KB/s 的中继）上传一段录音要几十秒，中途偶尔卡住；
         // 上传不能沿用默认的 10 秒写入限制，总时限也要容得下“上传 + 服务端转写”。固定值，避免每次新建一套网络客户端。
         val http = defaultAndroidHttp.newBuilder().connectTimeout(30,TimeUnit.SECONDS).writeTimeout(2,TimeUnit.MINUTES)
-            .readTimeout(8,TimeUnit.MINUTES).callTimeout(15,TimeUnit.MINUTES).followRedirects(false).followSslRedirects(false).build()
+            .readTimeout(8,TimeUnit.MINUTES).callTimeout(15,TimeUnit.MINUTES).retryOnConnectionFailure(false)
+            .followRedirects(false).followSslRedirects(false).build()
         val network = androidNetwork(http)
         try {
             val upload = AudioUpload(audio.file.name, audio.format, audio.file.length()) { consume ->
@@ -59,16 +61,25 @@ class CustomAsrProvider(private val settings: AndroidTranscribeSettings, private
         catch(e:java.io.IOException){throw AsrException(AsrError.Network,detail=modelServiceError(endpoint,e,AsrError.Network.human))}
     }
 }
-class ConfiguredAsrProvider(context:Context,private val settings:AndroidTranscribeSettings, private val hotwords: () -> List<String> = { emptyList() }):SourceAsrProvider {
+class ConfiguredAsrProvider(
+    context: Context,
+    private val settings: AndroidTranscribeSettings,
+    official: OfficialCloudAsr? = null,
+    officialNetwork: () -> Boolean = { false },
+    hotwords: () -> List<String> = { emptyList() },
+) : SourceAsrProvider {
     private val doubao=DoubaoAsrProvider(AsrAudioReader(context.cacheDir), hotwords = hotwords, headers = { settings.headers(TranscribeSource.Doubao.name) },
         plan = { settings.doubaoPlan.value })
     private val local=LocalAsrProvider(context,settings,hotwords)
     private val custom=CustomAsrProvider(settings, hotwords)
-    override suspend fun recognize(audio:AsrAudio,key:String,beforeAudio:suspend()->Unit):AsrResult = recognize(settings.source.value, audio, key, beforeAudio)
+    private val cloud = official?.let { OfficialAsrProvider(it, local, officialNetwork) } ?: local
+    override suspend fun recognize(audio:AsrAudio,key:String,beforeAudio:suspend()->Unit):AsrResult =
+        recognize(settings.source.value.takeUnless { it == TranscribeSource.OfficialCloud } ?: TranscribeSource.Local, audio, key, beforeAudio)
     override suspend fun recognize(source: TranscribeSource, audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit): AsrResult = when(source){
         // 073 审核：同批没有节省时长，默认不剪音，也不为剪音额外解码。
         TranscribeSource.Doubao->doubao.recognize(audio,key,beforeAudio)
         TranscribeSource.Local->local.recognize(audio,key,beforeAudio)
         TranscribeSource.Custom->custom.recognize(audio,key,beforeAudio)
+        TranscribeSource.OfficialCloud->cloud.recognize(audio,"",beforeAudio)
     }
 }

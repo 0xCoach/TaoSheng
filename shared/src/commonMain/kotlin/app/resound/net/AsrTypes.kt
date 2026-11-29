@@ -33,6 +33,19 @@ object TranscribePolicy {
         return result.sentences.isEmpty()
     }
 
+    /**
+     * 豆包、自定义服务出错后是否当场改用本机转写（负责人定：服务返回错误一律本地兜底）。
+     * 服务拒绝类（返回错误、鉴权失败）立即改；服务故障、超时第二次起改；断网等网络恢复；手动重转不改。
+     */
+    fun shouldFallBackToLocal(source: TranscribeSource?, manuallySelected: Boolean, error: AsrError, attempt: Int): Boolean {
+        if (manuallySelected || (source != TranscribeSource.Doubao && source != TranscribeSource.Custom)) return false
+        return when (error) {
+            AsrError.Protocol, AsrError.Auth -> true
+            AsrError.Server, AsrError.Timeout -> attempt >= 2
+            else -> false
+        }
+    }
+
     val ROUND_STOPPERS = setOf(AsrError.Speakers, AsrError.Network, AsrError.Server, AsrError.ModelMissing, AsrError.LocalEngine)
     fun retryAt(type: AsrError, attempts: Int, now: Long): Long? =
         if (type.retryable && attempts < 5) now + (60_000L shl (attempts - 1).coerceIn(0, 4)) else null

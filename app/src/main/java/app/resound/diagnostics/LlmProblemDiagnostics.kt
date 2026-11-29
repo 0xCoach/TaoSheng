@@ -68,7 +68,10 @@ internal class LlmProblemDiagnostics(
         if (usage.isNullOrEmpty()) appendLine("暂无") else {
             usage.groupBy { row -> UsagePurpose.entries.firstOrNull { it.name == row.purpose } ?: UsagePurpose.Other }
                 .forEach { (purpose, rows) ->
-                    appendLine("${purpose.title} calls=${rows.sumOf { it.calls.toLong() }} prompt=${rows.sumOf { it.promptTokens }} completion=${rows.sumOf { it.completionTokens }}")
+                    val prompt = rows.sumOf { it.promptTokens }
+                    val cached = rows.sumOf { it.cachedTokens }
+                    val percent = if (prompt > 0) (100.0 * cached / prompt).toInt() else 0
+                    appendLine("${purpose.title} calls=${rows.sumOf { it.calls.toLong() }} prompt=$prompt completion=${rows.sumOf { it.completionTokens }} cached=$cached 缓存命中率=$percent%")
                 }
         }
         appendLine("最近大模型响应摘要（最多 20 条；未到解析阶段或不适用的字段为暂无）：")

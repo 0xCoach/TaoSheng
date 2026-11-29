@@ -34,7 +34,7 @@ class ModelCheck(
     private val stream: suspend (messages: JSONArray, tools: JSONArray) -> LlmStreamReply,
 ) {
     private suspend fun <T> network(block: suspend () -> T): T = try { block() } catch (e: LlmException) {
-        throw NetLlmException(NetLlmError.valueOf(e.type.name), e.status, e.detail, truncated = e.truncated)
+        throw NetLlmException(NetLlmError.valueOf(e.type.name), e.status, e.detail, truncated = e.truncated, officialError = e.officialError)
     }
     suspend fun run(): List<ModelCheckItem> = ModelCheckCore(
         json = { system, user -> network { json(system, user) }.let { NetReply(it.content, it.promptTokens, it.completionTokens) } },

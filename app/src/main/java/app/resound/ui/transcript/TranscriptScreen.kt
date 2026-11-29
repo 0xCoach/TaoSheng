@@ -1,5 +1,6 @@
 package app.resound.ui.transcript
 
+import app.resound.AppGraph
 import androidx.compose.ui.text.withStyle
 import kotlinx.datetime.toKotlinLocalDate
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -353,6 +354,10 @@ private fun QueueCard(repo: TranscriptRepository, hasKey: Boolean, realtime: Boo
             color = if (hasKey && q.lastError != null && !q.running) c.critical else c.textSecondary,
             modifier = Modifier.padding(start = 17.dp),
         )
+        val fallback by app.resound.transcribe.LocalFallbackNotice.last.collectAsStateWithLifecycle()
+        app.resound.transcribe.LocalFallbackNotice.text(fallback, now)?.let {
+            Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(start = 17.dp, top = 4.dp))
+        }
         AnimatedVisibility(q.running) {
             ProgressSweep(Modifier.fillMaxWidth().padding(top = 14.dp).height(4.dp))
         }
@@ -439,8 +444,13 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
     val hasKey by settings.hasKey.collectAsStateWithLifecycle()
     val ready by settings.ready.collectAsStateWithLifecycle()
     val advanced = settings as? AndroidTranscribeSettings
-    val source = advanced?.source?.collectAsStateWithLifecycle()?.value ?: TranscribeSource.Doubao
+    val official = AppGraph.officialSettings
+    val cloudOn = official?.cloudAsrEnabled?.collectAsStateWithLifecycle()?.value == true
+    // 卡 U5：开了官方转写服务，排队就走云端（AndroidTranscribeSettings.queueSource），这里也显示成云端
+    val source = if (cloudOn) TranscribeSource.OfficialCloud else advanced?.source?.collectAsStateWithLifecycle()?.value ?: TranscribeSource.Doubao
+    val cloud = source == TranscribeSource.OfficialCloud
     val local = source == TranscribeSource.Local
+    var enabling by remember { mutableStateOf(false) }
     val interval by settings.intervalMinutes.collectAsStateWithLifecycle()
     val wifiOnly by settings.wifiOnly.collectAsStateWithLifecycle()
     val plan = advanced?.doubaoPlan?.collectAsStateWithLifecycle()?.value == true && source == TranscribeSource.Doubao
@@ -461,8 +471,15 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
     RsCard(Modifier.animateContentSize(), padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
         CardTitle("转写服务")
         if (advanced != null) {
-            Choice(TranscribeSource.entries.toList(), source, { it.title }) { advanced.setSource(it) }
+            // 排列：官方、本地、豆包、自定义（没装官方服务时不显示官方）
+            val sources = TranscribeSource.displayOrder
+                .filter { it != TranscribeSource.OfficialCloud || app.resound.ui.official.officialCloudAvailable }
+            Choice(sources, source, { if (it == TranscribeSource.OfficialCloud) "官方" else it.title }, fill = true) {
+                if (it == TranscribeSource.OfficialCloud) { if (!cloudOn) enabling = true }
+                else { official?.setCloudAsrEnabled(false); advanced.setSource(it) }
+            }
             Divider()
+            if (cloud) app.resound.ui.official.CloudAsrDetails { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Credits) }
             if (local) {
                 LocalModelOptions(advanced)
                 if (ready) {
@@ -487,7 +504,7 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
                 else "火山引擎豆包语音控制台的 API Key，按用量计费。", style = RsType.caption, color = c.textTertiary)
             Divider()
         }
-        if (!local && source != TranscribeSource.Custom) {
+        if (!local && !cloud && source != TranscribeSource.Custom) {
             Text(if (plan) "Agent Plan 专属 API Key" else "豆包语音密钥", style = RsType.body, color = c.text)
             Spacer(Modifier.height(8.dp))
             if (hasKey && !editing) {
@@ -531,7 +548,7 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
             Text("只存在这台手机的安全区里，填好后任何地方都不再显示。", style = RsType.caption, color = c.textTertiary)
         }
         // 卡 116：豆包和自定义转写服务各存一组请求头；本地转写不联网，不需要
-        if (advanced != null && !local) app.resound.ui.settings.TranscribeHeaders(source)
+        if (advanced != null && !local && !cloud) app.resound.ui.settings.TranscribeHeaders(source)
         if (advanced != null && source == TranscribeSource.Doubao) {
             val enabled by advanced.doubaoFallback.collectAsStateWithLifecycle()
             val description = when {
@@ -549,6 +566,8 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
             }
         }
     }
+
+    if (enabling) app.resound.ui.official.CloudAsrEnableSheet(onEnabled = { enabling = false }, onDismiss = { enabling = false })
 
     // ② 什么时候转
     RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {

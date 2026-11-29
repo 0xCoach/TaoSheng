@@ -1,0 +1,78 @@
+package app.resound.official
+
+import android.content.Context
+import app.resound.AppGraph
+import app.resound.BuildConfig
+import app.resound.ResoundApp
+import app.resound.net.*
+import app.resound.notice.verifyRemoteFile
+import io.ktor.client.statement.*
+import io.ktor.utils.io.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import java.time.Duration
+import java.time.Instant
+import java.time.ZoneId
+import java.util.Base64
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+private val sources = listOf(
+    "https://www.taosheng.app/official-service.json",
+    "https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/official-service.json",
+)
+
+internal fun ResoundApp.installOfficialModule() {
+    val prefs = getSharedPreferences("official-config", Context.MODE_PRIVATE)
+    val settings = AndroidOfficialSettings(getSharedPreferences("official-settings", Context.MODE_PRIVATE))
+    // 发现文件允许托管站点重定向。带设备签名、恢复码的 API 请求固定发往已选地址。
+    val apiHttp = defaultAndroidHttp.newBuilder().followRedirects(false).followSslRedirects(false)
+        .retryOnConnectionFailure(false).build()
+    val chatHttp = apiHttp.newBuilder().readTimeout(180, TimeUnit.SECONDS).callTimeout(200, TimeUnit.SECONDS).build()
+    val audioHttp = apiHttp.newBuilder().writeTimeout(Duration.ofMinutes(2))
+        .readTimeout(Duration.ofMinutes(4)).callTimeout(Duration.ofMinutes(6)).build()
+    suspend fun download(url: String, max: Int): ByteArray =
+        androidNetwork(defaultAndroidHttp).consume(url, emptyList()) { response ->
+            require(response.status.value == 200)
+            val channel = response.bodyAsChannel()
+            val buffer = ByteArray(max + 1)
+            var size = 0
+            while (size < buffer.size) {
+                val n = channel.readAvailable(buffer, size, buffer.size - size)
+                if (n < 0) break
+                size += n
+            }
+            require(size in 1..max)
+            buffer.copyOf(size)
+        }
+    val discovery = OfficialDiscovery(sources, { url ->
+        SignedConfig(download(url, 64 * 1024), download("$url.sig", 128))
+    }, { bytes, sig -> verifyRemoteFile(this, bytes, sig) }, {
+        prefs.getString("signed", null)?.split('.')?.let { (json, sig) ->
+            SignedConfig(Base64.getDecoder().decode(json), Base64.getDecoder().decode(sig))
+        }
+    }, { signed ->
+        val encoder = Base64.getEncoder()
+        val pair = encoder.encodeToString(signed.bytes) + "." + encoder.encodeToString(signed.signature)
+        check(prefs.edit().putString("signed", pair).commit())
+    }, BuildConfig.OFFICIAL_API.takeIf { BuildConfig.DEBUG && it.isNotBlank() }?.let(OfficialConfig::direct))
+    val requests = OfficialRequests(OfficialHttpTransport(chatClient = { androidNetwork(chatHttp) }) { androidNetwork(apiHttp) },
+        AndroidOfficialIdentity(this), System::currentTimeMillis, { settings.consentedProcessorsRevision.value },
+        audioTransport = OfficialAudioHttpTransport { androidNetwork(audioHttp) },
+        language = { java.util.Locale.getDefault().toLanguageTag() })
+    val service = OfficialClient(discovery, requests, Dispatchers.IO, BuildConfig.VERSION_CODE) {
+        val end = System.currentTimeMillis()
+        database.transcribe().recordedSpeechMillis(end - 7 * 86_400_000L, end)
+    }
+    AppGraph.officialSettings = settings
+    AppGraph.official = service
+    AppGraph.officialLlm = OfficialLlm(service, requests, settings, Dispatchers.IO, System::currentTimeMillis) { UUID.randomUUID().toString() }
+    AppGraph.officialCloudAsr = OfficialCloudAsr(service, settings, System::currentTimeMillis) { millis ->
+        val zone = ZoneId.systemDefault()
+        val date = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
+        date.atStartOfDay(zone).toInstant().toEpochMilli() until date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    }
+    scope.launch {
+        try { service.refreshDiscovery(); service.refreshCatalog() } catch (_: OfficialException) { /* 打开额度页时可再次获取；首页公告随目录一起到 */ }
+    }
+}

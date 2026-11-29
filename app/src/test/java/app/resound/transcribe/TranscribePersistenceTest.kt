@@ -38,6 +38,33 @@ class TranscribePersistenceTest {
     private fun provider(action: suspend (AsrAudio, suspend () -> Unit) -> AsrResult) = object : AsrProvider {
         override suspend fun recognize(audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit) = action(audio, beforeAudio)
     }
+    @Test fun offlineOfficialSegmentCompletesBehindWaitingDoubaoSegment() = runBlocking {
+        val doubao = insert(1000)
+        val official = insert(2000)
+        dao.update(official.copy(asrSource = TranscribeSource.OfficialCloud.name))
+        assertTrue(dao.observeQueuedSource(TranscribeSource.OfficialCloud.name).first())
+        val routed = object : SourceAsrProvider {
+            override suspend fun recognize(audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit): AsrResult =
+                error("队列应指定来源")
+
+            override suspend fun recognize(source: TranscribeSource, audio: AsrAudio, key: String,
+                                           beforeAudio: suspend () -> Unit): AsrResult {
+                assertEquals(TranscribeSource.OfficialCloud, source)
+                currentCoroutineContext()[OfficialAsrInvocation]!!.onFallback()
+                return AsrResult(listOf(AsrSentence(0, 500, "本地结果", null)), 3000, null)
+            }
+        }
+        val runner = TranscribeRunner(dao, routed, { "" }, { _, _ -> },
+            defaultSource = { TranscribeSource.Doubao }, sourceNetwork = { it.canRunOffline })
+        assertTrue(runner.run())
+        assertEquals("Pending", dao.segment(doubao.id).status)
+        assertEquals("Done", dao.segment(official.id).status)
+        assertEquals("本地结果", dao.day(0, 9999).first().single { it.segment.id == official.id }.lines.single().text)
+        assertTrue(File(official.path).isFile)
+        assertTrue(dao.observeUsage().first().isEmpty())
+        assertFalse(dao.observeQueuedSource(TranscribeSource.OfficialCloud.name).first())
+    }
+
     @Test fun timeoutContinuesRoundAndYieldsToOtherSegmentsOnRetry() = runBlocking {
         val long = insert(1000)
         val short = insert(2000)

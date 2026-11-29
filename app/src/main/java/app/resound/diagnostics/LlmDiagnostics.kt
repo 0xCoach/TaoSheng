@@ -57,7 +57,7 @@ class LlmDiagnostics(context: Context) {
 
     internal fun dumpResponses(): String = rows().joinToString("\n") { row ->
         listOf("at", "purpose", "provider", "model", "endpoint", "elapsedMs", "http", "finish_reason", "truncated",
-            "chars", "json", "topic", "phase", "block", "blocks", "events", "items", "empty", "filtered", "error").joinToString(" ") { key ->
+            "promptTokens", "cachedTokens", "cacheHitPercent", "chars", "json", "topic", "phase", "block", "blocks", "events", "items", "empty", "filtered", "error").joinToString(" ") { key ->
             "$key=${if (key == "at") stamp(row.optLong(key)) else if (row.isNull(key)) "暂无" else row.opt(key)}"
         }
     }.ifBlank { "暂无" }
@@ -83,6 +83,10 @@ class LlmResponseTrace internal constructor(
 
     internal fun topic(id: Long, phase: String, block: Int, total: Int) = update {
         put("topic", id); put("phase", phase); put("block", block); put("blocks", total)
+    }
+    internal fun usage(prompt: Long, cached: Long) = update {
+        put("promptTokens", prompt); put("cachedTokens", cached)
+        put("cacheHitPercent", if (prompt > 0) (100.0 * cached / prompt).toInt() else JSONObject.NULL)
     }
     internal fun http(code: Int) = update { put("http", code) }
     internal fun finishReason(reason: String?) = update {

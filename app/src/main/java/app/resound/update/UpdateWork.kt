@@ -22,32 +22,45 @@ import app.resound.capture.VoiceInputService
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
+private const val UPDATE_CHECK_WORK = "app-update-check"
+private const val UPDATE_VOICE_WORK = "voice-input-after-update"
+
 class UpdateWork(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
+        if (!AppGraph.channel.selfUpdateEnabled) return Result.success()
         (AppGraph.updater as UpdateEngine).checkNow()
         return Result.success()
     }
     companion object {
         fun schedule(context: Context, enabled: Boolean = true, preview: Boolean = false) {
+            if (!AppGraph.channel.selfUpdateEnabled) return
             val manager = WorkManager.getInstance(context)
-            if (!enabled) { manager.cancelUniqueWork("app-update-check"); return }
+            if (!enabled) { manager.cancelUniqueWork(UPDATE_CHECK_WORK); return }
             val hours = if (preview) 1L else 6L
-            manager.enqueueUniquePeriodicWork("app-update-check", ExistingPeriodicWorkPolicy.UPDATE,
+            manager.enqueueUniquePeriodicWork(UPDATE_CHECK_WORK, ExistingPeriodicWorkPolicy.UPDATE,
                 PeriodicWorkRequestBuilder<UpdateWork>(hours, TimeUnit.HOURS).setInitialDelay(hours, TimeUnit.HOURS)
                     .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build())
+        }
+
+        internal fun cancelPending(context: Context) {
+            val manager = WorkManager.getInstance(context)
+            manager.cancelUniqueWork(UPDATE_CHECK_WORK)
+            manager.cancelUniqueWork(UPDATE_VOICE_WORK)
         }
     }
 }
 
 class VoiceInputAfterUpdateWork(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
+        if (!AppGraph.channel.selfUpdateEnabled) return Result.success()
         if (applicationContext.getSharedPreferences("voice-input", Context.MODE_PRIVATE).getBoolean("enabled", false) &&
             !VoiceInputService.connected.value) UpdateNotifications.voice(applicationContext)
         return Result.success()
     }
     companion object {
         fun schedule(context: Context) {
-            WorkManager.getInstance(context).enqueueUniqueWork("voice-input-after-update", ExistingWorkPolicy.KEEP,
+            if (!AppGraph.channel.selfUpdateEnabled) return
+            WorkManager.getInstance(context).enqueueUniqueWork(UPDATE_VOICE_WORK, ExistingWorkPolicy.KEEP,
                 OneTimeWorkRequestBuilder<VoiceInputAfterUpdateWork>().setInitialDelay(10, TimeUnit.SECONDS).build())
         }
     }
@@ -62,7 +75,7 @@ class UpdateReplacedReceiver : BroadcastReceiver() {
 
 class UpdateInstallReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION) return
+        if (!AppGraph.channel.selfUpdateEnabled || intent.action != ACTION) return
         val session = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
         if (session < 0 || AndroidUpdateStore(context).long("session") != session.toLong()) return
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)

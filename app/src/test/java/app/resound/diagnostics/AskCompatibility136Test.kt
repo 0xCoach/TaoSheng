@@ -106,7 +106,7 @@ class AskCompatibility136Test {
         val definitions = JSONArray().put(JSONObject())
         AskEngine(AskStream { messages, requested, delta, _ ->
             failover.stream("问答", session, messages, if (prefetching) JSONArray() else definitions, client, delta,
-                { _, _ -> usages++ }, requested.length() > 0)
+                { _, _, _ -> usages++ }, requested.length() > 0)
         }, definitions, { _, _, _ -> JSONObject() }, { _, _ -> }, markFallback = { _, actual ->
             assertFalse(actual); prefetching = true
         }).answer("", emptyList(), "今天说过什么") { result = it }

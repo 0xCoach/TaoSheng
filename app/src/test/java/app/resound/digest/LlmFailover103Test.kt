@@ -207,7 +207,7 @@ class LlmFailover103Test {
         backup(); val seen = mutableListOf<String>(); val usage = mutableListOf<Long>()
         val c = client { model -> seen += model; if (model == "primary") 503 to """{"usage":{"prompt_tokens":3}}""" else 200 to streamOk }
         val session = LlmFailover.StreamSession(primary, "fixture"); var text = ""
-        failover.stream("问答", session, JSONArray(), JSONArray(), c, { text += it }, { p, _ -> usage += p }, false)
+        failover.stream("问答", session, JSONArray(), JSONArray(), c, { text += it }, { p, _, _ -> usage += p }, false)
         assertEquals("你好", text); assertEquals(listOf("primary", "backup"), seen); assertEquals(listOf(3L, 4L), usage)
         assertEquals("backup", session.primary.model)
     }
@@ -215,10 +215,10 @@ class LlmFailover103Test {
         backup(); var calls = 0; val usage = mutableListOf<Long>()
         val c = client { calls++; 200 to "data: {\"choices\":[{\"delta\":{\"content\":\"半句\"}}],\"usage\":{\"prompt_tokens\":5}}\n\n" }
         val session = LlmFailover.StreamSession(primary, "fixture")
-        assertTrue(runCatching { failover.stream("问答", session, JSONArray(), JSONArray(), c, {}, { p, _ -> usage += p }, false) }.isFailure)
+        assertTrue(runCatching { failover.stream("问答", session, JSONArray(), JSONArray(), c, {}, { p, _, _ -> usage += p }, false) }.isFailure)
         assertEquals(1, calls); assertEquals(listOf(5L), usage)
         val broken = client { calls++; 503 to "{}" }
-        assertTrue(runCatching { failover.stream("问答", session, JSONArray(), JSONArray(), broken, {}, { _, _ -> }, false) }.isFailure)
+        assertTrue(runCatching { failover.stream("问答", session, JSONArray(), JSONArray(), broken, {}, { _, _, _ -> }, false) }.isFailure)
         assertEquals(2, calls)
     }
     @Test fun digestFallbackReplayAndInflightNeverRepeatRequestOrUsage() = runBlocking {

@@ -2,6 +2,12 @@
 """用 App 同一份提示词离线试大模型整理效果。密钥只在运行时从环境变量读取，不打印。"""
 import json, os, sys, time, urllib.request
 import datetime
+if sys.argv[1:2] == ["--offline"]:
+    from offline import main
+    del sys.argv[1]
+    main()
+    sys.exit(0)
+
 W = '一二三四五六日'
 def calendar(today):
     """与 App 里 DigestCalendar 相同：今天、前 7 天、后 14 天，带周几和相对说法。"""
@@ -18,8 +24,12 @@ def calendar(today):
 ROOT = os.path.dirname(os.path.abspath(__file__))
 prompt = open(os.path.join(ROOT, '../../app/src/main/assets/prompts/digest.md'), encoding='utf-8').read()
 today, transcript, model = sys.argv[1], open(sys.argv[2], encoding='utf-8').read(), sys.argv[3]
+from pathlib import Path
+source = (Path(ROOT) / '../../shared/src/commonMain/kotlin/app/resound/digest/core/DigestPrompt.kt').read_text()
+voice = source.split('const val VOICE_INPUT_RULES = """', 1)[1].split('"""', 1)[0]
+system = prompt.replace('{{APP_NAME}}', '回响').rstrip().removesuffix('# 日历\n{{CALENDAR}}') + voice + '\n\n日历：\n' + calendar(today)
 body = {"model": model, "messages": [
-    {"role": "system", "content": prompt.replace('{{CALENDAR}}', calendar(today)).replace('{{APP_NAME}}', '回响')},
+    {"role": "system", "content": system},
     {"role": "user", "content": transcript}],
     "response_format": {"type": "json_object"}, "thinking": {"type": "disabled"}, "temperature": 0.2, "max_tokens": 8192}
 if model.startswith('deepseek'):

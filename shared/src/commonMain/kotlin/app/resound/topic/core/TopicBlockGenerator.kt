@@ -66,8 +66,13 @@ class TopicBlockGenerator(
             val results = session.splitRead(chunk) { part ->
                 val plain = DigestPrompt.transcript(part, zone(), if (kind == TopicKind.Training) part.map { it.segmentId }.toSet() else unseparated).first
                 val mapping = part.mapIndexed { i, line -> "L${line.id}=[${i + 1}]" }.joinToString("、")
-                val user = "$header\n重点资料 L 编号与本批对应：$mapping。输出的事件范围和提取项行号必须使用本批方括号数字。\n$todoContext\n" + DigestPrompt.withHotwords(plain, words(g))
-                val system = DigestPrompt.system(digestTemplate(), date(part.first().startAt), appName) + TopicGenerationRules.DIGEST_SUFFIX
+                val date = date(part.first().startAt)
+                val template = digestTemplate()
+                val stable = DigestPrompt.stableSystem(template, appName)
+                val input = "$header\n重点资料 L 编号与本批对应：$mapping。输出 from/to/line 必须使用本批方括号数字。\n$todoContext\n" +
+                    DigestPrompt.withHotwords(plain, words(g))
+                val user = if (stable == null) input else DigestPrompt.batchCalendar(date) + "\n【本批资料开始】\n" + input
+                val system = (stable ?: DigestPrompt.system(template, date, appName)) + TopicGenerationRules.DIGEST_SUFFIX
                 val text = session.request(system, user, request, { DigestPrompt.parse(it, part, zone(), unseparated) })
                 DigestPrompt.parse(text, part, zone(), unseparated)
             }

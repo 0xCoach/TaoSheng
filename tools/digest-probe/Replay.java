@@ -1,7 +1,6 @@
 // 离线对照入口。通过 stdin/stdout 与本地测量脚本交换数据，不写文件或访问网络。
 import app.resound.digest.core.DigestPrompt;
 import app.resound.digest.core.TranscriptLineData;
-import app.resound.net.Arr;
 import app.resound.net.Obj;
 import kotlinx.datetime.LocalDate;
 import kotlinx.datetime.TimeZone;
@@ -35,10 +34,23 @@ class Replay {
             var hash = MessageDigest.getInstance("SHA-256").digest((result.toString()+hints).getBytes(StandardCharsets.UTF_8));
             var transcript = core.transcript(rows,zone,Set.of(),Map.of()).getFirst();
             var day = java.time.LocalDate.parse(job.getString("day"));
+            var date = new LocalDate(day.getYear(),day.getMonthValue(),day.getDayOfMonth());
+            var system = core.system(template,date,"涛声");
+            String calendar = null;
+            try {
+                String stable = (String) core.getClass().getMethod("stableSystem", String.class, String.class)
+                    .invoke(core, template, "涛声");
+                if (stable != null) {
+                    system = stable;
+                    calendar = (String) core.getClass().getMethod("batchCalendar", LocalDate.class).invoke(core, date);
+                }
+            } catch (NoSuchMethodException baseline) {
+                // 基线还没有独立的日历消息。
+            }
             System.out.println(new Obj().put("hash",HexFormat.of().formatHex(hash))
                 .put("events",result.getFirst().size()).put("items",result.getSecond().size())
                 .put("todos",result.getSecond().stream().filter(i -> i.getCategory().equals("待办")).count())
-                .put("system",core.system(template,new LocalDate(day.getYear(),day.getMonthValue(),day.getDayOfMonth()),"涛声"))
+                .put("system",system).put("calendar",calendar)
                 .put("transcript",transcript));
         }
     }

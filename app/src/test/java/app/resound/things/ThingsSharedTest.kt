@@ -51,7 +51,7 @@ class ThingsSharedTest {
     @Test fun oneRequestStoresBothAndAskFindsRealSourceWithoutDoubleUsage()=runBlocking {
         seed(); var calls=0
         val runner=runner { system,input ->
-            calls++;assertTrue(system.contains("【本批资料开始】"));assertTrue(input.substringBefore("【本批资料开始】").contains("things"));assertFalse(input.substringAfter("【本批资料开始】").contains("\"lines\""))
+            calls++;assertTrue(system.contains("things"));assertFalse(input.contains("\"lines\""))
             assertEquals(1,Regex("钥匙已放在鞋柜第二层").findAll(input).count())
             response()
         }

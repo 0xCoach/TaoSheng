@@ -139,7 +139,7 @@ object SkillPrompt {
                 "Quotes 仅用行号数组，例如 [\"L1\"]，最多 3 条，禁止抄写原文。" +
                 "evidence 仅用本次原话的 L 行号，不存在的不得写。"
         )
-        appendLine("每次最多 ${s.maxCardsPerDay} 张；不足资格则 cards:[] 并给 nothing_reason。有卡时省略 nothing_reason。时段卡的 end 为 HH:mm，其余省略；空 evidence 可省略。")
+        appendLine("每次最多 ${s.maxCardsPerDay} 张；不足资格则 cards:[] 并给 nothing_reason。时段卡的 end 为 HH:mm，其余为 null。")
         appendLine("日历：\n${DigestPrompt.calendar(date)}")
         if (s.maxCardsPerDay == 1) appendLine("entity 固定为 $date。")
     }

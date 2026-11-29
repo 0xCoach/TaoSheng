@@ -9,9 +9,9 @@ class DigestCostTest {
     private val lines = listOf(TranscriptLineData(91, 7, 10, 20, "明天签合同", null))
     private fun parse(text: String) = DigestPrompt.parse(text, lines, TimeZone.UTC)
 
-    @Test fun punctuationRepairAndCompactReferencesPreserveAllFields() {
+    @Test fun punctuationRepairPreservesAllFields() {
         val verbose = """{"events":[{"from":1,"to":1,"important":false,"place":null}],"items":[{"category":"待办","content":"明天签合同","line":1}],"done_hints":[{"item_id":7,"line_id":1}]}"""
-        val damaged = "\uFEFF```JSON\n" + """{"events":[{"r":[1,1],},],"items":[{"category":"待办","q":1},],"done_hints":[{"item_id":7,"line_id":1}]""" + "\n```"
+        val damaged = "\uFEFF```JSON\n" + """{"events":[{"from":1,"to":1,},],"items":[{"category":"待办","content":"明天签合同","line":1},],"done_hints":[{"item_id":7,"line_id":1}]""" + "\n```"
         assertEquals(parse(verbose), parse(damaged))
         assertEquals(listOf(7L to 91L), DigestPrompt.doneHints(damaged, lines, setOf(7)))
     }
@@ -19,8 +19,14 @@ class DigestCostTest {
     @Test fun unfinishedContentAndMissingEventsStillFail() {
         for (raw in listOf("[]", """{"events":[""", """{"events":[{"title":"没写完""", """{"items":[]}"""))
             assertThrows(NetLlmException::class.java) { parse(raw) }
-        val (_, items) = parse("""{"events":[{"r":[1,1]}],"items":[{"category":"待办","q":99}]}""")
-        assertTrue(items.isEmpty())
-        assertTrue(parse("""{"events":[{"r":["坏编号",1]}]}""").first.isEmpty())
+
+    }
+    @Test fun stableInstructionsExcludeTheBatchCalendar() {
+        val prompt = "# 输出\nfrom/to\n# 日历\n{{CALENDAR}}"
+        val system = requireNotNull(DigestPrompt.stableSystem(prompt, "涛声"))
+        assertTrue(system.contains("from/to"))
+        assertFalse(system.contains("{{CALENDAR}}"))
+        assertTrue(DigestPrompt.batchCalendar(kotlinx.datetime.LocalDate(2026, 11, 10)).contains("2026-11-10"))
+        assertNull(DigestPrompt.stableSystem("自定义：{{CALENDAR}}", "涛声"))
     }
 }

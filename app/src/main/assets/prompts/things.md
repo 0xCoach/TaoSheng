@@ -14,5 +14,5 @@
 输出前复核新句中的位置陈述、代词回答和完成确认，删掉计划及 context 旧事实；lineId 必须来自 lines，knownId 必须来自 known。无结果返回 {"items":[]}，不输出推理。
 格式：
 {"items":[{"name":"车钥匙","aliases":["车key"],"action":"Placed","place":"鞋柜抽屉","who":null,"owner":"Mine","lineId":123,"explicit":false,"knownId":null,"confident":true}]}
-action 仅 Placed/Lent/Returned/TakenAway；可省略为空的 aliases、place、who、knownId，禁止编造位置或编号。
+action 仅 Placed/Lent/Returned/TakenAway；未知或不适用字段用 null，禁止编造位置或编号。
 {{CALENDAR}}

@@ -88,7 +88,7 @@ class AskEngineCore(
                 "本轮工具额度已用完。现在只根据已有原话出处给最终回答；没查到就说没找到。不再调用工具，不输出工具标记。"))
             var text = ""
             var prompt = 0L; var completion = 0L
-            val reply = try {
+            val raw = try {
                 stream.call(messages.toString(), if (mode == AskMode.Tools && count < MAX_TOOLS && !repairing) definitions else "[]", { delta ->
                     text += delta
                     val visible = if (adaptive == null) text else AskEvidenceRequest.visibleText(text)
@@ -105,6 +105,9 @@ class AskEngineCore(
                 // 取消也保留已收到的 usage；未返回 usage 时计一次调用、token 为 0，不捏造用量。
                 withContext(NonCancellable) { usage(prompt, completion) }
             }
+            // 模型把补查格式的示例原样抄回来时，按普通回答处理（去掉那一行，不补查、不显示缺口）
+            val reply = if (adaptive != null && raw.calls.isEmpty() && AskEvidenceRequest.isTemplateEcho(raw.content))
+                raw.copy(value = raw.value.copy(content = AskEvidenceRequest.visibleText(raw.content))) else raw
             if (reply.calls.isEmpty()) {
                 if (adaptive != null && AskEvidenceRequest.isRequest(reply.content)) {
                     val request = AskEvidenceRequest.parse(reply.content)

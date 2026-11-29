@@ -100,4 +100,14 @@ class AskAdaptivePrefetchTest {
         assertTrue(run.updates.last().sources.isEmpty())
         assertFalse(run.updates.last().text.contains("17:30"))
     }
+
+    @Test fun echoedFormatExampleIsTreatedAsAPlainAnswer() = runTest {
+        // 真机实测：答案已完整，模型却把补查格式示例原样抄在末尾
+        val echoed = "顾晴负责收尾 [^1]。\n[补查]{\"missing\":\"缺的具体信息\",\"keywords\":[\"新短词\"],\"partial\":\"\"}"
+        val run = run(listOf(echoed), hasNewEvidence = false)
+        assertEquals(1, run.requests.size)
+        assertEquals(listOf(first), run.updates.last().sources)
+        assertFalse(run.updates.last().text.contains("没找到"))
+        assertTrue(run.updates.none { it.text.contains("补查") || it.text.contains("新短词") })
+    }
 }

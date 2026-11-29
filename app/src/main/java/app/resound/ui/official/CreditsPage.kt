@@ -101,6 +101,15 @@ fun CreditsPage(
         }
     }
     LaunchedEffect(service) { reload() }
+    // 有充值点数却还没恢复码（例如在新手引导里兑换的）：进页面时提醒一次存好，否则换机会丢额度
+    var recoveryPrompted by remember { mutableStateOf(false) }
+    LaunchedEffect(wallet?.paidMillicredits, wallet?.hasRecoveryCode) {
+        val w = wallet ?: return@LaunchedEffect
+        if (!recoveryPrompted && w.paidMillicredits > 0 && !w.hasRecoveryCode && sheet == null) {
+            recoveryPrompted = true
+            sheet = Sheet.SaveRecovery(null)
+        }
+    }
 
     // 处理方名单变了（或从没同意过）：先征求同意，再允许充值和使用
     val needsConsent = wallet?.processorsRevision?.let { it != consented } ?: (consented == null)
@@ -408,9 +417,10 @@ private fun RecoveryCard(wallet: Wallet?, onRestore: () -> Unit, onRegenerate: (
     val c = Rs.colors
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
         Text("换手机", style = RsType.headline, color = c.text)
-        Text(if (wallet?.hasRecoveryCode == true) "额度只存在服务器上。换手机或重装后，用恢复码把额度转过来。" else "第一次充值后会给你一个恢复码，换手机时用它把额度转过来。",
+        Text(if (wallet?.hasRecoveryCode == true) "额度只存在服务器上。换手机或重装后，用恢复码把额度转过来。" else if ((wallet?.paidMillicredits ?: 0) > 0) "你已经充值了，生成一个恢复码存好：换手机、重装时用它把额度转过来。" else "第一次充值后会给你一个恢复码，换手机时用它把额度转过来。",
             style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp))
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (wallet != null && !wallet.hasRecoveryCode && wallet.paidMillicredits > 0) Pill("生成恢复码", true, onRegenerate)
             Pill("输入恢复码", false, onRestore)
             if (wallet?.hasRecoveryCode == true) Pill("恢复码丢了，重新生成", false, onRegenerate)
         }
@@ -419,6 +429,8 @@ private fun RecoveryCard(wallet: Wallet?, onRestore: () -> Unit, onRegenerate: (
 
 @Composable
 private fun SaveRecoverySheet(service: OfficialService, given: String?, first: Boolean, onDone: () -> Unit) {
+    // 生成后钱包会刷新成“已有恢复码”，标题按打开时的状态定，不跟着变
+    val first = remember { first }
     val c = Rs.colors
     val clipboard = LocalClipboardManager.current
     var code by remember { mutableStateOf(given) }

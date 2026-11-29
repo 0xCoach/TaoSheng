@@ -425,7 +425,7 @@ fun TopicSheet(id: Long, onDismiss: () -> Unit) {
         // ② 主角区
         when {
             live -> { LiveHero(t, tl?.includedMs ?: 0L); LiveBlocks(progress) }
-            t.status == TopicStatus.Done && card != null -> TopicCompletedContent(card)
+            t.status == TopicStatus.Done && card != null -> TopicCompletedContent(card, app.resound.ui.skills.quoteOpener(onDismiss))
             t.status == TopicStatus.Scheduled -> HeroNote("到点自动开始、自动结束" + (if (t.repeat.isNotEmpty()) " · 每周" + t.repeat.sorted().joinToString("、") { weekName(DayOfWeek.valueOf(it.name)) } else "")) {
                 ActionButton("取消这次预约", ActionKind.Danger) { scope.launch { if (guarded(context) { AppGraph.topics.cancelSchedule(t.id) }) onDismiss() } }
             }

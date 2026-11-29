@@ -508,7 +508,7 @@ private fun RulesCard(catalog: Catalog?) {
             "整理、问问、语音转写都按实际消耗扣点，每一笔都能在明细里看到。",
             "扣点标准公开；调整前会在这里提前公告，只影响之后的使用。",
             "调用失败会自动退回点数。",
-            "使用官方服务时，录音和文字经官方服务器转发给模型服务商，不保存；用你自己的密钥时不经过官方服务器。",
+            "使用官方服务时，录音和文字只用来完成这一次处理：官方服务器不保存，也不会被用来训练模型。用你自己的密钥时不经过官方服务器。",
         )
         lines.forEach { Text("· $it", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp)) }
         catalog?.notices?.forEach { n -> Text("公告：${n.text}", style = RsType.subhead, color = c.warning, modifier = Modifier.padding(top = 8.dp)) }
@@ -522,21 +522,16 @@ private fun RulesCard(catalog: Catalog?) {
 internal fun ConsentSheet(p: Processors, onAgree: (() -> Unit)?, onDismiss: () -> Unit) {
     val c = Rs.colors
     val uri = LocalUriHandler.current
-    RsSheet(if (onAgree != null) "使用前请确认" else "数据经过谁",
-        "使用官方服务时，你的录音和文字会交给下面这些处理方。它们只为完成本次请求处理数据" +
-            if (p.trainingUse == "none") "，不会用于训练模型。" else "。", onDismiss = onDismiss) {
-        p.items.forEach { it ->
-            Row(Modifier.fillMaxWidth().springClick { runCatching { uri.openUri(it.privacyUrl) } }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(it.name, style = RsType.body, color = c.text)
-                    Text((if (it.role == "relay") "转发" else "模型处理") + " · " + it.country, style = RsType.caption, color = c.textTertiary)
-                }
-                Text("隐私政策 ›", style = RsType.caption, color = c.accent)
-            }
-        }
+    // 不列服务商名称（写在隐私政策里）；每句都按事实写：官方服务器不存，服务商依法短期保存调用记录、不用于训练
+    RsSheet("使用前请确认", "录音和文字会经官方服务器交给国内的大模型服务商处理。官方服务器不保存；服务商依法会在必要的最短时间内保存调用记录，用于内容安全审核" +
+        if (p.trainingUse == "none") "，不会用于训练模型。" else "。", onDismiss = onDismiss) {
+        Text("隐私政策 ›", style = RsType.subhead, color = c.accent,
+            modifier = Modifier.springClick { runCatching { uri.openUri(PRIVACY_URL) } }.padding(vertical = 6.dp))
         if (onAgree != null) ActionButton("同意并继续", ActionKind.Primary, onClick = onAgree)
     }
 }
+
+private const val PRIVACY_URL = "https://taosheng.app/privacy"
 
 // ---------- 小部件与格式 ----------
 

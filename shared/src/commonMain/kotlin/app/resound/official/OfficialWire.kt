@@ -65,7 +65,8 @@ internal fun parseUsage(rows: List<JsonObject>) = rows.map {
     DailyUsage(it.text("date"), it.getValue("byFeature").jsonObject.features { value -> value.long })
 }
 internal fun parseProcessors(o: JsonObject) = Processors(o.text("revision"), o.rows("processors").map {
-    Processor(it.text("name"), it.text("role"), it.text("country"), it.text("privacyUrl"))
+    // 服务端对外不再公开名称和链接，缺省为空
+    Processor(it.optional("name").orEmpty(), it.text("role"), it.text("country"), it.optional("privacyUrl").orEmpty())
 }, o.text("trainingUse"))
 internal fun parseOrder(o: JsonObject) = Order(o.text("id"), o.text("productId"),
     PaymentKind.entries.first { it.wire == o.text("kind") }, o.number("priceFen"),

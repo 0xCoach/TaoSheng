@@ -85,25 +85,35 @@ fun SettingsScreen(
     page: @Composable (SettingsPage, Dp) -> Unit,
 ) {
     var open by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    // 从一个子页跳进另一个子页时的来源页：返回先回到它
+    var back by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
+    var goingBack by remember { mutableStateOf(false) }
     var inner by remember { mutableStateOf<InnerPage?>(null) }
-    BackHandler(open != null) { open = null }
+    fun close() { goingBack = true; open = back; back = null; inner = null }
+    BackHandler(open != null) { close() }
+    androidx.compose.runtime.DisposableEffect(open) {
+        app.resound.ui.ShellNav.visibleSettingsPage = open
+        onDispose { app.resound.ui.ShellNav.visibleSettingsPage = null }
+    }
     val requested by app.resound.ui.ShellNav.settingsPage.collectAsStateWithLifecycle()
-    LaunchedEffect(requested) { requested?.let { open = it; inner = null; app.resound.ui.ShellNav.settingsPage.value = null } }
+    LaunchedEffect(requested) {
+        requested?.let { goingBack = false; open = it.page; back = it.back; inner = null; app.resound.ui.ShellNav.settingsPage.value = null }
+    }
     AnimatedContent(
         open,
         transitionSpec = {
-            if (targetState != null) (slideInHorizontally { it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 6 } + fadeOut())
+            if (targetState != null && !goingBack) (slideInHorizontally { it / 3 } + fadeIn()) togetherWith (slideOutHorizontally { -it / 6 } + fadeOut())
             else (slideInHorizontally { -it / 6 } + fadeIn()) togetherWith (slideOutHorizontally { it / 3 } + fadeOut())
         },
         label = "settingsPage",
     ) { current ->
         if (current == null) {
-            SettingsList(capture, transcribeSettings, digestSettings, themeMode, onThemeMode, bottomPadding) { open = it }
+            SettingsList(capture, transcribeSettings, digestSettings, themeMode, onThemeMode, bottomPadding) { goingBack = false; back = null; open = it }
         } else {
             // 顶部安全区在这里处理一次，二级页面内部不再重复留白
             Column(Modifier.fillMaxSize().background(Rs.colors.background).windowInsetsPadding(WindowInsets.safeDrawing.only(androidx.compose.foundation.layout.WindowInsetsSides.Top))) {
                 val layer = inner
-                if (layer != null) SubPageBar(layer.title, layer.backLabel, layer.onBack) else SubPageBar(current.title, "设置") { open = null }
+                if (layer != null) SubPageBar(layer.title, layer.backLabel, layer.onBack) else SubPageBar(current.title, back?.title ?: "设置") { close() }
                 androidx.compose.runtime.CompositionLocalProvider(LocalSettingsInner provides { inner = it }) {
                     Box(Modifier.weight(1f)) { page(current, bottomPadding) }
                 }

@@ -8,8 +8,14 @@ object ShellNav {
     fun go(tab: Int) { request.value = tab to System.nanoTime() }
 
     /** 从别的页直接打开设置里的某个子页（如首页上手清单） */
-    val settingsPage = MutableStateFlow<app.resound.ui.settings.SettingsPage?>(null)
-    fun openSettings(page: app.resound.ui.settings.SettingsPage) { settingsPage.value = page; go(4) }
+    val settingsPage = MutableStateFlow<SettingsRequest?>(null)
+    /** 从设置子页里跳到另一子页时，记下来源，返回时回到来源页；从其他底栏页跳来的，返回设置首页 */
+    fun openSettings(page: app.resound.ui.settings.SettingsPage) {
+        settingsPage.value = SettingsRequest(page, visibleSettingsPage?.takeIf { it != page }); go(4)
+    }
+    data class SettingsRequest(val page: app.resound.ui.settings.SettingsPage, val back: app.resound.ui.settings.SettingsPage?)
+    /** 设置页正显示的子页；设置页不在屏幕上时为 null（由 SettingsScreen 维护） */
+    internal var visibleSettingsPage: app.resound.ui.settings.SettingsPage? = null
 
     /** 搜索结果点每日回顾：切到记忆页并打开那天的回顾（MainActivity 接收后清空） */
     val reviewRequest = MutableStateFlow<java.time.LocalDate?>(null)

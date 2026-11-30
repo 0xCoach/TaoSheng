@@ -233,7 +233,7 @@ class MainActivity : ComponentActivity() {
                                     SettingsPage.Push -> if (AppGraph.isPushReady) app.resound.ui.settings.PushPage(AppGraph.push, bottom)
                                     SettingsPage.Credits -> { val svc = AppGraph.official; val st = AppGraph.officialSettings
                                         if (svc != null && st != null) app.resound.ui.official.CreditsPage(svc, st, AppGraph.paymentLaunchers, AppGraph.channelPayments, bottom,
-                                            onOpenTranscript = { app.resound.ui.ShellNav.settingsPage.value = SettingsPage.Transcript }) }
+                                            onOpenTranscript = { app.resound.ui.ShellNav.openSettings(SettingsPage.Transcript) }) }
                                     SettingsPage.Review -> if (AppGraph.isReviewReady) ReviewSettingsPage(AppGraph.review, bottom)
                                     SettingsPage.Backup -> if (AppGraph.isBackupReady) BackupPage(AppGraph.backup, bottom)
                                         else ComingSoon("坚果云备份", "每晚充电且连 WiFi 时，自动把数据备份到你的坚果云")

@@ -156,6 +156,35 @@ fun LlmUsageCard(repo: UsageRepository, officialActive: Boolean = false) {
 /** 原话与转写页状态卡里的一行：近 30 天没用过云端就不显示；点开看完整用量和单价 */
 @Composable
 fun AsrUsageRow(repo: UsageRepository) {
+    // 官方服务只显示点数：开了官方转写就换成官方点数这一行，不显示 token、单价和花费
+    if (app.resound.AppGraph.officialSettings?.cloudAsrEnabled?.collectAsStateWithLifecycle()?.value == true) {
+        OfficialAsrUsageRow()
+        return
+    }
+    OwnKeyAsrUsageRow(repo)
+}
+
+/** 官方转写用掉的点数：今天、近 30 天（按北京时间，和点数明细一致）。点开到官方服务页。 */
+@Composable
+private fun OfficialAsrUsageRow() {
+    val service = app.resound.AppGraph.official ?: return
+    var days by remember { mutableStateOf<List<app.resound.official.DailyUsage>?>(null) }
+    androidx.compose.runtime.LaunchedEffect(service) { days = runCatching { service.dailyUsage(30) }.getOrNull() }
+    val asr = app.resound.official.OfficialFeature.Asr
+    val list = days
+    val detail = if (list == null) "查看点数明细" else {
+        val today = list.firstOrNull()?.byFeature?.get(asr) ?: 0L
+        val month = list.sumOf { it.byFeature[asr] ?: 0L }
+        "今天 ${app.resound.ui.official.points(today)} 点 · 近 30 天 ${app.resound.ui.official.points(month)} 点"
+    }
+    app.resound.ui.transcript.SettingLine("官方转写", detail) {
+        app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Credits)
+    }
+}
+
+/** 用自己密钥的云端转写：分钟、token、估算花费 */
+@Composable
+private fun OwnKeyAsrUsageRow(repo: UsageRepository) {
     val today = remember { LocalDate.now() }
     val rows by remember { repo.asr(today.minusDays(29).toKotlinLocalDate(), today.toKotlinLocalDate()) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val price by repo.price.collectAsStateWithLifecycle()

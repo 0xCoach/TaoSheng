@@ -270,6 +270,10 @@ interface OfficialSettings {
     /** 用户已同意的处理方名单版本；null 表示还没同意过 */
     val consentedProcessorsRevision: StateFlow<String?>
     fun consentProcessors(revision: String)
+
+    /** 是否已看过官方转写的开启说明（看过后再切回官方不再弹） */
+    val cloudAsrIntroSeen: Boolean get() = false
+    fun markCloudAsrIntroSeen() {}
 }
 
 /** 官方服务。所有方法失败时抛 [OfficialException]。 */

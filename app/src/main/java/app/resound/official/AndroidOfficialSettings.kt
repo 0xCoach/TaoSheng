@@ -27,6 +27,8 @@ internal class AndroidOfficialSettings(private val prefs: SharedPreferences) : O
         check(prefs.edit().putInt("dailyCap", credits ?: -1).commit())
         cap.value = credits
     }
+    override val cloudAsrIntroSeen get() = prefs.getBoolean("cloudIntro", false)
+    override fun markCloudAsrIntroSeen() { prefs.edit().putBoolean("cloudIntro", true).apply() }
     override fun consentProcessors(revision: String) {
         require(revision.isNotBlank())
         check(prefs.edit().putString("consent", revision).commit())

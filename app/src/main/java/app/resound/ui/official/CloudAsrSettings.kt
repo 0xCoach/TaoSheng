@@ -47,9 +47,15 @@ internal fun CloudAsrEnableSheet(onEnabled: () -> Unit, onDismiss: () -> Unit) {
         runCatching { if (catalog == null) service.refreshCatalog() }
         estimate = runCatching { service.estimateDailyAsrCredits() }.getOrNull()
     }
+    // 说明只在第一次开启时看；之后再切回官方直接打开。处理方名单若有更新，由转写服务卡里的“查看并确认”接手。
+    if (settings.cloudAsrIntroSeen) {
+        LaunchedEffect(Unit) { settings.setCloudAsrEnabled(true); onEnabled() }
+        return
+    }
+    fun enable() { settings.markCloudAsrIntroSeen(); settings.setCloudAsrEnabled(true); onEnabled() }
     val p = processors
     if (p != null) {
-        ConsentSheet(p, onAgree = { settings.consentProcessors(p.revision); settings.setCloudAsrEnabled(true); onEnabled() }, onDismiss = onDismiss)
+        ConsentSheet(p, onAgree = { settings.consentProcessors(p.revision); enable() }, onDismiss = onDismiss)
         return
     }
     RsSheet("用官方转写服务转写", "录音会上传到官方服务器，由云端模型识别，只用来完成这次转写：官方服务器不保存，也不会被用来训练模型。" +
@@ -67,7 +73,7 @@ internal fun CloudAsrEnableSheet(onEnabled: () -> Unit, onDismiss: () -> Unit) {
                     service.claimTrialIfEligible()
                     val list = service.processors()
                     if (settings.consentedProcessorsRevision.value == list.revision) {
-                        settings.setCloudAsrEnabled(true); onEnabled()
+                        enable()
                     } else processors = list
                 } catch (e: OfficialException) {
                     error = describe(e)
@@ -109,12 +115,7 @@ internal fun CloudAsrDetails(onOpenCredits: () -> Unit) {
                 style = RsType.caption, color = c.textSecondary)
         }
         Text("每天最多扣", style = RsType.body, color = c.text)
-        val options = listOf<Int?>(null, 50, 100, 200, 500)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            options.forEach { v ->
-                Pill(v?.let { "$it 点" } ?: "不限", v == cap) { settings.setCloudAsrDailyCap(v) }
-            }
-        }
+        DailyCapPicker(cap) { settings.setCloudAsrDailyCap(it) }
         Text("到了上限，当天剩下的录音改用本机转写。", style = RsType.caption, color = c.textTertiary)
         if (needsConsent) {
             Notice("处理方名单有更新，确认后才会继续用官方转写，期间先用本机转写。", "查看并确认") {
@@ -127,6 +128,40 @@ internal fun CloudAsrDetails(onOpenCredits: () -> Unit) {
     consent?.let { p ->
         ConsentSheet(p, onAgree = { settings.consentProcessors(p.revision); consent = null }, onDismiss = { consent = null })
     }
+}
+
+private val DAILY_CAP_OPTIONS = listOf<Int?>(null, 100, 300)
+private val DAILY_CAP_RANGE = 1..9999
+
+/** 每日上限：不限、两档常用值和自定义（照“原声保留几天”的样式：分段胶囊 + 行内填数）。 */
+@Composable
+private fun DailyCapPicker(cap: Int?, onChange: (Int?) -> Unit) {
+    val c = Rs.colors
+    val custom = cap !in DAILY_CAP_OPTIONS
+    var editing by remember { mutableStateOf(false) }
+    app.resound.ui.skills.Segments(DAILY_CAP_OPTIONS.map { it?.let { v -> "$v 点" } ?: "不限" } + (if (custom) "$cap 点" else "自定义"),
+        if (editing || custom) DAILY_CAP_OPTIONS.size else DAILY_CAP_OPTIONS.indexOf(cap)) { i ->
+        if (i == DAILY_CAP_OPTIONS.size) editing = true else { editing = false; onChange(DAILY_CAP_OPTIONS[i]) }
+    }
+    if (!editing) return
+    var input by remember { mutableStateOf(if (custom) cap.toString() else "") }
+    val n = input.toIntOrNull()
+    val valid = n != null && n in DAILY_CAP_RANGE
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.foundation.text.BasicTextField(input, { v -> input = v.filter(Char::isDigit).take(4) }, singleLine = true,
+            textStyle = RsType.body.copy(color = c.text),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(c.accent),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+            modifier = Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(c.fill).padding(horizontal = 14.dp, vertical = 11.dp),
+            decorationBox = { inner -> Box { if (input.isEmpty()) Text("填点数", style = RsType.body, color = c.textTertiary); inner() } })
+        Text(" 点", style = RsType.body, color = c.textSecondary)
+        Spacer(Modifier.width(10.dp))
+        Text("确定", style = RsType.subhead.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+            color = if (valid) c.onAccent else c.textTertiary,
+            modifier = Modifier.clip(androidx.compose.foundation.shape.CircleShape).background(if (valid) c.accent else c.fill)
+                .springClick { if (valid) { editing = false; onChange(n) } }.padding(horizontal = 16.dp, vertical = 9.dp))
+    }
+    if (input.isNotEmpty() && !valid) Text("请填 1～9999 之间的数", style = RsType.caption, color = c.warning)
 }
 
 /** 退回本地的原因 → 一句人话。用户主动关闭不提示。 */

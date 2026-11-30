@@ -266,7 +266,7 @@ private fun day(at: Long): String = java.time.Instant.ofEpochMilli(at).atZone(ja
 // ---------- 充值 ----------
 
 @Composable
-private fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<PaymentKind>, membership: Membership?,
+internal fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<PaymentKind>, membership: Membership?,
                       service: OfficialService, member: Boolean,
                       onBuy: (Product, PaymentKind) -> Unit, onRedeem: (() -> Unit)?) {
     val c = Rs.colors
@@ -424,7 +424,8 @@ private fun ProductTile(p: Product, cat: Catalog, selected: Boolean, display: ap
         val title = if (display.showPrices) yuan(p.priceFen) else p.name.substringAfterLast("·").trim().ifEmpty { p.name }
         Text(title, style = RsType.headline, color = c.text, maxLines = 1)
         Text("%,d 点".format(total) + if (p.bonusCredits > 0) "+赠" else "", style = RsType.caption, color = c.textSecondary, maxLines = 1)
-        val usage = p.usageLine?.let(::usageParts)?.first ?: minutes?.let { "整理约 ${minutesText(total * it.toDouble())}" }
+        // 小块窄，“本机约 7,200 分钟”在小屏会截断，只写“约 7,200 分钟”（按本机转写估算）
+        val usage = (p.usageLine?.let(::usageParts)?.first?.replace(Regex("^本机约\\s*"), "约 ")) ?: minutes?.let { "约 ${minutesText(total * it.toDouble())}" }
         usage?.let { Text(it, style = RsType.caption, color = c.textTertiary, textAlign = TextAlign.Center, maxLines = 2) }
         badge?.let { Text(it, style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent, maxLines = 1) }
     }

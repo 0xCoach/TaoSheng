@@ -35,7 +35,7 @@ class StoreShots {
         plan("x", "pro", "Max", 3, 3990, 4000, 7200, 2400),
         pack("a", "加量包 · 应急", 490, 150, 270, 90), pack("b", "加量包 · 小", 990, 350, 630, 210),
         pack("c", "加量包 · 中", 2900, 1100, 1980, 660), pack("d", "加量包 · 大", 9900, 4000, 7200, 2400))
-    private fun store(display: StoreDisplay) = Storefront("会员", "加量包", "每 30 天发一次点数，当期用不完不累积。", "永不过期，会员点数用完后再扣。",
+    private fun store(display: StoreDisplay) = Storefront("会员", "加量包", "每 30 天发一次点数，本期没用完的到期清零；先用会员点数，再用加量包。", "永不过期，会员点数用完后再扣。",
         "", "", mapOf(1 to "月卡"), true, "", "", display, null, "有兑换码？去兑换", "分钟数按实际使用估算：说话越零碎、整理越频繁，用得越快；只算有人说话的时间。实际以点数明细为准。")
     private val service = java.lang.reflect.Proxy.newProxyInstance(OfficialService::class.java.classLoader, arrayOf(OfficialService::class.java)) { _, _, _ -> null } as OfficialService
 

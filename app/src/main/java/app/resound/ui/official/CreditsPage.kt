@@ -315,9 +315,9 @@ internal fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Payme
         if (cat != null && packs.isNotEmpty() && (payable.isNotEmpty() || plans.isNotEmpty())) {
             Text(store?.packTitle.orEmpty(), style = RsType.headline, color = c.text)
             store?.packNote?.takeIf { it.isNotBlank() }?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp)) }
-            // 加量包是补充，一行四个小块，不和会员抢视线
+            // 加量包两两一行：数字不折行，也不和会员抢视线
             Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                packs.chunked(4).forEach { row ->
+                packs.chunked(2).forEach { row ->
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         row.forEach { p -> ProductTile(p, cat, selectable && p == choice, display, Modifier.weight(1f),
                             onClick = if (selectable) ({ picked = p }) else null) }
@@ -365,20 +365,40 @@ internal fun usageParts(line: String): Pair<String, String?> {
 /** “每月”或“每 N 天” */
 private fun perPeriod(days: Int) = if (days == 30 || days == 0) "每月" else "每 $days 天"
 
+/** 从服务端的用量句子里取出分钟数：本机一个、云端一个（没有就 null）；取不到时界面退回整句显示 */
+internal fun usageMinutes(line: String?): Pair<String, String?>? {
+    val (local, cloud) = usageParts(line ?: return null)
+    val number = Regex("""([\d,]+)\s*(?:分钟|min)""")
+    val first = number.find(local)?.groupValues?.get(1) ?: return null
+    return first to cloud?.let { number.find(it)?.groupValues?.get(1) }
+}
+
+/** 大号数字 + 小号单位，数字等宽 */
+@Composable
+private fun BigMinutes(value: String, big: androidx.compose.ui.text.TextStyle) {
+    val c = Rs.colors
+    Row(verticalAlignment = Alignment.Bottom) {
+        Text(value, style = big.copy(fontFeatureSettings = "tnum"), color = c.text, maxLines = 1)
+        Text(" 分钟", style = RsType.subhead, color = c.textSecondary, maxLines = 1, modifier = Modifier.padding(bottom = 2.dp))
+    }
+}
+
 @Composable
 private fun PlanTile(p: Product, cat: Catalog, selected: Boolean, current: Boolean, featured: Boolean,
                      display: app.resound.official.StoreDisplay, modifier: Modifier, onClick: (() -> Unit)?) {
     val c = Rs.colors
-    val shape = RoundedCornerShape(16.dp)
+    val shape = RoundedCornerShape(18.dp)
     val digest = cat.minutesPerCredit[OfficialFeature.Digest]
     val asr = cat.minutesPerCredit[OfficialFeature.Asr]
     val per = perPeriod(p.periodDays)
+    val minutes = usageMinutes(p.usageLine)
+        ?: digest?.let { minutesText(p.creditsPerPeriod * it.toDouble()).removeSuffix(" 分钟") to asr?.let { a -> minutesText(p.creditsPerPeriod * a.toDouble()).removeSuffix(" 分钟") } }
     Column(modifier.clip(shape).background(if (selected) c.accentSoft else c.fill)
         .border(if (selected) 1.5.dp else 0.dp, if (selected) c.accent else c.fill, shape)
-        .then(if (onClick != null) Modifier.springClick(onClick) else Modifier).padding(vertical = 14.dp, horizontal = 16.dp)) {
+        .then(if (onClick != null) Modifier.springClick(onClick) else Modifier).padding(horizontal = 18.dp, vertical = 16.dp)) {
+        // 第一行：档位名（+ 当前/推荐）……右边价格，内测期不显示价格就放每期点数
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(p.tierName ?: p.name, style = RsType.headline, color = c.text)
-            // 角标：当前档优先；后台开了角标才显示主推
             val tag = if (current) "当前" else p.badge?.takeIf { display.showBadges }
                 ?: if (featured && display.showBadges) "推荐" else null
             tag?.let {
@@ -387,24 +407,22 @@ private fun PlanTile(p: Product, cat: Catalog, selected: Boolean, current: Boole
                     modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(c.accent.copy(alpha = 0.12f)).padding(horizontal = 6.dp, vertical = 1.dp))
             }
             Spacer(Modifier.weight(1f))
-            if (display.showPrices) Text(yuan(p.priceFen), style = RsType.title, color = c.text)
+            if (display.showPrices) Text(yuan(p.priceFen), style = RsType.headline.copy(fontFeatureSettings = "tnum"), color = c.text)
+            else Text("${per} ${"%,d".format(p.creditsPerPeriod)} 点", style = RsType.caption.copy(fontFeatureSettings = "tnum"), color = c.textTertiary)
         }
-        val usage = p.usageLine?.let(::usageParts)
-        if (usage != null) {
-            // 服务端算好的用量：本机一句为主，“或云端……”跟在下面小一号
-            Text(usage.first, style = RsType.subhead, color = c.text, modifier = Modifier.padding(top = 6.dp))
-            usage.second?.let { Text(it, style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp)) }
-        } else {
-            // 旧服务端：按每点分钟数自己算
-            if (digest != null) Text("${per}整理约 ${minutesText(p.creditsPerPeriod * digest.toDouble())}", style = RsType.subhead, color = c.text,
-                modifier = Modifier.padding(top = 6.dp))
-            if (asr != null) Text("或云端转写约 ${minutesText(p.creditsPerPeriod * asr.toDouble())}", style = RsType.caption, color = c.textSecondary,
-                modifier = Modifier.padding(top = 2.dp))
-        }
-        Text(buildString {
+        if (minutes != null) {
+            // 主角是本机能整理多少分钟；云端的一句跟在说明里
+            Spacer(Modifier.height(10.dp))
+            BigMinutes(minutes.first, RsType.number)
+            Text(buildString {
+                append("本机转写加整理")
+                minutes.second?.let { append(" · 云端转写约 $it 分钟") }
+            }, style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
+        } else p.usageLine?.let { Text(it, style = RsType.subhead, color = c.text, modifier = Modifier.padding(top = 8.dp)) }
+        if (display.showPrices) Text(buildString {
             append("${per} ${"%,d".format(p.creditsPerPeriod)} 点")
-            if (display.showPrices && p.periods > 1 && cat.storefront?.monthlyEquivalent == true) append(" · 折合${per} ${yuan(p.priceFen / p.periods)}")
-        }, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp))
+            if (p.periods > 1 && cat.storefront?.monthlyEquivalent == true) append(" · 折合${per} ${yuan(p.priceFen / p.periods)}")
+        }, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 2.dp))
     }
 }
 
@@ -412,22 +430,29 @@ private fun PlanTile(p: Product, cat: Catalog, selected: Boolean, current: Boole
 private fun ProductTile(p: Product, cat: Catalog, selected: Boolean, display: app.resound.official.StoreDisplay,
                         modifier: Modifier, onClick: (() -> Unit)?) {
     val c = Rs.colors
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
     val total = p.credits + p.bonusCredits
-    val minutes = cat.minutesPerCredit[OfficialFeature.Digest]
+    val digest = cat.minutesPerCredit[OfficialFeature.Digest]
+    val minutes = usageMinutes(p.usageLine)?.first ?: digest?.let { minutesText(total * it.toDouble()).removeSuffix(" 分钟") }
     Column(modifier.clip(shape).background(if (selected) c.accentSoft else c.fill)
         .border(if (selected) 1.5.dp else 0.dp, if (selected) c.accent else c.fill, shape)
-        .then(if (onClick != null) Modifier.springClick(onClick) else Modifier).padding(vertical = 10.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally) {
-        // 小块只放三行：价格（内测期放短名）、点数、本机能整理多久
-        val badge = p.badge.takeIf { display.showBadges }
-        val title = if (display.showPrices) yuan(p.priceFen) else p.name.substringAfterLast("·").trim().ifEmpty { p.name }
-        Text(title, style = RsType.headline, color = c.text, maxLines = 1)
-        Text("%,d 点".format(total) + if (p.bonusCredits > 0) "+赠" else "", style = RsType.caption, color = c.textSecondary, maxLines = 1)
-        // 小块窄，“本机约 7,200 分钟”在小屏会截断，只写“约 7,200 分钟”（按本机转写估算）
-        val usage = (p.usageLine?.let(::usageParts)?.first?.replace(Regex("^本机约\\s*"), "约 ")) ?: minutes?.let { "约 ${minutesText(total * it.toDouble())}" }
-        usage?.let { Text(it, style = RsType.caption, color = c.textTertiary, textAlign = TextAlign.Center, maxLines = 2) }
-        badge?.let { Text(it, style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent, maxLines = 1) }
+        .then(if (onClick != null) Modifier.springClick(onClick) else Modifier).padding(horizontal = 14.dp, vertical = 12.dp)) {
+        // 第一行：价格（内测期放短名）……右边点数；第二行：本机能整理多少分钟
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val title = if (display.showPrices) yuan(p.priceFen) else p.name.substringAfterLast("·").trim().ifEmpty { p.name }
+            Text(title, style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.text, maxLines = 1)
+            p.badge?.takeIf { display.showBadges }?.let {
+                Spacer(Modifier.width(6.dp))
+                Text(it, style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent, maxLines = 1)
+            }
+            Spacer(Modifier.weight(1f))
+            Text("%,d 点".format(total) + if (p.bonusCredits > 0) "+赠" else "", style = RsType.caption.copy(fontFeatureSettings = "tnum"),
+                color = c.textTertiary, maxLines = 1)
+        }
+        if (minutes != null) {
+            Spacer(Modifier.height(6.dp))
+            BigMinutes(minutes, RsType.title)
+        }
     }
 }
 

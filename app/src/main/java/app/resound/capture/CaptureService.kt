@@ -227,6 +227,7 @@ class CaptureService : Service() {
         transition(CaptureState.Paused, until, quietName = quietName)
         releaseWakeLock()
         store.prefs.edit().putLong("pausedUntil", until).putString("quietName", quietName).commit()
+        syncLocation()
         val clock = java.time.Instant.ofEpochMilli(until).atZone(java.time.ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
         store.event(WatchdogEventType.Paused, if (quietName == null) "暂停至 $until" else "停录时段：$quietName，至 $clock")
         val manager = getSystemService(AlarmManager::class.java)
@@ -244,6 +245,7 @@ class CaptureService : Service() {
         val wasPaused = state == CaptureState.Paused || store.prefs.getLong("pausedUntil", 0) > 0
         resumeTimer?.cancel(); resumeTimer = null; cancelAlarm()
         store.prefs.edit().putLong("pausedUntil", 0).putLong("manualPausedUntil", 0).remove("quietName").commit()
+        syncLocation()
         if (wasPaused) store.event(WatchdogEventType.Resumed, "暂停结束或用户恢复")
         if (capture?.isActive == true) return
         wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "resound:capture").apply { acquire() }
@@ -474,14 +476,26 @@ class CaptureService : Service() {
                 false
             }
             if (locationForeground) {
-                location.tracker.start()
+                locationGranted = true
+                syncLocation()
                 return
             }
         }
         start(microphone)
+        locationGranted = false
         location?.tracker?.stop()
     }
     private fun stopLocation() { if (AppGraph.isLocationReady) AppGraph.location.tracker.stop() }
+    /** 前台服务是否带上了定位类型（足迹开着且系统允许） */
+    private var locationGranted = false
+    /** 停录时段（睡觉等）里不定位，让手机能整段休眠；手动暂停照旧记位置（人可能在路上）。#79 */
+    private fun quietPaused() = store.prefs.getString("quietName", null) != null &&
+        store.prefs.getLong("pausedUntil", 0) > System.currentTimeMillis()
+    private fun syncLocation() {
+        if (!AppGraph.isLocationReady) return
+        val tracker = AppGraph.location.tracker
+        if (locationGranted && !quietPaused()) tracker.start() else tracker.stop()
+    }
     private fun releaseWakeLock() { wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null }
     override fun onDestroy() {
         (applicationContext as app.resound.ResoundApp).pipelineDiagnostics.serviceStopped()

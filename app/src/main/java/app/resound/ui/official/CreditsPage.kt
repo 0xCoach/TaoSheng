@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.resound.official.Catalog
 import app.resound.official.DailyUsage
@@ -302,11 +303,11 @@ internal fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Payme
                     periodOptions.indexOf(period).coerceAtLeast(0)) { period = periodOptions[it] }
             }
             store?.planNote?.takeIf { it.isNotBlank() }?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp)) }
-            // 档位竖排，每档一行：三档并排时每张太窄，分钟数会挤成好几行
-            Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                shownPlans.sortedBy { it.tierRank }.forEach { p -> PlanTile(p, cat, selectable && p == choice, current = membership?.tier == p.tier,
-                    featured = plans.any { it.featured && it.tier == p.tier }, display, Modifier.fillMaxWidth(),
-                    onClick = if (selectable) ({ picked = p }) else null) }
+            // 分组列表：一档一行，细线分隔（成熟订阅页的做法），点数是主角、分钟数是辅助
+            StoreGroup(Modifier.padding(top = 10.dp), shownPlans.sortedBy { it.tierRank }) { p ->
+                PlanTile(p, cat, selectable && p == choice, selectable, current = membership?.tier == p.tier,
+                    featured = plans.any { it.featured && it.tier == p.tier }, display,
+                    onClick = if (selectable) ({ picked = p }) else null)
             }
             if (membership != null && shownPlans.any { it.tierRank > currentRank })
                 store?.upgradeNote?.takeIf { it.isNotBlank() }?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 8.dp)) }
@@ -315,14 +316,9 @@ internal fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Payme
         if (cat != null && packs.isNotEmpty() && (payable.isNotEmpty() || plans.isNotEmpty())) {
             Text(store?.packTitle.orEmpty(), style = RsType.headline, color = c.text)
             store?.packNote?.takeIf { it.isNotBlank() }?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp)) }
-            // 加量包两两一行：数字不折行，也不和会员抢视线
-            Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                packs.chunked(2).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        row.forEach { p -> ProductTile(p, cat, selectable && p == choice, display, Modifier.weight(1f),
-                            onClick = if (selectable) ({ picked = p }) else null) }
-                    }
-                }
+            // 加量包与会员同一种行样式
+            StoreGroup(Modifier.padding(top = 10.dp), packs) { p ->
+                ProductTile(p, cat, selectable && p == choice, selectable, display, onClick = if (selectable) ({ picked = p }) else null)
             }
         }
         store?.usageNote?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 10.dp)) }
@@ -373,87 +369,94 @@ internal fun usageMinutes(line: String?): Pair<String, String?>? {
     return first to cloud?.let { number.find(it)?.groupValues?.get(1) }
 }
 
-/** 大号数字 + 小号单位，数字等宽 */
+/** 一组商品放在同一个圆角底板里，行间细线分隔 */
 @Composable
-private fun BigMinutes(value: String, big: androidx.compose.ui.text.TextStyle) {
+private fun StoreGroup(modifier: Modifier, items: List<Product>, row: @Composable (Product) -> Unit) {
     val c = Rs.colors
-    Row(verticalAlignment = Alignment.Bottom) {
-        Text(value, style = big.copy(fontFeatureSettings = "tnum"), color = c.text, maxLines = 1)
-        Text(" 分钟", style = RsType.subhead, color = c.textSecondary, maxLines = 1, modifier = Modifier.padding(bottom = 2.dp))
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.fill)) {
+        items.forEachIndexed { i, p ->
+            if (i > 0) Box(Modifier.padding(start = 14.dp).fillMaxWidth().height(0.5.dp).background(c.separator))
+            row(p)
+        }
     }
 }
 
+/**
+ * 商品行：左边名称、下面一行估算分钟数；右边点数（准的，主角），下面价格或期数。
+ * 能买时最左边是单选圈，选中的行浅色底。
+ */
 @Composable
-private fun PlanTile(p: Product, cat: Catalog, selected: Boolean, current: Boolean, featured: Boolean,
-                     display: app.resound.official.StoreDisplay, modifier: Modifier, onClick: (() -> Unit)?) {
+private fun StoreRow(name: String, tag: String?, minutes: List<String>?, credits: String, sub: String?,
+                     selected: Boolean, selectable: Boolean, onClick: (() -> Unit)?) {
     val c = Rs.colors
-    val shape = RoundedCornerShape(18.dp)
+    Row(Modifier.fillMaxWidth().background(if (selected) c.accentSoft else androidx.compose.ui.graphics.Color.Transparent)
+        .then(if (onClick != null) Modifier.springClick(onClick) else Modifier).padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (selectable) {
+            Box(Modifier.size(18.dp).clip(androidx.compose.foundation.shape.CircleShape)
+                .then(if (selected) Modifier.background(c.accent) else Modifier.border(1.5.dp, c.textTertiary.copy(alpha = 0.5f), androidx.compose.foundation.shape.CircleShape)),
+                contentAlignment = Alignment.Center) {
+                if (selected) Box(Modifier.size(7.dp).clip(androidx.compose.foundation.shape.CircleShape).background(androidx.compose.ui.graphics.Color.White))
+            }
+            Spacer(Modifier.width(10.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(name, style = RsType.subhead.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold), color = c.text, maxLines = 1)
+                tag?.let {
+                    Spacer(Modifier.width(6.dp))
+                    Text(it, style = RsType.caption.copy(fontWeight = FontWeight.SemiBold, fontSize = 10.sp), color = c.accent, maxLines = 1,
+                        modifier = Modifier.clip(RoundedCornerShape(5.dp)).background(c.accent.copy(alpha = 0.12f)).padding(horizontal = 5.dp))
+                }
+            }
+            // 分段整体换行：窄屏时“云端约 900 分钟”整段挪到下一行，不在字中间断开
+            minutes?.let { parts ->
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 1.dp)) {
+                    parts.forEachIndexed { k, part ->
+                        Text(part + if (k < parts.lastIndex) " · " else "", style = RsType.caption.copy(fontSize = 11.sp, lineHeight = 15.sp, fontFeatureSettings = "tnum"),
+                            color = c.textTertiary, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(horizontalAlignment = Alignment.End) {
+            Text(credits, style = RsType.subhead.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"), color = c.text, maxLines = 1)
+            sub?.let { Text(it, style = RsType.caption.copy(fontSize = 11.sp, lineHeight = 15.sp, fontFeatureSettings = "tnum"), color = c.textTertiary, maxLines = 1,
+                modifier = Modifier.padding(top = 1.dp)) }
+        }
+    }
+}
+
+/** “约 2,700 分钟”“云端约 900 分钟”两段；取不到分钟数就不写 */
+private fun minutesLine(local: String?, cloud: String?) = local?.let { listOfNotNull("约 $it 分钟", cloud?.let { c -> "云端约 $c 分钟" }) }
+
+@Composable
+private fun PlanTile(p: Product, cat: Catalog, selected: Boolean, selectable: Boolean, current: Boolean, featured: Boolean,
+                     display: app.resound.official.StoreDisplay, onClick: (() -> Unit)?) {
     val digest = cat.minutesPerCredit[OfficialFeature.Digest]
     val asr = cat.minutesPerCredit[OfficialFeature.Asr]
     val per = perPeriod(p.periodDays)
-    val minutes = usageMinutes(p.usageLine)
+    val m = usageMinutes(p.usageLine)
         ?: digest?.let { minutesText(p.creditsPerPeriod * it.toDouble()).removeSuffix(" 分钟") to asr?.let { a -> minutesText(p.creditsPerPeriod * a.toDouble()).removeSuffix(" 分钟") } }
-    Column(modifier.clip(shape).background(if (selected) c.accentSoft else c.fill)
-        .border(if (selected) 1.5.dp else 0.dp, if (selected) c.accent else c.fill, shape)
-        .then(if (onClick != null) Modifier.springClick(onClick) else Modifier).padding(horizontal = 18.dp, vertical = 16.dp)) {
-        // 第一行：档位名（+ 当前/推荐）……右边价格，内测期不显示价格就放每期点数
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(p.tierName ?: p.name, style = RsType.headline, color = c.text)
-            val tag = if (current) "当前" else p.badge?.takeIf { display.showBadges }
-                ?: if (featured && display.showBadges) "推荐" else null
-            tag?.let {
-                Spacer(Modifier.width(8.dp))
-                Text(it, style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent, maxLines = 1,
-                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(c.accent.copy(alpha = 0.12f)).padding(horizontal = 6.dp, vertical = 1.dp))
-            }
-            Spacer(Modifier.weight(1f))
-            if (display.showPrices) Text(yuan(p.priceFen), style = RsType.headline.copy(fontFeatureSettings = "tnum"), color = c.text)
-            else Text("${per} ${"%,d".format(p.creditsPerPeriod)} 点", style = RsType.caption.copy(fontFeatureSettings = "tnum"), color = c.textTertiary)
-        }
-        if (minutes != null) {
-            // 主角是本机能整理多少分钟；云端的一句跟在说明里
-            Spacer(Modifier.height(10.dp))
-            BigMinutes(minutes.first, RsType.number)
-            Text(buildString {
-                append("本机转写加整理")
-                minutes.second?.let { append(" · 云端转写约 $it 分钟") }
-            }, style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
-        } else p.usageLine?.let { Text(it, style = RsType.subhead, color = c.text, modifier = Modifier.padding(top = 8.dp)) }
-        if (display.showPrices) Text(buildString {
-            append("${per} ${"%,d".format(p.creditsPerPeriod)} 点")
-            if (p.periods > 1 && cat.storefront?.monthlyEquivalent == true) append(" · 折合${per} ${yuan(p.priceFen / p.periods)}")
-        }, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 2.dp))
-    }
+    val tag = if (current) "当前" else p.badge?.takeIf { display.showBadges } ?: if (featured && display.showBadges) "推荐" else null
+    val sub = if (display.showPrices) yuan(p.priceFen) + (if (p.periods > 1 && cat.storefront?.monthlyEquivalent == true) " · 折合${per} ${yuan(p.priceFen / p.periods)}" else " / ${per.removePrefix("每")}")
+        else per
+    StoreRow(p.tierName ?: p.name, tag, minutesLine(m?.first, m?.second), "%,d 点".format(p.creditsPerPeriod), sub, selected, selectable, onClick)
 }
 
 @Composable
-private fun ProductTile(p: Product, cat: Catalog, selected: Boolean, display: app.resound.official.StoreDisplay,
-                        modifier: Modifier, onClick: (() -> Unit)?) {
-    val c = Rs.colors
-    val shape = RoundedCornerShape(16.dp)
+private fun ProductTile(p: Product, cat: Catalog, selected: Boolean, selectable: Boolean, display: app.resound.official.StoreDisplay,
+                        onClick: (() -> Unit)?) {
     val total = p.credits + p.bonusCredits
     val digest = cat.minutesPerCredit[OfficialFeature.Digest]
-    val minutes = usageMinutes(p.usageLine)?.first ?: digest?.let { minutesText(total * it.toDouble()).removeSuffix(" 分钟") }
-    Column(modifier.clip(shape).background(if (selected) c.accentSoft else c.fill)
-        .border(if (selected) 1.5.dp else 0.dp, if (selected) c.accent else c.fill, shape)
-        .then(if (onClick != null) Modifier.springClick(onClick) else Modifier).padding(horizontal = 14.dp, vertical = 12.dp)) {
-        // 第一行：价格（内测期放短名）……右边点数；第二行：本机能整理多少分钟
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val title = if (display.showPrices) yuan(p.priceFen) else p.name.substringAfterLast("·").trim().ifEmpty { p.name }
-            Text(title, style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.text, maxLines = 1)
-            p.badge?.takeIf { display.showBadges }?.let {
-                Spacer(Modifier.width(6.dp))
-                Text(it, style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent, maxLines = 1)
-            }
-            Spacer(Modifier.weight(1f))
-            Text("%,d 点".format(total) + if (p.bonusCredits > 0) "+赠" else "", style = RsType.caption.copy(fontFeatureSettings = "tnum"),
-                color = c.textTertiary, maxLines = 1)
-        }
-        if (minutes != null) {
-            Spacer(Modifier.height(6.dp))
-            BigMinutes(minutes, RsType.title)
-        }
-    }
+    val m = usageMinutes(p.usageLine) ?: digest?.let { minutesText(total * it.toDouble()).removeSuffix(" 分钟") to null }
+    // “加量包 · 小”在加量包分组里只写“小包”
+    val name = p.name.substringAfterLast("·", "").trim().takeIf { it.isNotEmpty() }?.let { if (it.endsWith("包")) it else it + "包" } ?: p.name
+    StoreRow(name, p.badge?.takeIf { display.showBadges }, minutesLine(m?.first, m?.second),
+        "%,d 点".format(total) + if (p.bonusCredits > 0) "（含赠 ${p.bonusCredits}）" else "",
+        if (display.showPrices) yuan(p.priceFen) else null, selected, selectable, onClick)
 }
 
 @Composable

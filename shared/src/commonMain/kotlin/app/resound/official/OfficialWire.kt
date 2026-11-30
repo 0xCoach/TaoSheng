@@ -22,7 +22,7 @@ internal fun parseCatalog(o: JsonObject) = Catalog(
         Product(it.text("id"), it.number("priceFen"), it["credits"]?.jsonPrimitive?.intOrNull ?: 0,
             it["bonusCredits"]?.jsonPrimitive?.intOrNull ?: 0, it.optional("badge"),
             kind = ProductKind.entries.find { k -> k.wire == it.optional("kind") } ?: ProductKind.Pack,
-            tier = MemberTier.entries.find { t -> t.wire == it.optional("tier") },
+            tier = it.optional("tier")?.takeIf { t -> t.isNotBlank() }?.let(::MemberTier),
             periods = it["periods"]?.jsonPrimitive?.intOrNull ?: 0,
             creditsPerPeriod = it["creditsPerPeriod"]?.jsonPrimitive?.intOrNull ?: 0,
             name = it.optional("name").orEmpty(), featured = it["featured"]?.jsonPrimitive?.booleanOrNull ?: false,
@@ -81,7 +81,7 @@ internal fun parseWallet(o: JsonObject, previous: Wallet? = null): Wallet {
 /** 会员字段（M10）；没开会员或旧服务端时返回 null */
 internal fun parseMembership(w: JsonObject): Membership? {
     if (w["subscriptionActive"]?.jsonPrimitive?.booleanOrNull != true) return null
-    val tier = MemberTier.entries.find { it.wire == w.optional("subscriptionTier") } ?: return null
+    val tier = w.optional("subscriptionTier")?.takeIf { it.isNotBlank() }?.let(::MemberTier) ?: return null
     fun long(key: String) = w[key]?.jsonPrimitive?.longOrNull ?: 0L
     val total = long("subscriptionPeriodTotal")
     val left = w["subscriptionMillicredits"]?.jsonPrimitive?.longOrNull ?: long("subscriptionTokensRemaining")
@@ -89,7 +89,7 @@ internal fun parseMembership(w: JsonObject): Membership? {
         w["subscriptionPeriodUsed"]?.jsonPrimitive?.longOrNull ?: (total - left).coerceAtLeast(0), total, long("subscriptionExpiresAt"),
         (w["subscriptionQueue"] as? JsonArray).orEmpty().mapNotNull { q ->
             val o = q.jsonObject
-            MemberTier.entries.find { it.wire == o.optional("tier") }?.let { QueuedMembership(it, o.number("startsAt"), o.number("endsAt"), o.optional("tierName") ?: it.wire) }
+            o.optional("tier")?.takeIf { it.isNotBlank() }?.let(::MemberTier)?.let { QueuedMembership(it, o.number("startsAt"), o.number("endsAt"), o.optional("tierName") ?: it.wire) }
         },
         (w["reminders"] as? JsonArray).orEmpty().mapNotNull { r -> MemberReminder.entries.find { it.wire == r.jsonPrimitive.contentOrNull } }.toSet())
 }
@@ -116,7 +116,7 @@ internal fun parseLedger(o: JsonObject) = o.rows("entries").map {
             (it["subscriptionDelta"]?.jsonPrimitive?.longOrNull ?: 0L)),
         feature(it.optional("feature")), it.optional("note").orEmpty(),
         CreditSource.entries.find { s -> s.wire == it.optional("source") },
-        MemberTier.entries.find { t -> t.wire == it.optional("tier") }, it["periods"]?.jsonPrimitive?.intOrNull ?: 0)
+        it.optional("tier")?.takeIf { t -> t.isNotBlank() }?.let(::MemberTier), it["periods"]?.jsonPrimitive?.intOrNull ?: 0)
 }
 internal fun parseUsage(rows: List<JsonObject>) = rows.map {
     DailyUsage(it.text("date"), it.getValue("byFeature").jsonObject.features { value -> value.long })

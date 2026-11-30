@@ -53,7 +53,10 @@ data class Membership(
     val periodLeftMillicredits: Long get() = (periodTotalMillicredits - periodUsedMillicredits).coerceAtLeast(0)
 }
 data class QueuedMembership(val tier: MemberTier, val startsAt: Long, val endsAt: Long, val tierName: String = tier.wire)
-enum class MemberTier(val wire: String) { Plus("plus"), Pro("pro") }
+/** 会员档位：编号、名字和高低都由服务端下发，App 不写死档位，服务端加档不用发版 */
+@kotlin.jvm.JvmInline value class MemberTier(val wire: String) {
+    companion object { val Plus = MemberTier("plus"); val Pro = MemberTier("pro") }
+}
 /** 本期剩余不到 20%；会员 3 天内到期 */
 enum class MemberReminder(val wire: String) { PeriodLow("periodLow"), ExpiringSoon("expiringSoon") }
 

@@ -25,7 +25,8 @@ class OfficialMembershipTest {
         val m = w.membership!!
         assertEquals(MemberTier.Plus, m.tier)
         assertEquals(1_200_000, m.periodLeftMillicredits)
-        assertEquals(listOf(QueuedMembership(MemberTier.Pro, 300, 900)), m.queue)
+        // 服务端新加的档位（这里是 gold）照样认，不用发版
+        assertEquals(listOf(QueuedMembership(MemberTier.Pro, 300, 900), QueuedMembership(MemberTier("gold"), 1, 2)), m.queue)
         assertEquals(setOf(MemberReminder.PeriodLow), m.reminders)
         assertEquals(1_700_000, w.totalMillicredits)
     }

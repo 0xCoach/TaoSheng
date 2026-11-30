@@ -117,7 +117,7 @@ fun DigestTimingCard(settings: AndroidDigestSettings, timing: DigestTiming? = if
             Column(Modifier.weight(1f)) {
                 Text("整理前先思考", style = RsType.subhead, color = c.text)
                 Spacer(Modifier.height(4.dp))
-                Text("一般不用开：实测关着时整理记下的内容更完整。打开后费用约为 3 倍，整理也更慢。",
+                Text("建议打开：待办更准，不会把想法、决定或别人的事当成待办。费用约为不开时的 2～3 倍，整理也更慢。官方服务不受这个开关影响。",
                     style = RsType.caption, color = c.textTertiary)
             }
             Spacer(Modifier.width(12.dp))

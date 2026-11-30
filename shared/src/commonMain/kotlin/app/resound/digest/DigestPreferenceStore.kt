@@ -47,22 +47,23 @@ class DigestPreferenceStore(
         check(saveInt("interval", v)); _intervalMinutes.value = v; onIntervalChanged()
     }
     /**
-     * 整理前先让模型思考：分条更准，不容易切碎，但费用约为原来的 3～5 倍。
-     * 卡 222 曾默认打开；2026-11-29 实测（千问 flash 50 批盲评 14:2 关思考胜，开思考费用约 3 倍、9 批解析失败）后改为默认关：
-     * 新装默认关；老用户升级到这一版时统一关一次，原来开着的在首页提示一次（为什么关、在哪再打开）。
-     * 关过一次后就尊重用户自己的选择，之后升级不再改。官方服务不受这个开关影响。
+     * 整理前先让模型思考：待办少而准，不会把想法、决定、别人的事当成待办；费用约为不开时的 2～3 倍。
+     * 历史：卡 222 默认开；2026-11-29 按事件完整度的盲评改为默认关；2026-12-01 按真实两天逐批重放
+     * （千问 flash 不思考两天提出几百条待办，开思考十几条且都是真待办）改回默认开。
+     * 0.7.1 起：新装默认开；升级时统一打开一次（不管之前开没开），原来关着的在首页提示一次。
+     * 之后尊重用户自己的选择，升级不再改。官方服务由服务端决定，不受这个开关影响。
      */
     private val _deepThinkingNotice = MutableStateFlow(readBoolean("deepThinkingNotice", false))
-    /** 老用户升级后被打开了“整理前先思考”，首页提示一次 */
+    /** 升级后“整理前先思考”被打开，首页提示一次 */
     val deepThinkingNotice = _deepThinkingNotice.asStateFlow()
     fun dismissDeepThinkingNotice() { saveBoolean("deepThinkingNotice", false); _deepThinkingNotice.value = false }
     private val _deepThinking = MutableStateFlow(
-        if (readBoolean("deepThinkingDefaultOff", false)) readBoolean("deepThinking", false)
+        if (readBoolean("deepThinkingDefaultOn", false)) readBoolean("deepThinking", true)
         else {
-            val wasOn = !newInstall() && readBoolean("deepThinking", false)
-            saveBoolean("deepThinking", false); saveBoolean("deepThinkingDefaultOff", true)
-            saveBoolean("deepThinkingNotice", wasOn); _deepThinkingNotice.value = wasOn
-            false
+            val wasOff = !newInstall() && !readBoolean("deepThinking", false)
+            saveBoolean("deepThinking", true); saveBoolean("deepThinkingDefaultOn", true)
+            saveBoolean("deepThinkingNotice", wasOff); _deepThinkingNotice.value = wasOff
+            true
         })
     val deepThinking = _deepThinking.asStateFlow()
     fun setDeepThinking(on: Boolean) { check(saveBoolean("deepThinking", on)); _deepThinking.value = on }

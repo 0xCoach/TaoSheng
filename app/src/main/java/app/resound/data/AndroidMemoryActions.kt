@@ -39,7 +39,12 @@ suspend fun MemoryDao.saveDigest(
                 (old.eventId != null && sourceEvents[row.lineId] == old.eventId) || (row.lineId == null && old.eventId in oldEvents)
             )
         } }
-        if (rows.isNotEmpty()) insertItems(rows)
+        // 待办去重兜底：本批重复的、已有未完成或 60 天内忽略过的同一件事，不再新建（本批要替换的旧事件里的不算）
+        val todo = setOf("待办", "约定")
+        val existing = (unfinishedForDigest() + ignoredForDigest(at - 60L * 86_400_000)).filter { it.eventId == null || it.eventId !in oldEvents }
+        val kept = app.resound.digest.core.TodoDedupe.keep(rows.map { app.resound.digest.core.TodoDedupe.Todo(it.content, it.dueAt) },
+            rows.map { it.category in todo }, existing.map { app.resound.digest.core.TodoDedupe.Todo(it.content, it.dueAt) }).map { rows[it] }
+        if (kept.isNotEmpty()) insertItems(kept)
         doneHints.filter { it.first in hintCandidates && it.second in allLineIds }.forEach { (id, line) ->
             val row = itemIncludingDeleted(id) ?: return@forEach
             val source = refreshLines(listOf(line)).singleOrNull() ?: return@forEach

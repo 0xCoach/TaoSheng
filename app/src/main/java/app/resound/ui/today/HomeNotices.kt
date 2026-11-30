@@ -435,7 +435,7 @@ fun PlaybackHintNotice(topGap: Dp = 0.dp) {
     }
 }
 
-/** 老用户升级后“整理前先思考”被默认关掉，提示一次为什么关、在哪再打开 */
+/** 升级后“整理前先思考”被打开，提示一次为什么开、费用多少、在哪关 */
 @Composable
 fun DeepThinkingNotice(topGap: Dp = 0.dp) {
     if (!AppGraph.isDigestSettingsReady) return
@@ -449,9 +449,9 @@ fun DeepThinkingNotice(topGap: Dp = 0.dp) {
             Text("💡", style = RsType.headline)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("已为你关掉“整理前先思考”", style = RsType.body, color = c.text)
+                Text("已为你打开“整理前先思考”", style = RsType.body, color = c.text)
                 Spacer(Modifier.height(4.dp))
-                Text("实测关掉后整理记下的内容更完整，也更快，费用约为开着时的三分之一。想再打开，可以在“设置 → 整理模型”里打开。",
+                Text("实测打开后待办更准，不会再把想法、闲聊提成一堆待办。费用约为不开时的 2～3 倍，整理也会慢一些。想关可以在“设置 → 整理模型”里关。",
                     style = RsType.caption, color = c.textSecondary)
                 Spacer(Modifier.height(12.dp))
                 Row {

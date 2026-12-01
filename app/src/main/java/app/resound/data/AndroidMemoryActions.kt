@@ -1,5 +1,8 @@
 package app.resound.data
 
+import app.resound.digest.correctWho
+import app.resound.digest.nameChanges
+import app.resound.digest.withPeopleEdits
 import app.resound.diagnostics.FailureNotes
 
 suspend fun MemoryDao.editEvent(id: Long, title: String, summary: String, points: String, at: Long) = transaction {
@@ -28,10 +31,16 @@ suspend fun MemoryDao.saveDigest(
         val protected = protectedItems()
         val sourceEvents = refreshLines(allLineIds).associate { it.id to it.eventId }
         val oldEvents = sourceEvents.values.filterNotNull().toSet()
+        val corrections = mutableMapOf<Long, Map<String, String>>()
         val ids = events.map { (event, lineIds) ->
-            insertEvent(event).also { id -> if (lineIds.isNotEmpty()) assignLines(lineIds, id) }
+            val previous = lineIds.mapNotNull { sourceEvents[it] }.distinct().mapNotNull { event(it) }
+            val updated = event.withPeopleEdits(previous)
+            insertEvent(updated).also { id ->
+                if (updated.peopleEditsJson != null) corrections[id] = updated.nameChanges()
+                if (lineIds.isNotEmpty()) assignLines(lineIds, id)
+            }
         }
-        val rows = items(ids).filterNot { row -> protected.any { old ->
+        val rows = items(ids).map { it.correctWho(corrections[it.eventId]) }.filterNot { row -> protected.any { old ->
             (old.category == row.category || old.category in setOf("待办", "约定", "备忘") && row.category in setOf("待办", "约定", "备忘")) && (
                 (row.lineId != null && row.lineId == old.lineId) ||
                 old.content.trim() == row.content.trim() ||

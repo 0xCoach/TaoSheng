@@ -26,7 +26,9 @@ class RoomMemoryRepository(
         MemoryDueDate(date.toLocalDate().atStartOfDay(date.zone).toInstant().toEpochMilli(),
             date.format(DateTimeFormatter.ofPattern("yyyy-MM-dd")),
             date.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")))
-    }, VoiceInputMetadata::read, onEventDeleted)
+    }, VoiceInputMetadata::read, onEventDeleted) {
+    internal val edits = ResultEdits(dao, { ZoneId.of(zoneProvider.zoneId()) }, now::now)
+}
 
 private object AndroidMemoryLegacyCodec : MemoryLegacyCodec {
     override fun strings(text: String): List<String> = JSONArray(text).let { a -> (0 until a.length()).map { a.getString(it) } }

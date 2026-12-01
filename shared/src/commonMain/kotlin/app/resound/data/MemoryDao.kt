@@ -29,6 +29,8 @@ data class MemoryEventEntity(
     val originalTitle: String? = null,
     val originalSummary: String? = null,
     val originalPointsJson: String? = null,
+    val peopleEditsJson: String? = null,
+    val transcriptEditedAt: Long? = null,
 )
 
 /** 提取项：待办、约定、备忘、灵感、关键信息、决定、知识。 */
@@ -83,6 +85,22 @@ data class LlmUsageV2Entity(val day: String, val purpose: String, val promptToke
 @Dao
 abstract class MemoryDao {
     @Transaction open suspend fun <T> transaction(block: suspend () -> T): T = block()
+    @Query("SELECT * FROM memory_events WHERE startAt >= :start AND startAt < :end AND deleted = 0")
+    abstract suspend fun dayEvents(start: Long, end: Long): List<MemoryEventEntity>
+
+    @Query("UPDATE memory_events SET peopleJson = :people, peopleEditsJson = :edits WHERE id = :id")
+    abstract suspend fun updatePeople(id: Long, people: String, edits: String)
+
+    @Query("UPDATE memory_items SET who = :name, editedAt = :at WHERE eventId = :id AND who = :old AND deleted = 0")
+    abstract suspend fun renameWho(id: Long, old: String, name: String, at: Long)
+
+    @Query("UPDATE memory_events SET transcriptEditedAt = NULL WHERE id = :id AND transcriptEditedAt = :revision")
+    abstract suspend fun dismissTranscriptEdit(id: Long, revision: Long)
+
+    @Update abstract suspend fun writeItem(row: MemoryItemEntity)
+    @Query("SELECT * FROM memory_items WHERE mergedInto IN (:ids) AND deleted = 0")
+    abstract suspend fun mergeChildren(ids: List<Long>): List<MemoryItemEntity>
+
     @Query("SELECT * FROM memory_events WHERE id = :id AND deleted = 0")
     abstract suspend fun event(id: Long): MemoryEventEntity?
 
@@ -200,6 +218,9 @@ abstract class MemoryDao {
     @Query("""UPDATE memory_items SET deleted = 1, doneHintLineId = NULL, doneHintAt = NULL
         WHERE id = :id""")
     abstract suspend fun deleteItem(id: Long)
+
+    @Query("UPDATE memory_items SET content = :content, editedAt = :at WHERE id = :id AND deleted = 0")
+    abstract suspend fun updateContent(id: Long, content: String, at: Long)
 
     @Query("""UPDATE memory_items SET content = :content, dueAt = :dueAt, dueText = :dueText, who = :who,
         editedAt = :at, reminderVersion = reminderVersion + CASE WHEN dueAt IS NOT :dueAt OR dueText IS NOT :dueText THEN 1 ELSE 0 END
@@ -407,7 +428,7 @@ abstract class MemoryDao {
     abstract fun importantItems(): Flow<List<MemoryItemEntity>>
 
     @Query("""SELECT i.mergedInto AS id, COUNT(*) + 1 AS repeats FROM memory_items i
-        LEFT JOIN memory_events e ON e.id = i.eventId WHERE (e.id IS NULL OR e.deleted = 0) AND i.deleted = 0 AND i.mergedInto IS NOT NULL AND EXISTS (SELECT 1 FROM memory_items p JOIN memory_events pe ON pe.id = p.eventId WHERE p.id = i.mergedInto AND p.deleted = 0 AND pe.deleted = 0) GROUP BY i.mergedInto""")
+        LEFT JOIN memory_events e ON e.id = i.eventId WHERE (e.id IS NULL OR e.deleted = 0) AND i.deleted = 0 AND i.mergedInto IS NOT NULL AND EXISTS (SELECT 1 FROM memory_items p LEFT JOIN memory_events pe ON pe.id = p.eventId WHERE p.id = i.mergedInto AND p.deleted = 0 AND (pe.id IS NULL OR pe.deleted = 0)) GROUP BY i.mergedInto""")
     abstract fun repeatCounts(): Flow<List<ItemRepeatCount>>
 
     @Query("""SELECT i.* FROM memory_items i LEFT JOIN memory_events e ON e.id = i.eventId
@@ -423,7 +444,7 @@ abstract class MemoryDao {
     @Query("""SELECT i.* FROM memory_items i LEFT JOIN memory_events e ON e.id = i.eventId
         WHERE (e.id IS NULL OR e.deleted = 0) AND i.deleted = 0 AND i.mergedInto IS NOT NULL AND NOT EXISTS (SELECT 1 FROM memory_items d WHERE d.id = i.mergedInto AND d.deleted = 1)
         AND NOT EXISTS
-        (SELECT 1 FROM memory_items p JOIN memory_events pe ON pe.id = p.eventId WHERE p.id = i.mergedInto AND pe.deleted = 0 AND p.deleted = 0)
+        (SELECT 1 FROM memory_items p LEFT JOIN memory_events pe ON pe.id = p.eventId WHERE p.id = i.mergedInto AND (pe.id IS NULL OR pe.deleted = 0) AND p.deleted = 0)
         ORDER BY i.createdAt, i.id""")
     abstract suspend fun orphanedMergedItems(): List<MemoryItemEntity>
 

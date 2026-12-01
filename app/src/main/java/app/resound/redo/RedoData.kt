@@ -73,6 +73,10 @@ internal class RedoSnapshot(private val db: CaptureDatabase) {
             val copy = JSONArray(value.toString())
             for (i in 0 until copy.length()) {
                 val row = copy.getJSONObject(i)
+                // 旧快照没有新增的可空列，只有确实改过才构成冲突。
+                if (table == "memory_events") listOf("transcriptEditedAt", "peopleEditsJson").forEach {
+                    if (row.isNull(it)) row.remove(it)
+                }
                 if (table == "segments") row.remove("sentMillis")
                 if (voiceprint && table == "segments") row.remove("voiceprintProcessedAt")
                 if (voiceprint && table == "transcript_lines") listOf("speakerName", "speakerScore", "speakerPersonId").forEach(row::remove)

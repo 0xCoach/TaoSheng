@@ -69,6 +69,76 @@ class Redo071Test {
         assertEquals(1, items.size); assertEquals(7, items.single().id); assertEquals("Done", items.single().status)
         assertEquals("旧原话", db.transcribe().exportSegments(listOf(1)).single().lines.single().text)
     }
+    private fun resultEdits() = ResultEdits(db.memory(), { java.time.ZoneOffset.UTC }, { 50 })
+    private fun item(id: Long, event: Long, category: String, who: String? = "林清") =
+        MemoryItemEntity(id, event, category, null, "原内容", null, null, who, id, "Pending", id)
+
+    @Test fun editsSurviveDigestAndTranscriptFlagClearsOnlyOnSuccess() = runBlocking {
+        seed()
+        val dao = db.memory()
+        val categories = listOf("待办", "约定", "备忘", "关键信息", "灵感", "决定", "知识")
+        val rows = categories.mapIndexed { index, category -> item(index + 1L, 1, category) }
+        dao.insertItems(rows)
+        rows.forEach {
+            if (it.category in setOf("待办", "约定", "备忘")) dao.updateItem(it.id, "人工" + it.category, null, false, null, 20)
+            else resultEdits().updateContent(it.id, "人工" + it.category)
+        }
+        dao.updatePeople(1, """["林清"]""", "{}")
+        resultEdits().rename(1, "林清", "林青", false)
+        db.transcribe().editLineText(1, "改过的原话", 30)
+        try { run(engine(onDigest = { throw LlmException(LlmError.Format) })); fail() } catch (_: LlmException) {}
+        assertEquals(30L, dao.event(1)!!.transcriptEditedAt)
+        run(engine(), "retry")
+        val event = db.redoData().events(0, 10000).single()
+        assertNull(event.transcriptEditedAt)
+        assertEquals(listOf("林青"), event.peopleJson.personNames())
+        assertEquals(categories.map { "人工" + it }.toSet(), db.redoData().items(listOf(event.id)).map { it.content }.toSet())
+    }
+
+    @Test fun freshItemFromRedoUsesCorrectedPerson() = runBlocking {
+        seed()
+        db.memory().updatePeople(1, """["林清"]""", "{}")
+        resultEdits().rename(1, "林清", "林青", false)
+        val redo = RedoEngine(db, chooser, recognize = { _, _ -> error("只重新整理") }, digest = { lines, _ ->
+            RedoDigest(listOf(event(0).copy(peopleJson = """["林清"]""") to lines.map { it.id })) { ids ->
+                listOf(item(0, ids.single(), "待办"))
+            }
+        })
+        run(redo)
+        val event = db.redoData().events(0, 10000).single()
+        assertEquals("林青", db.redoData().items(listOf(event.id)).single().who)
+        assertEquals(listOf("林青"), event.peopleJson.personNames())
+    }
+
+    @Test fun renameUsesLocalDayOrSingleEventAndExactWho() = runBlocking {
+        val dao = db.memory()
+        for ((id, start) in listOf(1L to 0L, 2L to 80000L, 3L to 86400000L)) {
+            dao.insertEvent(event(id, start, start + 10).copy(peopleJson = """["林清","林清华"]"""))
+            dao.insertItems(listOf(item(id, id, "约定")))
+        }
+        dao.insertItems(listOf(item(4, 2, "待办", "林清华")))
+        resultEdits().rename(2, "林清", "林青", true)
+        resultEdits().rename(2, "林青", "小林", false)
+        val expected = listOf("林青", "小林", "林清")
+        assertEquals(expected, (1L..3L).map { dao.event(it)!!.peopleJson.personNames().first() })
+        assertEquals(expected + "林清华", (1L..4L).map { dao.itemIncludingDeleted(it)!!.who })
+        assertEquals(0L, dao.itemIncludingDeleted(2)!!.reminderVersion)
+    }
+
+    @Test fun mergeKeepsEarliestAndSourcesThenUndoesOnce() = runBlocking {
+        seed()
+        val dao = db.memory()
+        val rows = listOf(item(1, 1, "待办"), item(2, 1, "约定"), item(3, 1, "待办").copy(mergedInto = 2))
+        dao.insertItems(rows)
+        val edits = resultEdits()
+        val merge = edits.merge(setOf(2, 1), "合并内容")!!
+        assertEquals("合并内容", dao.itemIncludingDeleted(1)!!.content)
+        assertEquals(listOf(2L, 3L), dao.mergedItems(1).first().map { it.lineId })
+        assertTrue(edits.undo(merge))
+        assertEquals(rows, rows.map { dao.itemIncludingDeleted(it.id) })
+        assertFalse(edits.undo(merge))
+    }
+
     @Test fun retranscribeSkipsExpiredAndEstimates() = runBlocking {
         seed(); seed(expired = true, id = 2)
         val e = engine(); val request = RedoRequest(listOf(1, 2), scope = RedoScope.TranscribeAndDigest, asr = TranscribeSource.Local)

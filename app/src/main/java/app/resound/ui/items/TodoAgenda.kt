@@ -248,7 +248,7 @@ internal fun PendingAgendaRow(item: MemoryItem, onAccept: () -> Unit, onIgnore: 
     }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f)) { ItemRow(item, checkable = false, onToggle = {}, onOpen = onOpen) }
-            Column(Modifier.padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End) {
+            if (LocalTodoSelection.current?.rows?.isNotEmpty() != true) Column(Modifier.padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.End) {
                 Text("确认", style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.onAccent,
                     modifier = Modifier.clip(CircleShape).background(c.accent).springClick(onAccept).padding(horizontal = 12.dp, vertical = 5.dp))
                 Text("不要", style = RsType.subhead, color = c.textSecondary,

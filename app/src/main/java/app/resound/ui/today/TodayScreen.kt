@@ -1,5 +1,8 @@
 package app.resound.ui.today
 
+import kotlinx.coroutines.flow.map
+import app.resound.digest.RoomMemoryRepository
+import app.resound.ui.items.RenamePersonSheet
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.datetime.toKotlinLocalDate
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -176,6 +179,7 @@ fun TodayScreen(
     // 筛选：全部 / 重点 / 有待办 / 会议 / 媒体 / 提到的人；换一天回到全部。筛选时技能卡不显示
     var filter by remember(date) { mutableStateOf<TimelineFilter>(TimelineFilter.All) }
     val filterOptions = remember(list, filter, cards) { timelineFilters(list, filter, cards.count { it.skillId == "meeting" }) }
+    var renamePerson by remember(date) { mutableStateOf<TimelineFilter.Person?>(null) }
     var peopleOpen by remember { mutableStateOf(false) }
     var meetingList by remember { mutableStateOf<List<app.resound.skills.SkillCard>?>(null) }
     LaunchedEffect(filterOptions) { if (filterOptions.none { it.first == filter }) filter = TimelineFilter.All }
@@ -345,7 +349,10 @@ fun TodayScreen(
             Section(when { list.isEmpty() -> "时间线"; filter == TimelineFilter.All -> "时间线 · ${list.size} 件事"; else -> "时间线 · ${shownEvents.size}/${list.size} 件" }, trailing = {
                 DaySwitcher(dayOffset, compact = true) { dayOffset = it }
             }) {
-                FilterChips(filterOptions, filter, Modifier.padding(bottom = 12.dp)) { filter = it }
+                FilterChips(filterOptions, filter, Modifier.padding(bottom = 12.dp)) {
+                    filter = it
+                    if (it is TimelineFilter.Person && memory is RoomMemoryRepository) renamePerson = it
+                }
                 if (filter != TimelineFilter.All && shownEvents.isEmpty()) Text("这一天没有“${filter.label}”的事", style = RsType.subhead, color = c.textTertiary,
                     modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
                 groups.firstOrNull()?.let { (part, evs) -> TimelineGroup(part, evs, onOpenCard = { openedCard = it }, onOpenImport = { openedImport = it.id },
@@ -390,6 +397,15 @@ fun TodayScreen(
 
     meetingList?.let { m -> MeetingsSheet(m, onOpen = { openedCard = it }) { meetingList = null } }
     openedImport?.let { id -> app.resound.ui.importer.ImportRecordSheet(id, onOpenEvent = { opened = it }) { openedImport = null } }
+    renamePerson?.let { person ->
+        val anchor = list.firstOrNull(person::matches)
+        if (anchor != null && memory is RoomMemoryRepository) RenamePersonSheet(person.name, single = false, onSave = { name, _ ->
+            rhythmScope.launch {
+                memory.edits.rename(anchor.id, person.name, name, true)
+                filter = TimelineFilter.Person(name)
+            }
+        }) { renamePerson = null }
+    }
     if (peopleOpen) PeopleSheet(list, onPick = { name ->
         filter = TimelineFilter.Person(name); rhythmScope.launch { listState.animateScrollToItem(timelineIndex()) }
     }) { peopleOpen = false }
@@ -914,6 +930,7 @@ internal fun TimelineLine(event: MemoryEvent, onLongPress: (() -> Unit)? = null,
                     Spacer(Modifier.width(6.dp))
                     Text("要紧", style = RsType.caption, color = c.textTertiary)
                 }
+                if (event.transcriptEditedAt != null) Text("原话已改", style = RsType.caption, color = c.accent, modifier = Modifier.padding(start = 6.dp))
                 if (interrupted) {
                     Spacer(Modifier.width(6.dp))
                     Text("中间有插话", style = RsType.caption, color = c.textTertiary, maxLines = 1)
@@ -973,6 +990,21 @@ internal fun EventSheet(event: MemoryEvent, memory: MemoryRepository, onClose: (
     var showOriginal by remember { mutableStateOf(false) }
     var exportingEvent by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
+    val edits = (memory as? RoomMemoryRepository)?.edits
+    val liveEvent by remember(event.id, memory) {
+        val day = Instant.ofEpochMilli(event.startAt).atZone(ZoneId.systemDefault()).toLocalDate()
+        memory.events(day.toKotlinLocalDate()).map { events -> events.firstOrNull { it.id == event.id } }
+    }.collectAsStateWithLifecycle(initialValue = event)
+    val names = liveEvent?.people.orEmpty()
+    var rename by remember(event.id) { mutableStateOf<String?>(null) }
+    var redo by remember(event.id) { mutableStateOf(false) }
+    var openedItem by remember(event.id) { mutableStateOf<MemoryItem?>(null) }
+    val editScope = rememberCoroutineScope()
+    rename?.let { old -> RenamePersonSheet(old, single = true, onSave = { name, day ->
+        editScope.launch { edits?.rename(event.id, old, name, day) }
+    }) { rename = null } }
+    if (redo) app.resound.ui.redo.RedoSheet(eventIds = listOf(event.id)) { redo = false }
+    openedItem?.let { ItemSheet(it, memory, null) { openedItem = null } }
     if (editing) EditEventSheet(shown, onSave = { t, s, pts ->
         memory.editEvent(shown.id, t, s, pts)
         shown = shown.copy(title = t, summary = s, points = pts, editedAt = System.currentTimeMillis(),
@@ -992,7 +1024,7 @@ internal fun EventSheet(event: MemoryEvent, memory: MemoryRepository, onClose: (
         SelectionContainer {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, bottom = 36.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${relativeDate(event.startAt)} ${formatClock(event.startAt)} – ${formatClock(event.endAt)} · ${sceneLine(event)}", style = RsType.caption,
+                Text("${relativeDate(event.startAt)} ${formatClock(event.startAt)} – ${formatClock(event.endAt)} · ${sceneLine(event.copy(people = emptyList()))}", style = RsType.caption,
                     color = c.textSecondary, modifier = Modifier.weight(1f))
                 // 整理错了可以自己改标题、摘要、要点；原话不动
                 androidx.compose.foundation.text.selection.DisableSelection {
@@ -1005,6 +1037,19 @@ internal fun EventSheet(event: MemoryEvent, memory: MemoryRepository, onClose: (
             }
             Spacer(Modifier.height(4.dp))
             Text(shown.title, style = RsType.title, color = c.text)
+            if (names.isNotEmpty()) {
+                androidx.compose.foundation.layout.FlowRow {
+                    names.forEach { name -> Text(name, style = RsType.subhead, color = c.accent,
+                        modifier = Modifier.springClick { rename = name }.padding(horizontal = 6.dp, vertical = 5.dp)) }
+                }
+            }
+            liveEvent?.transcriptEditedAt?.let { revision ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("原话已改", style = RsType.caption, color = c.textSecondary, modifier = Modifier.weight(1f))
+                    ActionChip("重新整理", ChipTone.AccentSoft, Modifier.widthIn(min = 76.dp)) { redo = true }
+                    ActionChip("关闭标记", ChipTone.Plain, Modifier.widthIn(min = 76.dp)) { editScope.launch { edits?.dismiss(event.id, revision) } }
+                }
+            }
             shown.original?.takeIf { shown.editedAt != null }?.let { orig ->
                 androidx.compose.foundation.text.selection.DisableSelection {
                     Text(if (showOriginal) "已编辑 · 收起原样" else "已编辑 · 查看原样", style = RsType.caption, color = c.textTertiary,
@@ -1043,11 +1088,12 @@ internal fun EventSheet(event: MemoryEvent, memory: MemoryRepository, onClose: (
                 }
             }
 
-            if (event.items.isNotEmpty()) {
+            val eventItems = liveEvent?.items.orEmpty()
+            if (eventItems.isNotEmpty()) {
                 SheetSection("提取出的内容")
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    event.items.forEach { item ->
-                        RsCard(padding = PaddingValues(14.dp)) {
+                    eventItems.forEach { item ->
+                        RsCard(Modifier.springClick { openedItem = item }, padding = PaddingValues(14.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 CategoryChip(item.category, item.kind)
                                 Spacer(Modifier.weight(1f))
@@ -1186,6 +1232,7 @@ internal fun ItemSheet(opened: MemoryItem, memory: MemoryRepository, onOpenEvent
     val openEvent: (() -> Unit)? = onOpenEvent ?: sourceEvent?.let { e -> { ownEvent = e } }
     ownEvent?.let { e -> EventSheet(e, memory) { ownEvent = null } }
     val c = Rs.colors
+    val detailScope = rememberCoroutineScope()
     // 跟着数据库走：编辑保存、改状态后，详情里马上是新的时间和内容
     val latest by remember(opened.id) { memory.item(opened.id) }.collectAsStateWithLifecycle(initialValue = opened)
     val item = latest ?: opened
@@ -1301,9 +1348,21 @@ internal fun ItemSheet(opened: MemoryItem, memory: MemoryRepository, onOpenEvent
                 RsCard(padding = PaddingValues(vertical = 4.dp)) {
                     merged.forEachIndexed { i, m ->
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            val sourceId = m.sourceLineId
+                            val sources by androidx.compose.runtime.produceState(emptyList<app.resound.transcribe.TranscriptLine>(), sourceId) {
+                                value = sourceId?.let { memory.sourceLines(it) }.orEmpty()
+                            }
                             Column(Modifier.weight(1f)) {
                                 Text(friendlyDate(m.at), style = RsType.caption, color = c.textTertiary)
                                 Text(m.content, style = RsType.subhead, color = c.text)
+                                val sourceLine = sources.firstOrNull { it.id == sourceId }
+                                (sourceLine?.text ?: m.sourceText)?.let { Text("“$it”", style = RsType.caption, color = c.textSecondary) }
+                                if (sourceLine != null) SourceAudioButton(sourceLine, sources, m, memory)
+                                m.eventId?.let { eventId ->
+                                    Text("查看来源事件", style = RsType.caption, color = c.accent,
+                                        modifier = Modifier.springClick { detailScope.launch { ownEvent = memory.eventById(eventId) } }
+                                            .padding(vertical = 4.dp))
+                                }
                             }
                             Text("拆开", style = RsType.caption, color = c.accent,
                                 modifier = Modifier.clip(CircleShape).background(c.accentSoft).springClick { memory.unmerge(m.id) }.padding(horizontal = 10.dp, vertical = 4.dp))
@@ -1311,7 +1370,7 @@ internal fun ItemSheet(opened: MemoryItem, memory: MemoryRepository, onOpenEvent
                         if (i != merged.lastIndex) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(c.separator))
                     }
                 }
-                Text("意思很像的想法会自动并成一条。并错了就点“拆开”，以后不会再并。", style = RsType.caption, color = c.textTertiary,
+                Text(if (task) "可以单独拆开一条待办。" else "意思很像的想法会自动并成一条。并错了就点“拆开”，以后不会再并。", style = RsType.caption, color = c.textTertiary,
                     modifier = Modifier.padding(top = 8.dp, start = 4.dp))
             }
             Spacer(Modifier.height(22.dp))
@@ -1331,7 +1390,7 @@ internal fun ItemSheet(opened: MemoryItem, memory: MemoryRepository, onOpenEvent
                 Spacer(Modifier.height(10.dp))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (task) ActionChip("编辑", ChipTone.Plain, Modifier.weight(1f)) { editing = true }
+                ActionChip("编辑", ChipTone.Plain, Modifier.weight(1f)) { editing = true }
                 openEvent?.let { ActionChip("查看来源", ChipTone.Plain, Modifier.weight(1f), onClick = it) }
                 // 删除：点一下原地变红“确认删除”，3 秒内再点才删
                 if (task) ActionChip(if (deleteArmed) "确认删除" else "删除", if (deleteArmed) ChipTone.Danger else ChipTone.DangerSoft, Modifier.weight(1f)) {

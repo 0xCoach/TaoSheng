@@ -102,6 +102,7 @@ data class MemoryEvent(
     val editedAt: Long? = null,
     /** 卡 062：编辑前整理出的原样；没编辑为 null。用于“已编辑”查看和恢复原样 */
     val original: EventOriginal? = null,
+    val transcriptEditedAt: Long? = null,
 )
 
 /** 卡 062：事件整理时的原样 */

@@ -1,5 +1,8 @@
 package app.resound.redo
 
+import app.resound.digest.correctWho
+import app.resound.digest.nameChanges
+import app.resound.digest.withPeopleEdits
 import app.resound.data.writeTransaction
 import app.resound.data.*
 import app.resound.digest.*
@@ -343,8 +346,19 @@ internal class RedoEngine(
             preserved.forEach { dao.item(it.copy(eventId = null)) }
             db.writeSql("UPDATE transcript_lines SET eventId = NULL WHERE eventId IN (${oldIds.sqlIds()})")
             db.writeSql("DELETE FROM memory_events WHERE id IN (${oldIds.sqlIds()})")
-            val ids = newEvents.map { (event, refs) -> db.memory().insertEvent(event).also { db.memory().assignLines(refs, it) } }
-            val incoming = itemsFor(ids)
+            val previousByLine = participatingLines.associate { it.id to it.eventId }
+            val corrections = mutableMapOf<Long, Map<String, String>>()
+            val ids = newEvents.map { (event, refs) ->
+                val sources = refs.mapNotNull { previousByLine[it] }.toSet()
+                val previous = oldEvents.filter { it.id in sources || sources.isEmpty() &&
+                    overlap(it.startAt, it.endAt, event.startAt, event.endAt) > 0 }
+                val updated = event.withPeopleEdits(previous)
+                db.memory().insertEvent(updated).also { id ->
+                    if (updated.peopleEditsJson != null) corrections[id] = updated.nameChanges()
+                    db.memory().assignLines(refs, id)
+                }
+            }
+            val incoming = itemsFor(ids).map { it.correctWho(corrections[it.eventId]) }
             // 沿用 saveDigest 的保护规则：同类别、同原话/同旧事件或相同文本不重复生成。
             val sourceEvents = participatingLines.associate { it.id to it.eventId }
             val kept = incoming.filterNot { fresh -> preserved.any { old ->

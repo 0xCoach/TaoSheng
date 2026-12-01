@@ -432,6 +432,9 @@ private fun StoreRow(name: String, tag: String?, minutes: List<String>?, credits
 /** “约 2,700 分钟”“云端约 900 分钟”两段；取不到分钟数就不写 */
 private fun minutesLine(local: String?, cloud: String?) = local?.let { listOfNotNull("约 $it 分钟", cloud?.let { c -> "云端约 $c 分钟" }) }
 
+/** 服务端下发的整句按“·”拆成几段，窄屏时整段换行 */
+internal fun rowParts(row: String?) = row?.split("·")?.map { it.trim() }?.filter { it.isNotEmpty() }?.takeIf { it.isNotEmpty() }
+
 @Composable
 private fun PlanTile(p: Product, cat: Catalog, selected: Boolean, selectable: Boolean, current: Boolean, featured: Boolean,
                      display: app.resound.official.StoreDisplay, onClick: (() -> Unit)?) {
@@ -443,7 +446,7 @@ private fun PlanTile(p: Product, cat: Catalog, selected: Boolean, selectable: Bo
     val tag = if (current) "当前" else p.badge?.takeIf { display.showBadges } ?: if (featured && display.showBadges) "推荐" else null
     val sub = if (display.showPrices) yuan(p.priceFen) + (if (p.periods > 1 && cat.storefront?.monthlyEquivalent == true) " · 折合${per} ${yuan(p.priceFen / p.periods)}" else " / ${per.removePrefix("每")}")
         else per
-    StoreRow(p.tierName ?: p.name, tag, minutesLine(m?.first, m?.second), "%,d 点".format(p.creditsPerPeriod), sub, selected, selectable, onClick)
+    StoreRow(p.tierName ?: p.name, tag, rowParts(p.usageRow) ?: minutesLine(m?.first, m?.second), "%,d 点".format(p.creditsPerPeriod), sub, selected, selectable, onClick)
 }
 
 @Composable
@@ -454,7 +457,7 @@ private fun ProductTile(p: Product, cat: Catalog, selected: Boolean, selectable:
     val m = usageMinutes(p.usageLine) ?: digest?.let { minutesText(total * it.toDouble()).removeSuffix(" 分钟") to null }
     // “加量包 · 小”在加量包分组里只写“小包”
     val name = p.name.substringAfterLast("·", "").trim().takeIf { it.isNotEmpty() }?.let { if (it.endsWith("包")) it else it + "包" } ?: p.name
-    StoreRow(name, p.badge?.takeIf { display.showBadges }, minutesLine(m?.first, m?.second),
+    StoreRow(name, p.badge?.takeIf { display.showBadges }, rowParts(p.usageRow) ?: minutesLine(m?.first, m?.second),
         "%,d 点".format(total) + if (p.bonusCredits > 0) "（含赠 ${p.bonusCredits}）" else "",
         if (display.showPrices) yuan(p.priceFen) else null, selected, selectable, onClick)
 }

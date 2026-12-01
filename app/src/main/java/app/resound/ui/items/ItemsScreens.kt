@@ -1,5 +1,7 @@
 package app.resound.ui.items
 
+import androidx.compose.foundation.combinedClickable
+import app.resound.digest.RoomMemoryRepository
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.datetime.toJavaLocalDate
 import kotlinx.datetime.toKotlinLocalDate
@@ -108,6 +110,15 @@ private val MEMORY_TABS = listOf(Tab("重点", Grouping.Mentioned) { flowOf(empt
     Tab("卡片", Grouping.Mentioned) { flowOf(emptyList()) }
 
 private enum class TodoTab(val title: String) { Pending("待确认"), Ongoing("进行中"), Done("已完成") }
+
+internal class TodoSelection {
+    var rows by mutableStateOf(emptyMap<Long, MemoryItem>())
+        private set
+    fun toggle(item: MemoryItem) { rows = if (item.id in rows) rows - item.id else rows + (item.id to item) }
+    fun clear() { rows = emptyMap() }
+}
+
+internal val LocalTodoSelection = androidx.compose.runtime.compositionLocalOf<TodoSelection?> { null }
 
 private val TASKS = setOf("待办", "约定", "备忘")
 
@@ -221,6 +232,26 @@ fun TodoScreen(memory: MemoryRepository, bottomPadding: Dp) {
     val pendingRow: @Composable (MemoryItem) -> Unit = { item ->
         PendingAgendaRow(item, { memory.setItemStatus(item.id, ItemStatus.Accepted) }, { memory.setItemStatus(item.id, ItemStatus.Ignored) }) { opened = item }
     }
+    val selection = remember { TodoSelection() }
+    var merging by remember { mutableStateOf(false) }
+    val edits = (memory as? RoomMemoryRepository)?.edits
+    androidx.activity.compose.BackHandler(selection.rows.isNotEmpty() && !merging) { selection.clear() }
+    if (merging && selection.rows.size >= 2 && edits != null) {
+        val rows = selection.rows
+        val first = rows.values.minWith(compareBy({ it.at }, { it.id }))
+        MergeTodoSheet(first.content, rows.size, onMerge = { text ->
+            scope.launch {
+                val receipt = edits.merge(rows.keys, text)
+                selection.clear()
+                if (receipt == null) android.widget.Toast.makeText(agendaContext, "待办已变动，请重新选择", 0).show()
+                else app.resound.ui.today.UndoBar.show("已合并为一条", 6000L) {
+                    scope.launch {
+                        if (!edits.undo(receipt)) android.widget.Toast.makeText(agendaContext, "待办已变动，无法撤销", 0).show()
+                    }
+                }
+            }
+        }) { merging = false }
+    }
     val counts = listOf(pendingItems?.size, ongoingItems?.size, null)
     val recordSearch = app.resound.ui.today.rememberRecordSearch()
     var searching by remember { mutableStateOf(false) }
@@ -232,7 +263,12 @@ fun TodoScreen(memory: MemoryRepository, bottomPadding: Dp) {
         Column(Modifier.fillMaxSize().background(c.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    PageTitle("待办", Modifier.weight(1f))
+                    if (selection.rows.isEmpty()) PageTitle("待办", Modifier.weight(1f))
+                    else {
+                        Text("已选 ${selection.rows.size} 条", style = RsType.section, color = c.text, modifier = Modifier.weight(1f))
+                        if (selection.rows.size >= 2) Pill("合并为一条", filled = true) { merging = true }
+                        Pill("取消", filled = false) { selection.clear() }
+                    }
                     recordSearch?.let { app.resound.ui.today.SearchButton { searching = true } }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -243,6 +279,7 @@ fun TodoScreen(memory: MemoryRepository, bottomPadding: Dp) {
                 Spacer(Modifier.height(16.dp))
             }
             // 左右滑翻页（跟手）；手指落在某一行上时先走那行自己的左滑完成 / 右滑删除
+            androidx.compose.runtime.CompositionLocalProvider(LocalTodoSelection provides selection.takeIf { edits != null }) {
             androidx.compose.foundation.pager.HorizontalPager(pager, Modifier.fillMaxSize().graphicsLayer { alpha = if (decided) 1f else 0f },
                 beyondViewportPageCount = 1, key = { TodoTab.entries[it].name }) { page ->
                 val tab = TodoTab.entries[page]
@@ -346,20 +383,20 @@ fun TodoScreen(memory: MemoryRepository, bottomPadding: Dp) {
                             if (order.isNotEmpty()) item(key = "freeHead") {
                                 Text("随时做 · 没定日子 · ${order.size}", style = RsType.section, color = c.textSecondary, modifier = Modifier.padding(start = 4.dp, top = 10.dp, bottom = 10.dp))
                             }
-                            if (order.size > 1) item(key = "dragHint") { Hint("长按拖动，调整先后") }
+                            if (order.size > 1) item(key = "dragHint") { Hint("拖动左侧手柄排序，长按待办多选") }
                             items(order, key = { it.id }) { item ->
                                 ReorderableItem(reorder, key = item.id) { dragging ->
                                     val i = order.indexOf(item)
                                     val lift by animateDpAsState(if (dragging) 12.dp else 0.dp, label = "lift")
                                     val shape = segmentShape(i == 0 || dragging, i == order.lastIndex || dragging)
-                                    Column(
-                                        Modifier.shadow(lift, shape, ambientColor = c.shadow, spotColor = c.shadow).clip(shape).background(c.card)
-                                            .longPressDraggableHandle(
+                                    Column(Modifier.shadow(lift, shape, ambientColor = c.shadow, spotColor = c.shadow).clip(shape).background(c.card)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            if (order.size > 1 && selection.rows.isEmpty()) Text("☰", color = c.textTertiary, modifier = Modifier.longPressDraggableHandle(
                                                 onDragStarted = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) },
                                                 onDragStopped = { memory.reorder(order.map { it.id }) },
-                                            ),
-                                    ) {
-                                        swipe.wrap(item) { ItemRow(item, checkable = true, onToggle = { toggle(item) }, onBell = { bell(item, it) }) { opened = item } }
+                                            ).padding(10.dp))
+                                            swipe.wrap(item) { ItemRow(item, checkable = true, onToggle = { toggle(item) }, onBell = { bell(item, it) }) { opened = item } }
+                                        }
                                         if (i != order.lastIndex && !dragging) Box(Modifier.padding(start = 52.dp).fillMaxWidth().height(0.5.dp).background(c.separator))
                                     }
                                 }
@@ -383,6 +420,7 @@ fun TodoScreen(memory: MemoryRepository, bottomPadding: Dp) {
                 }
             }
         }
+        }
         // 右下角：点按打字、按住说话添加待办；“↑”在它上方
         AddTodoHost(bottomPadding)
         ScrollTopButton(listStates[pager.currentPage], bottomPadding, lift = 76.dp)
@@ -395,7 +433,7 @@ fun TodoScreen(memory: MemoryRepository, bottomPadding: Dp) {
 /** 一行的滑动动作：左滑 [label] / 右滑两次删除 */
 private class RowSwipe(val label: (MemoryItem) -> String, val left: (MemoryItem) -> Unit, val delete: (MemoryItem) -> Unit) {
     @Composable
-    fun wrap(item: MemoryItem, content: @Composable () -> Unit) =
+    fun wrap(item: MemoryItem, content: @Composable () -> Unit) = if (LocalTodoSelection.current?.rows?.isNotEmpty() == true) content() else
         app.resound.ui.today.SwipeRow(item.id, label(item), { left(item) }, { delete(item) }, content = content)
 }
 
@@ -732,8 +770,16 @@ private fun Capsules(names: List<String>, selected: Int, onSelect: (Int) -> Unit
 internal fun ItemRow(item: MemoryItem, checkable: Boolean, onToggle: () -> Unit, onBell: ((Boolean) -> Unit)? = null, onOpen: () -> Unit) {
     val c = Rs.colors
     val done = item.status == ItemStatus.Done
-    Row(Modifier.fillMaxWidth().springClick(onOpen).padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.Top) {
-        if (checkable) {
+    val selection = LocalTodoSelection.current
+    val selecting = selection?.rows?.isNotEmpty() == true
+    val selected = selection?.rows?.containsKey(item.id) == true
+    val tap = if (selection == null) Modifier.springClick(onOpen) else Modifier.combinedClickable(
+        onLongClick = { selection.toggle(item) }, onLongClickLabel = "多选待办",
+        onClick = { if (selecting) selection.toggle(item) else onOpen() })
+    Row(Modifier.fillMaxWidth().then(if (selected) Modifier.background(c.accentSoft) else Modifier)
+        .then(tap).padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.Top) {
+        if (selecting) Text(if (selected) "☑ " else "☐ ", color = c.accent)
+        else if (checkable) {
             // 完成圈：点一下完成，再点撤回
             Box(
                 Modifier.padding(top = 1.dp).size(22.dp).clip(CircleShape)
@@ -780,7 +826,7 @@ internal fun ItemRow(item: MemoryItem, checkable: Boolean, onToggle: () -> Unit,
             }
         }
         // 定到几点、还没做完的待办和约定：右边一个铃铛，点一下切换强提醒；只有日期的不给强提醒
-        if (onBell != null && item.hasTime && !done && item.category in setOf("待办", "约定")) {
+        if (!selecting && onBell != null && item.hasTime && !done && item.category in setOf("待办", "约定")) {
             Spacer(Modifier.width(8.dp))
             BellButton(item.strongReminder, onBell)
         }

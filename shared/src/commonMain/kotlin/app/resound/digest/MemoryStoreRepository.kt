@@ -195,7 +195,7 @@ class MemoryStoreRepository(
         id, startAt, endAt, scene, title, summary, pointsJson.strings(), peopleJson.strings(), place, emotion, intensity, important,
         items.map { it.toModel(repeats[it.id] ?: 1, lines) }, starred, starredAt, editedAt,
         if (originalTitle != null && originalSummary != null && originalPointsJson != null)
-            EventOriginal(originalTitle, originalSummary, originalPointsJson.strings()) else null,
+            EventOriginal(originalTitle, originalSummary, originalPointsJson.strings()) else null, transcriptEditedAt,
     )
     }
 

@@ -27,6 +27,8 @@ class SkillFiles(private val root: File, private val official: () -> List<Pair<S
     private val mineDefaults = mutableMapOf<String, String>()
     private val state = MutableStateFlow<List<Skill>>(emptyList())
     override val skills = state.asStateFlow()
+    private val windows = MutableStateFlow<Map<String, SkillPushWindow>>(emptyMap())
+    val pushWindows = windows.asStateFlow()
     init { reload() }
     private fun read(file: File): String? = AtomicFile(file).let { a ->
         if (file.exists() || File(file.path + ".bak").exists()) a.openRead().bufferedReader().use { it.readText() } else null
@@ -53,6 +55,14 @@ class SkillFiles(private val root: File, private val official: () -> List<Pair<S
             }
         }
         val overrides = overrides()
+        windows.value = definitions.values.mapNotNull { (definition, _) ->
+            val skill = definition.skill
+            if (skill.trigger !is SkillTrigger.AfterDigest) return@mapNotNull null
+            val json = overrides.optJSONObject(skill.id)?.optJSONObject("pushWindow") ?: return@mapNotNull null
+            val start = json.optInt("start", -1)
+            val end = json.optInt("end", -1)
+            if (start in 0..1439 && end in 0..1439 && start != end) skill.id to SkillPushWindow(start, end) else null
+        }.toMap()
         state.value = cores() + definitions.values.map { (d, _) ->
             val s = d.skill; val o = overrides.optJSONObject(s.id) ?: JSONObject()
             s.copy(enabled = o.optBoolean("enabled", s.enabled), push = o.optBoolean("push", s.push),
@@ -72,6 +82,14 @@ class SkillFiles(private val root: File, private val official: () -> List<Pair<S
         if (id !in definitions) return@synchronized
         val all = overrides(); val o = all.optJSONObject(id) ?: JSONObject()
         edit(o); all.put(id, o); write(File(root, "overrides.json"), all.toString(2)); reload()
+    }
+    fun setPushWindow(id: String, window: SkillPushWindow?) = synchronized(fileLock) {
+        require(definitions[id]?.first?.skill?.trigger is SkillTrigger.AfterDigest) { "只有整理后技能可设置推送时段" }
+        change(id) { it.putWindow(window) }
+    }
+    private fun JSONObject.putWindow(window: SkillPushWindow?) {
+        if (window == null || window.startMinute == window.endMinute) remove("pushWindow")
+        else put("pushWindow", JSONObject().put("start", window.startMinute).put("end", window.endMinute))
     }
     /** 删除服务商后持久回到“跟随整理模型”，也覆盖我的版本定义里的默认引用。 */
     fun resetProviders(ids: Set<String>) = synchronized(fileLock) {
@@ -112,11 +130,19 @@ class SkillFiles(private val root: File, private val official: () -> List<Pair<S
         val definition = SkillDefinition(copy.copy(gate = null), d.order, id, d.skill.version, gateSpecified = false)
         write(File(root, "mine/$target/prompt.md"), prompt(id))
         write(File(root, "mine/$target/default.md"), defaultPrompt(id))
-        write(File(root, "mine/$target/skill.json"), SkillJson.encode(definition)); reload(); target
+        write(File(root, "mine/$target/skill.json"), SkillJson.encode(definition))
+        windows.value[id]?.let { window ->
+            val all = overrides().put(target, JSONObject().apply { putWindow(window) })
+            write(File(root, "overrides.json"), all.toString(2))
+        }
+        reload(); target
     } }.onFailure {
         FailureNotes.record("skills/SkillFiles.kt:100", it)
     }
-    override fun saveMine(s: Skill, prompt: String): Result<Unit> = runCatching { synchronized(fileLock) {
+    override fun saveMine(s: Skill, prompt: String): Result<Unit> = synchronized(fileLock) {
+        saveMine(s, prompt, windows.value[s.id])
+    }
+    fun saveMine(s: Skill, prompt: String, window: SkillPushWindow?): Result<Unit> = runCatching { synchronized(fileLock) {
         require(s.origin == SkillOrigin.Mine && s.id.startsWith("my_")); SkillJson.validate(s); require(prompt.isNotBlank())
         val old = definitions[s.id]?.first
         val version = if (old == null) 1 else old.skill.version + if (old.skill.fields != s.fields) 1 else 0
@@ -129,7 +155,10 @@ class SkillFiles(private val root: File, private val official: () -> List<Pair<S
         if (read(File(root, "mine/${s.id}/default.md")) == null) write(File(root, "mine/${s.id}/default.md"), prompt)
         write(File(root, "mine/${s.id}/skill.json"), SkillJson.encode(d))
         // 整份保存包含生效设置；旧覆盖不能盖住这次编辑。
-        val all = overrides(); all.remove(s.id); write(File(root, "overrides.json"), all.toString(2))
+        val all = overrides(); all.remove(s.id)
+        if (s.trigger is SkillTrigger.AfterDigest && window != null && window.startMinute != window.endMinute)
+            all.put(s.id, JSONObject().apply { putWindow(window) })
+        write(File(root, "overrides.json"), all.toString(2))
         AtomicFile(File(root, "prompts/${s.id}.md")).delete(); reload()
     } }.onFailure {
         FailureNotes.record("skills/SkillFiles.kt:111", it)

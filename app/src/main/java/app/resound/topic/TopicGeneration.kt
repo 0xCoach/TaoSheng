@@ -1,5 +1,7 @@
 package app.resound.topic
 
+import app.resound.digest.nameChanges
+import app.resound.digest.withPeopleEdits
 import app.resound.diagnostics.FailureNotes
 
 // 与安卓 DigestPrompt 适配器同名，core ParsedEvent 保留全限定名。
@@ -135,14 +137,16 @@ internal class TopicEngine(
                     val previousEvent = latest.row.eventId?.let { db.memory().event(it) }
                     val replacement = repository.releaseGenerated(latest)
                     val existing = (dao.items(replacement.retainedIds()) + db.memory().protectedItems() + db.memory().unfinishedForDigest() + ignored).distinctBy { it.id }
-                    val eventId = db.memory().insertEvent(result.event.copy(starred = replacement.starred,
+                    val updated = result.event.withPeopleEdits(listOfNotNull(previousEvent))
+                    val corrections = updated.nameChanges()
+                    val eventId = db.memory().insertEvent(updated.copy(starred = replacement.starred,
                         starredAt = if (replacement.starred) previousEvent?.starredAt ?: now() else null))
                     dao.attachItems(replacement.retainedIds(), eventId)
                     val items = result.items.filterNot { item -> existing.any { old ->
                         old.category in setOf(item.category, "待办", "约定", "备忘") &&
                             (item.lineId != null && old.lineId == item.lineId || ImportTodoMerge.same(old.content, item.content))
                     } }.map { item -> MemoryItemEntity(eventId = eventId, category = item.category, kind = item.kind, content = item.content,
-                        dueText = item.dueText, dueAt = item.dueAt, who = item.who, lineId = item.lineId, status = "Pending", createdAt = now()) }
+                        dueText = item.dueText, dueAt = item.dueAt, who = corrections[item.who] ?: item.who, lineId = item.lineId, status = "Pending", createdAt = now()) }
                     db.memory().insertItems(items)
                     db.memory().assignLines(acceptedIds, eventId)
                     db.memory().markDigested(acceptedIds, now())

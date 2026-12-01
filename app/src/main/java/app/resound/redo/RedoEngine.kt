@@ -1,5 +1,8 @@
 package app.resound.redo
 
+import app.resound.digest.correctWho
+import app.resound.digest.nameChanges
+import app.resound.digest.withPeopleEdits
 import app.resound.data.writeTransaction
 import app.resound.data.*
 import app.resound.digest.*
@@ -343,8 +346,19 @@ internal class RedoEngine(
             preserved.forEach { dao.item(it.copy(eventId = null)) }
             db.writeSql("UPDATE transcript_lines SET eventId = NULL WHERE eventId IN (${oldIds.sqlIds()})")
             db.writeSql("DELETE FROM memory_events WHERE id IN (${oldIds.sqlIds()})")
-            val ids = newEvents.map { (event, refs) -> db.memory().insertEvent(event).also { db.memory().assignLines(refs, it) } }
-            val incoming = itemsFor(ids)
+            val previousByLine = participatingLines.associate { it.id to it.eventId }
+            val corrections = mutableMapOf<Long, Map<String, String>>()
+            val ids = newEvents.map { (event, refs) ->
+                val sources = refs.mapNotNull { previousByLine[it] }.toSet()
+                val previous = oldEvents.filter { it.id in sources || sources.isEmpty() &&
+                    overlap(it.startAt, it.endAt, event.startAt, event.endAt) > 0 }
+                val updated = event.withPeopleEdits(previous)
+                db.memory().insertEvent(updated).also { id ->
+                    if (updated.peopleEditsJson != null) corrections[id] = updated.nameChanges()
+                    db.memory().assignLines(refs, id)
+                }
+            }
+            val incoming = itemsFor(ids).map { it.correctWho(corrections[it.eventId]) }
             // 沿用 saveDigest 的保护规则：同类别、同原话/同旧事件或相同文本不重复生成。
             val sourceEvents = participatingLines.associate { it.id to it.eventId }
             val kept = incoming.filterNot { fresh -> preserved.any { old ->
@@ -359,14 +373,17 @@ internal class RedoEngine(
                 dao.item(old.copy(eventId = target?.let { ids[it] }))
             }
             db.memory().markDigested(participatingLines.map { it.id }, now())
-            db.writeSql("DELETE FROM skill_cards WHERE id IN (${cards.filterNot { it.manual }.map { it.id }.sqlIds()})")
-            val cardIds = newCards.filterNot { fresh -> cards.any { it.manual && it.skillId == fresh.skillId && (it.entity == fresh.entity || overlap(it.at, it
+            val retainedCards = cards.filter { it.manual || it.editedValuesJson != null || it.phoneNotificationPending }
+            val retainedIds = retainedCards.map { it.id }.toSet()
+            db.writeSql("DELETE FROM skill_cards WHERE id IN (${cards.filterNot { it.id in retainedIds }.map { it.id }.sqlIds()})")
+            val cardIds = newCards.filterNot { fresh -> retainedCards.any { (it.manual || it.phoneNotificationPending && it.editedValuesJson == null) &&
+                it.skillId == fresh.skillId && (it.entity == fresh.entity || overlap(it.at, it
                 .endAt ?: it.at + 1, fresh.at, fresh.endAt ?: fresh.at + 1) > 0) } }.map { db.skills().save(it.copy(id = 0)) }
             // 提交后按新旧 ID 并集记录，撤销只触碰这些行，不吞掉后来新增的录音/事件。
             val afterSelectors = trackedSelectors.toMutableMap()
             afterSelectors["memory_events"] = "id IN (${ids.sqlIds()})"
             afterSelectors["memory_items"] = "eventId IN (${ids.sqlIds()}) OR id IN (${(preserved.map { it.id } + originalItems).sqlIds()})"
-            afterSelectors["skill_cards"] = "id IN (${(cardIds + cards.filter { it.manual }.map { it.id }).sqlIds()})"
+            afterSelectors["skill_cards"] = "id IN (${(cardIds + retainedIds).sqlIds()})"
             payload.put("after", snapshots.capture(afterSelectors))
             dao.snapshot(snapshotRow.copy(payload = payload.toString(), applied = true))
         }
@@ -378,6 +395,7 @@ internal class RedoEngine(
             check(row.jobId == id && now() - row.at < 86_400_000) { "只能撤销一天内最近一次重做" }
             val payload = JSONObject(row.payload); val after = payload.getJSONObject("after"); val before = payload.getJSONObject("before")
             check(snapshots.unchanged(after)) { "记录在重做后又有变化，无法安全撤销" }
+            snapshots.keepCurrentPhoneQueue(before)
             snapshots.delete(after)
             snapshots.restore(before)
             dao.clear()

@@ -1,0 +1,61 @@
+{
+  "formatVersion": 1,
+  "id": "class_notes",
+  "name": "课堂笔记",
+  "summary": "整理大学课堂的主题、要点、作业和待查问题",
+  "icon": "bulb",
+  "version": 1,
+  "enabled": false,
+  "trigger": {
+    "type": "AfterDigest",
+    "minGapMinutes": 60
+  },
+  "scope": {
+    "range": "SinceLastRun",
+    "speakers": "All",
+    "includeLines": true
+  },
+  "gate": {
+    "minSpeakers": 1,
+    "minSpanMinutes": 12,
+    "minLines": 24,
+    "countVoiceInput": false
+  },
+  "fields": [
+    {
+      "key": "topic",
+      "label": "本节课主题",
+      "type": "Text",
+      "hint": "用一句话说明本节课主要讲什么",
+      "required": true
+    },
+    {
+      "key": "points",
+      "label": "课堂要点",
+      "type": "Bullets",
+      "hint": "归纳实际讲到的概念、论证和例子",
+      "required": true
+    },
+    {
+      "key": "emphasis",
+      "label": "老师强调",
+      "type": "Bullets",
+      "hint": "记录老师明确强调的重点、易错点或考试提示"
+    },
+    {
+      "key": "homework",
+      "label": "作业与截止时间",
+      "type": "Checklist",
+      "hint": "只写明确布置的作业，有明确截止时间时用全角竖线分隔作业和截止时间"
+    },
+    {
+      "key": "questions",
+      "label": "没听懂，待查",
+      "type": "Bullets",
+      "hint": "列出仍未解释的问题或需要核对的术语"
+    }
+  ],
+  "maxCardsPerDay": 8,
+  "push": false,
+  "order": 5
+}

@@ -66,6 +66,15 @@ internal class RedoSnapshot(private val db: CaptureDatabase) {
             db.writeSql("DELETE FROM $table WHERE id IN (${ids.sqlIds()})")
         }
     }
+    suspend fun keepCurrentPhoneQueue(before: JSONObject) {
+        val cards = before.optJSONArray("skill_cards") ?: return
+        val rows = (0 until cards.length()).map(cards::getJSONObject)
+        val ids = rows.map { it.getLong("id") }.sqlIds()
+        val pending = db.readSql("SELECT id FROM skill_cards WHERE phoneNotificationPending = 1 AND id IN ($ids)") {
+            buildSet { while (it.step()) add(it.getLong(0)) }
+        }
+        rows.forEach { it.put("phoneNotificationPending", if (it.getLong("id") in pending) 1 else 0) }
+    }
     suspend fun unchanged(data: JSONObject, voiceprint: Boolean = false): Boolean = data.keys().asSequence().all { table ->
         val old = data.getJSONArray(table)
         val ids = (0 until old.length()).map { old.getJSONObject(it).getLong("id") }
@@ -73,7 +82,15 @@ internal class RedoSnapshot(private val db: CaptureDatabase) {
             val copy = JSONArray(value.toString())
             for (i in 0 until copy.length()) {
                 val row = copy.getJSONObject(i)
+                // 旧快照没有新增的可空列，只有确实改过才构成冲突。
+                if (table == "memory_events") listOf("transcriptEditedAt", "peopleEditsJson").forEach {
+                    if (row.isNull(it)) row.remove(it)
+                }
                 if (table == "segments") row.remove("sentMillis")
+                if (table == "skill_cards") {
+                    row.remove("phoneNotificationPending")
+                    if (row.isNull("editedValuesJson")) row.remove("editedValuesJson")
+                }
                 if (voiceprint && table == "segments") row.remove("voiceprintProcessedAt")
                 if (voiceprint && table == "transcript_lines") listOf("speakerName", "speakerScore", "speakerPersonId").forEach(row::remove)
             }

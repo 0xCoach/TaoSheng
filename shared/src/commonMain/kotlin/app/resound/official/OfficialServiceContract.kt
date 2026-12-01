@@ -54,7 +54,7 @@ data class Membership(
 }
 data class QueuedMembership(val tier: MemberTier, val startsAt: Long, val endsAt: Long, val tierName: String = tier.wire)
 /** 会员档位：编号、名字和高低都由服务端下发，App 不写死档位，服务端加档不用发版 */
-@kotlin.jvm.JvmInline value class MemberTier(val wire: String) {
+data class MemberTier(val wire: String) {
     companion object { val Plus = MemberTier("plus"); val Pro = MemberTier("pro") }
 }
 /** 本期剩余不到 20%；会员 3 天内到期 */
@@ -180,6 +180,8 @@ data class Product(
     val periodDays: Int = 0,
     /** 服务端算好的用量说明，如“本机转写加整理约 6,000 分钟，或云端转写加整理约 1,200 分钟”；旧服务端没有 */
     val usageLine: String? = null,
+    /** 0.7.2 起：购买页这一行的小字整句（服务端可在线改措辞），“ · ”处可换行；旧服务端没有时 App 自己拼 */
+    val usageRow: String? = null,
 )
 enum class ProductKind(val wire: String) { Pack("pack"), Plan("plan") }
 

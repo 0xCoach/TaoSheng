@@ -17,7 +17,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 /** 安卓条件与资源适配；所有系统、进程内、手动和回顾机会都进入 offer。 */
 internal class PipelineScheduler(private val app: ResoundApp) {
     private val store = PipelineScheduleStore(app, System.currentTimeMillis())
-    private val stages = AndroidPipeline(app)
     private val pending = MutableStateFlow(0L)
     private val pendingReady = CompletableDeferred<Unit>()
     init {
@@ -30,8 +29,11 @@ internal class PipelineScheduler(private val app: ResoundApp) {
         PipelineDue.Mode.IntervalDigest, (AppGraph.digestSettings as AndroidDigestSettings).intervalMinutes.value,
         store.history(PipelineDue.Mode.IntervalDigest)))
 
-    fun trigger(source: String) = app.scope.launch {
-        try { offer(source, inProcess = true) }
+    fun trigger(source: String, foreground: Boolean = false) = app.scope.launch {
+        try {
+            val mode = if (foreground && app.digestRunner.shouldOrganizeOnForeground()) FOREGROUND_DIGEST else PipelineModes.AUTO
+            offer(source, mode, inProcess = true)
+        }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             // offer 已记录本轮；偏好存储本身失败时，仍保留一条系统日志。
@@ -79,12 +81,18 @@ internal class PipelineScheduler(private val app: ResoundApp) {
                         val started = System.currentTimeMillis()
                         if (due != null) store.save(due.mode, PipelineRunRules.started(requireNotNull(before), started))
                         app.pipelineDiagnostics.record(round)
-                        val result = stages.run(round.mode, manual,
+                        var intervalDeferred = false
+                        val onIntervalDeferred: (() -> Unit)? = if (due?.mode == PipelineDue.Mode.IntervalDigest) {
+                            { intervalDeferred = true; round.note("新原话不足一分钟，留到下一轮") }
+                        } else null
+                        val result = AndroidPipeline(app, round.mode, onIntervalDeferred).run(manual,
                             timing = { name, millis -> round.stages[name] = millis },
                             skipped = { round.note("跳过转写：$it") })
                         currentCoroutineContext().ensureActive()
                         if (due != null) {
-                            store.save(due.mode, PipelineRunRules.completed(requireNotNull(before), started, System.currentTimeMillis(), result))
+                            // 本轮主动攒批时，前置阶段的重试不能把下一次整理提前到退避时间。
+                            val scheduledResult = if (intervalDeferred) result.copy(transcribeRetry = false, voiceprintRetry = false) else result
+                            store.save(due.mode, PipelineRunRules.completed(requireNotNull(before), started, System.currentTimeMillis(), scheduledResult))
                             if (PipelineRunRules.consumeTicket(result)) due.ticket?.let {
                                 (AppGraph.digestTiming as AndroidDigestTiming).completeTimed(it)
                             }
@@ -93,7 +101,12 @@ internal class PipelineScheduler(private val app: ResoundApp) {
                             for (historyMode in PipelineDue.Mode.entries)
                                 store.save(historyMode, PipelineRunRules.manual(store.history(historyMode), historyMode, now, result))
                         }
-                        round.result = when { result.blocked -> "需用户处理（按间隔再试）"; result.retry -> "可重试失败"; else -> "成功" }
+                        round.result = when {
+                            result.blocked -> "需用户处理（按间隔再试）"
+                            result.retry -> "可重试失败"
+                            intervalDeferred -> "已推迟一轮"
+                            else -> "成功"
+                        }
                         round.note(result.reason)
                         return result
                     }

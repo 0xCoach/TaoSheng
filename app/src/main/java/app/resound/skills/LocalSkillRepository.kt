@@ -34,15 +34,23 @@ class LocalSkillRepository(
     private val hasBackup: (LlmPreset) -> Boolean = { false },
     private val draftRequest: suspend (LlmPreset, String, String, String) -> LlmReply = request,
     io: CoroutineDispatcher,
+    localNotifier: Notifier = notifier,
+    private val wakePhoneQueue: () -> Unit = {},
 ) : SkillRepository {
+    private val phoneQueue = SkillPhoneNotifications(dao, files, localNotifier, now)
     private val store = SkillStoreRepository(files, dao, memory, scope,
-        { model(it, request) }, { model(null, draftRequest) }, RoomSkillRunStore(dao), hotwords, { appDisplayName },
+        { model(it, request) }, { model(null, draftRequest) }, RoomSkillRunStore(dao, memory, phoneQueue::defer), hotwords, { appDisplayName },
         { title, body, link -> notifier.send(title, body, link, PushTopic.SkillCard) }, SkillCardPush::body, schedule, now,
         generation?.let { g -> { id, date -> g.generate(id, date.toJavaLocalDate()) } },
         generation?.generating ?: MutableStateFlow(emptySet<Pair<String, kotlinx.datetime.LocalDate>>()).asStateFlow(),
         generation?.generated ?: MutableStateFlow(emptyMap<Pair<String, kotlinx.datetime.LocalDate>, SkillRunResult>()).asStateFlow(),
         beforeWeeklyReview, EnvSoundPresentation::changes, { it.card() },
-        EnvSoundPresentation::decorate, io)
+        EnvSoundPresentation::decorate, io,
+        deferredPhonePush = { title, body, link ->
+            requestPhoneDispatch()
+            if (notifier is ChannelNotifier) notifier.sendRemote(title, body, link, PushTopic.SkillCard)
+        },
+    )
     override val skills get() = store.skills
     override val status get() = store.status
     override val generating get() = store.generating
@@ -65,19 +73,53 @@ class LocalSkillRepository(
     suspend fun runDue() = store.runDue()
     suspend fun afterDigest(manual: Boolean = false) = store.afterDigest(manual)
     suspend fun reschedule(runningWorker: Boolean = false) = store.reschedule(runningWorker)
-    override fun setEnabled(skillId: String, enabled: Boolean) = store.setEnabled(skillId, enabled)
+    override fun setEnabled(skillId: String, enabled: Boolean) {
+        store.setEnabled(skillId, enabled)
+        if (skills.value.any { it.id == skillId && it.trigger is SkillTrigger.AfterDigest }) requestPhoneDispatch()
+    }
     override fun setSchedule(skillId: String, minutes: Int, weekdays: Set<Int>) = store.setSchedule(skillId, minutes, weekdays)
-    override fun setPush(skillId: String, push: Boolean) = store.setPush(skillId, push)
+    override fun setPush(skillId: String, push: Boolean) {
+        store.setPush(skillId, push)
+        if (skills.value.any { it.id == skillId && it.trigger is SkillTrigger.AfterDigest }) requestPhoneDispatch()
+    }
+    val pushWindows get() = files.pushWindows
+    fun setPushWindow(skillId: String, window: SkillPushWindow?) = runCatching {
+        files.setPushWindow(skillId, window)
+        requestPhoneDispatch()
+    }
+    fun saveMine(skill: Skill, prompt: String, window: SkillPushWindow?) =
+        files.saveMine(skill, prompt, window).onSuccess {
+            scope.launch { reschedule() }
+            requestPhoneDispatch()
+        }
+    internal suspend fun dispatchPhoneNotifications() = phoneQueue.dispatch()
+    suspend fun originalCard(id: Long): SkillCard? = dao.activeCard(id)?.originalFields()
+    suspend fun editCardFields(id: Long, values: Map<String, FieldValue>) = try {
+        dao.editCardFields(id, values)
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        FailureNotes.record("skills/LocalSkillRepository.editCardFields", e)
+        Result.failure(e)
+    }
     override fun setPreset(skillId: String, presetId: String?) = store.setPreset(skillId, presetId)
     override fun prompt(skillId: String) = store.prompt(skillId)
     override fun defaultPrompt(skillId: String) = store.defaultPrompt(skillId)
     override fun savePrompt(skillId: String, text: String) = store.savePrompt(skillId, text)
     override fun resetPrompt(skillId: String) = store.resetPrompt(skillId)
     override fun copyAsMine(skillId: String) = store.copyAsMine(skillId)
-    override fun saveMine(skill: Skill, prompt: String) = store.saveMine(skill, prompt)
-    override fun deleteMine(skillId: String) = store.deleteMine(skillId)
+    override fun saveMine(skill: Skill, prompt: String) = store.saveMine(skill, prompt).onSuccess { requestPhoneDispatch() }
+    override fun deleteMine(skillId: String) {
+        store.deleteMine(skillId)
+        requestPhoneDispatch()
+    }
     override fun deleteCard(id: Long) = store.deleteCard(id)
     override suspend fun draft(conversation: List<DraftTurn>) = store.draft(conversation)
+    private fun requestPhoneDispatch() {
+        try { wakePhoneQueue() }
+        catch (e: Exception) { FailureNotes.record("skills/LocalSkillRepository.requestPhoneDispatch", e) }
+    }
     private fun model(presetId: String?, call: suspend (LlmPreset,String,String,String) -> LlmReply): SkillModel {
         val (preset, key) = credentials(presetId)
         return object : SkillModel {

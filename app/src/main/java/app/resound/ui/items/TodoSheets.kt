@@ -1,5 +1,6 @@
 package app.resound.ui.items
 
+import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
@@ -72,23 +73,35 @@ internal fun EditItemSheet(item: MemoryItem, memory: MemoryRepository, strongOn:
     val zone = ZoneId.systemDefault()
     val today = LocalDate.now(zone)
     val start = item.dueAt?.let { Instant.ofEpochMilli(it).atZone(zone) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val task = item.category in setOf("待办", "约定", "备忘")
+    var who by remember(item.id) { mutableStateOf(item.who.orEmpty()) }
     var content by remember { mutableStateOf(item.content) }
     var day by remember { mutableStateOf(start?.toLocalDate() ?: today.takeIf { strongOn }) }
     var time by remember { mutableStateOf(start?.takeIf { (item.dueText?.length ?: 0) > 10 }?.toLocalTime()) }
     var strong by remember { mutableStateOf((item.strongReminder && time != null) || strongOn) }
 
-    RsSheet("编辑", "改过的内容以后重新整理也不会被覆盖。", onDismiss = onDismiss, fixedHeight = true) {
+    RsSheet("编辑", "改过的内容以后重新整理也不会被覆盖。", onDismiss = onDismiss, fixedHeight = task) {
         Label("内容")
-        SheetInput(content, "要做的事", wrap = true) { content = it }
-        // 先定重不重要，再定几点：强提醒紧跟在内容下面
-        StrongReminderRow(strong) { on -> strong = on; if (on && day == null) day = today }
-        DueChoice(day, time, { day = it }, { time = it }, needTime = strong)
+        SheetInput(content, "输入内容", wrap = true) { content = it }
+        if (task) {
+            Label("和谁")
+            SheetInput(who, "填写姓名，可留空") { who = it }
+            StrongReminderRow(strong) { on -> strong = on; if (on && day == null) day = today }
+            DueChoice(day, time, { day = it }, { time = it }, needTime = strong)
+        }
         ActionButton("保存", ActionKind.Primary, enabled = content.isNotBlank() && !(strong && time == null)) {
             val at = day?.let { d -> (time?.let { d.atTime(it) } ?: d.atStartOfDay()).atZone(zone).toInstant().toEpochMilli() }
-            // “和谁”不再让改，沿用原来的
-            memory.updateItem(item.id, content.trim(), at, time != null, item.who)
+            if (!task && memory is app.resound.digest.RoomMemoryRepository) {
+                scope.launch {
+                    memory.edits.updateContent(item.id, content)
+                    onDismiss()
+                }
+                return@ActionButton
+            }
+            memory.updateItem(item.id, content.trim(), at, time != null, who)
             val timed = at != null && time != null
-            if (strong != item.strongReminder || (!timed && item.strongReminder)) memory.setStrongReminder(item.id, strong && timed)
+            if (task && (strong != item.strongReminder || (!timed && item.strongReminder))) memory.setStrongReminder(item.id, strong && timed)
             if (strong && timed && item.status == app.resound.digest.ItemStatus.Pending) memory.setItemStatus(item.id, app.resound.digest.ItemStatus.Accepted)
             onDismiss()
         }
@@ -202,5 +215,34 @@ internal fun ReminderSheet(memory: MemoryRepository, onDismiss: () -> Unit) {
             }
         }
         Text("只定了哪天、没定几点的，只在头一天晚上提醒。", style = RsType.caption, color = c.textTertiary)
+    }
+}
+
+@Composable
+internal fun RenamePersonSheet(old: String, single: Boolean, onSave: (String, Boolean) -> Unit, onDismiss: () -> Unit) {
+    var name by remember(old) { mutableStateOf(old) }
+    var day by remember(old) { mutableStateOf(true) }
+    RsSheet("修改人名", "同步修改所选事件中同名的“和谁”。", onDismiss = onDismiss) {
+        SheetInput(name, "姓名") { name = it }
+        androidx.compose.foundation.layout.Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Choice("当天所有事件", day) { day = true }
+            if (single) Choice("只改这一件事", !day) { day = false }
+        }
+        ActionButton("保存", ActionKind.Primary, enabled = name.isNotBlank() && name.trim() != old) {
+            onSave(name.trim(), day)
+            onDismiss()
+        }
+    }
+}
+
+@Composable
+internal fun MergeTodoSheet(first: String, count: Int, onMerge: (String) -> Unit, onDismiss: () -> Unit) {
+    var content by remember(first) { mutableStateOf(first) }
+    RsSheet("合并为一条", "保留最早的待办，可查看全部 ${count} 条来源。", onDismiss = onDismiss) {
+        SheetInput(content, "合并后的内容", wrap = true) { content = it }
+        ActionButton("合并", ActionKind.Primary, enabled = content.isNotBlank()) {
+            onMerge(content.trim())
+            onDismiss()
+        }
     }
 }

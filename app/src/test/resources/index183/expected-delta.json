@@ -46,11 +46,11 @@
     "table": "room_master_table",
     "columns": "columns=[\"id\",\"identity_hash\"]",
     "oldRow": "[{\"integer\":42},{\"text\":\"c8e25a89cb4bb9cf5903037158d9d8d3\"}]",
-    "newRow": "[{\"integer\":42},{\"text\":\"bf03529d5ce0f57c364db62d16636d8e\"}]",
+    "newRow": "[{\"integer\":42},{\"text\":\"ba68b46d6e5fcb7d8ec3a2a8e5763e81\"}]",
     "occurrences": 1
   },
   "oldIdentityHash": "c8e25a89cb4bb9cf5903037158d9d8d3",
-  "newIdentityHash": "bf03529d5ce0f57c364db62d16636d8e",
+  "newIdentityHash": "ba68b46d6e5fcb7d8ec3a2a8e5763e81",
   "oldSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
     "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c8e25a89cb4bb9cf5903037158d9d8d3')"
@@ -488,6 +488,14 @@
     "[\"trigger\",\"folder_import_deleted\",\"import_records\",\"CREATE TRIGGER folder_import_deleted AFTER DELETE ON import_records BEGIN UPDATE folder_recordings SET importRecordId = NULL, state = 'Listed', pendingId = NULL, backfill = 0, notified = 1 WHERE importRecordId = OLD.id; END\"]"
   ],
   "columnAddsMore": [
+    {
+      "table": "memory_events",
+      "columnsOldLine": "columns=[\"id\",\"startAt\",\"endAt\",\"scene\",\"title\",\"summary\",\"pointsJson\",\"peopleJson\",\"place\",\"emotion\",\"intensity\",\"important\",\"deleted\",\"createdAt\",\"model\",\"starred\",\"starredAt\",\"editedAt\",\"originalTitle\",\"originalSummary\",\"originalPointsJson\"]",
+      "columnsNewLine": "columns=[\"id\",\"startAt\",\"endAt\",\"scene\",\"title\",\"summary\",\"pointsJson\",\"peopleJson\",\"place\",\"emotion\",\"intensity\",\"important\",\"deleted\",\"createdAt\",\"model\",\"starred\",\"starredAt\",\"editedAt\",\"originalTitle\",\"originalSummary\",\"originalPointsJson\",\"peopleEditsJson\",\"transcriptEditedAt\"]",
+      "dataSuffix": ",null,null]",
+      "insertSql": "ALTER TABLE memory_events ADD COLUMN peopleEditsJson TEXT, transcriptEditedAt INTEGER",
+      "masterFreshLine": "[\"table\",\"memory_events\",\"memory_events\",\"CREATE TABLE `memory_events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `startAt` INTEGER NOT NULL, `endAt` INTEGER NOT NULL, `scene` TEXT NOT NULL, `title` TEXT NOT NULL, `summary` TEXT NOT NULL, `pointsJson` TEXT NOT NULL, `peopleJson` TEXT NOT NULL, `place` TEXT, `emotion` TEXT, `intensity` INTEGER, `important` INTEGER NOT NULL, `deleted` INTEGER NOT NULL DEFAULT 0, `createdAt` INTEGER NOT NULL, `model` TEXT NOT NULL, `starred` INTEGER NOT NULL DEFAULT 0, `starredAt` INTEGER, `editedAt` INTEGER, `originalTitle` TEXT, `originalSummary` TEXT, `originalPointsJson` TEXT, `peopleEditsJson` TEXT, `transcriptEditedAt` INTEGER)\"]"
+    },
     {
       "table": "transcript_lines",
       "columnsOldLine": "columns=[\"id\",\"segmentId\",\"startAt\",\"endAt\",\"text\",\"speakerTag\",\"speakerName\",\"eventId\",\"digestedAt\",\"speakerScore\",\"speakerPersonId\",\"speakerManual\",\"voiceInputJson\",\"voiceInputPendingUntil\",\"originalText\"]",

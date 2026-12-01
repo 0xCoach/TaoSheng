@@ -481,6 +481,17 @@ abstract class CaptureDatabase : RoomDatabase() {
                 }
                 if ("editedValuesJson" !in columns) connection.execSQL("ALTER TABLE skill_cards ADD COLUMN editedValuesJson TEXT")
                 if ("phoneNotificationPending" !in columns) connection.execSQL("ALTER TABLE skill_cards ADD COLUMN phoneNotificationPending INTEGER NOT NULL DEFAULT 0")
+                val eventColumns = connection.prepare("PRAGMA table_info(memory_events)").use { cursor ->
+                    buildSet { while (cursor.step()) add(cursor.getText(1)) }
+                }
+                if ("peopleEditsJson" !in eventColumns) connection.execSQL("ALTER TABLE memory_events ADD COLUMN peopleEditsJson TEXT")
+                if ("transcriptEditedAt" !in eventColumns) {
+                    connection.execSQL("ALTER TABLE memory_events ADD COLUMN transcriptEditedAt INTEGER")
+                    connection.execSQL("""UPDATE memory_events SET transcriptEditedAt = (
+                        SELECT MAX(textEditedAt) FROM transcript_lines WHERE eventId = memory_events.id
+                        AND textEditedAt > COALESCE(digestedAt, 0))
+                        WHERE id IN (SELECT eventId FROM transcript_lines WHERE textEditedAt > COALESCE(digestedAt, 0))""")
+                }
             }
         }
         val MIGRATIONS get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,

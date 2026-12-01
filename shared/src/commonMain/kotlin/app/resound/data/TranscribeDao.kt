@@ -221,7 +221,18 @@ abstract class TranscribeDao {
     @Insert abstract suspend fun insertLines(lines: List<TranscriptLineEntity>)
     /** 卡 211：人工修改一句原话：直接替换文字，清掉同音纠正前的旧句，记下修改时间；全文索引由触发器跟上 */
     @Query("UPDATE transcript_lines SET text = :text, originalText = NULL, textEditedAt = :at WHERE id = :id")
-    abstract suspend fun editLineText(id: Long, text: String, at: Long): Int
+    protected abstract suspend fun changeLineText(id: Long, text: String, at: Long): Int
+
+    @Query("UPDATE memory_events SET transcriptEditedAt = :at WHERE id = (SELECT eventId FROM transcript_lines WHERE id = :id)")
+    protected abstract suspend fun markEditedEvent(id: Long, at: Long)
+
+    @Transaction
+    open suspend fun editLineText(id: Long, text: String, at: Long): Int {
+        val changed = changeLineText(id, text, at)
+        if (changed > 0) markEditedEvent(id, at)
+        return changed
+    }
+
     /** 卡 211：这些录音段里人工改过几句（重新转写会覆盖它们） */
     @Query("SELECT COUNT(*) FROM transcript_lines WHERE segmentId IN (:segmentIds) AND textEditedAt IS NOT NULL")
     abstract suspend fun editedLineCount(segmentIds: List<Long>): Int

@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 46,
-    "identityHash": "bf03529d5ce0f57c364db62d16636d8e",
+    "identityHash": "ba68b46d6e5fcb7d8ec3a2a8e5763e81",
     "entities": [
       {
         "tableName": "nights",
@@ -2332,7 +2332,7 @@
       },
       {
         "tableName": "memory_events",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `startAt` INTEGER NOT NULL, `endAt` INTEGER NOT NULL, `scene` TEXT NOT NULL, `title` TEXT NOT NULL, `summary` TEXT NOT NULL, `pointsJson` TEXT NOT NULL, `peopleJson` TEXT NOT NULL, `place` TEXT, `emotion` TEXT, `intensity` INTEGER, `important` INTEGER NOT NULL, `deleted` INTEGER NOT NULL DEFAULT 0, `createdAt` INTEGER NOT NULL, `model` TEXT NOT NULL, `starred` INTEGER NOT NULL DEFAULT 0, `starredAt` INTEGER, `editedAt` INTEGER, `originalTitle` TEXT, `originalSummary` TEXT, `originalPointsJson` TEXT)",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `startAt` INTEGER NOT NULL, `endAt` INTEGER NOT NULL, `scene` TEXT NOT NULL, `title` TEXT NOT NULL, `summary` TEXT NOT NULL, `pointsJson` TEXT NOT NULL, `peopleJson` TEXT NOT NULL, `place` TEXT, `emotion` TEXT, `intensity` INTEGER, `important` INTEGER NOT NULL, `deleted` INTEGER NOT NULL DEFAULT 0, `createdAt` INTEGER NOT NULL, `model` TEXT NOT NULL, `starred` INTEGER NOT NULL DEFAULT 0, `starredAt` INTEGER, `editedAt` INTEGER, `originalTitle` TEXT, `originalSummary` TEXT, `originalPointsJson` TEXT, `peopleEditsJson` TEXT, `transcriptEditedAt` INTEGER)",
         "fields": [
           {
             "fieldPath": "id",
@@ -2453,6 +2453,16 @@
             "fieldPath": "originalPointsJson",
             "columnName": "originalPointsJson",
             "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "peopleEditsJson",
+            "columnName": "peopleEditsJson",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "transcriptEditedAt",
+            "columnName": "transcriptEditedAt",
+            "affinity": "INTEGER"
           }
         ],
         "primaryKey": {
@@ -4071,7 +4081,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'bf03529d5ce0f57c364db62d16636d8e')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ba68b46d6e5fcb7d8ec3a2a8e5763e81')"
     ]
   }
 }

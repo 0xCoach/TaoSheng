@@ -944,7 +944,6 @@ fun SpeakerLines(lines: List<TranscriptLine>) {
     var editing by remember { mutableStateOf<Long?>(null) }
     var draft by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
-    var redoEvent by remember { mutableStateOf<Long?>(null) }
     val editScope = rememberCoroutineScope()
     val playSource = LocalPlaySource.current
     // 哪些录音段还有原声：有的在时间旁显示 ▶，点句子就从这句播起
@@ -968,7 +967,6 @@ fun SpeakerLines(lines: List<TranscriptLine>) {
         }
     }
     hotwordFrom?.let { text -> AddHotwordSheet(text) { hotwordFrom = null } }
-    redoEvent?.let { id -> app.resound.ui.redo.RedoSheet(eventIds = listOf(id)) { redoEvent = null } }
     fun saveEdit(line: TranscriptLine) {
         val text = draft.trim()
         if (text.isEmpty() || saving) return
@@ -980,9 +978,7 @@ fun SpeakerLines(lines: List<TranscriptLine>) {
             if (!ok) { Toast.makeText(context, "没改成，请再试一次", Toast.LENGTH_SHORT).show(); return@launch }
             editing = null
             LinePlayer.replaceText(line.id, text)
-            val event = line.eventId
-            if (event != null) app.resound.ui.today.UndoBar.show("原话已修改", 6000L, "重新整理") { redoEvent = event }
-            else Toast.makeText(context, "原话已修改，之后整理会用新的文字", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, if (line.eventId != null) "已保存，可在事件详情重新整理" else "原话已修改，之后整理会用新的文字", Toast.LENGTH_SHORT).show()
         }
     }
     androidx.compose.foundation.text.selection.DisableSelection {

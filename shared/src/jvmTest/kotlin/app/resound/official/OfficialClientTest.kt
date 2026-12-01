@@ -126,6 +126,11 @@ class OfficialClientTest {
             }.exceptionOrNull() as OfficialException
             assertEquals(OfficialError.ProcessorsChanged, automatic.error)
             assertNull(llm.experienceConfirmation.value)
+            // 后台没确认：记下来等打开 App 再问
+            assertEquals("trial-v1", llm.experiencePending.value?.revision)
+            // 界面不在前台（没人看确认框）：立刻失败，不干等 2 分钟
+            val unattended = runCatching { withTimeout(2_000) { llm.json("整理", "原话", null) } }.exceptionOrNull() as OfficialException
+            assertEquals(OfficialError.ProcessorsChanged, unattended.error)
 
             val declined = async { runCatching { llm.json("整理", "原话", null) } }
             confirmation().resolve(false)
@@ -137,12 +142,52 @@ class OfficialClientTest {
             confirmation().resolve(true)
             assertEquals("完成", accepted.await().content)
             assertEquals("trial-v1", experience.accepted)
+            assertNull(llm.experiencePending.value)
 
             withTimeout(5_000) {
                 llm.stream("""[{"role":"user","content":"问答"}]""", {}, { _, _ -> }, null)
             }
             assertNull(llm.experienceConfirmation.value)
             assertEquals(listOf("digest", "ask"), sent)
+        } finally { http.close() }
+    }
+
+    @Test fun backgroundExperienceIsConfirmedOnOpenThenDigestGoesThrough() = runBlocking {
+        var processorCalls = 0
+        val sent = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            when (val path = request.url.fullPath) {
+                "/v1/processors" -> { processorCalls++; respond("""{"revision":"trial-v1","processors":[],"trainingUse":"unverified"}""") }
+                "/v1/trial/claim" -> respond(walletJson)
+                "/v1/chat/completions" -> {
+                    sent += "chat"
+                    respond("""{"choices":[{"message":{"content":"完成"}}]}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+                else -> error("意外请求：$path")
+            }
+        }
+        val http = networkClient(engine, NetworkTimeouts(1000, 1000, 1000))
+        val requests = OfficialRequests(OfficialHttpTransport { http }, Device("phone"), { 1000L }, { "p1" })
+        val experience = object : ExperienceConsentSettings {
+            var accepted: String? = null
+            override fun acceptedExperienceRevision() = accepted
+            override fun acceptExperienceRevision(revision: String) { accepted = revision }
+        }
+        val llm = chat(service(requests), requests, experience)
+        try {
+            val first = runCatching { withContext(DeferExperienceConfirmation) { llm.json("整理", "原话", null) } }.exceptionOrNull() as OfficialException
+            assertEquals(OfficialError.ProcessorsChanged, first.error)
+            assertTrue(sent.isEmpty())
+            assertTrue(llm.acceptPendingExperience())
+            assertEquals("trial-v1", experience.accepted)
+            assertNull(llm.experiencePending.value)
+            assertEquals("完成", withContext(DeferExperienceConfirmation) { llm.json("整理", "原话", null) }.content)
+            assertEquals("完成", withContext(DeferExperienceConfirmation) { llm.json("整理", "原话", null) }.content)
+            assertEquals(listOf("chat", "chat"), sent)
+            assertEquals("处理方名单缓存，不必每次请求都拉", 1, processorCalls)
+            // 暂不使用：这次不再问，之后后台用到会重新记下
+            llm.dismissPendingExperience()
+            assertNull(llm.experiencePending.value)
         } finally { http.close() }
     }
 

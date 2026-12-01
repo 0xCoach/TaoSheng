@@ -74,10 +74,37 @@ class OfficialLlm(
     private val confirmation = MutableStateFlow<ExperienceConfirmation?>(null)
     val experienceConfirmation = confirmation.asStateFlow()
 
+    /** 后台（定时整理、技能等）遇到体验点还没确认：不等人，记下来，下次打开 App 弹确认；确认后由界面触发补整理 */
+    private val pendingExperience = MutableStateFlow<Processors?>(null)
+    val experiencePending = pendingExperience.asStateFlow()
+
+    /** 用户在打开 App 时确认了后台记下的体验点处理方 */
+    fun acceptPendingExperience(): Boolean {
+        val policy = pendingExperience.value ?: return false
+        val experience = experienceSettings ?: return false
+        experience.acceptExperienceRevision(policy.revision)
+        if (settings.consentedProcessorsRevision.value != policy.revision) settings.consentProcessors(policy.revision)
+        rejectedRevisions.update { it - policy.revision }
+        pendingExperience.value = null
+        return true
+    }
+
+    /** 暂不使用：这次不再弹；之后后台再用到体验点时会重新记下 */
+    fun dismissPendingExperience() { pendingExperience.value = null }
+
+    // 处理方名单几分钟内不变，每次请求都拉一遍既慢又多一个失败点
+    private var policyCache: Pair<Long, Processors>? = null
+    private suspend fun currentPolicy(): Processors {
+        policyCache?.let { (at, p) -> if (now() - at in 0 until POLICY_TTL_MS) return p }
+        return client.processors().also { policyCache = now() to it }
+    }
+
     private suspend fun confirmExperience(policy: Processors, experience: ExperienceConsentSettings) =
         consentLock.withLock {
             if (experience.acceptedExperienceRevision() != policy.revision) {
-                if (coroutineContext[DeferExperienceConfirmation.Key] != null) {
+                // 后台调用，或者界面不在前台（没人看着确认框）：不干等，记下来等打开 App 再确认
+                if (coroutineContext[DeferExperienceConfirmation.Key] != null || confirmation.subscriptionCount.value == 0) {
+                    pendingExperience.value = policy
                     throw OfficialException(OfficialError.ProcessorsChanged)
                 }
                 val request = ExperienceConfirmation(policy)
@@ -89,6 +116,7 @@ class OfficialLlm(
                 }
                 if (accepted != true) throw OfficialException(OfficialError.ProcessorsChanged)
                 experience.acceptExperienceRevision(policy.revision)
+                pendingExperience.value = null
             }
             if (settings.consentedProcessorsRevision.value != policy.revision) settings.consentProcessors(policy.revision)
             rejectedRevisions.update { it - policy.revision }
@@ -164,7 +192,7 @@ class OfficialLlm(
         val config = client.resolveConfig()
         client.featureBlocker(config, feature)?.let { throw OfficialException(it) }
         val experience = experienceSettings
-        val policy = experience?.let { client.processors() }
+        val policy = experience?.let { currentPolicy() }
         val isExperiencePolicy = policy?.trainingUse == "unverified"
         val initialRevision = settings.consentedProcessorsRevision.value
         if (!isExperiencePolicy && (initialRevision.isNullOrBlank() || initialRevision in rejectedRevisions.value)) {
@@ -212,6 +240,7 @@ class OfficialLlm(
             }
         } catch (e: OfficialException) {
             if (e.error == OfficialError.ProcessorsChanged) {
+                if (submittedRevision != null) policyCache = null
                 (submittedRevision ?: initialRevision?.takeIf { policy != null && policy.revision != it })?.let { revision ->
                     rejectedRevisions.update { it + revision }
                 }
@@ -251,3 +280,5 @@ class OfficialLlm(
         return buffer.toString()
     }
 }
+
+private const val POLICY_TTL_MS = 5 * 60_000L

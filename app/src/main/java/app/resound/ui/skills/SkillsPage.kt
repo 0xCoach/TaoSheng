@@ -91,7 +91,7 @@ fun SkillsPage(
     // “问问”不出卡片，但它的提示词也归到技能页的“基础”里统一改
     val skills = remember(backendSkills) {
         val i = backendSkills.indexOfLast { it.origin == SkillOrigin.Core } + 1
-        (backendSkills.take(i) + ASK_CORE + backendSkills.drop(i)).map { s -> CORE_SUMMARY[s.id]?.let { s.copy(summary = it) } ?: s }
+        (backendSkills.take(i) + ASK_CORE + RULES_CORE + backendSkills.drop(i)).map { s -> CORE_SUMMARY[s.id]?.let { s.copy(summary = it) } ?: s }
     }
     val status by repo.status.collectAsStateWithLifecycle()
     var openId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -126,6 +126,7 @@ fun SkillsPage(
     ) { current ->
         when {
             current == null -> SkillList(skills, status, repo, bottomPadding, onNew = { editing = blankSkill() to true }) { openId = it }
+            current.id == RULES_CORE.id -> MyRulesPage(bottomPadding)
             current.origin == SkillOrigin.Core -> corePage(current.id, bottomPadding)
             else -> SkillDetail(current, status[current.id], repo, presets, bottomPadding, copiedNote, onEdit = { edit(current) }) { openId = it; copiedNote = null }
         }
@@ -140,6 +141,70 @@ private val CORE_SUMMARY = mapOf(
     "timeline" to "把说过的话整理成一件件事，并提取待办、灵感等",
     "review" to "每晚把一天整理成一页回顾",
 )
+
+/** “我的整理规则”：不是单独跑的技能，是给时间线整理补充的提取口径，放在“基础”里 */
+private val RULES_CORE = Skill("rules", "我的整理规则", "补充你自己的提取口径，比如哪些算待办、哪些不用记", "star", SkillOrigin.Core, 1, true,
+    SkillTrigger.Manual, app.resound.skills.SkillScope(), emptyList(), 1, false, null, false)
+
+private val RULE_EXAMPLES = listOf(
+    "别人说的关键信息、知识不用记，只记和我有关的",
+    "客户约的回电、回消息都算待办",
+    "家务、买菜这类日常小事不用提成待办",
+    "孩子学校布置的事算我的待办",
+)
+
+/** 我的整理规则：一行一条，保存后下一轮整理、重新整理、专题都会照着提 */
+@Composable
+internal fun MyRulesPage(bottomPadding: Dp) {
+    val settings = app.resound.AppGraph.digestSettingsIfReady as? app.resound.digest.AndroidDigestSettings ?: return
+    val saved by settings.userRules.collectAsStateWithLifecycle()
+    RulesEditor(saved, bottomPadding) { settings.setUserRules(it) }
+}
+
+@Composable
+internal fun RulesEditor(saved: String, bottomPadding: Dp, onSave: (String) -> Boolean) {
+    val c = Rs.colors
+    val max = app.resound.digest.core.DigestPrompt.USER_RULES_MAX
+    var text by remember(saved) { mutableStateOf(saved) }
+    var note by remember { mutableStateOf<String?>(null) }
+    Column(
+        Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding + 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text("官方的提取规则照常生效，这里写你自己的补充，一行一条。和官方规则冲突时，以你写的为准；只影响以后的整理，已整理的内容不变。",
+            style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(horizontal = 4.dp))
+        RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
+            androidx.compose.foundation.text.BasicTextField(text, { text = it.take(max); note = null },
+                textStyle = RsType.body.copy(color = c.text), cursorBrush = androidx.compose.ui.graphics.SolidColor(c.accent),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp),
+                decorationBox = { inner -> Box { if (text.isEmpty()) Text("例如：别人说的关键信息不用记", style = RsType.body, color = c.textTertiary); inner() } })
+            Spacer(Modifier.height(8.dp))
+            Text("${text.length} / $max", style = RsType.caption, color = c.textTertiary, modifier = Modifier.align(Alignment.End))
+        }
+        Text("点一下加入", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textSecondary, modifier = Modifier.padding(horizontal = 4.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            RULE_EXAMPLES.filter { it !in text.lines().map(String::trim) }.forEach { ex ->
+                Text("+ $ex", style = RsType.subhead, color = c.text,
+                    modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(c.card)
+                        .springClick { text = (text.trimEnd().let { if (it.isEmpty()) ex else it + "\n" + ex }).take(max); note = null }
+                        .padding(horizontal = 12.dp, vertical = 8.dp))
+            }
+        }
+        note?.let { Text(it, style = RsType.subhead, color = c.accent, modifier = Modifier.padding(horizontal = 4.dp)) }
+        ActionButton("保存", ActionKind.Primary, enabled = text.trim() != saved.trim()) {
+            note = if (onSave(text)) "已保存，下一轮整理开始生效" else "没保存成功，再试一次"
+        }
+        Text("规则会和原话一起发给整理模型，写得越具体越准；写太多会让模型顾此失彼，建议不超过 10 条。",
+            style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(horizontal = 4.dp))
+    }
+}
+
+@Composable
+private fun rulesLabel(): String {
+    val settings = app.resound.AppGraph.digestSettingsIfReady as? app.resound.digest.AndroidDigestSettings ?: return "未设置"
+    val n = settings.userRules.collectAsStateWithLifecycle().value.lines().count { it.isNotBlank() }
+    return if (n == 0) "未设置" else "$n 条"
+}
 
 private val ASK_CORE = Skill("ask", "问问", "打字问你的记忆，回答附原话出处", "chat", SkillOrigin.Core, 1, true,
     SkillTrigger.Manual, app.resound.skills.SkillScope(), emptyList(), 1, false, null, false)
@@ -171,7 +236,7 @@ private fun SkillList(skills: List<Skill>, status: Map<String, SkillStatus>, rep
                                 Text(s.name, style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.text)
                                 Text(s.summary, style = RsType.caption, color = c.textSecondary, maxLines = 2)
                             }
-                            Text("一直开着", style = RsType.caption, color = c.textTertiary)
+                            Text(if (s.id == RULES_CORE.id) rulesLabel() else "一直开着", style = RsType.caption, color = c.textTertiary)
                             Spacer(Modifier.width(6.dp))
                             Text("›", style = RsType.title, color = c.textTertiary)
                         }

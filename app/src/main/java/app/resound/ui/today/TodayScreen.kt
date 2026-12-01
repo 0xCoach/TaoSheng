@@ -1393,11 +1393,12 @@ internal fun ItemSheet(opened: MemoryItem, memory: MemoryRepository, onOpenEvent
                 ActionChip("编辑", ChipTone.Plain, Modifier.weight(1f)) { editing = true }
                 openEvent?.let { ActionChip("查看来源", ChipTone.Plain, Modifier.weight(1f), onClick = it) }
                 // 删除：点一下原地变红“确认删除”，3 秒内再点才删
-                if (task) ActionChip(if (deleteArmed) "确认删除" else "删除", if (deleteArmed) ChipTone.Danger else ChipTone.DangerSoft, Modifier.weight(1f)) {
+                // 所有类别都能删：别人的话被记成自己的关键信息、知识等，直接删掉
+                ActionChip(if (deleteArmed) "确认删除" else "删除", if (deleteArmed) ChipTone.Danger else ChipTone.DangerSoft, Modifier.weight(1f)) {
                     if (deleteArmed) { memory.deleteItem(item.id); onClose() } else deleteArmed = true
                 }
             }
-            if (task) Text("删除只删这一条，那件事和原话都还在。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
+            Text("删除只删这一条，那件事和原话都还在。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
         }
         }
     }
@@ -1537,7 +1538,8 @@ internal fun SwipeRow(key: Any, leftLabel: String, onLeft: () -> Unit, onDelete:
                     ) { change, drag ->
                         change.consume()
                         if (busyNow != null) return@detectHorizontalDragGestures
-                        val next = (dragOffset + drag).coerceIn(-size.width * 0.75f, size.width * 0.6f)
+                        // 左滑文字为空表示只支持右滑删除（记忆按类的条目）
+                        val next = (dragOffset + drag).coerceIn(if (leftLabel.isEmpty()) 0f else -size.width * 0.75f, size.width * 0.6f)
                         dragOffset = next
                         val now = when {
                             next < 0f && secondNow != null && -next >= size.width * 0.25f -> 2

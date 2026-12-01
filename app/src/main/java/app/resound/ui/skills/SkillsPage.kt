@@ -241,6 +241,58 @@ private fun weekdayText(days: Set<Int>): String = when {
 
 private fun hm(minutes: Int) = "%d:%02d".format(minutes / 60, minutes % 60)
 
+/** 推送时段的显示：没设或起止相同为全天；跨午夜写“次日” */
+internal fun windowLabel(w: app.resound.skills.SkillPushWindow?) = when {
+    w == null || w.startMinute == w.endMinute -> "全天"
+    w.endMinute < w.startMinute -> "${hm(w.startMinute)}–次日 ${hm(w.endMinute)}"
+    else -> "${hm(w.startMinute)}–${hm(w.endMinute)}"
+}
+
+@Composable
+internal fun PushWindowSheet(current: app.resound.skills.SkillPushWindow?, onDismiss: () -> Unit,
+                            onSave: (app.resound.skills.SkillPushWindow?) -> Unit) {
+    val c = Rs.colors
+    val allDay = current == null || current.startMinute == current.endMinute
+    var limited by remember { mutableStateOf(!allDay) }
+    var start by remember { mutableStateOf(if (allDay) 8 * 60 else current!!.startMinute) }
+    var end by remember { mutableStateOf(if (allDay) 22 * 60 else current!!.endMinute) }
+    var picking by remember { mutableStateOf<Int?>(null) }
+    RsSheet("推送时段", "只在这个时间段里发通知；不影响出卡和微信、飞书等推送。", onDismiss = onDismiss) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(false to "全天", true to "指定时段").forEach { (v, label) ->
+                val on = limited == v
+                Text(label, style = RsType.subhead, color = if (on) c.onSelected else c.text,
+                    modifier = Modifier.clip(CircleShape).background(if (on) c.selected else c.fill).springClick { limited = v }
+                        .padding(horizontal = 14.dp, vertical = 8.dp))
+            }
+        }
+        if (limited) {
+            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                listOf(0 to start, 1 to end).forEachIndexed { i, (which, minutes) ->
+                    if (i == 1) Text(if (end <= start) "到次日" else "到", style = RsType.subhead, color = c.textSecondary,
+                        modifier = Modifier.padding(horizontal = 10.dp))
+                    Text(hm(minutes), style = RsType.number, color = c.accent,
+                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(c.accentSoft).springClick { picking = which }
+                            .padding(horizontal = 16.dp, vertical = 6.dp))
+                }
+            }
+            if (start == end) {
+                Spacer(Modifier.height(8.dp))
+                Text("开始和结束相同，等于全天", style = RsType.caption, color = c.textTertiary)
+            }
+        }
+        Spacer(Modifier.height(20.dp))
+        ActionButton("保存", ActionKind.Primary) {
+            onSave(if (limited && start != end) app.resound.skills.SkillPushWindow(start, end) else null)
+        }
+    }
+    picking?.let { which ->
+        app.resound.ui.verify.WheelTimeSheet(if (which == 0) "从几点开始推送" else "到几点停止推送", if (which == 0) start else end,
+            onDismiss = { picking = null }) { if (which == 0) start = it else end = it; picking = null }
+    }
+}
+
 private fun statusLine(st: SkillStatus?): Pair<String, Boolean>? {
     val lastResult = st?.lastResult
     val lastRunAt = st?.lastRunAt
@@ -357,6 +409,24 @@ private fun SkillDetail(s: Skill, st: SkillStatus?, repo: SkillRepository, prese
                             style = RsType.caption, color = c.textSecondary)
                     }
                     Toggle(s.push) { repo.setPush(s.id, it) }
+                }
+                // 只有整理后自动出卡的技能需要时段：定时技能的时间就是推送时间
+                val local = repo as? app.resound.skills.LocalSkillRepository
+                if (s.trigger is SkillTrigger.AfterDigest && s.push && local != null) {
+                    val windows by local.pushWindows.collectAsStateWithLifecycle()
+                    val window = windows[s.id]
+                    var pickWindow by remember { mutableStateOf(false) }
+                    Spacer(Modifier.height(14.dp))
+                    Row(Modifier.fillMaxWidth().springClick { pickWindow = true }, verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("推送时段", style = RsType.body, color = c.text)
+                            Text("时段外出的卡照样进时间线，到点合成一条通知", style = RsType.caption, color = c.textSecondary)
+                        }
+                        Text(windowLabel(window), style = RsType.subhead, color = c.accent)
+                    }
+                    if (pickWindow) PushWindowSheet(window, onDismiss = { pickWindow = false }) {
+                        local.setPushWindow(s.id, it); pickWindow = false
+                    }
                 }
             }
         }

@@ -54,7 +54,7 @@ data class Membership(
 }
 data class QueuedMembership(val tier: MemberTier, val startsAt: Long, val endsAt: Long, val tierName: String = tier.wire)
 /** 会员档位：编号、名字和高低都由服务端下发，App 不写死档位，服务端加档不用发版 */
-@kotlin.jvm.JvmInline value class MemberTier(val wire: String) {
+data class MemberTier(val wire: String) {
     companion object { val Plus = MemberTier("plus"); val Pro = MemberTier("pro") }
 }
 /** 本期剩余不到 20%；会员 3 天内到期 */

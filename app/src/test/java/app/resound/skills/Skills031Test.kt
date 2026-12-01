@@ -79,7 +79,7 @@ class Skills031Test {
     }
 
     @Test fun parsesOfficialAndRejectsInvalidKeyTypeAndBounds() {
-        assertEquals(listOf("timeline", "review", "meeting", "evening_note", "weekly", "mood_diary"), files.skills.value.map { it.id })
+        assertEquals(listOf("timeline", "review", "meeting", "evening_note", "weekly", "mood_diary", "class_notes"), files.skills.value.map { it.id })
         val text = SkillJson.encode(official().first().first)
         listOf(JSONObject(text).put("id", "../escape"), JSONObject(text).put("maxCardsPerDay", 21),
             JSONObject(text).put("trigger", JSONObject().put("type", "Daily").put("minutes", 1440))).forEach {

@@ -3,6 +3,7 @@ package app.resound.skills
 import app.resound.diagnostics.FailureNotes
 
 import app.resound.data.TranscriptLineEntity
+import app.resound.data.MemoryDao
 // core 的 SkillInput、SkillMergeResult 与本包类型同名，保留全限定名。
 import app.resound.skills.core.*
 import app.resound.digest.snapshot
@@ -18,15 +19,24 @@ internal open class RoomSkillInputStore(private val dao: SkillDao) : SkillInputS
 }
 internal fun SkillInput.snapshot() = app.resound.skills.core.SkillInput(data, lines.mapValues { it.value.skillSnapshot() })
 
-internal class RoomSkillRunStore(private val dao: SkillDao) : RoomSkillInputStore(dao), SkillRunStore {
+internal class RoomSkillRunStore(
+ private val dao: SkillDao,
+ private val memory: MemoryDao,
+ private val deferPhone: (String) -> Boolean,
+) : RoomSkillInputStore(dao), SkillRunStore {
  override suspend fun runsOf(id: String) = dao.runsOf(id).map { it.snapshot() }
  override suspend fun newEventStarts(since: Long,until: Long) = dao.newEventStarts(since,until)
- override suspend fun mergeWithReason(row: SkillCardData,max: Int,manual: Boolean): app.resound.skills.core.SkillMergeResult =
-  when(val result = dao.mergeWithReason(row.android(),max,manual)) {
+ override suspend fun mergeWithReason(row: SkillCardData,max: Int,manual: Boolean): app.resound.skills.core.SkillMergeResult = dao.transaction {
+  val incoming = row.android().copy(phoneNotificationPending = !manual && deferPhone(row.skillId))
+  when(val result = dao.mergeWithReason(incoming,max,manual)) {
    SkillMergeResult.Deleted -> app.resound.skills.core.SkillMergeResult.Deleted
    is SkillMergeResult.Full -> app.resound.skills.core.SkillMergeResult.Full(result.count)
-   is SkillMergeResult.Saved -> app.resound.skills.core.SkillMergeResult.Saved(result.row.snapshot(),result.isNew)
+   is SkillMergeResult.Saved -> {
+    if (row.skillId == CLASSROOM_SKILL_ID) memory.addClassroomHomework(row)
+    app.resound.skills.core.SkillMergeResult.Saved(result.row.snapshot(),result.isNew)
+   }
   }
+ }
  override suspend fun run(row: SkillRunData) { dao.run(row.android()) }
  override suspend fun trimRuns(before: Long) = dao.trimRuns(before)
 }

@@ -17,7 +17,7 @@ class SkillExecution(
  private val hotwords: () -> List<String>,
  private val appName: () -> String,
  private val usage: suspend (String, SkillReply) -> Unit,
- private val push: suspend (SkillCard) -> Unit,
+ private val push: suspend (SkillCard, Boolean) -> Unit,
  private val decorate: suspend (SkillCard) -> SkillCard,
  private val beforeWeeklyReview: suspend () -> Unit,
  private val running: (String,Boolean) -> Unit,
@@ -120,9 +120,10 @@ class SkillExecution(
                                         is SkillMergeResult.Full -> { skippedReason = "今天已经有 ${merged.count} 张，达到每天上限"; continue }
                                         is SkillMergeResult.Saved -> merged
                                     }
-                                    cards.removeAll { it.id == saved.row.id }; cards += decorate(saved.row.card())
+                                    val card = decorate(saved.row.card())
+                                    cards.removeAll { it.id == saved.row.id }; cards += card
                                     if (auto && skill.push && saved.isNew) {
-                                        try { push(decorate(saved.row.card())) }
+                                        try { push(card, saved.row.phoneNotificationPending) }
                                         catch (e: CancellationException) { throw e }
                                         catch (caught: Exception) {
                                             FailureNotes.record("skills/core/SkillExecution.kt:109", caught)

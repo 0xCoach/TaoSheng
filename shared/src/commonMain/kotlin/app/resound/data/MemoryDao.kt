@@ -182,6 +182,9 @@ abstract class MemoryDao {
         ORDER BY i.statusChangedAt DESC, i.id DESC LIMIT 30""")
     abstract suspend fun ignoredForDigest(since: Long): List<MemoryItemEntity>
 
+    @Query("SELECT * FROM memory_items WHERE origin = :origin AND createdAt >= :since")
+    abstract suspend fun itemsOfOriginSince(origin: String, since: Long): List<MemoryItemEntity>
+
     @Query("""UPDATE memory_items SET doneHintLineId = :line, doneHintAt = :at
         WHERE id = :id AND deleted = 0 AND mergedInto IS NULL AND status IN ('Pending', 'Accepted')
         AND category IN ('待办', '约定') AND doneHintLineId IS NULL

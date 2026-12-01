@@ -13,9 +13,11 @@ import app.resound.net.Arr as JSONArray
     val generatedAt: Long, val manual: Boolean, val deletedAt: Long? = null,
     /** 合并后的旧 entity 也要保留，避免换 entity 后软删除失效。 */
     val aliasesJson: String = "[]",
+    val editedValuesJson: String? = null,
+    val phoneNotificationPending: Boolean = false,
 ) {
     fun card() = SkillCard(id, skillId, skillName, icon, LocalDate.fromEpochDays(date.toInt()), at, endAt, title, summary,
-        SkillJson.fields(JSONArray(fieldsJson)), SkillJson.values(JSONObject(valuesJson)),
+        SkillJson.fields(JSONArray(fieldsJson)), SkillJson.values(JSONObject(editedValuesJson ?: valuesJson)),
         JSONArray(evidenceJson).elements().map { (it as Number).toLong() }, generatedAt, manual)
     fun entities() = JSONArray(aliasesJson).elements().map { it.toString() }.toSet() + entity
 }

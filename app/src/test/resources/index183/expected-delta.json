@@ -39,18 +39,18 @@
   ],
   "version": {
     "oldLine": "user_version=33",
-    "newLine": "user_version=45",
+    "newLine": "user_version=46",
     "occurrences": 1
   },
   "identity": {
     "table": "room_master_table",
     "columns": "columns=[\"id\",\"identity_hash\"]",
     "oldRow": "[{\"integer\":42},{\"text\":\"c8e25a89cb4bb9cf5903037158d9d8d3\"}]",
-    "newRow": "[{\"integer\":42},{\"text\":\"b523aa46663c2795694c26f9d3daeb1a\"}]",
+    "newRow": "[{\"integer\":42},{\"text\":\"bf03529d5ce0f57c364db62d16636d8e\"}]",
     "occurrences": 1
   },
   "oldIdentityHash": "c8e25a89cb4bb9cf5903037158d9d8d3",
-  "newIdentityHash": "b523aa46663c2795694c26f9d3daeb1a",
+  "newIdentityHash": "bf03529d5ce0f57c364db62d16636d8e",
   "oldSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
     "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c8e25a89cb4bb9cf5903037158d9d8d3')"
@@ -514,6 +514,14 @@
       "insertSql": "ALTER TABLE llm_usage_v2 ADD COLUMN cachedTokens INTEGER NOT NULL DEFAULT 0",
       "masterFreshLine": "[\"table\",\"llm_usage_v2\",\"llm_usage_v2\",\"CREATE TABLE `llm_usage_v2` (`day` TEXT NOT NULL, `purpose` TEXT NOT NULL, `promptTokens` INTEGER NOT NULL, `completionTokens` INTEGER NOT NULL, `calls` INTEGER NOT NULL, `cachedTokens` INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(`day`, `purpose`))\"]",
       "note": "卡 233：缓存命中输入 token"
+    },
+    {
+      "table": "skill_cards",
+      "insertSql": "ADD COLUMN editedValuesJson TEXT, phoneNotificationPending INTEGER NOT NULL DEFAULT 0",
+      "masterFreshLine": "[\"table\",\"skill_cards\",\"skill_cards\",\"CREATE TABLE `skill_cards` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `skillId` TEXT NOT NULL, `skillVersion` INTEGER NOT NULL, `skillName` TEXT NOT NULL, `icon` TEXT NOT NULL, `date` INTEGER NOT NULL, `entity` TEXT NOT NULL, `at` INTEGER NOT NULL, `endAt` INTEGER, `title` TEXT NOT NULL, `summary` TEXT NOT NULL, `fieldsJson` TEXT NOT NULL, `valuesJson` TEXT NOT NULL, `evidenceJson` TEXT NOT NULL, `generatedAt` INTEGER NOT NULL, `manual` INTEGER NOT NULL, `deletedAt` INTEGER, `aliasesJson` TEXT NOT NULL, `editedValuesJson` TEXT, `phoneNotificationPending` INTEGER NOT NULL DEFAULT 0)\"]",
+      "columnsOldLine": "columns=[\"id\",\"skillId\",\"skillVersion\",\"skillName\",\"icon\",\"date\",\"entity\",\"at\",\"endAt\",\"title\",\"summary\",\"fieldsJson\",\"valuesJson\",\"evidenceJson\",\"generatedAt\",\"manual\",\"deletedAt\",\"aliasesJson\"]",
+      "columnsNewLine": "columns=[\"id\",\"skillId\",\"skillVersion\",\"skillName\",\"icon\",\"date\",\"entity\",\"at\",\"endAt\",\"title\",\"summary\",\"fieldsJson\",\"valuesJson\",\"evidenceJson\",\"generatedAt\",\"manual\",\"deletedAt\",\"aliasesJson\",\"editedValuesJson\",\"phoneNotificationPending\"]",
+      "dataSuffix": ",null,{\"integer\":0}]"
     }
   ]
 }

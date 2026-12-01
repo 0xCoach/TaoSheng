@@ -14,10 +14,21 @@ import app.resound.scheduling.PipelineResult
 import app.resound.scheduling.PipelineStages
 import kotlinx.coroutines.CancellationException
 
+internal const val FOREGROUND_DIGEST = "foreground-digest"
+
 /** 安卓阶段适配；顺序、force/manual 和重试汇总都由 shared 决定。 */
-internal class AndroidPipeline(private val app: ResoundApp) : PipelineStages {
-    suspend fun run(mode: String, manual: Boolean, timing: (String, Long) -> Unit,
+internal class AndroidPipeline(
+    private val app: ResoundApp,
+    private val mode: String,
+    private val onIntervalDeferred: (() -> Unit)?,
+) : PipelineStages {
+    suspend fun run(manual: Boolean, timing: (String, Long) -> Unit,
                     skipped: (String) -> Unit): PipelineResult {
+        if (mode == FOREGROUND_DIGEST) {
+            val start = SystemClock.elapsedRealtime()
+            return try { PipelineResult(digest = organize(force = true, manual = false)) }
+            finally { timing("整理", SystemClock.elapsedRealtime() - start) }
+        }
         val pending = app.database.transcribe().pendingMillis()
         val skip = if (mode == PipelineModes.DIGEST) {
             val settings = AppGraph.transcribeSettings
@@ -49,7 +60,9 @@ internal class AndroidPipeline(private val app: ResoundApp) : PipelineStages {
 
     override suspend fun organize(force: Boolean, manual: Boolean): DigestOutcome {
         PipelineProgress.stage(Stage.Digest)
-        val result = app.voiceprintRepository.withStableResults { app.digestRunner.runOutcome(force, manual) }
+        val result = app.voiceprintRepository.withStableResults {
+            app.digestRunner.runOutcome(force, manual, foreground = mode == FOREGROUND_DIGEST, onIntervalDeferred = onIntervalDeferred)
+        }
         app.voiceprintRepository.cleanupAudio()
         if (AppGraph.isLlmBalanceReady) {
             try { AppGraph.llmBalance.refresh() }

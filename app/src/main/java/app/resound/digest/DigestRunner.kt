@@ -137,6 +137,8 @@ class DigestRunner(
 
     /** 按这一轮预计实际用的模型分批：主模型冷却、实际走备用模型时，用两者中较小的预算。 */
     private suspend fun batchChars(preset: LlmPreset): Int {
+        // 官方服务固定按评测选定的批次整理，不随自适应上限缩小
+        if (official(preset) && settings.failover.expected(preset).id == preset.id) return DigestBatches.OFFICIAL_MAX_CHARS
         val primary = settings.batchBudget.current(preset, settings.deepThinking.value)
         val actual = settings.failover.expected(preset)
         val chars = if (actual.id == preset.id) primary else minOf(primary, settings.batchBudget.current(actual, settings.deepThinking.value))
@@ -288,7 +290,7 @@ class DigestRunner(
                             reply
                         } catch (e: LlmException) {
                             if (thinkingChars > 0) settings.batchBudget.observedThinking(p, settings.deepThinking.value)
-                            settings.batchBudget.failed(p, e.type in setOf(LlmError.TooSlow, LlmError.Truncated))
+                            settings.batchBudget.failed(p, e.type == LlmError.TooSlow)
                             val hint = settings.slowStreak.result(p, e.type == LlmError.TooSlow)
                             if (hint != null) throw LlmException(e.type, e.status, hint, e.usage, e.truncated)
                             throw e

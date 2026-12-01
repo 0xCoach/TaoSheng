@@ -2,8 +2,8 @@ package app.resound.digest
 
 object DigestBatches {
         const val MAX_LINES = 600
-        /** 官方服务的模型输出上限 8192 token：密集对话 600 句一批会写不完，减半 */
-        const val OFFICIAL_MAX_LINES = 300
+        /** 官方服务整理先思考、输出上限更大；按真实录音评测，同一轮不再切碎、每批这么大时质量不降、请求减少 */
+        const val OFFICIAL_MAX_LINES = 400
         const val OFFICIAL_MAX_CHARS = 20_000
         const val MAX_FORMAT_FAILURES = 3
         const val PROBE_SYSTEM = "你是格式检测助手，只输出 JSON。"

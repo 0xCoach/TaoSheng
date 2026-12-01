@@ -57,6 +57,7 @@ import app.resound.ui.theme.RsType
 import app.resound.ui.verify.RsCard
 import app.resound.ui.verify.RsSheet
 import app.resound.ui.verify.springClick
+import androidx.compose.ui.text.withStyle
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -299,6 +300,13 @@ fun EnvSoundPage(repo: EnvSoundRepository, bottomPadding: Dp) {
             RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
                 Text("疑似影视外放", style = RsType.body, color = c.text)
                 Text("有人声、配乐很强、又没认出是你。没有配乐的新闻、口播识别不了，照常记录", style = RsType.caption, color = c.textSecondary)
+                Text(androidx.compose.ui.text.buildAnnotatedString {
+                        append("这里管电视、电脑等其他设备放的声音，靠听声音判断，可能认错。手机自己放的声音在")
+                        withStyle(androidx.compose.ui.text.SpanStyle(color = c.accent)) { append("「语音转写 › 外放的声音」") }
+                        append("里设置")
+                    },
+                    style = RsType.caption, color = c.textTertiary,
+                    modifier = Modifier.padding(top = 4.dp).springClick { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Transcript) })
                 Spacer(Modifier.height(12.dp))
                 Segmented(MediaMode.entries.map { it.title }, MediaMode.entries.indexOf(s.media)) { set(s.copy(media = MediaMode.entries[it])) }
             }

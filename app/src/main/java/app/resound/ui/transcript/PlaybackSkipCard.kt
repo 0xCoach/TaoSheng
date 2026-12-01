@@ -34,6 +34,7 @@ import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
 import app.resound.ui.topic.ChoicePill
 import app.resound.ui.verify.springClick
+import androidx.compose.ui.text.withStyle
 
 private val modeTitle = mapOf(PlaybackMode.Digest to "转写并整理", PlaybackMode.Transcribe to "只转写", PlaybackMode.Skip to "不记")
 private val ruleTitle = mapOf(PlaybackOverride.Default to "跟默认", PlaybackOverride.Digest to "转写并整理",
@@ -58,6 +59,14 @@ internal fun PlaybackSkipCard(local: Boolean, topDivider: Boolean = true) {
         },
         style = RsType.caption, color = c.textSecondary,
     )
+    // 和环境声音里的“疑似影视外放”管的来源不同，写明并给跳转
+    Text(androidx.compose.ui.text.buildAnnotatedString {
+            append("这里只管手机自己放出来的声音，判断准确。电视、电脑等其他设备的声音在")
+            withStyle(androidx.compose.ui.text.SpanStyle(color = c.accent)) { append("「环境声音 › 疑似影视外放」") }
+            append("里设置")
+        },
+        style = RsType.caption, color = c.textTertiary,
+        modifier = Modifier.padding(top = 4.dp).springClick { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.EnvSound) })
     Spacer(Modifier.height(10.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         PlaybackMode.entries.forEach { m -> ChoicePill(modeTitle.getValue(m), prefs.mode == m, Modifier.weight(1f)) { settings.setDefault(m) } }

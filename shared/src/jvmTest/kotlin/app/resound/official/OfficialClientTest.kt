@@ -94,17 +94,31 @@ class OfficialClientTest {
         override fun consentProcessors(revision: String) { consentedProcessorsRevision.value = revision }
     }, Dispatchers.Unconfined, { 1000L }, experience) { "request-ask" }
 
-    @Test fun experienceDigestAndAskShareConfirmationAndNeverSendTextOnDecline() = runBlocking {
+    private class ExperienceRig(val llm: OfficialLlm, val sent: MutableList<String>, val experience: TestExperience,
+                                val processorCalls: () -> Int, val close: () -> Unit)
+    private class TestExperience : ExperienceConsentSettings {
+        var accepted: String? = null
+        var declined: String? = null
+        override fun acceptedExperienceRevision() = accepted
+        override fun acceptExperienceRevision(revision: String) { accepted = revision }
+        override fun declinedExperienceRevision() = declined
+        override fun declineExperienceRevision(revision: String) { declined = revision }
+    }
+
+    /** sent 记每次真正发出的请求：purpose/体验或已购 */
+    private fun experienceRig(wallet: String = walletJson): ExperienceRig {
+        var processorCalls = 0
         val sent = mutableListOf<String>()
         val engine = MockEngine { request ->
             when (val path = request.url.fullPath) {
-                "/v1/processors" -> respond("""{"revision":"trial-v1","processors":[],"trainingUse":"unverified"}""")
-                "/v1/trial/claim" -> respond(walletJson)
+                "/v1/processors" -> { processorCalls++; respond("""{"revision":"trial-v1","processors":[],"trainingUse":"unverified"}""") }
+                "/v1/trial/claim", "/v1/wallet" -> respond(wallet)
                 "/v1/chat/completions" -> {
                     assertEquals("trial-v1", request.headers["X-TaoEcho-Processors-Revision"])
                     val body = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
-                    assertEquals("v1", body.text("experienceConsent"))
-                    sent += body.text("purpose")
+                    val trial = body["experienceConsent"] != null
+                    assertEquals("体验点与已购点数二选一", trial, body["creditSource"] == null)
+                    sent += body.text("purpose") + "/" + if (trial) "体验" else "已购"
                     respond("""{"choices":[{"message":{"content":"完成"}}]}""",
                         headers = headersOf(HttpHeaders.ContentType, "application/json"))
                 }
@@ -113,82 +127,66 @@ class OfficialClientTest {
         }
         val http = networkClient(engine, NetworkTimeouts(1000, 1000, 1000))
         val requests = OfficialRequests(OfficialHttpTransport { http }, Device("phone"), { 1000L }, { "p1" })
-        val experience = object : ExperienceConsentSettings {
-            var accepted: String? = null
-            override fun acceptedExperienceRevision() = accepted
-            override fun acceptExperienceRevision(revision: String) { accepted = revision }
-        }
-        val llm = chat(service(requests), requests, experience)
-        suspend fun confirmation() = withTimeout(5_000) { llm.experienceConfirmation.filterNotNull().first() }
-        try {
-            val automatic = runCatching {
-                withContext(DeferExperienceConfirmation) { llm.json("整理", "原话", null) }
-            }.exceptionOrNull() as OfficialException
-            assertEquals(OfficialError.ProcessorsChanged, automatic.error)
-            assertNull(llm.experienceConfirmation.value)
-            // 后台没确认：记下来等打开 App 再问
-            assertEquals("trial-v1", llm.experiencePending.value?.revision)
-            // 界面不在前台（没人看确认框）：立刻失败，不干等 2 分钟
-            val unattended = runCatching { withTimeout(2_000) { llm.json("整理", "原话", null) } }.exceptionOrNull() as OfficialException
-            assertEquals(OfficialError.ProcessorsChanged, unattended.error)
-
-            val declined = async { runCatching { llm.json("整理", "原话", null) } }
-            confirmation().resolve(false)
-            assertEquals(OfficialError.ProcessorsChanged, (declined.await().exceptionOrNull() as OfficialException).error)
-            assertTrue(sent.isEmpty())
-            assertNull(experience.accepted)
-
-            val accepted = async { llm.json("整理", "原话", null) }
-            confirmation().resolve(true)
-            assertEquals("完成", accepted.await().content)
-            assertEquals("trial-v1", experience.accepted)
-            assertNull(llm.experiencePending.value)
-
-            withTimeout(5_000) {
-                llm.stream("""[{"role":"user","content":"问答"}]""", {}, { _, _ -> }, null)
-            }
-            assertNull(llm.experienceConfirmation.value)
-            assertEquals(listOf("digest", "ask"), sent)
-        } finally { http.close() }
+        val experience = TestExperience()
+        return ExperienceRig(chat(service(requests), requests, experience), sent, experience, { processorCalls }, { http.close() })
     }
 
-    @Test fun backgroundExperienceIsConfirmedOnOpenThenDigestGoesThrough() = runBlocking {
-        var processorCalls = 0
-        val sent = mutableListOf<String>()
-        val engine = MockEngine { request ->
-            when (val path = request.url.fullPath) {
-                "/v1/processors" -> { processorCalls++; respond("""{"revision":"trial-v1","processors":[],"trainingUse":"unverified"}""") }
-                "/v1/trial/claim" -> respond(walletJson)
-                "/v1/chat/completions" -> {
-                    sent += "chat"
-                    respond("""{"choices":[{"message":{"content":"完成"}}]}""", headers = headersOf(HttpHeaders.ContentType, "application/json"))
-                }
-                else -> error("意外请求：$path")
-            }
-        }
-        val http = networkClient(engine, NetworkTimeouts(1000, 1000, 1000))
-        val requests = OfficialRequests(OfficialHttpTransport { http }, Device("phone"), { 1000L }, { "p1" })
-        val experience = object : ExperienceConsentSettings {
-            var accepted: String? = null
-            override fun acceptedExperienceRevision() = accepted
-            override fun acceptExperienceRevision(revision: String) { accepted = revision }
-        }
-        val llm = chat(service(requests), requests, experience)
+    private suspend fun ExperienceRig.confirmation() = withTimeout(5_000) { llm.experienceConfirmation.filterNotNull().first() }
+
+    @Test fun experienceAgreeUsesTrialForDigestAndAskAndAsksOnce() = runBlocking {
+        val rig = experienceRig()
         try {
-            val first = runCatching { withContext(DeferExperienceConfirmation) { llm.json("整理", "原话", null) } }.exceptionOrNull() as OfficialException
-            assertEquals(OfficialError.ProcessorsChanged, first.error)
-            assertTrue(sent.isEmpty())
-            assertTrue(llm.acceptPendingExperience())
-            assertEquals("trial-v1", experience.accepted)
-            assertNull(llm.experiencePending.value)
-            assertEquals("完成", withContext(DeferExperienceConfirmation) { llm.json("整理", "原话", null) }.content)
-            assertEquals("完成", withContext(DeferExperienceConfirmation) { llm.json("整理", "原话", null) }.content)
-            assertEquals(listOf("chat", "chat"), sent)
-            assertEquals("处理方名单缓存，不必每次请求都拉", 1, processorCalls)
-            // 暂不使用：这次不再问，之后后台用到会重新记下
-            llm.dismissPendingExperience()
-            assertNull(llm.experiencePending.value)
-        } finally { http.close() }
+            val accepted = async { rig.llm.json("整理", "原话", null) }
+            rig.confirmation().resolve(true)
+            assertEquals("完成", accepted.await().content)
+            assertEquals("trial-v1", rig.experience.accepted)
+            withTimeout(5_000) { rig.llm.stream("""[{"role":"user","content":"问答"}]""", {}, { _, _ -> }, null) }
+            assertNull(rig.llm.experienceConfirmation.value)
+            assertEquals(listOf("digest/体验", "ask/体验"), rig.sent)
+        } finally { rig.close() }
+    }
+
+    @Test fun experienceDeclineStillDigestsWithPaidCreditsAndDoesNotAskAgain() = runBlocking {
+        val rig = experienceRig()
+        try {
+            val declined = async { rig.llm.json("整理", "原话", null) }
+            rig.confirmation().resolve(false)
+            assertEquals("完成", declined.await().content)
+            assertEquals("trial-v1", rig.experience.declined)
+            assertNull(rig.experience.accepted)
+            assertEquals("完成", withTimeout(2_000) { rig.llm.json("整理", "原话", null) }.content)
+            assertNull(rig.llm.experienceConfirmation.value)
+            assertEquals(listOf("digest/已购", "digest/已购"), rig.sent)
+        } finally { rig.close() }
+    }
+
+    @Test fun backgroundExperienceDigestsWithPaidThenAsksOnOpen() = runBlocking {
+        val rig = experienceRig()
+        try {
+            // 后台：不弹框不干等，先扣已购点数照常整理，记下等打开 App 再问
+            assertEquals("完成", withContext(DeferExperienceConfirmation) { rig.llm.json("整理", "原话", null) }.content)
+            // 界面不在前台（没人看确认框）也一样
+            assertEquals("完成", withTimeout(2_000) { rig.llm.json("整理", "原话", null) }.content)
+            assertEquals("trial-v1", rig.llm.experiencePending.value?.revision)
+            assertTrue(rig.llm.acceptPendingExperience())
+            assertNull(rig.llm.experiencePending.value)
+            assertEquals("完成", withContext(DeferExperienceConfirmation) { rig.llm.json("整理", "原话", null) }.content)
+            assertEquals(listOf("digest/已购", "digest/已购", "digest/体验"), rig.sent)
+            assertEquals("处理方名单缓存，不必每次请求都拉", 1, rig.processorCalls())
+        } finally { rig.close() }
+    }
+
+    @Test fun trialOnlyWalletWaitsForAnswerThenReportsNoCreditsOnDecline() = runBlocking {
+        val rig = experienceRig(walletJson.replace("\"paidTokensRemaining\":750", "\"paidTokensRemaining\":0"))
+        try {
+            val waiting = runCatching { withContext(DeferExperienceConfirmation) { rig.llm.json("整理", "原话", null) } }.exceptionOrNull() as OfficialException
+            assertEquals(OfficialError.ProcessorsChanged, waiting.error)
+            rig.llm.dismissPendingExperience()
+            assertEquals("trial-v1", rig.experience.declined)
+            val none = runCatching { withContext(DeferExperienceConfirmation) { rig.llm.json("整理", "原话", null) } }.exceptionOrNull() as OfficialException
+            assertEquals(OfficialError.InsufficientCredits, none.error)
+            assertTrue(rig.sent.isEmpty())
+        } finally { rig.close() }
     }
 
     @Test fun a3SignedDigestUsesBatchIdAndUpdatesWallet() = kotlinx.coroutines.runBlocking {

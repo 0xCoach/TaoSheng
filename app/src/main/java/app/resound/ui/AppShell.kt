@@ -92,7 +92,8 @@ fun AppShell(tabs: List<Pair<String, @Composable () -> Unit>>, request: Pair<Int
                 if (app.resound.AppGraph.officialLlm?.acceptPendingExperience() == true) app.resound.AppGraph.memory.runNow()
             },
             experience = true,
-            onDismiss = { app.resound.AppGraph.officialLlm?.dismissPendingExperience() },
+            // 不同意也照常整理：改扣已购点数、会员额度
+            onDismiss = { app.resound.AppGraph.officialLlm?.dismissPendingExperience(); app.resound.AppGraph.memory.runNow() },
         )
     }
     Box(Modifier.fillMaxSize().background(c.background)) {

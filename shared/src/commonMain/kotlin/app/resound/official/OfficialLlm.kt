@@ -45,6 +45,9 @@ object DeferExperienceConfirmation : AbstractCoroutineContextElement(Key) {
 interface ExperienceConsentSettings {
     fun acceptedExperienceRevision(): String?
     fun acceptExperienceRevision(revision: String)
+    /** 用户选了“暂不使用”体验点：之后照常整理，改扣已购点数或会员额度 */
+    fun declinedExperienceRevision(): String? = null
+    fun declineExperienceRevision(revision: String) {}
 }
 
 class OfficialLlm(
@@ -89,37 +92,48 @@ class OfficialLlm(
         return true
     }
 
-    /** 暂不使用：这次不再弹；之后后台再用到体验点时会重新记下 */
-    fun dismissPendingExperience() { pendingExperience.value = null }
+    /** 暂不使用：记下来，之后照常整理、不用体验点，也不再问 */
+    fun dismissPendingExperience() {
+        val policy = pendingExperience.value ?: return
+        experienceSettings?.declineExperienceRevision(policy.revision)
+        pendingExperience.value = null
+    }
 
-    // 处理方名单几分钟内不变，每次请求都拉一遍既慢又多一个失败点
+    // 处理方名单基本不变：缓存一天；服务端说名单变了（PROCESSORS_CHANGED）时立刻丢掉重拉
     private var policyCache: Pair<Long, Processors>? = null
     private suspend fun currentPolicy(): Processors {
         policyCache?.let { (at, p) -> if (now() - at in 0 until POLICY_TTL_MS) return p }
         return client.processors().also { policyCache = now() to it }
     }
 
-    private suspend fun confirmExperience(policy: Processors, experience: ExperienceConsentSettings) =
+    /** 这次是否用体验点：true 用体验点；false 不用（改扣已购点数、会员额度） */
+    private suspend fun confirmExperience(policy: Processors, experience: ExperienceConsentSettings): Boolean =
         consentLock.withLock {
-            if (experience.acceptedExperienceRevision() != policy.revision) {
-                // 后台调用，或者界面不在前台（没人看着确认框）：不干等，记下来等打开 App 再确认
+            val accepted = experience.acceptedExperienceRevision() == policy.revision
+            if (!accepted) {
+                if (experience.declinedExperienceRevision() == policy.revision) return@withLock false
+                // 后台调用，或者界面不在前台（没人看着确认框）：不干等；这次先不用体验点，打开 App 再问
                 if (coroutineContext[DeferExperienceConfirmation.Key] != null || confirmation.subscriptionCount.value == 0) {
                     pendingExperience.value = policy
-                    throw OfficialException(OfficialError.ProcessorsChanged)
+                    return@withLock false
                 }
                 val request = ExperienceConfirmation(policy)
                 confirmation.value = request
-                val accepted = try {
+                val decision = try {
                     withTimeoutOrNull(120_000L) { request.decision.await() }
                 } finally {
                     confirmation.value = null
                 }
-                if (accepted != true) throw OfficialException(OfficialError.ProcessorsChanged)
+                if (decision != true) {
+                    if (decision == false) experience.declineExperienceRevision(policy.revision)
+                    return@withLock false
+                }
                 experience.acceptExperienceRevision(policy.revision)
                 pendingExperience.value = null
             }
             if (settings.consentedProcessorsRevision.value != policy.revision) settings.consentProcessors(policy.revision)
             rejectedRevisions.update { it - policy.revision }
+            true
         }
 
     suspend fun json(system: String, user: String, trace: NetworkTrace?): NetReply {
@@ -206,16 +220,26 @@ class OfficialLlm(
                     trialChecked = true
                 }
             }
-            val usesExperience = isExperiencePolicy &&
+            val hasTrial = isExperiencePolicy &&
                 ((client.wallet.value?.trialMillicredits ?: 0) > 0 || client.refreshWallet().trialMillicredits > 0)
-            if (usesExperience && policy != null && experience != null) confirmExperience(policy, experience)
-            val revision = settings.consentedProcessorsRevision.value
+            val usesExperience = hasTrial && policy != null && experience != null && confirmExperience(policy, experience)
+            // 有体验点但不用（没同意或还没问到）：照常整理，改扣已购点数、会员额度
+            val paidOnly = hasTrial && !usesExperience
+            if (paidOnly) {
+                val wallet = client.wallet.value
+                if (wallet == null || wallet.paidMillicredits + (wallet.subscriptionMillicredits ?: 0L) <= 0) {
+                    // 只有体验点：还没问到的等打开 App 再问；已经拒绝的就是额度不足
+                    throw OfficialException(if (pendingExperience.value != null) OfficialError.ProcessorsChanged else OfficialError.InsufficientCredits)
+                }
+            }
+            val revision = if (paidOnly) policy!!.revision else settings.consentedProcessorsRevision.value
             if (revision.isNullOrBlank() || revision in rejectedRevisions.value || (policy != null && policy.revision != revision)) {
                 throw OfficialException(OfficialError.ProcessorsChanged)
             }
             val body = buildJsonObject {
                 put("purpose", feature.wire)
                 if (usesExperience) put("experienceConsent", "v1")
+                if (paidOnly) put("creditSource", "paid")
                 put("requestId", requestId ?: newRequestId())
                 put("messages", messages)
                 put("stream", stream)
@@ -281,4 +305,4 @@ class OfficialLlm(
     }
 }
 
-private const val POLICY_TTL_MS = 5 * 60_000L
+private const val POLICY_TTL_MS = 24 * 3600_000L

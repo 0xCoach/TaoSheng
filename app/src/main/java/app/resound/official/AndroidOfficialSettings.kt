@@ -31,6 +31,13 @@ internal class AndroidOfficialSettings(private val prefs: SharedPreferences) : O
     override fun markCloudAsrIntroSeen() { prefs.edit().putBoolean("cloudIntro", true).apply() }
     override fun acceptedExperienceRevision(): String? = prefs.getString("experienceConsent", null)
 
+    override fun declinedExperienceRevision(): String? = prefs.getString("experienceDeclined", null)
+
+    override fun declineExperienceRevision(revision: String) {
+        require(revision.isNotBlank())
+        check(prefs.edit().putString("experienceDeclined", revision).commit())
+    }
+
     override fun acceptExperienceRevision(revision: String) {
         require(revision.isNotBlank())
         check(prefs.edit().putString("experienceConsent", revision).commit())

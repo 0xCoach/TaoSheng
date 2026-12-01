@@ -702,7 +702,7 @@ private fun RulesCard(catalog: Catalog?) {
             "整理、问问、语音转写都按实际消耗扣点，每一笔都能在明细里看到。",
             "扣点标准公开；调整前会在这里提前公告，只影响之后的使用。",
             "服务出故障、或整理没写完被截断时不扣点。",
-            "使用官方服务时，涛声服务器不保存录音和原文；各服务商的数据处理方式见隐私政策。体验点能用于哪些功能，以领取时的说明为准。用你自己的密钥时不经过官方服务器。",
+            "体验点可用于整理和问问，适用范围以额度页显示为准。数据处理方式见隐私政策。用你自己的密钥时不经过官方服务器。",
         )
         lines.forEach { Text("· $it", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp)) }
         catalog?.notices?.forEach { n -> Text("公告：${n.text}", style = RsType.subhead, color = c.warning, modifier = Modifier.padding(top = 8.dp)) }
@@ -723,8 +723,7 @@ internal fun ConsentSheet(
     val c = Rs.colors
     val uri = LocalUriHandler.current
     val message = when {
-        experience -> "使用体验点时，涛声会把完成整理或问答所需的文字发给体验服务的模型服务商；录音仍留在本机，涛声服务器不保存原文。" +
-            "这家服务商是否会把数据用于训练模型，涛声无法确认。介意的话可以选“暂不使用”，改用自己的密钥或已购点数。"
+        experience -> "使用体验点时，涛声会将完成整理或问答所需的文字发送给模型服务商，涛声服务器不保存发送的原文，录音仍留在本机。"
         cloudAsr && p.trainingUse == "unverified" -> "使用官方云转写时，录音会发给转写服务商识别，涛声服务器不保存录音。"
         p.trainingUse == "unverified" -> "使用官方服务时，涛声会将完成所选功能所需的数据发送给对应的服务商。具体处理方式见隐私政策。"
         else -> "录音和文字会经官方服务器交给国内的大模型服务商处理。官方服务器不保存；服务商依法会在必要的最短时间内保存调用记录，用于内容安全审核" +

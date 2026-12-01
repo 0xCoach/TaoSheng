@@ -21,7 +21,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import org.json.JSONArray
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 
 
 
@@ -63,6 +65,7 @@ class DigestRunner(
 
     private val prefs = context.getSharedPreferences("digest-state", Context.MODE_PRIVATE)
     private val gate = Mutex()
+    @Volatile private var lastForegroundAt: Long? = null
     // 数据库暂时不能写时保留本进程已收到的响应；进程死亡则由请求标记阻止自动重发。
     private var unsavedReply: Pair<PendingDigest, Long>? = null
     private val actualModels = mutableMapOf<String, String>()
@@ -82,32 +85,46 @@ class DigestRunner(
     suspend fun run(force: Boolean? = null, manual: Boolean = false): Boolean =
         runOutcome(force, manual) is DigestOutcome.Retryable
 
+    internal suspend fun shouldOrganizeOnForeground(): Boolean =
+        !gate.isLocked && foregroundCooldownReady() && official(settings.preset) && dao.undigestedCount() > 0
+
     /** 取消始终抛出，不把取消包装成正常返回，更不能发布成功。 */
-    internal suspend fun runOutcome(force: Boolean? = null, manual: Boolean = false): DigestOutcome {
+    internal suspend fun runOutcome(
+        force: Boolean? = null,
+        manual: Boolean = false,
+        foreground: Boolean = false,
+        onIntervalDeferred: (() -> Unit)? = null,
+    ): DigestOutcome {
         if (!gate.tryLock()) return DigestOutcome.NothingToDo
         var madeEvents = false
-        // force 只决定对话是否结束；manual 只决定技能是否跳过最短间隔。
-        val forceNow = force ?: forceOnce.also { forceOnce = false }
+        // 前台整理跳过对话停顿等待，只有用户主动点击才能解除未知请求保护。
+        val forceNow = foreground || (force ?: forceOnce.also { forceOnce = false })
         _progress.value = DigestProgress(startedAt = elapsed())
         _running.value = true
         probe = null
         try {
             val (preset, key) = synchronized(settings.providers.guard) { settings.preset to readKey() }
+            if (foreground && (!foregroundCooldownReady() || !official(preset))) return DigestOutcome.NothingToDo
             if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset))
                 return needsUser("还没填写大模型密钥", null)
             replayUnsavedReply()
             val undigested = dao.undigestedLines()
+            if (foreground) {
+                if (undigested.isEmpty()) return DigestOutcome.NothingToDo
+                lastForegroundAt = elapsed()
+            }
             val activeIds = undigested.mapTo(hashSetOf()) { it.id }
             val staleSplits = prefs.all.filter { (key, first) -> key.startsWith("split-batch-v2:") && (first as? Long) !in activeIds }
             if (staleSplits.isNotEmpty()) prefs.edit().also { editor -> staleSplits.keys.forEach(editor::remove) }.apply()
             val chunks = verifiedPendingChunks(preset)
             if (!resolveInFlight(undigested, manual))
                 return needsUser("上次整理结果未能保存，已暂停自动请求；请检查存储后点“现在整理”重试")
-            appendReadyChunks(chunks, undigested, forceNow, preset)
+            val deferred = appendReadyChunks(chunks, undigested, forceNow, preset,
+                onIntervalDeferred.takeUnless { forceNow || manual || settings.timing.mode.value != DigestMode.Interval })
             _progress.value = _progress.value.copy(total = chunks.sumOf { it.size }, batches = chunks.size)
             val result = runBatches(chunks, preset, key) { madeEvents = true }
             currentCoroutineContext().ensureActive()
-            if (result == DigestOutcome.Done || result == DigestOutcome.NothingToDo) record(now(), null)
+            if (result == DigestOutcome.Done || (result == DigestOutcome.NothingToDo && !deferred)) record(now(), null)
             return result
         } catch (e: CancellationException) { throw e }
         catch (e: LlmInputLimitException) { return needsUser(e.message.orEmpty()) }
@@ -132,7 +149,9 @@ class DigestRunner(
         return DigestOutcome.NeedsUser(reason)
     }
 
-    private suspend fun official(preset: LlmPreset) = preset.id == OfficialLlmProvider.ID || settings.failover.expected(preset).id == OfficialLlmProvider.ID
+    private fun foregroundCooldownReady() = lastForegroundAt?.let { elapsed() - it >= FOREGROUND_COOLDOWN_MS } ?: true
+
+    private fun official(preset: LlmPreset) = preset.id == OfficialLlmProvider.ID || settings.failover.expected(preset).id == OfficialLlmProvider.ID
     private suspend fun batchLines(preset: LlmPreset) = if (official(preset)) DigestBatches.OFFICIAL_MAX_LINES else DigestBatches.MAX_LINES
 
     /** 按这一轮预计实际用的模型分批：主模型冷却、实际走备用模型时，用两者中较小的预算。 */
@@ -170,13 +189,38 @@ class DigestRunner(
         return true
     }
 
-    private suspend fun appendReadyChunks(chunks: MutableList<List<TranscriptLineEntity>>,
-                                          undigested: List<TranscriptLineEntity>, force: Boolean, preset: LlmPreset) {
+    private suspend fun appendReadyChunks(
+        chunks: MutableList<List<TranscriptLineEntity>>,
+        undigested: List<TranscriptLineEntity>,
+        force: Boolean,
+        preset: LlmPreset,
+        onIntervalDeferred: (() -> Unit)?,
+    ): Boolean {
         val replayIds = chunks.flatten().map { it.id }.toSet()
-        for (session in sessions(undigested.filterNot { it.id in replayIds }, gapMillis())) {
-            val ready = if (closed(session, force)) session else settledPrefix(session)
+        val readySessions = sessions(undigested.filterNot { it.id in replayIds }, gapMillis()).map { session ->
+            if (closed(session, force)) session else settledPrefix(session)
+        }
+        var batchInputs: Collection<List<TranscriptLineEntity>> = readySessions
+        if (onIntervalDeferred != null && official(preset)) {
+            val ready = readySessions.flatten()
+            if (ready.isEmpty()) return false
+            val deferredIds = prefs.getStringSet(DEFERRED_INTERVAL_LINES, emptySet()).orEmpty()
+            if (ready.any { it.id.toString() in deferredIds }) {
+                // 上轮碎片与这轮已就绪原话共用请求预算。原话时间只显示时分秒，合批按日期隔开。
+                val zone = ZoneId.systemDefault()
+                batchInputs = ready.groupBy { Instant.ofEpochMilli(it.startAt).atZone(zone).toLocalDate() }.values
+            } else if (ready.sumOf { (it.endAt - it.startAt).coerceAtLeast(0L) } < MIN_INTERVAL_SPEECH_MS) {
+                // 按原话保留凭据，新增、删除或进程重启都不会让剩余原话再推迟一轮。
+                val retainedIds = undigested.mapNotNull { it.id.toString().takeIf(deferredIds::contains) }.toSet()
+                check(prefs.edit().putStringSet(DEFERRED_INTERVAL_LINES, retainedIds + ready.map { it.id.toString() }).commit())
+                onIntervalDeferred()
+                return true
+            }
+        }
+        for (ready in batchInputs) {
             chunks.addAll(DigestBatches.batches(ready, batchChars(preset), batchLines(preset), { it.startAt }) { it.text })
         }
+        return false
     }
 
     private suspend fun runBatches(chunks: List<List<TranscriptLineEntity>>, preset: LlmPreset,
@@ -455,6 +499,9 @@ class DigestRunner(
     }
 
     companion object {
+        private const val MIN_INTERVAL_SPEECH_MS = 60_000L
+        private const val FOREGROUND_COOLDOWN_MS = 120_000L
+        private const val DEFERRED_INTERVAL_LINES = "deferred-interval-lines"
         const val GAP_MS = AndroidDigestSettings.DEFAULT_PAUSE * 60_000L
         const val LONG_MS = AndroidDigestSettings.DEFAULT_MAX_WAIT * 60_000L
         /**

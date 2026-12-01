@@ -49,10 +49,12 @@ class OfficialMembershipTest {
 
     @Test fun productUsageLineFromServer() {
         val c = parseCatalog(json("""{"payments":["redeem"],"minutesPerCredit":{"digest":4,"asr":2},"trialCredits":200,"notices":[],
-            "products":[{"id":"cn.pack.xs","priceFen":490,"credits":150,"bonusCredits":0,"usageLine":"本机约 600 分钟 · 云端约 120 分钟"},
+            "products":[{"id":"cn.pack.xs","priceFen":490,"credits":150,"bonusCredits":0,"usageLine":"本机约 600 分钟 · 云端约 120 分钟","usageRow":"整理约 600 分钟 · 或转写约 180 分钟"},
               {"id":"cn.pack.s","priceFen":990,"credits":350,"bonusCredits":0}]}"""))
         assertEquals("本机约 600 分钟 · 云端约 120 分钟", c.products[0].usageLine)
         assertNull(c.products[1].usageLine)
+        assertEquals("整理约 600 分钟 · 或转写约 180 分钟", c.products[0].usageRow)
+        assertNull(c.products[1].usageRow)
     }
 
     @Test fun ledgerExpireAndSource() {

@@ -55,7 +55,7 @@ internal fun CloudAsrEnableSheet(onEnabled: () -> Unit, onDismiss: () -> Unit) {
     fun enable() { settings.markCloudAsrIntroSeen(); settings.setCloudAsrEnabled(true); onEnabled() }
     val p = processors
     if (p != null) {
-        ConsentSheet(p, onAgree = { settings.consentProcessors(p.revision); enable() }, onDismiss = onDismiss)
+        ConsentSheet(p, cloudAsr = true, onAgree = { settings.consentProcessors(p.revision); enable() }, onDismiss = onDismiss)
         return
     }
     RsSheet("用官方转写服务转写", "录音会上传到官方服务器，由云端模型识别，只用来完成这次转写：官方服务器不保存，也不会被用来训练模型。" +
@@ -126,7 +126,7 @@ internal fun CloudAsrDetails(onOpenCredits: () -> Unit) {
         }
     }
     consent?.let { p ->
-        ConsentSheet(p, onAgree = { settings.consentProcessors(p.revision); consent = null }, onDismiss = { consent = null })
+        ConsentSheet(p, cloudAsr = true, onAgree = { settings.consentProcessors(p.revision); consent = null }, onDismiss = { consent = null })
     }
 }
 

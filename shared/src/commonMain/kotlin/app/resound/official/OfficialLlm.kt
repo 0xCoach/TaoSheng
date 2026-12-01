@@ -11,16 +11,19 @@ import app.resound.net.NetworkTrace
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.IOException
 import kotlinx.serialization.json.*
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -35,12 +38,22 @@ class OfficialLlmRequest(
     companion object Key : CoroutineContext.Key<OfficialLlmRequest>
 }
 
+object DeferExperienceConfirmation : AbstractCoroutineContextElement(Key) {
+    object Key : CoroutineContext.Key<DeferExperienceConfirmation>
+}
+
+interface ExperienceConsentSettings {
+    fun acceptedExperienceRevision(): String?
+    fun acceptExperienceRevision(revision: String)
+}
+
 class OfficialLlm(
     private val client: OfficialClient,
     private val requests: OfficialRequests,
     private val settings: OfficialSettings,
     private val dispatcher: CoroutineDispatcher,
     private val now: () -> Long,
+    private val experienceSettings: ExperienceConsentSettings? = null,
     private val newRequestId: () -> String,
 ) {
     val featureBlockers = client.featureBlockers
@@ -51,6 +64,35 @@ class OfficialLlm(
     }.distinctUntilChanged()
     private val trialLock = Mutex()
     private var trialChecked = false
+    private val consentLock = Mutex()
+
+    class ExperienceConfirmation internal constructor(val processors: Processors) {
+        internal val decision = CompletableDeferred<Boolean>()
+        fun resolve(accepted: Boolean) { decision.complete(accepted) }
+    }
+
+    private val confirmation = MutableStateFlow<ExperienceConfirmation?>(null)
+    val experienceConfirmation = confirmation.asStateFlow()
+
+    private suspend fun confirmExperience(policy: Processors, experience: ExperienceConsentSettings) =
+        consentLock.withLock {
+            if (experience.acceptedExperienceRevision() != policy.revision) {
+                if (coroutineContext[DeferExperienceConfirmation.Key] != null) {
+                    throw OfficialException(OfficialError.ProcessorsChanged)
+                }
+                val request = ExperienceConfirmation(policy)
+                confirmation.value = request
+                val accepted = try {
+                    withTimeoutOrNull(120_000L) { request.decision.await() }
+                } finally {
+                    confirmation.value = null
+                }
+                if (accepted != true) throw OfficialException(OfficialError.ProcessorsChanged)
+                experience.acceptExperienceRevision(policy.revision)
+            }
+            if (settings.consentedProcessorsRevision.value != policy.revision) settings.consentProcessors(policy.revision)
+            rejectedRevisions.update { it - policy.revision }
+        }
 
     suspend fun json(system: String, user: String, trace: NetworkTrace?): NetReply {
         val progress = coroutineContext[LlmReceiveProgress]
@@ -121,8 +163,14 @@ class OfficialLlm(
     ): T = withContext(dispatcher) {
         val config = client.resolveConfig()
         client.featureBlocker(config, feature)?.let { throw OfficialException(it) }
-        val revision = settings.consentedProcessorsRevision.value
-        if (revision.isNullOrBlank() || revision in rejectedRevisions.value) throw OfficialException(OfficialError.ProcessorsChanged)
+        val experience = experienceSettings
+        val policy = experience?.let { client.processors() }
+        val isExperiencePolicy = policy?.trainingUse == "unverified"
+        val initialRevision = settings.consentedProcessorsRevision.value
+        if (!isExperiencePolicy && (initialRevision.isNullOrBlank() || initialRevision in rejectedRevisions.value)) {
+            throw OfficialException(OfficialError.ProcessorsChanged)
+        }
+        var submittedRevision: String? = null
         try {
             trialLock.withLock {
                 if (!trialChecked) {
@@ -130,15 +178,23 @@ class OfficialLlm(
                     trialChecked = true
                 }
             }
-            if (revision in rejectedRevisions.value) throw OfficialException(OfficialError.ProcessorsChanged)
+            val usesExperience = isExperiencePolicy &&
+                ((client.wallet.value?.trialMillicredits ?: 0) > 0 || client.refreshWallet().trialMillicredits > 0)
+            if (usesExperience && policy != null && experience != null) confirmExperience(policy, experience)
+            val revision = settings.consentedProcessorsRevision.value
+            if (revision.isNullOrBlank() || revision in rejectedRevisions.value || (policy != null && policy.revision != revision)) {
+                throw OfficialException(OfficialError.ProcessorsChanged)
+            }
             val body = buildJsonObject {
                 put("purpose", feature.wire)
+                if (usesExperience) put("experienceConsent", "v1")
                 put("requestId", requestId ?: newRequestId())
                 put("messages", messages)
                 put("stream", stream)
                 if (stream) putJsonObject("stream_options") { put("include_usage", true) }
                 else putJsonObject("response_format") { put("type", "json_object") }
             }
+            submittedRevision = revision
             requests.chat(config.api, body, revision) { status, contentType, source ->
                 trace?.http(status)
                 if (status !in 200..299) {
@@ -155,7 +211,11 @@ class OfficialLlm(
                 }
             }
         } catch (e: OfficialException) {
-            if (e.error == OfficialError.ProcessorsChanged) rejectedRevisions.update { it + revision }
+            if (e.error == OfficialError.ProcessorsChanged) {
+                (submittedRevision ?: initialRevision?.takeIf { policy != null && policy.revision != it })?.let { revision ->
+                    rejectedRevisions.update { it + revision }
+                }
+            }
             throw e
         } catch (e: CancellationException) {
             throw e

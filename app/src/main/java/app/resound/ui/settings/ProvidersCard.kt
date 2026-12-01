@@ -94,9 +94,14 @@ fun ProvidersCard(providers: LlmProviders) {
         officialError = null
         scope.launch {
             try {
-                official.claimTrialIfEligible()
-                if (needsConsent || officialSettings?.consentedProcessorsRevision?.value == null) consent = official.processors()
-                else providers.activate(p.id)
+                val wallet = official.claimTrialIfEligible()
+                if (!needsConsent && officialSettings?.consentedProcessorsRevision?.value != null) {
+                    providers.activate(p.id)
+                } else {
+                    val list = official.processors()
+                    if (list.trainingUse == "unverified" && wallet.trialMillicredits > 0) providers.activate(p.id)
+                    else consent = list
+                }
             } catch (e: app.resound.official.OfficialException) { officialError = app.resound.ui.official.describe(e) }
         }
     }

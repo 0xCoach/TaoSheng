@@ -328,14 +328,15 @@ private fun ColumnScope.ModelChoice(onNext: () -> Unit, onLater: () -> Unit, onB
         providers?.activate(app.resound.digest.OfficialLlmProvider.ID)
         record("official_chosen")
     }
-    // 领到、兑换到或转入了额度：确认处理方（没同意过时），再设为整理模型
+    // 体验点在第一次实际使用时确认。其它额度沿用现有处理方确认。
     fun opened(wallet: app.resound.official.Wallet) {
         done = wallet
         if (wallet.totalMillicredits <= 0 || service == null || settings == null) return
         scope.launch {
             try {
                 val list = service.processors()
-                if (settings.consentedProcessorsRevision.value == list.revision) activate() else consent = list
+                val confirmOnUse = list.trainingUse == "unverified" && wallet.trialMillicredits > 0
+                if (confirmOnUse || settings.consentedProcessorsRevision.value == list.revision) activate() else consent = list
             } catch (e: app.resound.official.OfficialException) { error = app.resound.ui.official.describe(e) }
         }
     }

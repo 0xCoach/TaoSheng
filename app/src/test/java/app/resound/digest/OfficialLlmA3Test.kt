@@ -61,7 +61,7 @@ class OfficialLlmA3Test {
         }
         private val discovery = OfficialDiscovery(emptyList(), { error("意外发现") }, { _, _ -> false }, { null }, {}, config)
         val official = OfficialClient(discovery, requests, Dispatchers.Unconfined, 10) { 0L }
-        val llm = OfficialLlm(official, requests, settings, Dispatchers.Unconfined, { 1000L }, { "ask-id" })
+        val llm = OfficialLlm(official, requests, settings, Dispatchers.Unconfined, { 1000L }) { "ask-id" }
         private val client = LlmClient(officialLlm = llm)
         private val keys = object : ProviderKeys {
             val values = mutableMapOf<String, String>()

@@ -4,6 +4,11 @@ import app.resound.net.*
 import io.ktor.client.engine.mock.*
 import io.ktor.http.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -77,7 +82,8 @@ class OfficialClientTest {
         service(OfficialRequests(transport, device, { 1000L }, { "p1" }))
     private fun service(requests: OfficialRequests) = OfficialClient(direct, requests, Dispatchers.Unconfined, 10) { 420_001L }
 
-    private fun chat(client: OfficialClient, requests: OfficialRequests) = OfficialLlm(client, requests, object : OfficialSettings {
+    private fun chat(client: OfficialClient, requests: OfficialRequests, experience: ExperienceConsentSettings? = null) =
+        OfficialLlm(client, requests, object : OfficialSettings {
         override val allowCreditFallback = MutableStateFlow(false)
         override val cloudAsrEnabled = MutableStateFlow(false)
         override val cloudAsrDailyCap = MutableStateFlow<Int?>(null)
@@ -86,7 +92,59 @@ class OfficialClientTest {
         override fun setCloudAsrEnabled(on: Boolean) { cloudAsrEnabled.value = on }
         override fun setCloudAsrDailyCap(credits: Int?) { cloudAsrDailyCap.value = credits }
         override fun consentProcessors(revision: String) { consentedProcessorsRevision.value = revision }
-    }, Dispatchers.Unconfined, { 1000L }, { "request-ask" })
+    }, Dispatchers.Unconfined, { 1000L }, experience) { "request-ask" }
+
+    @Test fun experienceDigestAndAskShareConfirmationAndNeverSendTextOnDecline() = runBlocking {
+        val sent = mutableListOf<String>()
+        val engine = MockEngine { request ->
+            when (val path = request.url.fullPath) {
+                "/v1/processors" -> respond("""{"revision":"trial-v1","processors":[],"trainingUse":"unverified"}""")
+                "/v1/trial/claim" -> respond(walletJson)
+                "/v1/chat/completions" -> {
+                    assertEquals("trial-v1", request.headers["X-TaoEcho-Processors-Revision"])
+                    val body = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
+                    assertEquals("v1", body.text("experienceConsent"))
+                    sent += body.text("purpose")
+                    respond("""{"choices":[{"message":{"content":"完成"}}]}""",
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"))
+                }
+                else -> error("意外请求：$path")
+            }
+        }
+        val http = networkClient(engine, NetworkTimeouts(1000, 1000, 1000))
+        val requests = OfficialRequests(OfficialHttpTransport { http }, Device("phone"), { 1000L }, { "p1" })
+        val experience = object : ExperienceConsentSettings {
+            var accepted: String? = null
+            override fun acceptedExperienceRevision() = accepted
+            override fun acceptExperienceRevision(revision: String) { accepted = revision }
+        }
+        val llm = chat(service(requests), requests, experience)
+        suspend fun confirmation() = withTimeout(5_000) { llm.experienceConfirmation.filterNotNull().first() }
+        try {
+            val automatic = runCatching {
+                withContext(DeferExperienceConfirmation) { llm.json("整理", "原话", null) }
+            }.exceptionOrNull() as OfficialException
+            assertEquals(OfficialError.ProcessorsChanged, automatic.error)
+            assertNull(llm.experienceConfirmation.value)
+
+            val declined = async { runCatching { llm.json("整理", "原话", null) } }
+            confirmation().resolve(false)
+            assertEquals(OfficialError.ProcessorsChanged, (declined.await().exceptionOrNull() as OfficialException).error)
+            assertTrue(sent.isEmpty())
+            assertNull(experience.accepted)
+
+            val accepted = async { llm.json("整理", "原话", null) }
+            confirmation().resolve(true)
+            assertEquals("完成", accepted.await().content)
+            assertEquals("trial-v1", experience.accepted)
+
+            withTimeout(5_000) {
+                llm.stream("""[{"role":"user","content":"问答"}]""", {}, { _, _ -> }, null)
+            }
+            assertNull(llm.experienceConfirmation.value)
+            assertEquals(listOf("digest", "ask"), sent)
+        } finally { http.close() }
+    }
 
     @Test fun a3SignedDigestUsesBatchIdAndUpdatesWallet() = kotlinx.coroutines.runBlocking {
         val device = Device("phone")

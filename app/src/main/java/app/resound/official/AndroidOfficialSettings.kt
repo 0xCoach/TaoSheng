@@ -4,7 +4,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal class AndroidOfficialSettings(private val prefs: SharedPreferences) : OfficialSettings {
+internal class AndroidOfficialSettings(private val prefs: SharedPreferences) : OfficialSettings, ExperienceConsentSettings {
     private val fallback = MutableStateFlow(prefs.getBoolean("fallback", false))
     private val cloud = MutableStateFlow(prefs.getBoolean("cloud", false))
     private val cap = MutableStateFlow(prefs.getInt("dailyCap", -1).takeIf { it >= 0 })
@@ -29,6 +29,13 @@ internal class AndroidOfficialSettings(private val prefs: SharedPreferences) : O
     }
     override val cloudAsrIntroSeen get() = prefs.getBoolean("cloudIntro", false)
     override fun markCloudAsrIntroSeen() { prefs.edit().putBoolean("cloudIntro", true).apply() }
+    override fun acceptedExperienceRevision(): String? = prefs.getString("experienceConsent", null)
+
+    override fun acceptExperienceRevision(revision: String) {
+        require(revision.isNotBlank())
+        check(prefs.edit().putString("experienceConsent", revision).commit())
+    }
+
     override fun consentProcessors(revision: String) {
         require(revision.isNotBlank())
         check(prefs.edit().putString("consent", revision).commit())

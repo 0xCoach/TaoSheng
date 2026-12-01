@@ -75,6 +75,15 @@ fun AppShell(tabs: List<Pair<String, @Composable () -> Unit>>, request: Pair<Int
     val labels = remember(tabs.size) { tabs.map { it.first } }
     val haze = rememberHazeState()
     val keyboard = WindowInsets.isImeVisible
+    val experience = app.resound.AppGraph.officialLlm?.experienceConfirmation?.collectAsStateWithLifecycle()?.value
+    if (experience != null) {
+        app.resound.ui.official.ConsentSheet(
+            experience.processors,
+            onAgree = { experience.resolve(true) },
+            experience = true,
+            onDismiss = { experience.resolve(false) },
+        )
+    }
     Box(Modifier.fillMaxSize().background(c.background)) {
         // 淡入淡出切换；各页的滚动位置等状态保留。页面是毛玻璃的取景来源
         Crossfade(tab, Modifier.hazeSource(haze), animationSpec = tween(200), label = "tab") { t ->

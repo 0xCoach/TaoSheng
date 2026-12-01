@@ -702,7 +702,7 @@ private fun RulesCard(catalog: Catalog?) {
             "整理、问问、语音转写都按实际消耗扣点，每一笔都能在明细里看到。",
             "扣点标准公开；调整前会在这里提前公告，只影响之后的使用。",
             "服务出故障、或整理没写完被截断时不扣点。",
-            "使用官方服务时，录音和文字只用来完成这一次处理：官方服务器不保存，也不会被用来训练模型。用你自己的密钥时不经过官方服务器。",
+            "体验点可用于整理和问问，适用范围以额度页显示为准。数据处理方式见隐私政策。用你自己的密钥时不经过官方服务器。",
         )
         lines.forEach { Text("· $it", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp)) }
         catalog?.notices?.forEach { n -> Text("公告：${n.text}", style = RsType.subhead, color = c.warning, modifier = Modifier.padding(top = 8.dp)) }
@@ -713,15 +713,27 @@ private fun RulesCard(catalog: Catalog?) {
 }
 
 @Composable
-internal fun ConsentSheet(p: Processors, onAgree: (() -> Unit)?, onDismiss: () -> Unit) {
+internal fun ConsentSheet(
+    p: Processors,
+    onAgree: (() -> Unit)?,
+    experience: Boolean = false,
+    cloudAsr: Boolean = false,
+    onDismiss: () -> Unit,
+) {
     val c = Rs.colors
     val uri = LocalUriHandler.current
-    // 不列服务商名称（写在隐私政策里）；每句都按事实写：官方服务器不存，服务商依法短期保存调用记录、不用于训练
-    RsSheet("使用前请确认", "录音和文字会经官方服务器交给国内的大模型服务商处理。官方服务器不保存；服务商依法会在必要的最短时间内保存调用记录，用于内容安全审核" +
-        if (p.trainingUse == "none") "，不会用于训练模型。" else "。", onDismiss = onDismiss) {
+    val message = when {
+        experience -> "使用体验点时，涛声会将完成整理或问答所需的文字发送给模型服务商，涛声服务器不保存发送的原文，录音仍留在本机。"
+        cloudAsr && p.trainingUse == "unverified" -> "使用官方云转写时，录音会发给转写服务商识别，涛声服务器不保存录音。"
+        p.trainingUse == "unverified" -> "使用官方服务时，涛声会将完成所选功能所需的数据发送给对应的服务商。具体处理方式见隐私政策。"
+        else -> "录音和文字会经官方服务器交给国内的大模型服务商处理。官方服务器不保存；服务商依法会在必要的最短时间内保存调用记录，用于内容安全审核" +
+            if (p.trainingUse == "none") "，不会用于训练模型。" else "。"
+    }
+    RsSheet("使用前请确认", message, onDismiss = onDismiss) {
         Text("隐私政策 ›", style = RsType.subhead, color = c.accent,
             modifier = Modifier.springClick { runCatching { uri.openUri(PRIVACY_URL) } }.padding(vertical = 6.dp))
         if (onAgree != null) ActionButton("同意并继续", ActionKind.Primary, onClick = onAgree)
+        if (experience) ActionButton("暂不使用", ActionKind.Secondary, onClick = onDismiss)
     }
 }
 

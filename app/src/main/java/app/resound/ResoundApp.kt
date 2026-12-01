@@ -287,7 +287,7 @@ class ResoundApp : Application() {
         val (things, thingExtraction) = app.resound.things.createThings(this, database, scope, digestSettings) { AppGraph.prompts.text("things") }
         AppGraph.things = things
         val skillScheduler = app.resound.skills.SkillScheduler(this)
-        val digestTemplate = { prompts.text("digest") }
+        val digestTemplate = { app.resound.digest.core.DigestPrompt.withUserRules(prompts.text("digest"), digestSettings.userRules.value) }
         digestRunner = DigestRunner(
             context = this,
             dao = database.memory(),

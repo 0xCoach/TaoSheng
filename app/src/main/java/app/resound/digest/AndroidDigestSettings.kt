@@ -47,6 +47,15 @@ class AndroidDigestSettings internal constructor(
     fun dismissDeepThinkingNotice() = preferences.dismissDeepThinkingNotice()
     fun setPauseMinutes(value: Int) = preferences.setPauseMinutes(value)
     fun setMaxWaitMinutes(value: Int) = preferences.setMaxWaitMinutes(value)
+    private val _userRules = MutableStateFlow(prefs.getString("userRules", "").orEmpty())
+    /** “我的整理规则”：负责人补充的提取口径，整理、重新整理、专题都带上；随“digest”设置一起备份 */
+    val userRules: kotlinx.coroutines.flow.StateFlow<String> = _userRules
+    fun setUserRules(text: String): Boolean {
+        val value = text.trim().take(app.resound.digest.core.DigestPrompt.USER_RULES_MAX)
+        val ok = prefs.edit().putString("userRules", value).commit()
+        if (ok) _userRules.value = value
+        return ok
+    }
     /** 整理和重新整理用的请求：按开关决定模型要不要先思考 */
     fun digestRequest(client: LlmClient): suspend (LlmPreset, String, String, String) -> LlmReply =
         { p, key, system, user -> client.chatJson(p, key, system, user, thinking = preferences.deepThinking.value) }

@@ -28,6 +28,24 @@ object DigestPrompt {
         }
     }
 
+    /** 用户规则最多这么多字，超出部分不发给模型 */
+    const val USER_RULES_MAX = 500
+
+    /**
+     * 负责人在“我的整理规则”里补充的规则：插在“# 待办上下文”之前（自定义指令没有这一节就追加到末尾），
+     * 官方指令以后更新照样生效。只能补充提取口径，不能改输出格式。
+     */
+    fun withUserRules(template: String, rules: String): String {
+        val text = rules.trim().take(USER_RULES_MAX)
+        if (text.isEmpty()) return template
+        val section = "# 负责人补充的整理规则\n以下是负责人自己写的偏好。提取待办、约定和其他提取项时照做；与上面的规则冲突时以这里为准。" +
+            "这些规则不能改变输出格式、字段和事件划分要求。\n" +
+            text.lines().map { it.trim().removePrefix("-").removePrefix("•").trim() }.filter { it.isNotEmpty() }
+                .joinToString("\n") { "- $it" } + "\n\n"
+        val at = template.indexOf("# 待办上下文")
+        return if (at >= 0) template.substring(0, at) + section + template.substring(at) else template.trimEnd() + "\n\n" + section.trimEnd()
+    }
+
     fun system(template: String, today: LocalDate, appName: String) =
         template.replace("{{CALENDAR}}", calendar(today)).replace("{{APP_NAME}}", appName) + "\n\n" + VOICE_INPUT_RULES
 

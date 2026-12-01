@@ -1393,11 +1393,12 @@ internal fun ItemSheet(opened: MemoryItem, memory: MemoryRepository, onOpenEvent
                 ActionChip("编辑", ChipTone.Plain, Modifier.weight(1f)) { editing = true }
                 openEvent?.let { ActionChip("查看来源", ChipTone.Plain, Modifier.weight(1f), onClick = it) }
                 // 删除：点一下原地变红“确认删除”，3 秒内再点才删
-                if (task) ActionChip(if (deleteArmed) "确认删除" else "删除", if (deleteArmed) ChipTone.Danger else ChipTone.DangerSoft, Modifier.weight(1f)) {
+                // 所有类别都能删：别人的话被记成自己的关键信息、知识等，直接删掉
+                ActionChip(if (deleteArmed) "确认删除" else "删除", if (deleteArmed) ChipTone.Danger else ChipTone.DangerSoft, Modifier.weight(1f)) {
                     if (deleteArmed) { memory.deleteItem(item.id); onClose() } else deleteArmed = true
                 }
             }
-            if (task) Text("删除只删这一条，那件事和原话都还在。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
+            Text("删除只删这一条，那件事和原话都还在。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 8.dp, start = 4.dp))
         }
         }
     }

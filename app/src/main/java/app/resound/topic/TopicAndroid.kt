@@ -4,6 +4,8 @@ import app.resound.marks.MarkFeedback
 import app.resound.diagnostics.FailureNotes
 
 import app.resound.MainActivity
+import app.resound.digest.core.DigestPrompt as CoreDigestPrompt
+import app.resound.digest.AndroidDigestSettings
 import app.resound.R
 
 import app.resound.scheduling.BackgroundRefreshPolicy
@@ -46,7 +48,8 @@ internal class TopicFeature(val repository: RoomTopicRepository, val engine: Top
                 QuietRules.windowAt(rules, start, ZoneId.systemDefault()) != null ||
                     QuietRules.nextChange(rules, start, ZoneId.systemDefault())?.let { it < end } == true
             }, recordingEnabled = { app.store.prefs.getBoolean("enabled", false) }, checkpoints = checkpoints, markRange = { AppGraph.markSettings.range.value })
-            val generator = TopicGenerator({ AppGraph.prompts.text("digest") }, { kind ->
+            val generator = TopicGenerator({ CoreDigestPrompt.withUserRules(AppGraph.prompts.text("digest"),
+                settings.userRules.value) }, { kind ->
                 val id = "import_${kind.name.lowercase()}"
                 SkillJson.parse(app.assets.open("skills/$id/skill.json").bufferedReader().use { it.readText() }, SkillOrigin.Builtin).skill to
                     app.assets.open("skills/$id/prompt.md").bufferedReader().use { it.readText() }

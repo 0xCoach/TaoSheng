@@ -40,6 +40,7 @@ class OfficialCloudAsrTest {
         val bytes = byteArrayOf(0, 1, -128, -1)
         var entries = "[]"
         var processorsRevision = "p1"
+        var trialPurposes: List<String>? = null
         var error: OfficialError? = null
         var clockSkew = false
         var now = 89_000_000L
@@ -56,12 +57,15 @@ class OfficialCloudAsrTest {
             override fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
             override fun sign(bytes: ByteArray) = sha256(bytes).toHexString()
         }
-        private val deviceWallet = """{"trialMillicredits":0,"paidMillicredits":1000,"revision":1,"trialClaimed":true}"""
+        var deviceWallet = """{"trialMillicredits":0,"paidMillicredits":1000,"revision":1,"trialClaimed":true}"""
         private val engine = MockEngine { request ->
             val path = request.url.fullPath
             paths += path
             when (path.substringBefore('?')) {
-                "/v1/processors" -> respond("""{"revision":"$processorsRevision","processors":[],"trainingUse":"none"}""")
+                "/v1/processors" -> {
+                    val policy = trialPurposes?.joinToString(prefix = ""","trialAllowedPurposes":[""", postfix = "]") { "\"$it\"" }.orEmpty()
+                    respond("""{"revision":"$processorsRevision","processors":[],"trainingUse":"none"$policy}""")
+                }
                 "/v1/catalog" -> respond("""{"products":[],"payments":[],"minutesPerCredit":{"asr":1},"notices":[],"trialCredits":1}""")
                 "/v1/trial/claim" -> respond(deviceWallet)
                 "/v1/wallet" -> respond("""{"wallet":$deviceWallet,"entries":$entries}""")
@@ -135,6 +139,29 @@ class OfficialCloudAsrTest {
             server.error = OfficialError.InsufficientCredits
             assertEquals(server.local, server.recognize())
             server.assertFallback(OfficialAsrFallbackReason.InsufficientCredits)
+        }
+    }
+
+    @Test fun restrictedTrialCannotCoverAnAsrShortfallBeforeAudioRead() = runTest {
+        FakeServer().use { server ->
+            server.trialPurposes = listOf("digest", "ask")
+            server.deviceWallet = """{"trialMillicredits":1000,"paidMillicredits":1,"revision":1,"trialClaimed":true}"""
+            assertEquals(server.local, server.recognize())
+            server.assertFallback(OfficialAsrFallbackReason.InsufficientCredits)
+            assertEquals(0, server.reads)
+            assertEquals(0, server.sends)
+            assertTrue(server.uploads.isEmpty())
+        }
+    }
+
+    @Test fun restrictedTrialAllowsPaidBalanceAndLegacyServerAllowsTrialBalance() = runTest {
+        FakeServer().use { server ->
+            server.trialPurposes = emptyList()
+            assertEquals("req-7", server.recognize().logId)
+        }
+        FakeServer().use { server ->
+            server.deviceWallet = """{"trialMillicredits":1000,"paidMillicredits":0,"revision":1,"trialClaimed":true}"""
+            assertEquals("req-7", server.recognize().logId)
         }
     }
 

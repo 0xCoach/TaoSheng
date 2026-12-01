@@ -83,7 +83,17 @@ class OfficialClient(
         result.copy(payments = result.payments.filterTo(mutableSetOf()) { it == PaymentKind.Redeem || config.switches["purchase"] == true },
             notices = (result.notices + config.notices).distinctBy { it.id }).also { products.value = it }
     }
-    override suspend fun processors() = call("processors", signed = false) { json, _ -> parseProcessors(json.jsonObject) }
+    private suspend fun <T> readProcessors(read: (JsonObject) -> T) =
+        call("processors", signed = false) { json, _ -> read(json.jsonObject) }
+
+    override suspend fun processors() = readProcessors(::parseProcessors)
+
+    internal data class AsrPolicy(val revision: String, val acceptsTrialCredits: Boolean)
+
+    internal suspend fun asrPolicy() = readProcessors { json ->
+        val purposes = json["trialAllowedPurposes"]?.jsonArray
+        AsrPolicy(parseProcessors(json).revision, purposes == null || purposes.any { it.jsonPrimitive.content == OfficialFeature.Asr.wire })
+    }
     override suspend fun refreshWallet() = call("wallet") { json, _ -> walletResponse(json) }
     override suspend fun claimTrialIfEligible(): Wallet = try {
         call("trial/claim", fields()) { json, _ -> walletResponse(json) }

@@ -86,9 +86,9 @@ class OfficialCloudAsr(
                     ?: throw OfficialException(OfficialError.ProcessorsChanged)
                 try {
                     client.asrConfig()
-                    val current = client.processors().revision
-                    if (revision != current) {
-                        consentIssue.value = ConsentIssue(revision, current)
+                    val policy = client.asrPolicy()
+                    if (revision != policy.revision) {
+                        consentIssue.value = ConsentIssue(revision, policy.revision)
                         throw OfficialException(OfficialError.ProcessorsChanged)
                     }
                     consentIssue.value = null
@@ -97,7 +97,9 @@ class OfficialCloudAsr(
                     if (durationMillis <= 0) throw OfficialAsrDeclined(OfficialAsrFallbackReason.AudioUnavailable)
                     val estimate = ceil(durationMillis / (60.0 * minutes)).toLong()
                     val wallet = if (client.wallet.value == null) client.claimTrialIfEligible() else client.refreshWallet()
-                    if (wallet.totalMillicredits < estimate) throw OfficialException(OfficialError.InsufficientCredits)
+                    val available = if (policy.acceptsTrialCredits) wallet.totalMillicredits
+                        else wallet.paidMillicredits + (wallet.subscriptionMillicredits ?: 0L)
+                    if (available < estimate) throw OfficialException(OfficialError.InsufficientCredits)
                     val cap = settings.cloudAsrDailyCap.value
                     val remaining = cap?.toLong()?.times(1000)?.minus(estimate)
                     val day = localDay(now())

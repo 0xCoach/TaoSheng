@@ -122,10 +122,7 @@ class DigestRunner(
             val deferred = appendReadyChunks(chunks, undigested, forceNow, preset,
                 onIntervalDeferred.takeUnless { forceNow || manual || settings.timing.mode.value != DigestMode.Interval })
             _progress.value = _progress.value.copy(total = chunks.sumOf { it.size }, batches = chunks.size)
-            val consentContext = if (manual) kotlin.coroutines.EmptyCoroutineContext else app.resound.official.DeferExperienceConfirmation
-            val result = kotlinx.coroutines.withContext(consentContext) {
-                runBatches(chunks, preset, key) { madeEvents = true }
-            }
+            val result = runBatches(chunks, preset, key) { madeEvents = true }
             currentCoroutineContext().ensureActive()
             if (result == DigestOutcome.Done || (result == DigestOutcome.NothingToDo && !deferred)) record(now(), null)
             return result

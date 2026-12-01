@@ -11,19 +11,16 @@ import app.resound.net.NetworkTrace
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.IOException
 import kotlinx.serialization.json.*
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -38,25 +35,14 @@ class OfficialLlmRequest(
     companion object Key : CoroutineContext.Key<OfficialLlmRequest>
 }
 
-object DeferExperienceConfirmation : AbstractCoroutineContextElement(Key) {
-    object Key : CoroutineContext.Key<DeferExperienceConfirmation>
-}
-
-interface ExperienceConsentSettings {
-    fun acceptedExperienceRevision(): String?
-    fun acceptExperienceRevision(revision: String)
-    /** 用户选了“暂不使用”体验点：之后照常整理，改扣已购点数或会员额度 */
-    fun declinedExperienceRevision(): String? = null
-    fun declineExperienceRevision(revision: String) {}
-}
-
 class OfficialLlm(
     private val client: OfficialClient,
     private val requests: OfficialRequests,
     private val settings: OfficialSettings,
     private val dispatcher: CoroutineDispatcher,
     private val now: () -> Long,
-    private val experienceSettings: ExperienceConsentSettings? = null,
+    /** 服务端开了体验通道时，体验点走单独的服务商：按处理方名单判断，用体验点的请求带上 experienceConsent */
+    private val experienceChannel: Boolean = false,
     private val newRequestId: () -> String,
 ) {
     val featureBlockers = client.featureBlockers
@@ -67,74 +53,12 @@ class OfficialLlm(
     }.distinctUntilChanged()
     private val trialLock = Mutex()
     private var trialChecked = false
-    private val consentLock = Mutex()
-
-    class ExperienceConfirmation internal constructor(val processors: Processors) {
-        internal val decision = CompletableDeferred<Boolean>()
-        fun resolve(accepted: Boolean) { decision.complete(accepted) }
-    }
-
-    private val confirmation = MutableStateFlow<ExperienceConfirmation?>(null)
-    val experienceConfirmation = confirmation.asStateFlow()
-
-    /** 后台（定时整理、技能等）遇到体验点还没确认：不等人，记下来，下次打开 App 弹确认；确认后由界面触发补整理 */
-    private val pendingExperience = MutableStateFlow<Processors?>(null)
-    val experiencePending = pendingExperience.asStateFlow()
-
-    /** 用户在打开 App 时确认了后台记下的体验点处理方 */
-    fun acceptPendingExperience(): Boolean {
-        val policy = pendingExperience.value ?: return false
-        val experience = experienceSettings ?: return false
-        experience.acceptExperienceRevision(policy.revision)
-        if (settings.consentedProcessorsRevision.value != policy.revision) settings.consentProcessors(policy.revision)
-        rejectedRevisions.update { it - policy.revision }
-        pendingExperience.value = null
-        return true
-    }
-
-    /** 暂不使用：记下来，之后照常整理、不用体验点，也不再问 */
-    fun dismissPendingExperience() {
-        val policy = pendingExperience.value ?: return
-        experienceSettings?.declineExperienceRevision(policy.revision)
-        pendingExperience.value = null
-    }
-
     // 处理方名单基本不变：缓存一天；服务端说名单变了（PROCESSORS_CHANGED）时立刻丢掉重拉
     private var policyCache: Pair<Long, Processors>? = null
     private suspend fun currentPolicy(): Processors {
         policyCache?.let { (at, p) -> if (now() - at in 0 until POLICY_TTL_MS) return p }
         return client.processors().also { policyCache = now() to it }
     }
-
-    /** 这次是否用体验点：true 用体验点；false 不用（改扣已购点数、会员额度） */
-    private suspend fun confirmExperience(policy: Processors, experience: ExperienceConsentSettings): Boolean =
-        consentLock.withLock {
-            val accepted = experience.acceptedExperienceRevision() == policy.revision
-            if (!accepted) {
-                if (experience.declinedExperienceRevision() == policy.revision) return@withLock false
-                // 后台调用，或者界面不在前台（没人看着确认框）：不干等；这次先不用体验点，打开 App 再问
-                if (coroutineContext[DeferExperienceConfirmation.Key] != null || confirmation.subscriptionCount.value == 0) {
-                    pendingExperience.value = policy
-                    return@withLock false
-                }
-                val request = ExperienceConfirmation(policy)
-                confirmation.value = request
-                val decision = try {
-                    withTimeoutOrNull(120_000L) { request.decision.await() }
-                } finally {
-                    confirmation.value = null
-                }
-                if (decision != true) {
-                    if (decision == false) experience.declineExperienceRevision(policy.revision)
-                    return@withLock false
-                }
-                experience.acceptExperienceRevision(policy.revision)
-                pendingExperience.value = null
-            }
-            if (settings.consentedProcessorsRevision.value != policy.revision) settings.consentProcessors(policy.revision)
-            rejectedRevisions.update { it - policy.revision }
-            true
-        }
 
     suspend fun json(system: String, user: String, trace: NetworkTrace?): NetReply {
         val progress = coroutineContext[LlmReceiveProgress]
@@ -205,8 +129,7 @@ class OfficialLlm(
     ): T = withContext(dispatcher) {
         val config = client.resolveConfig()
         client.featureBlocker(config, feature)?.let { throw OfficialException(it) }
-        val experience = experienceSettings
-        val policy = experience?.let { currentPolicy() }
+        val policy = if (experienceChannel) currentPolicy() else null
         val isExperiencePolicy = policy?.trainingUse == "unverified"
         val initialRevision = settings.consentedProcessorsRevision.value
         if (!isExperiencePolicy && (initialRevision.isNullOrBlank() || initialRevision in rejectedRevisions.value)) {
@@ -220,26 +143,20 @@ class OfficialLlm(
                     trialChecked = true
                 }
             }
-            val hasTrial = isExperiencePolicy &&
+            // 有体验点就直接用，不弹确认（负责人 2026-12-02 定）
+            val usesExperience = isExperiencePolicy &&
                 ((client.wallet.value?.trialMillicredits ?: 0) > 0 || client.refreshWallet().trialMillicredits > 0)
-            val usesExperience = hasTrial && policy != null && experience != null && confirmExperience(policy, experience)
-            // 有体验点但不用（没同意或还没问到）：照常整理，改扣已购点数、会员额度
-            val paidOnly = hasTrial && !usesExperience
-            if (paidOnly) {
-                val wallet = client.wallet.value
-                if (wallet == null || wallet.paidMillicredits + (wallet.subscriptionMillicredits ?: 0L) <= 0) {
-                    // 只有体验点：还没问到的等打开 App 再问；已经拒绝的就是额度不足
-                    throw OfficialException(if (pendingExperience.value != null) OfficialError.ProcessorsChanged else OfficialError.InsufficientCredits)
-                }
+            if (usesExperience && policy != null && settings.consentedProcessorsRevision.value != policy.revision) {
+                settings.consentProcessors(policy.revision)
+                rejectedRevisions.update { it - policy.revision }
             }
-            val revision = if (paidOnly) policy!!.revision else settings.consentedProcessorsRevision.value
+            val revision = settings.consentedProcessorsRevision.value
             if (revision.isNullOrBlank() || revision in rejectedRevisions.value || (policy != null && policy.revision != revision)) {
                 throw OfficialException(OfficialError.ProcessorsChanged)
             }
             val body = buildJsonObject {
                 put("purpose", feature.wire)
                 if (usesExperience) put("experienceConsent", "v1")
-                if (paidOnly) put("creditSource", "paid")
                 put("requestId", requestId ?: newRequestId())
                 put("messages", messages)
                 put("stream", stream)

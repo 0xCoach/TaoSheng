@@ -66,7 +66,7 @@ internal fun ResoundApp.installOfficialModule() {
     }
     AppGraph.officialSettings = settings
     AppGraph.official = service
-    AppGraph.officialLlm = OfficialLlm(service, requests, settings, Dispatchers.IO, System::currentTimeMillis, experienceSettings = settings) { UUID.randomUUID().toString() }
+    AppGraph.officialLlm = OfficialLlm(service, requests, settings, Dispatchers.IO, System::currentTimeMillis, experienceChannel = true) { UUID.randomUUID().toString() }
     AppGraph.officialCloudAsr = OfficialCloudAsr(service, settings, System::currentTimeMillis) { millis ->
         val zone = ZoneId.systemDefault()
         val date = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()

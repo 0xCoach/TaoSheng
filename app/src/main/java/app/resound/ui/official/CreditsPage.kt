@@ -716,14 +716,12 @@ private fun RulesCard(catalog: Catalog?) {
 internal fun ConsentSheet(
     p: Processors,
     onAgree: (() -> Unit)?,
-    experience: Boolean = false,
     cloudAsr: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val c = Rs.colors
     val uri = LocalUriHandler.current
     val message = when {
-        experience -> "使用体验点时，涛声会将完成整理或问答所需的文字发送给模型服务商，涛声服务器不保存发送的原文，录音仍留在本机。"
         cloudAsr && p.trainingUse == "unverified" -> "使用官方云转写时，录音会发给转写服务商识别，涛声服务器不保存录音。"
         p.trainingUse == "unverified" -> "使用官方服务时，涛声会将完成所选功能所需的数据发送给对应的服务商。具体处理方式见隐私政策。"
         else -> "录音和文字会经官方服务器交给国内的大模型服务商处理。官方服务器不保存；服务商依法会在必要的最短时间内保存调用记录，用于内容安全审核" +
@@ -733,7 +731,6 @@ internal fun ConsentSheet(
         Text("隐私政策 ›", style = RsType.subhead, color = c.accent,
             modifier = Modifier.springClick { runCatching { uri.openUri(PRIVACY_URL) } }.padding(vertical = 6.dp))
         if (onAgree != null) ActionButton("同意并继续", ActionKind.Primary, onClick = onAgree)
-        if (experience) ActionButton("暂不使用", ActionKind.Secondary, onClick = onDismiss)
     }
 }
 

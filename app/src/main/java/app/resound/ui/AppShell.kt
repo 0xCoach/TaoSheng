@@ -75,27 +75,6 @@ fun AppShell(tabs: List<Pair<String, @Composable () -> Unit>>, request: Pair<Int
     val labels = remember(tabs.size) { tabs.map { it.first } }
     val haze = rememberHazeState()
     val keyboard = WindowInsets.isImeVisible
-    val experience = app.resound.AppGraph.officialLlm?.experienceConfirmation?.collectAsStateWithLifecycle()?.value
-    if (experience != null) {
-        app.resound.ui.official.ConsentSheet(
-            experience.processors,
-            onAgree = { experience.resolve(true) },
-            experience = true,
-            onDismiss = { experience.resolve(false) },
-        )
-    } else {
-        // 后台整理、技能用到体验点时还没确认：打开 App 时补问一次，同意后马上补整理
-        val pending = app.resound.AppGraph.officialLlm?.experiencePending?.collectAsStateWithLifecycle()?.value
-        if (pending != null) app.resound.ui.official.ConsentSheet(
-            pending,
-            onAgree = {
-                if (app.resound.AppGraph.officialLlm?.acceptPendingExperience() == true) app.resound.AppGraph.memory.runNow()
-            },
-            experience = true,
-            // 不同意也照常整理：改扣已购点数、会员额度
-            onDismiss = { app.resound.AppGraph.officialLlm?.dismissPendingExperience(); app.resound.AppGraph.memory.runNow() },
-        )
-    }
     Box(Modifier.fillMaxSize().background(c.background)) {
         // 淡入淡出切换；各页的滚动位置等状态保留。页面是毛玻璃的取景来源
         Crossfade(tab, Modifier.hazeSource(haze), animationSpec = tween(200), label = "tab") { t ->

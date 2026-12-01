@@ -30,6 +30,7 @@ class SkillStoreRepository(
     private val cardModel: suspend (SkillCardRow) -> SkillCard,
     decorate: suspend (SkillCard) -> SkillCard,
     private val io: CoroutineDispatcher,
+    private val deferredPhonePush: suspend (String, String, String) -> Unit = push,
 ) : SkillRepository {
     override val skills = files.skills
     override val generating = generatingState
@@ -92,7 +93,10 @@ class SkillStoreRepository(
         files, runStore, NowMillis(now),
         models = models, hotwords = hotwords, appName = appName,
         usage = { date, reply -> memory.addUsage(date, reply.promptTokens, reply.completionTokens, UsagePurpose.Skill, reply.cachedTokens) },
-        push = { card -> push(CorePush.title(card), pushBody(card), "resound://card?open=card&id=${card.id}") },
+        push = { card, deferred ->
+            val send = if (deferred) deferredPhonePush else push
+            send(CorePush.title(card), pushBody(card), "resound://card?open=card&id=${card.id}")
+        },
         decorate = decorate,
         beforeWeeklyReview = beforeWeeklyReview,
         running = { id,active -> running.value = if(active) running.value + id else running.value - id },

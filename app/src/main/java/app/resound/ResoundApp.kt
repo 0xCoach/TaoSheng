@@ -372,17 +372,22 @@ class ResoundApp : Application() {
             beforeReview = { app.resound.review.ReviewPreparation.run(this) },
             work = androidx.work.WorkManager.getInstance(this), hasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it) }, now = AppGraph.platform.now::now, zone = { java.time.ZoneId.of(AppGraph.platform.zone.zoneId()) }, io = AppGraph.platform.dispatchers.io)
         val skillFiles = app.resound.skills.SkillFiles(this)
+        val skillPhoneScheduler = app.resound.skills.SkillPhoneNotificationScheduler(this)
+        val skillLocalNotifier = app.resound.push.LocalNotifier(this)
         digestSettings.providers.beforeDelete = { id -> skillFiles.resetProviders(setOf(id)) }
         skillFiles.resetProviders(skillFiles.skills.value.mapNotNull { it.presetId }.toSet() - digestSettings.presets.map { it.id }.toSet())
         val skillRepository = app.resound.skills.LocalSkillRepository(
             skillFiles, database.skills(), database.memory(), scope,
             digestSettings::skillCredentials, digestSettings.failover.request("技能", database.memory(), app.resound.usage.UsagePurpose.Skill, llm::chatJson), hotwords::merged,
-            app.resound.push.ChannelNotifier(app.resound.push.LocalNotifier(this), pushChannels), skillScheduler::schedule,
+            app.resound.push.ChannelNotifier(skillLocalNotifier, pushChannels), skillScheduler::schedule,
             generation = app.resound.skills.SkillGeneration(androidx.work.WorkManager.getInstance(this), database.skills(), scope),
             beforeWeeklyReview = { app.resound.review.ReviewPreparation.run(this) },
             hasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it) },
-            draftRequest = digestSettings.failover.request("技能生成", database.memory(), app.resound.usage.UsagePurpose.Draft, llm::chatJson), now = app.resound.AppGraph.platform.now::now, io = app.resound.AppGraph.platform.dispatchers.io)
+            draftRequest = digestSettings.failover.request("技能生成", database.memory(), app.resound.usage.UsagePurpose.Draft, llm::chatJson), now = app.resound.AppGraph.platform.now::now, io = app.resound.AppGraph.platform.dispatchers.io,
+            localNotifier = skillLocalNotifier, wakePhoneQueue = { skillPhoneScheduler.wake() })
         AppGraph.skills = skillRepository
+        skillPhoneScheduler.start()
+        scope.launch { app.resound.transcribe.calendarChanges(this@ResoundApp).drop(1).collect { skillPhoneScheduler.wake() } }
         scope.launch { skillRepository.reschedule(); skillScheduler.backfill207() }
         AppGraph.review = reviews
         AppGraph.diary = app.resound.diary.LocalDiaryRepository(this, AppGraph.memory, reviews, database.memory(), AppGraph.platform.zone, AppGraph.platform.dispatchers.io,

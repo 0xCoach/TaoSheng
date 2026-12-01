@@ -120,6 +120,33 @@ internal class TodoSelection {
 
 internal val LocalTodoSelection = androidx.compose.runtime.compositionLocalOf<TodoSelection?> { null }
 
+/** 多选后的“删除”：点一下变红“确认删除 N 条”，3 秒内再点才删；只删这些条目，事件和原话都还在 */
+@Composable
+internal fun DeleteSelectedPill(selection: TodoSelection, memory: MemoryRepository) {
+    val c = Rs.colors
+    var armed by remember { mutableStateOf(false) }
+    LaunchedEffect(armed) { if (armed) { kotlinx.coroutines.delay(3000); armed = false } }
+    Text(if (armed) "确认删除 ${selection.rows.size} 条" else "删除", style = RsType.subhead.copy(fontWeight = FontWeight.Medium),
+        color = if (armed) androidx.compose.ui.graphics.Color.White else c.critical,
+        modifier = Modifier.clip(CircleShape).background(if (armed) c.critical else c.critical.copy(alpha = 0.08f))
+            .springClick {
+                if (!armed) armed = true
+                else { selection.rows.keys.forEach(memory::deleteItem); selection.clear(); armed = false }
+            }.padding(horizontal = 14.dp, vertical = 7.dp))
+}
+
+/** 多选时顶部那一行：已选几条 + 操作 + 取消 */
+@Composable
+internal fun SelectionHeader(selection: TodoSelection, memory: MemoryRepository, modifier: Modifier = Modifier, extra: @Composable () -> Unit = {}) {
+    val c = Rs.colors
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("已选 ${selection.rows.size} 条", style = RsType.section, color = c.text, modifier = Modifier.weight(1f), maxLines = 1)
+        extra()
+        DeleteSelectedPill(selection, memory)
+        app.resound.ui.verify.Pill("取消", filled = false) { selection.clear() }
+    }
+}
+
 private val TASKS = setOf("待办", "约定", "备忘")
 
 /**
@@ -263,13 +290,12 @@ fun TodoScreen(memory: MemoryRepository, bottomPadding: Dp) {
         Column(Modifier.fillMaxSize().background(c.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (selection.rows.isEmpty()) PageTitle("待办", Modifier.weight(1f))
-                    else {
-                        Text("已选 ${selection.rows.size} 条", style = RsType.section, color = c.text, modifier = Modifier.weight(1f))
-                        if (selection.rows.size >= 2) Pill("合并为一条", filled = true) { merging = true }
-                        Pill("取消", filled = false) { selection.clear() }
+                    if (selection.rows.isEmpty()) {
+                        PageTitle("待办", Modifier.weight(1f))
+                        recordSearch?.let { app.resound.ui.today.SearchButton { searching = true } }
+                    } else SelectionHeader(selection, memory, Modifier.weight(1f)) {
+                        if (selection.rows.size >= 2) Pill("合并", filled = true) { merging = true }
                     }
-                    recordSearch?.let { app.resound.ui.today.SearchButton { searching = true } }
                 }
                 Spacer(Modifier.height(12.dp))
                 // 胶囊带数字：不点进去也知道哪栏有东西；点胶囊翻过去
@@ -534,7 +560,13 @@ fun MemoryScreen(
     }
 
     app.resound.ui.ScrollToTopOnReselect(listState)
+    // 按类的提取项长按多选；换分类、切按天时清掉
+    val memorySelection = remember { TodoSelection() }
+    LaunchedEffect(byDay, tabIndex) { memorySelection.clear() }
+    androidx.activity.compose.BackHandler(memorySelection.rows.isNotEmpty()) { memorySelection.clear() }
+    val itemTab = !byDay && tab.name !in setOf("重点", "寻物", "卡片")
     Box(Modifier.fillMaxSize().background(c.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    androidx.compose.runtime.CompositionLocalProvider(LocalTodoSelection provides memorySelection.takeIf { itemTab }) {
     LazyColumn(
         // 按类时在内容区左右滑切换顶部的分类
         Modifier.fillMaxSize().then(if (!byDay) Modifier.swipeTabs(tabs.size, tabIndex) { tabIndex = it } else Modifier),
@@ -546,7 +578,8 @@ fun MemoryScreen(
     ) {
         keys.clear(); keys.add("title"); if (byDay) keys.add("strip")
         item(key = "title") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            if (memorySelection.rows.isNotEmpty()) SelectionHeader(memorySelection, memory, Modifier.fillMaxWidth())
+            else Row(verticalAlignment = Alignment.CenterVertically) {
                 PageTitle("记忆", Modifier.weight(1f))
                 recordSearch?.let { app.resound.ui.today.SearchButton { searching = true }; Spacer(Modifier.width(8.dp)) }
                 if (byDay && diary != null) {
@@ -653,9 +686,13 @@ fun MemoryScreen(
             } else {
                 val list = items
                 if (list != null && list.isEmpty()) item { Empty(emptyText(tab.name)) }
-                groupedItems(list.orEmpty(), Grouping.Mentioned, checkable = false, keyPrefix = tab.name, onToggle = {}) { opened = it }
+                // 长按多选，可以一次删掉好几条（比如别人的话被记成了关键信息）
+                // 和待办一样右滑两次删除；不支持左滑
+                groupedItems(list.orEmpty(), Grouping.Mentioned, checkable = false, keyPrefix = tab.name,
+                    swipe = RowSwipe({ "" }, {}, { memory.deleteItem(it.id) }), onToggle = {}) { opened = it }
             }
         }
+    }
     }
     // 寻物页右下角是添加按钮，回到顶部按钮让开
     if (onThings) AddThingHost(things, bottomPadding)
@@ -774,7 +811,7 @@ internal fun ItemRow(item: MemoryItem, checkable: Boolean, onToggle: () -> Unit,
     val selecting = selection?.rows?.isNotEmpty() == true
     val selected = selection?.rows?.containsKey(item.id) == true
     val tap = if (selection == null) Modifier.springClick(onOpen) else Modifier.combinedClickable(
-        onLongClick = { selection.toggle(item) }, onLongClickLabel = "多选待办",
+        onLongClick = { selection.toggle(item) }, onLongClickLabel = "多选",
         onClick = { if (selecting) selection.toggle(item) else onOpen() })
     Row(Modifier.fillMaxWidth().then(if (selected) Modifier.background(c.accentSoft) else Modifier)
         .then(tap).padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.Top) {

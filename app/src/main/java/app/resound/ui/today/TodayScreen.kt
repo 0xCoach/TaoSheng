@@ -1538,7 +1538,8 @@ internal fun SwipeRow(key: Any, leftLabel: String, onLeft: () -> Unit, onDelete:
                     ) { change, drag ->
                         change.consume()
                         if (busyNow != null) return@detectHorizontalDragGestures
-                        val next = (dragOffset + drag).coerceIn(-size.width * 0.75f, size.width * 0.6f)
+                        // 左滑文字为空表示只支持右滑删除（记忆按类的条目）
+                        val next = (dragOffset + drag).coerceIn(if (leftLabel.isEmpty()) 0f else -size.width * 0.75f, size.width * 0.6f)
                         dragOffset = next
                         val now = when {
                             next < 0f && secondNow != null && -next >= size.width * 0.25f -> 2

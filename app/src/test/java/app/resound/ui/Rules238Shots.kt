@@ -8,6 +8,8 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxWidth
 import app.resound.digest.*
 import app.resound.ui.preview.FakeMemoryRepository
 import app.resound.ui.skills.RulesEditor
@@ -36,11 +38,19 @@ class Rules238Shots {
             override fun deleteItem(id: Long) { deleted = deleted + id }
         }
         val fact = MemoryItem(9907, 1, "关键信息", null, "王总说他们公司年会定在 1 月 18 日", null, null, null, ItemStatus.Pending, null)
+        val fact2 = fact.copy(id = 9908, content = "李老师说期末考试在 1 月 10 日")
+        val selection = app.resound.ui.items.TodoSelection()
         var page by mutableIntStateOf(0)
         compose.setContent {
             ResoundTheme(if (size == "dark") ThemeMode.Dark else ThemeMode.Light) {
                 key(page) {
-                    if (page == 0) androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(Rs.colors.background)) {
+                    if (page == 2) androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(Rs.colors.background).padding(16.dp)) {
+                        CompositionLocalProvider(app.resound.ui.items.LocalTodoSelection provides selection) {
+                            if (selection.rows.isNotEmpty()) app.resound.ui.items.SelectionHeader(selection, memory, androidx.compose.ui.Modifier.fillMaxWidth())
+                            app.resound.ui.items.ItemRow(fact, false, {}) {}
+                            app.resound.ui.items.ItemRow(fact2, false, {}) {}
+                        }
+                    } else if (page == 0) androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.background(Rs.colors.background)) {
                         RulesEditor(saved, 0.dp) { saved = it; true }
                     } else app.resound.ui.today.ItemSheet(fact, memory, null) {}
                 }
@@ -57,6 +67,14 @@ class Rules238Shots {
         capture(File(dir, "$size-fact-delete.png"))
         // 真删会关面板；Robolectric 关底部面板会崩，这里只确认关键信息也出了删除并能进入确认
         compose.onNodeWithText("确认删除").assertExists()
+        compose.runOnIdle { page = 2 }
+        compose.waitForIdle()
+        compose.onNodeWithText(fact.content).performTouchInput { longClick() }
+        compose.onNodeWithText(fact2.content).performClick()
+        compose.onNodeWithText("删除").performClick()
+        capture(File(dir, "$size-multi-delete.png"))
+        compose.onNodeWithText("确认删除 2 条").performClick()
+        compose.runOnIdle { Assert.assertEquals(setOf(9907L, 9908L), memory.deleted.toSet()); Assert.assertTrue(selection.rows.isEmpty()) }
     }
 
     private fun capture(file: File) {

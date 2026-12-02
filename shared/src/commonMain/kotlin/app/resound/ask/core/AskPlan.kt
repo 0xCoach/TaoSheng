@@ -70,36 +70,22 @@ internal class AskPlanExecution(
     private val reader: AskPrefetchCore, private val settings: StrategyValues,
     private val modelCall: suspend (String) -> AskReply,
 ) {
-    private val personalHistory = Regex("(?:我|我们)(?:曾|当时|后来|之前|问|提|说|讲|做|去|见|聊|查|有|发)")
     private val counts = mutableMapOf<AskDataSource, Int>()
     private val statuses = mutableMapOf<AskDataSource, AskPlanningStatus>()
     private val today = reader.today()
     val answerPrompt = prompt("answer")
     private fun prompt(key: String) = settings.prompts.getValue(key).replace("{{TODAY}}", today.toString())
-    private fun calendar(question: String) = AskQuestionTime.parse(question, today, planned = true).windows.map { it.filters() }
-
-    private fun morningUntil(range: Obj): String? {
-        val from = range.getString("from")
-        val date = from.substringBefore(' ')
-        return "$date 11:59".takeIf { from == "$date 06:00" && range.getString("to") == "$date 08:59" }
-    }
-
-    private fun extendMornings(ranges: List<Obj>, mornings: Set<String>) = ranges.map { range ->
-        val until = morningUntil(range)
-        if (until != null && until in mornings) Obj(range.toString()).put("to", until) else range
-    }
+    private fun calendar(question: String) = AskQuestionTime.parse(question, today).windows.map { it.filters() }
 
     suspend fun plan(question: String, history: List<AskMessage>, gap: AskEvidenceRequest? = null): AskPlan? {
         val questions = history.filter { it.role == AskRole.User }.map { it.text.take(4000) }
         val currentRanges = calendar(question)
         val previousRanges = questions.lastOrNull()?.let(::calendar).orEmpty()
-        val currentMornings = currentRanges.mapNotNull(::morningUntil).toSet()
-        val previousMornings = previousRanges.mapNotNull(::morningUntil).toSet()
         val input = Obj().put("today", today.toString()).put("timezone", reader.zone.id)
             .put("questions", Arr(questions))
             .put("question", question)
-            .put("calendarRanges", Arr(extendMornings(currentRanges, currentMornings)))
-            .put("previousCalendarRanges", Arr(extendMornings(previousRanges, previousMornings)))
+            .put("calendarRanges", Arr(currentRanges))
+            .put("previousCalendarRanges", Arr(previousRanges))
         val catalog = Obj()
         for (type in AskDataSource.entries) {
             val status = statuses.getOrPut(type) { reader.status(type) }
@@ -115,14 +101,9 @@ internal class AskPlanExecution(
             throw e
         }
         val parsed = AskPlan.parse(reply, reader.zone) ?: return null
-        if (gap == null && !parsed.needsLookup && currentRanges.isNotEmpty() && personalHistory.containsMatchIn(question)) {
-            val words = AskKeywords.from(listOf(AskQuestionTime.parse(question, today, planned = true).withoutTime))
-            return AskPlan(true, false, extendMornings(currentRanges, currentMornings),
-                listOf(PlannedSource(AskDataSource.lines, words), PlannedSource(AskDataSource.events, words)))
-        }
         val followUp = parsed.followUp && questions.isNotEmpty()
-        val mornings = if (followUp) currentMornings + previousMornings else currentMornings
-        return parsed.copy(followUp = followUp, ranges = extendMornings(parsed.ranges, mornings))
+        val ranges = currentRanges.ifEmpty { parsed.ranges.ifEmpty { if (followUp) previousRanges else emptyList() } }
+        return parsed.copy(followUp = followUp, ranges = ranges)
     }
 
     suspend fun collect(plan: AskPlan, question: String, input: AskContext?): AskContext {
@@ -131,7 +112,7 @@ internal class AskPlanExecution(
         val sources = base?.currentSources.orEmpty().toMutableList()
         // 增加本轮出处可能让上轮 ref 编号增长，最后按实际序列化长度再核实。
         val batch = EvidenceBatch(budget - (base?.text?.length ?: 0) - 2)
-        val filters = plan.ranges.ifEmpty { calendar(question) }
+        val filters = plan.ranges
         for (entry in plan.sources) {
             if (entry.type == AskDataSource.semantic && statuses[entry.type]?.enabled == false) {
                 batch.missing += MissingEvidence(entry.type.name, MissingReason.disabled, "语义检索模型尚未就绪。")

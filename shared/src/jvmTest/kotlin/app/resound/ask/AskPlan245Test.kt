@@ -13,10 +13,10 @@ import kotlin.coroutines.coroutineContext
 
 class AskPlan245Test {
     private fun plan(type: String = "events", lookup: Boolean = true, follow: Boolean = false, ranges: String = "[]") =
-        """{"needsLookup":$lookup,"followUp":$follow,"ranges":$ranges,"sources":[{"type":"$type","keywords":["投标"],"synonyms":["竞标"]}]}"""
+        """{"needsLookup":$lookup,"followUp":$follow,"ranges":$ranges,"sources":[{"type":"$type","keywords":["样机"],"synonyms":["校准"]}]}"""
 
     private val old = AskSource("line", 9, 0, "旧标题", "旧出处")
-    private val fresh = AskSource("event", 1, 0, "投标", "明天交标书")
+    private val fresh = AskSource("event", 1, 0, "样机", "明天校准样机")
     private val history = listOf(AskMessage(1, AskRole.User, "之前的问题", emptyList(), 0, false),
         AskMessage(2, AskRole.Assistant, "之前的回答", listOf(old), 0, false))
     private val requests = mutableListOf<String>()
@@ -73,7 +73,7 @@ class AskPlan245Test {
     }
 
     @Test fun planUsesOnlyQuestionsAndPinnedVersion() = runTest {
-        val result = ask(plan(), "明天交标书[^1]")
+        val result = ask(plan(), "明天校准样机[^1]")
         assertEquals(listOf(fresh), result.sources)
         assertNull(result.error)
         assertEquals(AskMode.Prefetch, result.mode)
@@ -86,14 +86,14 @@ class AskPlan245Test {
         assertEquals(listOf(true, true), planRequests)
         assertEquals("search_events", reads.single().first)
         assertEquals("2026-12-01 00:00", reads.single().second.getString("from"))
-        assertTrue("竞标" in reads.single().second.toString())
+        assertTrue("校准" in reads.single().second.toString())
         assertEquals(listOf(false), contexts)
         assertEquals(1, pins)
         assertEquals(listOf("v1" to "ok"), reports)
     }
 
     @Test fun invalidPlanRunsExistingPrefetch() = runTest {
-        assertNull(ask("{broken", "明天交标书[^1]").error)
+        assertNull(ask("{broken", "明天校准样机[^1]").error)
         assertEquals(listOf("v1" to "format_error"), reports)
         assertEquals(listOf(true, false), planRequests)
         assertTrue(reads.size > 1)
@@ -108,7 +108,7 @@ class AskPlan245Test {
     }
 
     @Test fun planAcceptsSingleMarkdownFence() = runTest {
-        val result = ask("```json\n${plan()}\n```", "明天交标书[^1]")
+        val result = ask("```json\n${plan()}\n```", "明天校准样机[^1]")
         assertEquals(listOf(fresh), result.sources)
         assertEquals("ok", reports.single().second)
     }
@@ -120,18 +120,23 @@ class AskPlan245Test {
         assertEquals("empty", reports.single().second)
     }
 
-    @Test fun historicalQuestionUsesLocalLookupWhenPlanMisclassifiesIt() = runTest {
-        val result = ask(plan(lookup = false), "明天交标书[^1]", question = "昨天早上我说了什么？")
-        assertEquals(listOf(fresh.copy(kind = "line", id = 2)), result.sources)
-        assertEquals("2026-12-01 11:59", reads.first().second.getString("to"))
-        assertEquals("ok", reports.single().second)
+    @Test fun datedQuestionRespectsNoLookupDecision() = runTest {
+        val result = ask(plan(lookup = false), "没找到可以核实的信息。", question = "我之前提过昨晚的样机吗？")
+        assertNull(result.error)
+        assertTrue(reads.isEmpty() && contexts.isEmpty())
+        assertEquals("no_lookup", reports.single().second)
     }
 
-    @Test fun datedLateNightFallbackDoesNotSearchEarlierHours() = runTest {
-        val result = ask(plan(lookup = false), "明天交标书[^1]", question = "昨天深夜我提到了什么？")
-        assertNull(result.error)
-        assertEquals("2026-12-01 23:00", reads.first().second.getString("from"))
-        assertEquals("2026-12-01 23:59", reads.first().second.getString("to"))
+    @Test fun parsedClockGoesUnchangedToPlannerAndBothSearchModes() = runTest {
+        val question = "昨天深夜十一点零七分前后校准样机"
+        val broad = """[{"from":"2026-12-01 00:00","to":"2026-12-01 23:59"}]"""
+        ask(plan(ranges = broad), "明天校准样机[^1]", question = question)
+        val expected = Obj(AskPrefetchCore.timeRange(question, LocalDate(2026, 12, 2)))
+        val input = Obj(Arr(requests.first()).getJSONObject(1).getString("content"))
+        for (key in listOf("from", "to")) {
+            assertEquals(expected.getString(key), input.getJSONArray("calendarRanges").getJSONObject(0).getString(key))
+            assertEquals(expected.getString(key), reads.single().second.getString(key))
+        }
     }
 
     @Test fun explicitScreenLookupIncludesDisabledReason() = runTest {
@@ -146,10 +151,10 @@ class AskPlan245Test {
         assertEquals(listOf(true), contexts)
     }
 
-    private val gap = """[补查]{"missing":"截止日期","keywords":["交付"],"partial":"明天交标书[^1]"}"""
+    private val gap = """[补查]{"missing":"截止日期","keywords":["交付"],"partial":"明天校准样机[^1]"}"""
     @Test fun supplementReplansSourceAndRange() = runTest {
         val range = """[{"from":"2026-11-02 08:00","to":"2026-11-02 09:00"}]"""
-        val result = ask(plan(), gap, plan("lines", ranges = range), "补查原话[^2]")
+        val result = ask(plan(), gap, plan("lines", ranges = range), "补查原话[^2]", question = "样机的进展")
         assertNull(result.error)
         assertEquals(listOf("search_events", "search_lines"), reads.map { it.first })
         assertEquals("2026-11-02 08:00", reads.last().second.getString("from"))
@@ -175,12 +180,12 @@ class AskPlan245Test {
     }
 
     @Test fun rejectedRepairReportsCitationFailureOnce() = runTest {
-        assertNotNull(ask(plan(), "明天交标书[^99]", "明天交标书[^99]").error)
+        assertNotNull(ask(plan(), "明天校准样机[^99]", "明天校准样机[^99]").error)
         assertEquals(listOf("v1" to "citation_failed"), reports)
     }
 
     @Test fun customPromptUsesBuiltinPrefetch() = runTest {
-        assertNull(ask("明天交标书[^1]", custom = true).error)
+        assertNull(ask("明天校准样机[^1]", custom = true).error)
         assertTrue("自定义提示" in requests.single())
         assertEquals(listOf("builtin" to "ok"), reports)
     }

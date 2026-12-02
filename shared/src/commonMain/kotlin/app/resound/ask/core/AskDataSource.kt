@@ -38,7 +38,7 @@ enum class AskDataSource(val tool: String) {
         }
         fun List<SearchSlice>.empty() = all { it.rows.isEmpty() && !it.result.optBoolean("truncated") }
         var slices = lookup(query.words)
-        if (query.planned && this in setOf(events, lines) && slices.empty()) {
+        if ((this == events || this == lines) && slices.empty()) {
             val shorter = AskKeywords.shorter(query.words)
             if (shorter.isNotEmpty()) slices = lookup(shorter)
         }

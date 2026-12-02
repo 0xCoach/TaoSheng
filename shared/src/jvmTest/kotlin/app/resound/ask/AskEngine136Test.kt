@@ -79,7 +79,7 @@ class AskEngine136Test {
     @Test fun localDateRulesCoverRequestedWordsAndLengthNeverTriggersFallback() = runBlocking {
         val today = LocalDate(2026, 11, 10)
         val ranges = listOf(
-            "今天上午" to ("2026-11-10 00:00" to "2026-11-10 11:59"),
+            "今天上午" to ("2026-11-10 06:00" to "2026-11-10 11:59"),
             "昨天下午" to ("2026-11-09 12:00" to "2026-11-09 17:59"),
             "前天晚上" to ("2026-11-08 18:00" to "2026-11-08 23:59"),
             "本周" to ("2026-11-09 00:00" to "2026-11-15 23:59"),

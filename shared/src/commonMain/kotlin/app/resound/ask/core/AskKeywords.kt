@@ -13,7 +13,7 @@ internal object AskKeywords {
     private val standalone = setOf("我", "我们", "你", "的", "了", "都", "说", "吗", "呢", "和", "与", "或", "当天", "那天")
     private val genericPairs = setOf("什么", "怎么", "怎样", "是否", "这是", "的是", "关于", "哪种", "哪个", "问题")
 
-    /** 精确词没有结果时，只拆模型给出的短语，保持原查询的日期和来源。 */
+    /** 精确词没有结果时，只拆本轮检索短语，保持原查询的日期和来源。 */
     fun shorter(words: List<String>): List<String> =
         words.flatMap { word -> han.findAll(word).flatMap { it.value.windowed(2).asSequence() }.toList() }
             .distinct().filterNot { it in words || it in genericPairs }.take(MAX_WORDS)

@@ -15,6 +15,13 @@ class AskScreenToolsCore(
     private val screenEnabled: () -> Boolean = { true },
     private val playbackTitlesEnabled: () -> Boolean = { true },
 ) {
+    /** 名称表仅用于快速排除；实际使用段决定是否触发，关闭时不读取名称或历史。 */
+    suspend fun matchesApp(question: String, from: Long, until: Long, candidate: suspend () -> Boolean): Boolean {
+        if (!includeAppPlayback() || !screenEnabled() || !candidate()) return false
+        val result = reader()?.sessions(from, until) ?: return false
+        return result.enabled && result.sessions.any { it.name.isNotBlank() && question.contains(it.name, ignoreCase = true) }
+    }
+
     suspend fun execute(args: String, sources: MutableList<AskSource>): String {
         val input = JSONObject(args)
         val from = AskTime.timestamp(input.getString("from"), false, zone)
@@ -102,12 +109,13 @@ class AskScreenToolsCore(
     )
     private fun clock(at: Long) = AskTime.format(at, zone).takeLast(5)
 
-    private companion object {
-        const val MAX_PAYLOAD_LENGTH = 6000
-        const val MAX_SPAN_MS = 10L * 24 * 60 * 60 * 1000
-        const val DISABLED =
+    companion object {
+        internal const val PRIVACY_NOTICE = "用户关闭了整理时带上 App 与播放信息"
+        private const val MAX_PAYLOAD_LENGTH = 6000
+        private const val MAX_SPAN_MS = 10L * 24 * 60 * 60 * 1000
+        private const val DISABLED =
             """{"totals":[],"sessions":[],"devicePlayback":[],"coverageUntil":null,"gaps":[],"truncated":false,"notice":"屏幕时间未开启，没有 App 使用数据。"}"""
-        const val PRIVACY_DISABLED =
-            """{"totals":[],"sessions":[],"devicePlayback":[],"coverageUntil":null,"gaps":[],"truncated":false,"notice":"用户关闭了整理时带上 App 与播放信息"}"""
+        private const val PRIVACY_DISABLED =
+            """{"totals":[],"sessions":[],"devicePlayback":[],"coverageUntil":null,"gaps":[],"truncated":false,"notice":"$PRIVACY_NOTICE"}"""
     }
 }

@@ -16,8 +16,8 @@ internal class SituationPrompt(enabled: Boolean, lookup: SituationLookup?, playb
                 marks(lines.minOf { it.startAt }, lines.maxOf { it.endAt }), lines.map { it.snapshot() })) to lines
     suspend fun merge(events: List<MemoryEventEntity>, zone: ZoneId = ZoneId.systemDefault()) = core.merge(events.map { it.snapshot() }, zone.sharedZone())
     companion object {
-        const val RULE = app.resound.digest.core.SituationPrompt.RULE
-        const val PLAYBACK_RULE = app.resound.digest.core.SituationPrompt.PLAYBACK_RULE
-        const val IN_USE_RULE = app.resound.digest.core.SituationPrompt.IN_USE_RULE
+        val RULE get() = app.resound.digest.core.SituationPrompt.RULE
+        val PLAYBACK_RULE get() = app.resound.digest.core.SituationPrompt.PLAYBACK_RULE
+        val IN_USE_RULE get() = app.resound.digest.core.SituationPrompt.IN_USE_RULE
     }
 }

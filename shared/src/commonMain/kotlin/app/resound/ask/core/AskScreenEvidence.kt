@@ -9,13 +9,13 @@ import kotlinx.datetime.plus
 private const val TOP_APPS = 5
 
 /** apps_during 限十天；月查询按互不重叠的七天区间切片，再汇总工具返回的分钟数。 */
-private fun windows(from: String, to: String): List<Obj> = buildList {
+private fun windows(from: String, to: String): Sequence<Obj> = sequence {
     var start = from
     val last = LocalDate.parse(to.take(10))
     while (true) {
         val next = LocalDate.parse(start.take(10)).plus(7, DateTimeUnit.DAY)
         val end = if (next > last) to else next.plus(-1, DateTimeUnit.DAY).toString()
-        add(Obj().put("from", start).put("to", end))
+        yield(Obj().put("from", start).put("to", end))
         if (next > last) break
         start = next.toString()
     }
@@ -29,7 +29,7 @@ private data class AppMinutes(val name: String, val source: AskSource, var minut
 /** 使用工具原来的 ref 找到真实记录，再按本轮实际放入的资料分配引用。 */
 internal suspend fun AskDataSource.screenEvidence(
     search: AskSearch, query: EvidenceQuery, range: Obj,
-    sources: MutableList<AskSource>, batch: EvidenceBatch,
+    sources: MutableList<AskSource>, batch: EvidenceBatch, ceiling: Int,
 ): MissingReason? {
     val question = query.question
     val zone = query.zone
@@ -39,6 +39,7 @@ internal suspend fun AskDataSource.screenEvidence(
     val period = if (from == to) from else "$from 至 $to"
     fun add(source: AskSource, time: String, fields: Obj.() -> Unit = {}): Boolean {
         if (source in sources) return true
+        if (sources.size >= ceiling) return false
         val row = evidenceRow(source, sources.size + 1, time).apply(fields)
         if (!batch.addScreen(row)) return false
         sources.add(source)

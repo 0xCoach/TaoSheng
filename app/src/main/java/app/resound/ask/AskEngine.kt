@@ -37,6 +37,8 @@ class AskEngine(
     private val recordFailure: (AskFailure) -> Unit = {},
     private val prefetch: suspend (String, AskContext?) -> AskContext = AskPrefetch(search)::read,
     adaptivePrefetch: () -> AskPrefetchCore? = { null },
+    resolveStrategy: () -> app.resound.official.ResolvedStrategy? = { null },
+    planningChanged: (Boolean) -> Unit = {},
 ) {
     data class Update(val text: String, val sources: List<AskSource>, val progress: String?, val error: String? = null, val proposal: ProposedChange? = null, val mode: AskMode = AskMode.Tools)
 
@@ -56,16 +58,25 @@ class AskEngine(
         { name, args, sources -> toolArguments { search(name, JSONObject(args), sources).toString() } }, usage,
         propose?.let { handler -> { args, sources -> toolArguments { handler(JSONObject(args), sources).toCore() } } },
         mode, { reason, actual -> markFallback(AskFailure.valueOf(reason.name), actual) },
-        { recordFailure(AskFailure.valueOf(it.name)) }, prefetch, adaptivePrefetch,
+        { recordFailure(AskFailure.valueOf(it.name)) }, prefetch, adaptivePrefetch, resolveStrategy, planningChanged,
     )
     suspend fun answer(system: String, history: List<AskMessage>, question: String, update: (Update) -> Unit) =
         answer(system, history, question, null, update)
     suspend fun answer(system: String, history: List<AskMessage>, question: String, context: AskContext?, update: (Update) -> Unit) {
-        try { core.answer(system, history, question, context) { value ->
-            update(Update(value.text, value.sources, value.progress, value.error, value.proposal?.let {
-                ProposedChange(it.action, it.operation, JSONObject(it.args), it.expected)
-            }, value.mode))
-        } } catch (e: NetLlmException) {
+        answerWithContext(system, history, question, { context?.forFollowUp(it) }, update)
+    }
+    internal suspend fun answerWithContext(system: String, history: List<AskMessage>, question: String,
+        loadContext: suspend (Boolean?) -> AskContext?, update: (Update) -> Unit) {
+        try {
+            while (true) try {
+                core.answerWithContext(system, history, question, loadContext) { value ->
+                    update(Update(value.text, value.sources, value.progress, value.error, value.proposal?.let {
+                        ProposedChange(it.action, it.operation, JSONObject(it.args), it.expected)
+                    }, value.mode))
+                }
+                return
+            } catch (_: app.resound.ask.core.AskServiceChanged) { continue }
+        } catch (e: NetLlmException) {
             val type = LlmError.valueOf(e.type.name)
             throw LlmException(type, e.status, e.detail ?: type.human,
                 e.usage?.let { LlmReply(it.content, it.promptTokens, it.completionTokens) }, e.truncated, officialError = e.officialError)

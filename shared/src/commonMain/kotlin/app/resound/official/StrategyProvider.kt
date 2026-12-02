@@ -57,7 +57,7 @@ class PinnedStrategy internal constructor(
         val values = chosen?.overrides ?: StrategyValues()
         return ResolvedStrategy(module, chosen?.version ?: "builtin", chosen?.group ?: "fallback",
             values, builtin(module).overlay(values),
-            // 自定义、总开关和未发布模块不属于实验；首次放量的内置对照有明确分组。
-            if (chosen != null) record else { _, _, _, _ -> })
+            // 官方问问也统计内置策略的结果，其他模块仍只统计实验分组。
+            if (chosen != null || (module == "ask" && isOfficial)) record else { _, _, _, _ -> })
     }
 }

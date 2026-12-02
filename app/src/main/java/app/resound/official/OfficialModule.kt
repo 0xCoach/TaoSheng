@@ -26,8 +26,15 @@ internal fun ResoundApp.installOfficialModule() {
     val prefs = getSharedPreferences("official-config", Context.MODE_PRIVATE)
     val settings = AndroidOfficialSettings(getSharedPreferences("official-settings", Context.MODE_PRIVATE))
     // 发现文件允许托管站点重定向。带设备签名、恢复码的 API 请求固定发往已选地址。
+    val identity = AndroidOfficialIdentity(this)
     val apiHttp = defaultAndroidHttp.newBuilder().followRedirects(false).followSslRedirects(false)
-        .retryOnConnectionFailure(false).build()
+        .retryOnConnectionFailure(false).addInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            if ("/v1/strategy/" !in chain.request().url.encodedPath) {
+                officialStrategies.officialResponse(response.header("X-TS-Strategy-Manifest")?.toLongOrNull())
+            }
+            response
+        }.build()
     val chatHttp = apiHttp.newBuilder().readTimeout(180, TimeUnit.SECONDS).callTimeout(200, TimeUnit.SECONDS).build()
     val audioHttp = apiHttp.newBuilder().writeTimeout(Duration.ofMinutes(2))
         .readTimeout(Duration.ofMinutes(4)).callTimeout(Duration.ofMinutes(6)).build()
@@ -57,13 +64,18 @@ internal fun ResoundApp.installOfficialModule() {
         check(prefs.edit().putString("signed", pair).commit())
     }, BuildConfig.OFFICIAL_API.takeIf { BuildConfig.DEBUG && it.isNotBlank() }?.let(OfficialConfig::direct))
     val requests = OfficialRequests(OfficialHttpTransport(chatClient = { androidNetwork(chatHttp) }) { androidNetwork(apiHttp) },
-        AndroidOfficialIdentity(this), System::currentTimeMillis, { settings.consentedProcessorsRevision.value },
+        identity, System::currentTimeMillis, { settings.consentedProcessorsRevision.value },
         audioTransport = OfficialAudioHttpTransport { androidNetwork(audioHttp) },
         language = { java.util.Locale.getDefault().toLanguageTag() })
     val service = OfficialClient(discovery, requests, Dispatchers.IO, BuildConfig.VERSION_CODE) {
         val end = System.currentTimeMillis()
         database.transcribe().recordedSpeechMillis(end - 7 * 86_400_000L, end)
     }
+    officialStrategies = app.resound.official.strategy.AndroidStrategies(this, identity, { requests.registered }) { path, tag, body ->
+        requests.strategy(androidNetwork(apiHttp), discovery.resolve().api, path, tag, body)
+    }
+    AppGraph.strategyProvider = officialStrategies.provider
+    officialStrategies.start(this)
     AppGraph.officialSettings = settings
     AppGraph.official = service
     AppGraph.officialLlm = OfficialLlm(service, requests, settings, Dispatchers.IO, System::currentTimeMillis, experienceChannel = true) { UUID.randomUUID().toString() }

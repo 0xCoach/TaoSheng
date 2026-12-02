@@ -1,0 +1,63 @@
+package app.resound.official
+
+import kotlinx.serialization.json.JsonPrimitive
+
+/** switches 保留布尔值与字符串的区别。 */
+data class StrategyValues(
+    val prompts: Map<String, String> = emptyMap(),
+    val params: Map<String, Int> = emptyMap(),
+    val switches: Map<String, JsonPrimitive> = emptyMap(),
+) {
+    fun overlay(other: StrategyValues) = StrategyValues(
+        prompts + other.prompts, params + other.params, switches + other.switches,
+    )
+}
+
+data class StrategyVersion(val version: String, val group: String, val overrides: StrategyValues)
+
+class ResolvedStrategy internal constructor(
+    val module: String, val version: String, val group: String,
+    val overrides: StrategyValues, val merged: StrategyValues,
+    private val record: (String, String, String, String) -> Unit,
+) {
+    val prompts get() = merged.prompts
+    val params get() = merged.params
+    val switches get() = merged.switches
+
+    /** 回报绑定本次实际服务与版本，切换服务时需重新 resolve。 */
+    fun report(module: String = this.module, version: String = this.version, group: String = this.group, outcome: String) {
+        require(module == this.module && version == this.version && group == this.group)
+        require(outcome in outcomes)
+        record(module, version, group, outcome)
+    }
+
+    companion object {
+        val outcomes = setOf("ok", "format_error", "empty", "citation_failed", "no_lookup", "timeout", "upstream_error")
+    }
+}
+
+class StrategyProvider(
+    private val builtin: (String) -> StrategyValues,
+    private val active: () -> Map<String, StrategyVersion>,
+    private val record: (String, String, String, String) -> Unit,
+) {
+    fun pin() = PinnedStrategy(active().toMap(), builtin, record)
+
+    fun resolve(module: String, isOfficial: Boolean, userCustomized: Boolean): ResolvedStrategy =
+        pin().resolve(module, isOfficial, userCustomized)
+}
+
+class PinnedStrategy internal constructor(
+    private val versions: Map<String, StrategyVersion>,
+    private val builtin: (String) -> StrategyValues,
+    private val record: (String, String, String, String) -> Unit,
+) {
+    fun resolve(module: String, isOfficial: Boolean, userCustomized: Boolean): ResolvedStrategy {
+        val chosen = versions[module]?.takeIf { isOfficial && !userCustomized }
+        val values = chosen?.overrides ?: StrategyValues()
+        return ResolvedStrategy(module, chosen?.version ?: "builtin", chosen?.group ?: "fallback",
+            values, builtin(module).overlay(values),
+            // 自定义、总开关和未发布模块不属于实验；首次放量的内置对照有明确分组。
+            if (chosen != null) record else { _, _, _, _ -> })
+    }
+}

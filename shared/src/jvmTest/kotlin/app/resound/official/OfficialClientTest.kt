@@ -76,6 +76,34 @@ class OfficialClientTest {
         }
     }
 
+    @Test fun strategyGetSignsPathAndPreservesRawEntityAndOpaqueHeaders() = runTest {
+        val device = Device("registered")
+        val bytes = " { \"label\" : \"测试\" }\n".encodeToByteArray()
+        val etag = "\"opaque-v2\""
+        val path = "/v1/strategy/manifest"
+        val engine = MockEngine { request ->
+            assertEquals(etag, request.headers[HttpHeaders.IfNoneMatch])
+            assertEquals(device.id, request.headers["X-TS-Device"])
+            val signed = officialSigningBytes("GET", "/api$path", 1000, request.headers["X-TS-Nonce"]!!,
+                byteArrayOf(), device::sha256)
+            assertTrue(Signature.getInstance("SHA256withECDSA").run {
+                initVerify(device.keys.public)
+                update(signed)
+                verify(Base64.getDecoder().decode(request.headers["X-TS-Signature"]))
+            })
+            respond(bytes, headers = headersOf(HttpHeaders.ETag to listOf(etag),
+                "X-TS-Strategy-Signature" to listOf("detached")))
+        }
+        val http = networkClient(engine, NetworkTimeouts(1000, 1000, 1000))
+        try {
+            val requests = OfficialRequests({ _, _, _ -> error("不应注册") }, device, { 1000L }, { null })
+            val response = requests.strategy(http, "$base/api", path, etag)
+            assertArrayEquals(bytes, response.bytes)
+            assertEquals(etag, response.etag)
+            assertEquals("detached", response.signature)
+        } finally { http.close() }
+    }
+
     private val base = "https://official.example"
     private val direct = OfficialDiscovery(emptyList(), { error("意外访问托管站") }, { _, _ -> false }, { null }, {}, OfficialConfig.direct(base))
     private fun service(device: Device = Device(), transport: OfficialTransport) =

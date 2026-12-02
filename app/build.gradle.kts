@@ -13,6 +13,12 @@ require(appChannel in setOf("direct", "store")) { "channel 必须为 direct 或 
 val storeBuild = appChannel == "store"
 if (storeBuild) layout.buildDirectory.set(layout.projectDirectory.dir("build/store"))
 
+fun strategyKey(property: String): String {
+    val key = providers.gradleProperty(property).orElse("").get()
+    require(key.matches(Regex("[A-Za-z0-9+/]*={0,2}"))) { "策略公钥需为标准 Base64" }
+    return "\"$key\""
+}
+
 android {
     namespace = "app.resound"
     sourceSets.getByName("main").java.srcDir("vendor/tinypinyin/java")
@@ -47,6 +53,7 @@ android {
     }
 
     packaging {
+        resources.excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
         jniLibs { useLegacyPackaging = true }
     }
 
@@ -69,6 +76,7 @@ android {
 
     buildTypes {
         debug {
+            buildConfigField("String", "STRATEGY_PUBLIC_KEY", strategyKey("strategyDebugPublicKey"))
             val api = providers.gradleProperty("officialApi").orNull
             if (api != null) {
                 val uri = URI(api)
@@ -78,6 +86,7 @@ android {
             }
         }
         release {
+            buildConfigField("String", "STRATEGY_PUBLIC_KEY", strategyKey("strategyReleasePublicKey"))
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName(if (releaseSigning != null) "release" else "debug")
         }
@@ -110,6 +119,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("org.bouncycastle:bcprov-jdk18on:1.81") // Ed25519 在 minSdk 29 上也可验签
     implementation(project(":devices"))
     implementation(project(":shared"))
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0") // 与共用模块一致；技能门槛 JSON 可供 iOS 复用

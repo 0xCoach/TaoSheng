@@ -40,6 +40,11 @@ internal class AndroidOfficialIdentity(private val context: Context) : OfficialI
         KeyPairGenerator.getInstance("EC", "AndroidKeyStore").apply { initialize(spec.build()) }.generateKeyPair()
     }
 
+    fun anonymousInstallId(): String {
+        val androidId = requireNotNull(Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID))
+        return sha256(("app.resound:official:v1:" + androidId).encodeToByteArray()).toHexString()
+    }
+
     override fun registration(challenge: String): JsonObject {
         val bytes = Base64.getDecoder().decode(challenge)
         require(bytes.size == 32)
@@ -55,11 +60,10 @@ internal class AndroidOfficialIdentity(private val context: Context) : OfficialI
         val encoder = Base64.getEncoder()
         val certificates = try { keys.getCertificateChain(alias).orEmpty() }
         catch (_: KeyStoreException) { emptyArray() }
-        val androidId = requireNotNull(Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID))
         return buildJsonObject {
             put("challenge", challenge)
             put("publicKey", encoder.encodeToString(keys.getCertificate(alias).publicKey.encoded))
-            put("androidIdHash", sha256(("app.resound:official:v1:" + androidId).encodeToByteArray()).toHexString())
+            put("androidIdHash", anonymousInstallId())
             putJsonArray("attestationChain") {
                 certificates.forEach { add(encoder.encodeToString(it.encoded)) }
             }

@@ -1,5 +1,6 @@
 package app.resound.digest
 
+import app.resound.prompts.BuiltinPromptTemplates
 import app.resound.diagnostics.FailureNotes
 
 import app.resound.ask.AskCompatibility
@@ -231,7 +232,7 @@ class AndroidLlmProviders internal constructor(
             require(secret.isNotBlank() || draft.allowsEmptyKey() || hasHeaderAuth(draft.id)) { "还没填写大模型密钥" }
             draft to secret
         }
-        val reply = client.probeJson(p, secret, "只输出 JSON。", "输出 {\"ok\":true,\"reply\":\"你好\"}")
+        val reply = client.probeJson(p, secret, BuiltinPromptTemplates.render("probe.json_system"), BuiltinPromptTemplates.render("probe.provider_user"))
         withContext(NonCancellable) { recordUsage(reply) }
         id?.let(onTestSuccess)
         Result.success("连接成功")

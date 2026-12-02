@@ -1,5 +1,6 @@
 package app.resound.digest
 
+import app.resound.prompts.BuiltinPromptTemplates
 import app.resound.diagnostics.FailureNotes
 
 import app.resound.transcribe.fetchRemoteModels
@@ -104,7 +105,7 @@ class AndroidDigestSettings internal constructor(
             return Result.failure(IllegalStateException("请先保存服务地址和模型"))
         if (key.isBlank() && !canUseWithoutKey(selected)) return Result.failure(IllegalStateException("还没填写大模型密钥"))
         return try {
-            val reply = client.probeJson(selected, key, "只输出 JSON。", "输出 {\"ok\":true,\"reply\":\"用一句不超过十个字的中文打个招呼\"}")
+            val reply = client.probeJson(selected, key, BuiltinPromptTemplates.render("probe.json_system"), BuiltinPromptTemplates.render("probe.json_user"))
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { recordUsage(reply) }
             failover.clear(selected.id)
             val text = runCatching { org.json.JSONObject(reply.content).optString("reply") }.onFailure {

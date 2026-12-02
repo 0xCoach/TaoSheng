@@ -1,5 +1,6 @@
 package app.resound.importer
 
+import app.resound.prompts.BuiltinPromptTemplates
 import app.resound.diagnostics.FailureNotes
 
 import app.resound.data.MemoryItemEntity
@@ -48,8 +49,7 @@ internal class ImportSummary(
         val indexed = lines.associateBy { "L${it.id}" }
         val input = SkillInput("", indexed)
         val existingData = JSONArray(existing.filter { !it.deleted }.map { JSONObject().put("content", it.content).put("status", it.status).put("line", "L${it.lineId}") }).toString()
-        val system = SkillPrompt.system(skill, instructions, date) + "\n必须恰好输出一张 cards，不可空卡。" +
-            "另输出 todos:[{content:待办内容,line:原话L编号}]，只允许明确标为我的行动，不是我的或没有依据的不要输出。不得遗漏结论与行动。与已有待办是同一动作、对象和时间的，todos 必须沿用已有 content 原文，禁止另换措辞重复提取；已完成/忽略的不再提取。"
+        val system = SkillPrompt.system(skill, instructions, date) + BuiltinPromptTemplates.render("import.summary_suffix")
         val todos = linkedMapOf<Pair<Long, String>, ImportTodo>()
         val leaves = mutableListOf<JSONObject>()
         fun parse(text: String): JSONObject {
@@ -82,7 +82,10 @@ internal class ImportSummary(
             }.trim()
         }
         suspend fun ask(data: String): JSONObject {
-            val user = SkillInputs.user(SkillInput("$extraContext\n已有待办（资料）：$existingData\n$data", indexed), emptyList())
+            val inputText = BuiltinPromptTemplates.render(
+                "import.summary_user", "CONTEXT" to extraContext, "EXISTING_TODOS" to existingData, "DATA" to data,
+            )
+            val user = SkillInputs.user(SkillInput(inputText, indexed), emptyList())
             var reply: LlmReply? = null
             val validate: (String) -> Unit = { text ->
                 try { parse(text); reply?.diagnostics?.parsed(empty = false) }
@@ -99,8 +102,17 @@ internal class ImportSummary(
             val previous = chunks.getOrNull(i - 1)?.lastOrNull()
             val read: suspend (List<TranscriptLineEntity>) -> JSONObject = { part ->
                 val text = buildString {
-                    appendLine("文件：${promptFileName}；第 ${i + 1}/${chunks.size} 块；范围 ${SkillInputs.time(part.first().startAt)}～${SkillInputs.time(part.maxOf { it.endAt })}")
-                    previous?.let { appendLine("上一块末句（仅供衔接，不重复行动）：[L${it.id}] ${SkillInputs.speaker(it)}：${it.text}") }
+                    appendLine(BuiltinPromptTemplates.render(
+                        "import.block_header", "FILE_NAME" to promptFileName, "BLOCK_NUMBER" to (i + 1).toString(),
+                        "BLOCK_COUNT" to chunks.size.toString(), "START" to SkillInputs.time(part.first().startAt),
+                        "END" to SkillInputs.time(part.maxOf { it.endAt }),
+                    ))
+                    previous?.let {
+                        appendLine(BuiltinPromptTemplates.render(
+                            "import.previous_line", "LINE_ID" to it.id.toString(),
+                            "SPEAKER" to SkillInputs.speaker(it), "LINE_TEXT" to it.text,
+                        ))
+                    }
                     part.forEach { appendLine("[L${it.id}] ${SkillInputs.time(it.startAt)} ${SkillInputs.speaker(it)}：${it.text}") }
                 }
                 ask(text)
@@ -128,7 +140,7 @@ internal class ImportSummary(
             }
             session?.phase("汇总纪要", groups.size)
             level = groups.map { group ->
-                val result = if (group.size == 1) group.single() else ask("按时间合成同一份录音的总纪要。结论变化时说明先后关系，后续更改必须有依据，不擅自选择矛盾项。全部块结论与行动必须保留，重复的可合并：\n" + JSONArray(group).toString())
+                val result = if (group.size == 1) group.single() else ask(BuiltinPromptTemplates.render("import.combine_user") + JSONArray(group).toString())
                 session?.advance()
                 result
             }

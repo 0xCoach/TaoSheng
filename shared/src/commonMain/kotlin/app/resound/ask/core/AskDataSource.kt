@@ -17,64 +17,84 @@ enum class AskDataSource(val tool: String) {
         Obj(search(tool, args.toString(), sources))
 
     internal suspend fun appendEvidence(
-        search: AskSearch, query: EvidenceQuery, sources: MutableList<AskSource>, rows: Arr, compact: Boolean, budget: Int,
+        search: AskSearch, query: EvidenceQuery, sources: MutableList<AskSource>, batch: EvidenceBatch, compact: Boolean,
     ) {
         if (this == screen) {
-            val screenRows = screenEvidence(search, query.question, query.screenRange, query.zone, query.matchesApp, sources)
-            for (i in 0 until screenRows.length()) rows.put(screenRows.getJSONObject(i))
+            val ranges = query.screenRanges
+            if (screenHints.none { query.question.contains(it, ignoreCase = true) } &&
+                ranges.none {
+                    query.matchesApp(query.question, AskTime.timestamp(it.getString("from"), false, query.zone),
+                        AskTime.timestamp(it.getString("to"), true, query.zone))
+                }) return
+            val failures = ranges.map { range -> screenEvidence(search, query, range, sources, batch) }
+            if (failures.all { it != null }) batch.missing += MissingEvidence(name, failures.filterNotNull().minBy { it.ordinal })
             return
         }
-        val args = arguments(query.filters, query.question, query.words)
-        if (compact) {
+
+        val slices = query.filters.map { filter ->
             val found = mutableListOf<AskSource>()
-            excerpts(execute(search, args, found), found, sources, rows)
-        } else {
-            // 完整预查保留原工具的所有字段（包括原话关联资料），超出预算时撤回未发送的 ref。
-            val before = sources.size
-            val result = execute(search, args, sources)
-            for (row in result.rows("results")) {
-                sources.getOrNull(row.optInt("ref") - 1)?.let { row.put("type", it.kind) }
+            val result = execute(search, arguments(filter, query.question, query.words), found)
+            SearchSlice(result, found)
+        }
+        if (slices.all { it.rows.isEmpty() && !it.result.optBoolean("truncated") }) {
+            batch.missing += MissingEvidence(name, MissingReason.not_found)
+            return
+        }
+
+        val merged = Arr()
+        val full = Obj().put("results", merged).put("truncated", true)
+        var truncated = slices.any { it.result.optBoolean("truncated") }
+        var added = 0
+        val longest = slices.maxOf { it.rows.size }
+        // 交错取各时间段的命中，避免首个区间用完该类资料的名额。
+        for (index in 0 until longest) for (slice in slices) {
+            val row = slice.rows.getOrNull(index) ?: continue
+            val source = slice.sources.getOrNull(row.optInt("ref") - 1) ?: continue
+            val previous = if (compact) sources.indexOfFirst { it.kind == source.kind && it.id == source.id }
+                else sources.indexOf(source)
+            if (compact && (source.quote.isBlank() || previous >= 0)) continue
+            val ref = if (previous >= 0) previous + 1 else sources.size + 1
+            if (added == query.limit) {
+                truncated = true
+                continue
             }
-            if (result.toString().length <= budget) rows.put(result)
-            else while (sources.size > before) sources.removeAt(sources.lastIndex)
+            val fits = if (compact) {
+                val excerpt = evidenceRow(source, ref, row.optString("time"))
+                for (field in listOf("summary", "status", "dueText", "starred")) {
+                    if (!row.isNull(field)) excerpt.put(field, row.optString(field).take(160))
+                }
+                batch.add(excerpt)
+            } else {
+                merged.put(row.put("type", source.kind).put("ref", ref))
+                batch.fits(full).also { if (!it) merged.remove(merged.length() - 1) }
+            }
+            if (fits) {
+                if (previous < 0) sources += source
+                added++
+            } else truncated = true
         }
+        if (!compact && merged.length() > 0) batch.add(full.put("truncated", truncated))
     }
 
-    private fun arguments(filters: String, question: String, words: List<String>) = Obj(filters).apply {
-        when (this@AskDataSource) {
-            semantic -> put("query", question.take(1000))
-            screen -> Unit
-            else -> put("keywords", Arr(words))
-        }
+    private fun arguments(filters: Obj, question: String, words: List<String>) = Obj(filters.toString()).apply {
+        if (this@AskDataSource == semantic) put("query", question.take(1000))
+        else put("keywords", Arr(words))
     }
 
-    internal fun status(result: Obj): SourceStatus {
-        // 只有声明了采集进度的来源才有覆盖截止时间；不能把搜索命中的最近一条当成采集进度。
+    internal fun screenStatus(result: Obj): SourceStatus {
         val coverage = result.opt("coverageUntil") as? String
-        if (this != screen) return SourceStatus(coverageUntil = coverage)
         val reason = when {
-            result.optString("notice") == AskScreenToolsCore.PRIVACY_NOTICE -> ClosedReason.privacy_off
-            result.has("notice") -> ClosedReason.disabled
+            result.optString("notice") == AskScreenToolsCore.PRIVACY_NOTICE -> MissingReason.privacy_off
+            result.has("notice") -> MissingReason.disabled
             result.rows("gaps").any { it.optString("code") == GapCode.USAGE_ACCESS_MISSING } ->
-                ClosedReason.no_permission
+                MissingReason.no_permission
             else -> null
         }
         return SourceStatus(reason, coverage)
     }
 
-    private fun excerpts(result: Obj, found: List<AskSource>, sources: MutableList<AskSource>, rows: Arr) {
-        var added = 0
-        for (row in result.rows("results")) {
-            val source = found.getOrNull(row.optInt("ref") - 1) ?: continue
-            if (source.quote.isBlank() || sources.any { it.kind == source.kind && it.id == source.id }) continue
-            val excerpt = evidenceRow(source, sources.size + 1, row.optString("time"))
-            for (field in listOf("summary", "status", "dueText", "starred")) {
-                if (!row.isNull(field)) excerpt.put(field, row.optString(field).take(160))
-            }
-            rows.put(excerpt)
-            sources.add(source)
-            if (++added == 2) break
-        }
+    private class SearchSlice(val result: Obj, val sources: List<AskSource>) {
+        val rows = result.rows("results")
     }
 
     companion object {
@@ -86,13 +106,54 @@ enum class AskDataSource(val tool: String) {
 }
 
 internal data class EvidenceQuery(
-    val question: String, val filters: String, val words: List<String>, val screenRange: Obj,
-    val zone: TimeZone, val matchesApp: suspend (String, Long, Long) -> Boolean,
+    val question: String, val filters: List<Obj>, val words: List<String>, val screenRanges: List<Obj>,
+    val limit: Int, val zone: TimeZone, val matchesApp: suspend (String, Long, Long) -> Boolean,
 )
 
-internal enum class ClosedReason { disabled, privacy_off, no_permission }
-internal data class SourceStatus(val reason: ClosedReason? = null, val coverageUntil: String? = null) {
+internal enum class MissingReason { disabled, privacy_off, no_permission, no_coverage, not_found }
+
+internal data class MissingEvidence(val source: String, val reason: MissingReason, val notice: String? = null) {
+    fun row() = Obj().put("source", source).put("reason", reason.name).apply {
+        notice?.let { put("notice", it) }
+    }
+}
+
+internal const val FOOTPRINTS_DISABLED_NOTICE = "没有开启足迹；以下是按原条件检索的结果，不能据此判断内容发生在该地点。"
+
+internal data class SourceStatus(val reason: MissingReason? = null, val coverageUntil: String? = null) {
     val enabled get() = reason == null
+}
+
+/** 为原因说明留出空间，截断时只发送已分配出处的资料行。 */
+internal class EvidenceBatch(private val limit: Int) {
+    val rows = Arr()
+    val missing = mutableListOf<MissingEvidence>()
+    private var length = 2
+    private var screenLength = 0
+    val remaining get() = limit - REASON_RESERVE - length
+    fun fits(row: Obj) = size(row) <= remaining
+
+    fun add(row: Obj, reserve: Int = REASON_RESERVE): Boolean {
+        val size = size(row)
+        if (length + size > limit - reserve) return false
+        rows.put(row)
+        length += size
+        return true
+    }
+
+    fun addScreen(row: Obj): Boolean {
+        val size = size(row)
+        if (screenLength + size > SCREEN_BUDGET || !add(row)) return false
+        screenLength += size
+        return true
+    }
+
+    private fun size(row: Obj) = row.toString().length + if (rows.length() == 0) 0 else 1
+
+    private companion object {
+        const val REASON_RESERVE = 768
+        const val SCREEN_BUDGET = 6000
+    }
 }
 
 internal fun Obj.rows(key: String): List<Obj> {

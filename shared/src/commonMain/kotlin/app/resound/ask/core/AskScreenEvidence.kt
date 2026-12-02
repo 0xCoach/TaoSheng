@@ -1,15 +1,12 @@
 package app.resound.ask.core
 
 import app.resound.ask.AskSource
-import app.resound.net.Arr
 import app.resound.net.Obj
 import kotlinx.datetime.DateTimeUnit
 import kotlinx.datetime.LocalDate
-import kotlinx.datetime.TimeZone
 import kotlinx.datetime.plus
 
 private const val TOP_APPS = 5
-private const val SCREEN_BUDGET = 6000
 
 /** apps_during 限十天；月查询按互不重叠的七天区间切片，再汇总工具返回的分钟数。 */
 private fun windows(from: String, to: String): List<Obj> = buildList {
@@ -31,28 +28,20 @@ private data class AppMinutes(val name: String, val source: AskSource, var minut
 
 /** 使用工具原来的 ref 找到真实记录，再按本轮实际放入的资料分配引用。 */
 internal suspend fun AskDataSource.screenEvidence(
-    search: AskSearch, question: String, range: Obj, zone: TimeZone,
-    matchesApp: suspend (String, Long, Long) -> Boolean,
-    sources: MutableList<AskSource>,
-): Arr {
+    search: AskSearch, query: EvidenceQuery, range: Obj,
+    sources: MutableList<AskSource>, batch: EvidenceBatch,
+): MissingReason? {
+    val question = query.question
+    val zone = query.zone
     val from = range.getString("from")
     val to = range.getString("to")
     val startAt = AskTime.timestamp(from, false, zone)
-    val until = AskTime.timestamp(to, true, zone)
-    val rows = Arr()
-    if (AskDataSource.screenHints.none { question.contains(it, ignoreCase = true) } &&
-        !matchesApp(question, startAt, until)) return rows
-
     val period = if (from == to) from else "$from 至 $to"
-    var length = 0
     fun add(source: AskSource, time: String, fields: Obj.() -> Unit = {}): Boolean {
         if (source in sources) return true
         val row = evidenceRow(source, sources.size + 1, time).apply(fields)
-        val size = row.toString().length + 1
-        if (length + size > SCREEN_BUDGET) return false
-        length += size
+        if (!batch.addScreen(row)) return false
         sources.add(source)
-        rows.put(row)
         return true
     }
     fun metadata(title: String, quote: String, at: Long = startAt) = AskSource("screen", at, at, title, quote)
@@ -64,9 +53,9 @@ internal suspend fun AskDataSource.screenEvidence(
         val notice = result.opt("notice") as? String
         if (notice != null) {
             add(metadata("屏幕时间状态", notice), period) {
-                put("enabled", false).put("reason", status(result).reason?.name)
+                put("enabled", false).put("reason", screenStatus(result).reason?.name)
             }
-            return rows
+            return screenStatus(result).reason
         }
         slices += ScreenSlice(result, found)
     }
@@ -89,7 +78,7 @@ internal suspend fun AskDataSource.screenEvidence(
         add(metadata("手机使用总时长", "$period，已记录的 App 使用时长合计约 $minutes 分钟。"), period)
     }
 
-    val current = status(slices.last().result)
+    val current = screenStatus(slices.last().result)
     val coverage = current.coverageUntil
     val coverageText = coverage?.let { "数据记录到 $it。" } ?: "暂无采集截止时间。"
     add(metadata("屏幕时间覆盖范围", "$period，$coverageText"), period) {
@@ -116,6 +105,11 @@ internal suspend fun AskDataSource.screenEvidence(
         }
         if ((details || playback) && slice.result.optBoolean("truncated")) omitted = true
     }
-    if (omitted && rows.length() > 0) rows.put(Obj().put("notice", "部分缺口或明细未列出。"))
-    return rows
+    if (omitted) batch.add(Obj().put("notice", "部分缺口或明细未列出。"))
+    if (ranked.isNotEmpty() || (playback && slices.any { it.result.rows("devicePlayback").isNotEmpty() })) return null
+    if (slices.any { screenStatus(it.result).reason == MissingReason.no_permission }) return MissingReason.no_permission
+    return if (coverage == null || AskTime.timestamp(coverage, true, zone) <= startAt ||
+        slices.any { it.result.rows("gaps").any { gap -> gap.optString("source") == "screen" } }) {
+        MissingReason.no_coverage
+    } else MissingReason.not_found
 }

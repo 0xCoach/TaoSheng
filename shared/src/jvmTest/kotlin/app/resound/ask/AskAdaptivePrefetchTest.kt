@@ -26,7 +26,7 @@ class AskAdaptivePrefetchTest {
         val queries = mutableListOf<Pair<String, Obj>>()
     }
 
-    private suspend fun run(replies: List<String>, hasNewEvidence: Boolean): Run {
+    private suspend fun run(replies: List<String>, hasNewEvidence: Boolean, initialLines: Boolean = false): Run {
         val run = Run(replies)
         val prefetch = AskPrefetchCore({ name, args, sources ->
             val query = Obj(args)
@@ -36,6 +36,7 @@ class AskAdaptivePrefetchTest {
                 supplement && name == "search_lines" && hasNewEvidence -> second
                 supplement && name == "search_events" -> first
                 !supplement && name in setOf("search_events", "semantic_search") -> first
+                !supplement && name == "search_lines" && initialLines -> second.copy(quote = "下周会另发提交时间。")
                 else -> null
             }
             val rows = Arr()
@@ -92,6 +93,16 @@ class AskAdaptivePrefetchTest {
         assertEquals(1, run.requests.size)
         assertEquals(listOf(first), run.updates.last().sources)
         assertTrue(run.updates.last().text.contains("没找到能核实这部分的记录：最终提交时间"))
+    }
+
+    @Test fun supplementWithOnlyANewReasonKeepsTheVerifiedAnswer() = runTest {
+        val answer = "顾晴负责收尾 [^1]。补查原话也没找到最终提交时间。"
+        val run = run(listOf(marker, answer), hasNewEvidence = false, initialLines = true)
+        assertEquals(2, run.requests.size)
+        val evidence = Arr(run.requests.last()).getJSONObject(1).getString("content")
+        assertTrue(evidence.contains("""{"source":"lines","reason":"not_found"}"""))
+        assertEquals(answer, run.updates.last().text)
+        assertEquals(listOf(first), run.updates.last().sources)
     }
 
     @Test fun secondRequestCannotTriggerAnotherLookupOrCitationRepair() = runTest {

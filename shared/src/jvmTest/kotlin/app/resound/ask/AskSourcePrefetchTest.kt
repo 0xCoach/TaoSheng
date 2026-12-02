@@ -105,6 +105,9 @@ class AskSourcePrefetchTest {
             val row = Arr(context.text.substringAfter('\n')).getJSONObject(0)
             assertEquals(reason, row.getString("reason"))
             assertEquals(notice, context.sources[row.getInt("ref") - 1].quote)
+            val rows = Arr(context.text.substringAfter('\n'))
+            val reasons = (0 until rows.length()).map(rows::getJSONObject)
+            assertTrue(reasons.any { it.optString("source") == "screen" && it.optString("reason") == reason })
             fixture.core.readCompact("墨笺呢", null)
             assertEquals(0, fixture.nameLookups)
         }
@@ -134,6 +137,19 @@ class AskSourcePrefetchTest {
         assertEquals(initial.sources.size + 1, more.sources.size)
         assertTrue(more.sources.last().quote.contains("08:00"))
         assertEquals(f.calls.first().toString(), f.calls.last().toString())
+    }
+
+    @Test fun emptyScreenHistoryDistinguishesPermissionCoverageAndNoMatch() = runTest {
+        for ((fixture, question, reason) in listOf(
+            Triple(Fixture(permitted = false, history = emptyList()), "手机用了多久", "no_permission"),
+            Triple(Fixture(history = emptyList()), "今天晚上手机用了多久", "no_coverage"),
+            Triple(Fixture(history = emptyList()), "昨天手机用了多久", "not_found"),
+        )) {
+            val context = fixture.core.readCompact(question, null)
+            val rows = Arr(context.text.substringAfter('\n'))
+            val status = (0 until rows.length()).map(rows::getJSONObject).single { it.optString("source") == "screen" }
+            assertEquals(reason, status.getString("reason"))
+        }
     }
 
     @Test fun monthCombinesDisjointToolWindowsIntoOneTotal() = runTest {

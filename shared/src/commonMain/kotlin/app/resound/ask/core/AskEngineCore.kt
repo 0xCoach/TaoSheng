@@ -76,6 +76,7 @@ class AskEngineCore(
         val initialSources = context?.sources.orEmpty()
         val sources = initialSources.toMutableList()
         var supplemented: AskEvidenceRequest? = null
+        var supplementOnlyReportsMissing = false
         fun finishPartial(request: AskEvidenceRequest?, fallbackText: String = "") {
             val partial = AskCitations.parse(request?.partial ?: fallbackText, initialSources)
             val text = partial.text.takeIf { !partial.invalid && partial.sources.isNotEmpty() && !it.contains("DSML") }
@@ -117,6 +118,7 @@ class AskEngineCore(
                         val expanded = adaptive.supplement(question, context, request)
                         if (expanded != null) {
                             supplemented = request
+                            supplementOnlyReportsMissing = expanded.sources.size == initialSources.size
                             sources.clear()
                             sources.addAll(expanded.sources)
                             messages = supplementMessages(question, expanded, request.missing)
@@ -132,7 +134,8 @@ class AskEngineCore(
                     filtered = sources.isNotEmpty() && parsed.sources.isEmpty(),
                     error = if (parsed.invalid || reply.content.contains("DSML") || parsed.text.isBlank()) NetLlmError.Format else null)
                 if (supplemented != null && (parsed.invalid || parsed.text.isBlank() || reply.content.contains("DSML") ||
-                        parsed.sources.none { it !in initialSources })) {
+                        (parsed.sources.none { it !in initialSources } &&
+                            !(supplementOnlyReportsMissing && parsed.text.contains("没找到"))))) {
                     finishPartial(supplemented)
                     return
                 }

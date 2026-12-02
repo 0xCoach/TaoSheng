@@ -116,6 +116,33 @@ class AskCompatibility136Test {
         assertNull(store.state(fallback).lastFailure)
     }
 
+    @Test fun prefetchFindsChineseFragmentsThroughTheLocalFtsIndex() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java)
+            .setDriver(androidx.sqlite.driver.AndroidSQLiteDriver())
+            .addCallback(SearchIndex.callback).allowMainThreadQueries().build()
+        try {
+            val zone = ZoneId.systemDefault()
+            val dates = listOf("2026-11-25", "2026-12-01", "2026-12-02")
+            for ((index, date) in dates.withIndex()) {
+                val id = index + 1
+                val at = AskTools.timestamp("$date 09:00", false, zone)
+                db.testSql.execSQL("INSERT INTO segments(id,startAt,endAt,sourceId,path,sizeBytes,status) VALUES(?,?,?,'mic','test',1,'Done')",
+                    arrayOf(id, at, at + 1000))
+                val quote = if (id == 2) "发票下周统一报销" else "开会讨论新方案"
+                db.testSql.execSQL("INSERT INTO transcript_lines(id,segmentId,startAt,endAt,text) VALUES(?,?,?,?,?)",
+                    arrayOf(id, id, at, at + 1000, quote))
+            }
+            val tools = AskTools(db, JSONObject(File("src/main/assets/prompts/ask-sql.json").readText()))
+            val prefetch = AskPrefetch(tools::execute) { LocalDate.of(2026, 12, 2) }
+            assertEquals(listOf(1L), prefetch.read("上周三开会说了什么", null).sources.map { it.id })
+            for (question in listOf("最近三天提到报销没有", "最近三天会议讨论财务报销流程")) {
+                assertTrue(prefetch.read(question, null).sources.any { it.id == 2L && it.quote == "发票下周统一报销" })
+            }
+        } finally {
+            db.close()
+        }
+    }
+
     @Test fun realPrefetchFiltersTimeAndPersistsModeAndReferencesWithoutSchemaChange() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver())
             .addCallback(SearchIndex.callback).allowMainThreadQueries().build()

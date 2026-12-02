@@ -24,6 +24,7 @@ class AskEngineCore(
     private val adaptivePrefetch: () -> AskPrefetchCore? = { null },
     private val resolveStrategy: () -> app.resound.official.ResolvedStrategy? = { null },
     private val planningChanged: (Boolean) -> Unit = {},
+    private val observeOutcome: (String) -> Unit = {},
 ) {
     data class Update(val text: String, val sources: List<AskSource>, val progress: String?, val error: String? = null, val proposal: ChangeProposal? = null, val mode: AskMode = AskMode.Tools)
 
@@ -39,10 +40,14 @@ class AskEngineCore(
         val strategy = resolveStrategy()
         var formatError = false
         fun report(outcome: String) {
-            try { strategy?.report(outcome = if (formatError) "format_error" else outcome) }
+            val label = if (formatError) "format_error" else outcome
+            observeOutcome(label)
+            try { strategy?.report(outcome = label) }
             catch (e: Exception) { FailureNotes.record("ask/report", e) }
         }
-        var currentMode = mode()
+        val officialTools = strategy?.switches?.get("strategy")?.content == "tools"
+        val toolLimit = if (officialTools) (strategy?.params?.get("maxToolCalls") ?: 3).coerceIn(1, MAX_TOOLS) else MAX_TOOLS
+        var currentMode = if (officialTools) AskMode.Tools else mode()
         fun emit(value: Update) {
             value.error?.let { recordFailure(when (it) {
                 AskFailure.Empty.human -> AskFailure.Empty
@@ -103,12 +108,13 @@ class AskEngineCore(
             }
             report(answerOnce(system, recent, question, evidence, currentMode, adaptive, ::emit,
                 answerPrompt = adaptive?.let { overrides?.prompts?.get("answer")?.replace("{{TODAY}}", it.today().toString()) },
-                rounds = rounds, prefetchLimits = limits))
+                rounds = rounds, prefetchLimits = limits, toolLimit = toolLimit, officialTools = officialTools))
         }
         try {
             try { run() } catch (fallback: AskPrefetchRequired) {
                 // 偶尔一次没查记录不代表不会查：只这次改用程序先查，不永久标记。
-                if (fallback.reason != AskFailure.NoLookup) markFallback(fallback.reason, fallback.actualFailure)
+                if (officialTools) formatError = true
+                else if (fallback.reason != AskFailure.NoLookup) markFallback(fallback.reason, fallback.actualFailure)
                 currentMode = AskMode.Prefetch
                 run() // 同一次问答只兜底一次，丢弃失败轮的文字和工具消息。
             }
@@ -134,7 +140,7 @@ class AskEngineCore(
     private suspend fun answerOnce(system: String, history: List<AskMessage>, question: String,
         context: AskContext?, mode: AskMode, adaptive: AskPrefetchCore?, update: (Update) -> Unit,
         answerPrompt: String? = null, rounds: Int = 1, prefetchLimits: Map<String, Int> = emptyMap(),
-        plannedNoLookup: Boolean = false,
+        plannedNoLookup: Boolean = false, toolLimit: Int = MAX_TOOLS, officialTools: Boolean = false,
         plannedSupplement: (suspend (AskEvidenceRequest) -> AskContext?)? = null,
     ): String {
         var proposal: ChangeProposal? = null
@@ -166,7 +172,7 @@ class AskEngineCore(
         var count = 0
         var repairing = false
         repeat(MAX_ROUNDS) {
-            if (count >= MAX_TOOLS) messages.put(JSONObject().put("role", "system").put("content",
+            if (count >= toolLimit) messages.put(JSONObject().put("role", "system").put("content",
                 BuiltinPromptTemplates.render("ask.tools_exhausted_system")))
             val sources = evidence?.sources ?: currentSources
             // 工具只给本轮结果编号。每轮重新附上旧资料，旧 ref 不会占用下一次检索的编号。
@@ -179,7 +185,7 @@ class AskEngineCore(
             var text = ""
             var prompt = 0L; var completion = 0L
             val raw = try {
-                stream.call(requestMessages.toString(), if (mode == AskMode.Tools && count < MAX_TOOLS && !repairing) definitions else "[]", { delta ->
+                stream.call(requestMessages.toString(), if (mode == AskMode.Tools && count < toolLimit && !repairing) definitions else "[]", { delta ->
                     text += delta
                     val visible = if (adaptive == null) text else AskEvidenceRequest.visibleText(text)
                     if (visible.isNotBlank() && !visible.contains("DSML")) {
@@ -283,7 +289,7 @@ class AskEngineCore(
             if (context?.previous?.isNotEmpty() == true) questionMessage.put("content", question)
             messages.put(reply.message())
             for (call in reply.calls) {
-                val result = if (count >= MAX_TOOLS) {
+                val result = if (count >= toolLimit) {
                     JSONObject().put("error", BuiltinPromptTemplates.render("ask.tools_exhausted_reply"))
                 } else {
                     count++
@@ -304,9 +310,11 @@ class AskEngineCore(
                         FailureNotes.record("ask/core/AskEngineCore.kt:150", caught)
 
                         reply.diagnostics?.parsed(items = reply.calls.size, empty = false, error = NetLlmError.Format)
+                        if (officialTools) throw AskPrefetchRequired(AskFailure.ToolFormat)
                         JSONObject().put("error", BuiltinPromptTemplates.render("ask.invalid_tool_arguments"))
                     } catch (caught: IllegalArgumentException) {
                         FailureNotes.record("ask/core/AskEngineCore.kt:153", caught)
+                        if (officialTools) throw AskPrefetchRequired(AskFailure.ToolFormat)
 
                         JSONObject().put("error", BuiltinPromptTemplates.render("ask.invalid_tool_arguments"))
                     }

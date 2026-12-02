@@ -227,12 +227,7 @@ class LlmFailover(
                 session.key = secret
                 throw app.resound.ask.core.AskServiceChanged()
             }
-            if (session.askFallback && tools.length() > 0 && p.id == OfficialLlmProvider.ID) {
-                session.primary = p
-                session.key = secret
-                throw AskPrefetchRequired(app.resound.ask.AskFailure.ToolRejected, actualFailure = false)
-            }
-            if (session.askFallback && tools.length() > 0) providers.askCompatibility.state(p).fallback?.let {
+            if (session.askFallback && tools.length() > 0 && p.id != OfficialLlmProvider.ID) providers.askCompatibility.state(p).fallback?.let {
                 session.primary = p; session.key = secret
                 throw AskPrefetchRequired(it.reason, actualFailure = false)
             }

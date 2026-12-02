@@ -128,7 +128,12 @@ fun createAskRepository(
         AskEngine(
             stream = AskStream { messages, requested, delta, _ ->
                 // Tools 额度耗尽仍带定义；Prefetch 完全不发送 tools / tool_choice。
-                settings.failover.stream("问答", session, messages, if (prefetching) JSONArray() else definitions, client, delta,
+                val outgoing = when {
+                    session.primary.id == OfficialLlmProvider.ID -> requested
+                    prefetching -> JSONArray()
+                    else -> definitions
+                }
+                settings.failover.stream("问答", session, messages, outgoing, client, delta,
                     { p, c, hit -> database.memory().addUsage(LocalDate.now().toString(), p, c, UsagePurpose.Ask, hit) }, allowTools = requested.length() > 0)
             },
             definitions = definitions,

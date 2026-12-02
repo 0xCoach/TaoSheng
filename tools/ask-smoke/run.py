@@ -38,7 +38,7 @@ def admin(src, env, *args):
 def match(case, row):
     exp = case["expect"]
     issues = []
-    if row["report"]["outcome"] != exp["outcome"]:
+    if (row["report"] or {}).get("outcome", row.get("localOutcome")) != exp["outcome"]:
         issues.append("回报标签")
     if row.get("error"):
         issues.append("引擎报错")
@@ -56,6 +56,14 @@ def match(case, row):
                 plan = None
         if not isinstance(plan, dict) or plan.get("followUp") != exp["followUp"]:
             issues.append("追问判断")
+    if row.get("mode") == "Tools":
+        evidence = [*row["initialSources"], *(source for q in row["queries"] for source in q["sources"])]
+        known = {(s["kind"], s["id"], s["quote"]) for s in evidence}
+        if any((s["kind"], s["id"], s["quote"]) not in known for s in row["sources"]):
+            issues.append("引用不在本轮各次查询或已核实的历史出处中")
+        refs = [int(i) for i in re.findall(r"\[\^(\d+)\]", row["answer"])]
+        if set(refs) != set(range(1, len(row["sources"]) + 1)):
+            issues.append("回答与可见引用编号不一致")
     if exp["outcome"] == "ok":
         hits = [s for s in row["sources"] if s["quote"] and s["date"] == exp["date"]
                 and s["kind"] == exp.get("kind", s["kind"])]
@@ -72,31 +80,51 @@ def match(case, row):
 
 def verify(directory, suite, db, cli):
     rows = [json.loads(line) for line in (directory / "observations.jsonl").read_text().splitlines()]
+    if db:
+        with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+            for row in rows:
+                if "requestIds" not in row:
+                    continue
+                ids = row["requestIds"]
+                bills = [conn.execute(
+                    "SELECT promptTokens,completionTokens FROM entries WHERE kind='chat' AND requestId=?",
+                    (request_id,)).fetchone() for request_id in ids]
+                metrics = row["metrics"]
+                if len(ids) != metrics["modelCalls"] or len(set(ids)) != len(ids):
+                    raise ValueError("逐题请求凭据不匹配")
+                for index, key in enumerate(("inputTokens", "outputTokens")):
+                    metrics[key] = sum(b[index] for b in bills) if all(b and b[index] is not None for b in bills) else None
+        (directory / "observations.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
     cases = suite["ask"] + suite["digest"]
     if [c["id"] for c in cases] != [r["id"] for r in rows]:
         raise ValueError("题目与完成记录不匹配")
-    labels = Counter(tuple(row["report"][key] for key in ("module", "version", "group", "outcome")) for row in rows)
-    with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
-        actual = {tuple(row[:4]): row[4] for row in conn.execute(
-            "SELECT module,version,arm,outcome,SUM(count) FROM strategy_outcomes GROUP BY 1,2,3,4")}
-        models = [r[0] for r in conn.execute("SELECT DISTINCT model FROM entries WHERE completionTokens>0")]
-    if actual != labels or not models:
-        raise ValueError("结果分类或模型记录核对失败")
-    stats = {}
-    for module in ("ask", "digest"):
-        stats[module] = json.loads(cli("strategy", "stats", module))
-        # T10 默认只看本轮对照；100% 放量须查累计。旧 CLI 已直接返回累计。
-        if not stats[module]:
-            stats[module] = json.loads(cli("strategy", "stats", module, "--all"))
-        expected = Counter()
-        for (feature, version, group, tag), count in labels.items():
-            if feature == module:
-                expected[version, group, "samples"] += count
-                expected[version, group, "failures"] += count if tag != "ok" else 0
-        observed = {(row["version"], row["group"], k): row[k] for row in stats[module] for k in ("samples", "failures")}
-        if observed != dict(expected):
-            raise ValueError("strategy stats 与客户端不符")
-    save(directory / "stats.json", dict(cli=stats, labels=[[*label, count] for label, count in labels.items()], models=models))
+    if db is not None:
+        labels = Counter(tuple(row["report"][key] for key in ("module", "version", "group", "outcome")) for row in rows)
+        with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+            actual = {tuple(row[:4]): row[4] for row in conn.execute(
+                "SELECT module,version,arm,outcome,SUM(count) FROM strategy_outcomes GROUP BY 1,2,3,4")}
+            models = [r[0] for r in conn.execute("SELECT DISTINCT model FROM entries WHERE completionTokens>0")]
+        if actual != labels or not models:
+            raise ValueError("结果分类或模型记录核对失败")
+        stats = {}
+        for module in ("ask", "digest"):
+            stats[module] = json.loads(cli("strategy", "stats", module))
+            # T10 默认只看本轮对照；100% 放量须查累计。旧 CLI 已直接返回累计。
+            if not stats[module]:
+                stats[module] = json.loads(cli("strategy", "stats", module, "--all"))
+            expected = Counter()
+            for (feature, version, group, tag), count in labels.items():
+                if feature == module:
+                    expected[version, group, "samples"] += count
+                    expected[version, group, "failures"] += count if tag != "ok" else 0
+            observed = {(row["version"], row["group"], k): row[k] for row in stats[module] for k in ("samples", "failures")}
+            if observed != dict(expected):
+                raise ValueError("strategy stats 与客户端不符")
+        save(directory / "stats.json", dict(cli=stats, labels=[[*label, count] for label, count in labels.items()], models=models))
+    else:
+        if any(r["report"] is not None for r in rows):
+            raise ValueError("自带密钥不应上报官方结果")
+        save(directory / "stats.json", dict(models=["deepseek-flash"], reported=False))
     results = []
     for case, row in zip(cases, rows):
         results.append(dict(id=case["id"], expect=case["expect"], issues=match(case, row)))
@@ -110,15 +138,33 @@ def verify(directory, suite, db, cli):
     return directory
 
 
-def run(strategy, service, skip_digest=False, holdout=False):
+def replay(directory, config):
+    save(directory / "run.json", config)
+    print(f"开始 {directory.name}", flush=True)
+    gradle = dict(os.environ, TS_ASK_SMOKE_RUN=directory.name)
+    with (directory / "gradle.log").open("w") as log:
+        subprocess.run([REPO / "gradlew", "-Dorg.gradle.daemon.registry.base=/tmp/tsv-gradle",
+                        "-PskipSigningSecrets=true", ":app:testDebugUnitTest", "--tests",
+                        "app.resound.smoke.AskSmoke247Test"], cwd=REPO, env=gradle, stdout=log,
+                       stderr=subprocess.STDOUT, check=True)
+
+
+def run(strategy, service, skip_digest=False, holdout=False, compare_249=False):
+    holdout = holdout or compare_249
+    filename = "holdout-249" if compare_249 else "holdout"
     if holdout:
-        frozen = (PRIVATE / "holdout.json").read_bytes()
-        expected = (PRIVATE / "holdout.sha256").read_text().split()[0]
+        frozen = (PRIVATE / f"{filename}.json").read_bytes()
+        expected = (PRIVATE / f"{filename}.sha256").read_text().split()[0]
         if hashlib.sha256(frozen).hexdigest() != expected:
             raise ValueError("留出题指纹不符")
         suite = json.loads(frozen)
     else:
         suite = read(PRIVATE / "questions.json")
+    config = dict(strategy=strategy)
+    if holdout:
+        config["marker"] = f"holdout-{expected}-{strategy}.run"
+        if (PRIVATE / config["marker"]).exists():
+            raise ValueError("这组留出题已经开始运行")
     directory = Path(tempfile.mkdtemp(prefix=f"{strategy}-", dir=PRIVATE))
     run_id = directory.name
     for name in ("snapshot.db", "snapshot.json"):
@@ -126,6 +172,11 @@ def run(strategy, service, skip_digest=False, holdout=False):
     if skip_digest or holdout:
         suite["digest"] = []
     save(directory / "questions.json", suite)
+    if strategy == "deepseek":
+        if suite["digest"]:
+            raise ValueError("自带密钥仅用于问问")
+        replay(directory, config)
+        return verify(directory, suite, None, None)
     with tempfile.TemporaryDirectory(prefix="service-", dir=directory) as work:
         key = subprocess.check_output(["openssl", "genpkey", "-algorithm", "Ed25519"]).decode()
         env = dict(PATH=os.environ["PATH"], HOME=os.environ["HOME"], NODE_ENV="development",
@@ -133,7 +184,7 @@ def run(strategy, service, skip_digest=False, holdout=False):
         def cli(*args):
             return admin(service, env, *args)
         device = "smoke-" + uuid.uuid4().hex
-        config = dict(device=device, publicKey=cli("strategy", "pubkey"), strategy=strategy)
+        config.update(device=device, publicKey=cli("strategy", "pubkey"))
         service_config = json.loads(cli("config", "show"))
         modules = ("ask", "digest") if suite["digest"] else ("ask",)
         if service_config.get("experience") or any(service_config["routes"][name] != ["qwen-flash"] for name in modules):
@@ -142,7 +193,9 @@ def run(strategy, service, skip_digest=False, holdout=False):
         for module in modules:
             draft = dict(schema=1, version=f"{module}-{run_id}", minApp=code, locale="zh-CN", prompts={}, params={},
                          switches={"strategy": strategy} if module == "ask" else {"includeContext": False})
-            if module == "ask" and strategy == "plan" and (PRIVATE / "candidate.json").exists():
+            if module == "ask" and strategy == "tools":
+                draft["params"]["maxToolCalls"] = 3
+            if not compare_249 and module == "ask" and strategy == "plan" and (PRIVATE / "candidate.json").exists():
                 candidate = read(PRIVATE / "candidate.json")
                 for field in ("params", "prompts"):
                     draft[field] = candidate[field]
@@ -173,19 +226,7 @@ def run(strategy, service, skip_digest=False, holdout=False):
             with sqlite3.connect(f"file:{env['SERVICE_DB_PATH']}?mode=ro", uri=True) as conn:
                 wallet, = conn.execute("SELECT wallet FROM devices WHERE id=?", (device,)).fetchone()
             cli("wallet", "adjust", wallet, "10000", "本地联调")
-            save(directory / "run.json", config)
-            if holdout:
-                # 在第一道题之前留存占位；中断也不能悄悄重跑同一份留出题。
-                marker = PRIVATE / f"holdout-{expected}-{strategy}.run"
-                with marker.open("x") as locked:
-                    locked.write(run_id + "\n")
-            print(f"开始 {run_id}", flush=True)
-            gradle = dict(os.environ, TS_ASK_SMOKE_RUN=run_id)
-            with (directory / "gradle.log").open("w") as log:
-                subprocess.run([REPO / "gradlew", "-Dorg.gradle.daemon.registry.base=/tmp/tsv-gradle",
-                                "-PskipSigningSecrets=true", ":app:testDebugUnitTest", "--tests",
-                                "app.resound.smoke.AskSmoke247Test"], cwd=REPO, env=gradle, stdout=log,
-                               stderr=subprocess.STDOUT, check=True)
+            replay(directory, config)
             verify(directory, suite, env["SERVICE_DB_PATH"], cli)
             print(f"统计已核对 {run_id}", flush=True)
         finally:
@@ -196,9 +237,10 @@ def run(strategy, service, skip_digest=False, holdout=False):
 if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser()
-    parser.add_argument("--strategy", choices=("prefetch", "plan"), default="plan")
+    parser.add_argument("--strategy", choices=("prefetch", "plan", "tools", "deepseek"), default="plan")
     parser.add_argument("--skip-digest", action="store_true", help="仅比对问问策略")
     parser.add_argument("--holdout", action="store_true", help="校验冻结指纹，每种策略仅运行一次留出问问题")
+    parser.add_argument("--compare-249", action="store_true", help="使用卡 249 独立冻结题集与内置参数")
     parser.add_argument("--service", type=Path, default=Path.home() / "Developer/taosheng-service")
     args = parser.parse_args()
-    run(args.strategy, args.service.resolve(), args.skip_digest, args.holdout)
+    run(args.strategy, args.service.resolve(), args.skip_digest or args.strategy == "deepseek", args.holdout, args.compare_249)

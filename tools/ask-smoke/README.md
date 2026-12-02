@@ -46,3 +46,18 @@ python3 tools/ask-smoke/finalize.py <最终plan目录> --prefetch-run <预查目
 ```
 
 脚本对照题目和期望，合并复核报告到 `private/results.md`，在另一个临时库校验并存入草稿。输出的 `private/ask-draft.json` 使用最终实测版问问策略，附上模型和是否通过的结果。
+
+## 冻结题四组对比
+
+卡 249 使用单独的 `private/holdout-249.json` 和 `private/holdout-249.sha256`。从仓库根目录逐组运行，每条命令结束后再启动下一组，避免共用 Gradle 测试输出目录。
+
+```sh
+python3 tools/ask-smoke/run.py --compare-249 --strategy prefetch
+python3 tools/ask-smoke/run.py --compare-249 --strategy plan
+python3 tools/ask-smoke/run.py --compare-249 --strategy tools
+python3 tools/ask-smoke/run.py --compare-249 --strategy deepseek
+```
+
+前三组从本机官方服务取得签名策略，使用内置提示词，工具组的预算为三次。官方服务的策略白名单和聊天代理都需要支持工具。工具组先发送一条合成消息检查代理能否接受工具定义。自带密钥组通过 App 的 `LlmClient.streamChat` 直连 DeepSeek，沿用现有工具预算，也先做合成消息连通性检查。一次性标记在首道真实问题前创建。
+
+`observations.jsonl` 的 `metrics` 记录逐题模型请求、模型实际执行的工具、输入输出 token、首次可见回答和最终完成的毫秒数。程序预查次数另见 `queries`。首字耗时包含检索与规划，未显示文字记为 null。官方用量按请求编号与本机临时服务库关联，缺少账本依据记为 null。自带密钥组使用上游返回的 usage，本地分类见 `localOutcome`，官方回报为 null。程序初判核对所有工具轮次与已刷新历史中的出处，语义仍需逐题人工核对。

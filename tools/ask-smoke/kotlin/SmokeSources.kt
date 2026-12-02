@@ -55,10 +55,12 @@ internal class SmokeSources(
     private val status = AskPlanningStatusReader(context, db)
     val queries = JSONArray()
     suspend fun search(name: String, args: JSONObject, sources: MutableList<AskSource>): JSONObject {
+        val before = sources.size
         val result = if (name == AskDataSource.screen.tool) JSONObject(usage.execute(args.toString(), sources))
             else tools.execute(name, args, sources)
         val count = listOf("results", "totals", "sessions", "devicePlayback").sumOf { result.optJSONArray(it)?.length() ?: 0 }
-        queries.put(JSONObject().put("tool", name).put("count", count))
+        queries.put(JSONObject().put("tool", name).put("count", count).put("args", args)
+            .put("sources", JSONArray(AskCitations.encode(sources.drop(before)))))
         return result
     }
     val prefetch = AskPrefetch(::search, { question, from, until -> usage.matchesApp(question, from, until) {

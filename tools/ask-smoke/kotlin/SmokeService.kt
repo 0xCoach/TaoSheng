@@ -50,24 +50,37 @@ internal class SmokeService(config: JSONObject) {
     }
     suspend fun flush() = queue.flush()
 
-    suspend fun chat(module: String, messages: JSONArray, onText: (String) -> Unit = {}): NetStreamReply {
+    val requestIds = mutableListOf<String>()
+
+    suspend fun chat(module: String, messages: JSONArray, onText: (String) -> Unit = {},
+                     tools: String = "[]"): NetStreamReply {
         val stream = module == "ask"
-        val body = JSONObject().put("requestId", UUID.randomUUID().toString()).put("purpose", module)
+        val id = UUID.randomUUID().toString()
+        requestIds += id
+        val body = JSONObject().put("requestId", id).put("purpose", module)
             .put("messages", messages).put("stream", stream)
         if (coroutineContext[OfficialAskPlan.Key] != null) body.put("temperature", OfficialAskPlan.TEMPERATURE)
+        if (tools != "[]") body.put("tools", JSONArray(tools))
         if (stream) body.put("stream_options", JSONObject().put("include_usage", true))
         else body.put("response_format", JSONObject().put("type", "json_object"))
-        val raw = request("/v1/chat/completions", body.toString().encodeToByteArray()).bytes.decodeToString()
-        if (raw.trimStart().startsWith("{")) {
-            val choice = JSONObject(raw).getJSONArray("choices").getJSONObject(0)
-            check(choice.getString("finish_reason") == "stop")
-            val text = choice.getJSONObject("message").getString("content")
-            onText(text)
-            return NetStreamReply(text, emptyList(), null)
+        val req = Request.Builder().url("$base/v1/chat/completions")
+            .header("X-TS-Device", device).header("X-TaoEcho-Processors-Revision", revision)
+            .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        return http.newCall(req).execute().use { response ->
+            if (!response.isSuccessful) throw NetLlmClient.httpError(response.code)
+            val source = requireNotNull(response.body)
+            if (source.contentType()?.subtype == "json") {
+                val choice = JSONObject(source.string()).getJSONArray("choices").getJSONObject(0)
+                check(choice.getString("finish_reason") == "stop")
+                val text = choice.getJSONObject("message").getString("content")
+                onText(text)
+                NetStreamReply(text, emptyList(), null)
+            } else {
+                val parser = NetSseParser(onText, { _, _ -> })
+                val reader = source.source()
+                while (!parser.done) parser.line(reader.readUtf8Line() ?: throw NetLlmException(NetLlmError.Network))
+                parser.finish()
+            }
         }
-        val parser = NetSseParser(onText, { _, _ -> })
-        raw.lineSequence().forEach(parser::line)
-        check(parser.done)
-        return parser.finish()
     }
 }

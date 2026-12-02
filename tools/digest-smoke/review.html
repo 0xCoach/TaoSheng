@@ -1,0 +1,65 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'">
+<title>卡 251 整理复核</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.6 system-ui,sans-serif;color:#202727;margin:1.2rem auto;padding:0 1rem;max-width:1300px}header{display:flex;align-items:center;gap:1rem;flex-wrap:wrap}h1{font-size:1.4rem}h2{font-size:1.1rem;margin:.5rem 0}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}
+main{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem}article{padding:0 1rem;border:1px solid #cbd5d3;max-height:72vh;overflow:auto}select,button,input{font:inherit}label{margin-right:1em}button{padding:.2rem .6rem}section{padding:.5rem 0}small{color:#576563}input[type=text]{width:100%}
+@media(max-width:720px){main{grid-template-columns:1fr}article{max-height:50vh}}
+</style>
+<header><h1>整理批次复核</h1><label>批次 <select id="batch"></select></label><label>候选 <select id="arm"><option>1</option><option>2</option><option>3</option></select></label><button id="export">保存判读</button> <label>载入已存判读 <input type="file" id="import" accept=".json"></label></header>
+<main><article><h2>原话</h2><pre id="source"></pre></article><article><h2>整理结果</h2><pre id="output"></pre></article></main>
+<section><label>判断 <select id="verdict"><option value="">待核</option><option>通过</option><option>有误</option></select></label><span id="checks"></span></section>
+<label>依据（填原话行号和判断理由）<input type="text" id="note"></label><small id="status"></small>
+<script type="application/json" id="data">__SHEET__</script>
+<script>
+const cases = JSON.parse(document.querySelector('#data').textContent);
+const get = id => document.getElementById(id);
+let saved = {};
+for (const b of cases) get('batch').add(new Option(b.id+'　'+b.kind,b.id));
+const flags = ['事件失实','待办误报','待办漏报','时间错误','人物错误','寻物错误'];
+for (const name of flags) {
+  const l = document.createElement('label'), box = document.createElement('input');
+  box.type='checkbox'; box.value=name; l.append(box,name); get('checks').append(l);
+}
+const boxes = [...document.querySelectorAll('input[type=checkbox]')];
+function current() {
+  const b = cases[get('batch').selectedIndex], o = b.outputs[get('arm').selectedIndex];
+  return {b,o,key:b.id+'/'+o.group};
+}
+function show() {
+  const {b,o,key} = current(), entry = saved[key] || {};
+  get('source').textContent=b.source; get('output').textContent=o.text;
+  get('verdict').value=entry.verdict || ''; get('note').value=entry.note || '';
+  for (const x of boxes) {x.checked=(entry.flags || []).includes(x.value);x.disabled=!o.ready;}
+  get('verdict').disabled=get('note').disabled=!o.ready;
+  get('status').textContent=o.ready?'按同一批原话核对，三组候选顺序逐批打乱。':'该候选没有可判读的结果。';
+}
+function save() {
+  const {b,o,key} = current();
+  saved[key]={id:b.id,group:o.group,verdict:get('verdict').value,flags:boxes.filter(x=>x.checked).map(x=>x.value),note:get('note').value};
+  get('status').textContent='当前判读保存在页面内存中，关闭前请保存到 private/。';
+}
+get('batch').onchange=show;get('arm').onchange=show;get('verdict').onchange=save;get('note').oninput=save;
+boxes.forEach(x=>x.onchange=save);
+get('import').onchange=async event=>{
+ const file=event.target.files[0]; if (!file) return;
+ try {
+   const data=JSON.parse(await file.text());
+   if (data.fingerprint!=='__FINGERPRINT__' || !Array.isArray(data.rows)) throw Error();
+   for (const r of data.rows) saved[r.id+'/'+r.group]=r;
+   show();
+ } catch { get('status').textContent='文件或样本指纹不匹配。'; }
+};
+get('export').onclick=async ()=>{
+ const json={fingerprint:'__FINGERPRINT__',rows:Object.values(saved).filter(r=>r.verdict)};
+ try {
+   const dest=await window.showSaveFilePicker({suggestedName:'review-251.json',types:[{description:'判读记录',accept:{'application/json':['.json']}}]});
+   const writer=await dest.createWritable();await writer.write(JSON.stringify(json,null,2));await writer.close();
+   get('status').textContent='判读已保存。';
+ } catch (err) {
+   get('status').textContent=err.name==='AbortError'?'已取消保存。':'请用本机 Chrome 打开本页，在保存对话框中选择 private/。';
+ }
+};
+show();
+</script></html>

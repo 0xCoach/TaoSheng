@@ -157,7 +157,8 @@ class OfficialRequests(
         require(path == "/v1/strategy/manifest" || path == "/v1/strategy/outcomes" ||
             path.matches(Regex("/v1/strategy/modules/[a-z_]+/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")))
         val limit = if (path == "/v1/strategy/manifest") 128 * 1024 else 65536
-        return signed(api, path, payload, etag?.let { listOf(HttpHeaders.IfNoneMatch to it) }.orEmpty()) { headers ->
+        // 策略请求不进「联系客服」的最近问题，错误编号不需要留
+        return signed(api, path, payload, etag?.let { listOf(HttpHeaders.IfNoneMatch to it) }.orEmpty(), OfficialResponseTrace()) { headers ->
             http.consume(api + path, headers, payload) { response ->
                 if (response.status.value !in 200..299 && response.status.value != 304) {
                     throw parseError(Json.parseToJsonElement(response.limitedText(8192, "策略响应过大")).jsonObject)

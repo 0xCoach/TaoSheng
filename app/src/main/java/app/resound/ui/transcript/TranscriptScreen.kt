@@ -464,7 +464,14 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
             scope.launch { testResult = runCatching { settings.test().getOrThrow() }; testing = false }
         }
     }
-    val status: @Composable () -> Unit = { TestStatusLine(testing, testResult, local) }
+    // 卡 244：豆包、自定义近 24 小时失败过时，写出原因和处理办法；测试中或刚测过时以测试结果为准
+    val customApi = advanced?.customApi?.collectAsStateWithLifecycle()?.value
+    val hint = remember(advanced, source, plan, customApi) { advanced?.observeConclusion(source, plan, customApi ?: advanced.customApi.value) }
+        ?.collectAsStateWithLifecycle(null)?.value
+    val status: @Composable () -> Unit = {
+        TestStatusLine(testing, testResult, local)
+        if (!testing && testResult == null && hint != null) Text(hint.text, style = RsType.caption, color = c.textSecondary)
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
     // ① 转写服务
@@ -512,7 +519,7 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
                     Dot(c.good, 7.dp)
                     Spacer(Modifier.width(8.dp))
                     Text("已填写", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.weight(1f))
-                    Pill(if (testing) "测试中…" else "测试", filled = false) { runTest() }
+                    Pill(if (testing) "测试中…" else "测试连接", filled = false) { runTest() }
                     Spacer(Modifier.width(8.dp))
                     Pill("更换", filled = false) { editing = true }
                     Spacer(Modifier.width(8.dp))
@@ -544,7 +551,7 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
                 }
             }
             Spacer(Modifier.height(6.dp))
-            if (testing || testResult != null) status()
+            if (testing || testResult != null || hint != null) status()
             Text("只存在这台手机的安全区里，填好后任何地方都不再显示。", style = RsType.caption, color = c.textTertiary)
         }
         // 卡 116：豆包和自定义转写服务各存一组请求头；本地转写不联网，不需要
@@ -618,7 +625,7 @@ private fun CardTitle(text: String) {
 private fun TestStatusLine(testing: Boolean, result: Result<String>?, local: Boolean) {
     val c = Rs.colors
     val text = when {
-        testing -> if (local) "正在本地识别 3 秒测试音频…" else "正在发送 3 秒测试音频…"
+        testing -> if (local) "正在本地识别 3 秒测试音频…" else "正在测试连接…"
         result == null -> return
         result.isSuccess -> result.getOrNull().orEmpty().ifBlank { "测试通过" }
         else -> result.exceptionOrNull()?.message ?: "测试没通过"

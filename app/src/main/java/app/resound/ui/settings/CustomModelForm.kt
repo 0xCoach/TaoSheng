@@ -174,7 +174,7 @@ internal fun CustomModelForm(initialEndpoint:String,initialModel:String,hasKey:B
                     catch(e:Exception){error=true;message=e.message ?: "保存失败"}
                 }
             }
-            modes?.test?.let { run -> Pill(if(modes.testing)"测试中…" else "测试",filled=false) { if(!modes.testing) run() } }
+            modes?.test?.let { run -> Pill(if(modes.testing)"测试中…" else "测试连接",filled=false) { if(!modes.testing) run() } }
         }
         modes?.testStatus?.let { Spacer(Modifier.height(8.dp)); it() }
         if(message.isNotBlank()){Spacer(Modifier.height(8.dp));Text(message,style=RsType.caption,color=if(error)c.critical else c.textSecondary)}

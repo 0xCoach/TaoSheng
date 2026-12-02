@@ -132,6 +132,12 @@ fun ProvidersCard(providers: LlmProviders) {
                         else -> ""
                     }, style = RsType.caption,
                         color = if (!p.hasKey) c.warning else c.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // 卡 244：近 24 小时失败过，写出原因和处理办法；成功或过期后自动消失
+                    if (p.id != officialId) {
+                        val llm = providers as? app.resound.digest.AndroidLlmProviders
+                        val hint = remember(p.id, llm) { llm?.observeConclusion(p.id) }?.collectAsStateWithLifecycle(null)?.value
+                        if (hint != null) Text(hint.text, style = RsType.caption, color = c.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                     // 当前服务商：余额（能查的才显示）
                     val b = balance?.balance
                     if (on && balance?.supported == true) {
@@ -343,9 +349,9 @@ private fun ProviderSheet(providers: LlmProviders, p: SavedProvider, isNew: Bool
                 color = if (r.isSuccess) c.good else c.critical) }
         }
         HeadersEditor(headers) { result = null }
-        result?.let { r -> Text(r.fold({ "可以用：$it" }, { it.message ?: "没连上" }), style = RsType.subhead, color = if (r.isSuccess) c.good else c.critical) }
+        result?.let { r -> Text(r.fold({ it }, { it.message ?: "没连上" }), style = RsType.subhead, color = if (r.isSuccess) c.good else c.critical) }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ActionButton(if (busy && result == null) "测试中…" else "测试", ActionKind.Secondary, Modifier.weight(1f), enabled = !busy && ready) {
+            ActionButton(if (busy && result == null) "测试中…" else "测试连接", ActionKind.Secondary, Modifier.weight(1f), enabled = !busy && ready) {
                 busy = true; result = null
                 scope.launch { result = providers.test(p.id.ifBlank { null }, url, model, keyArg); busy = false }
             }

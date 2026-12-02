@@ -59,26 +59,27 @@ suspend fun qwenRecognize(client: HttpClient, url: String, key: String, headers:
         setBody(body)
     }.execute { response ->
         val status = response.status.value
-        if (status == 401 || status == 403) throw AsrException(AsrError.Auth, detail = "鉴权失败，请检查密钥")
-        if (status == 429 || status >= 500) throw AsrException(AsrError.Server)
         val text = try { response.limitedText(4_000_000, AsrError.Protocol.human) }
         catch (e: CancellationException) { throw e }
         catch (_: IllegalStateException) { throw AsrException(AsrError.Protocol) }
         val root = try { Json.parseToJsonElement(text) as? JsonObject } catch (_: IllegalArgumentException) { null }
         val code = (root?.get("code") as? JsonPrimitive)?.contentOrNull.orEmpty()
         val message = (root?.get("message") as? JsonPrimitive)?.contentOrNull.orEmpty()
+        val diagnosis = if (status !in 200..299 || code.isNotEmpty()) serviceErrorKind(status, text) else null
         when {
             // 整段没有能识别的话（环境声、咳嗽等）时，千问返回 400 CLIENT_ERROR + ASR_RESPONSE_HAVE_NO_WORDS，
             // 不是故障：按“只有声音、没有文字”处理，不标失败、不反复重试。
             code == "CLIENT_ERROR" && message == "ASR_RESPONSE_HAVE_NO_WORDS" -> return@execute AsrResult(emptyList(), duration, null)
-            code == "InvalidApiKey" -> throw AsrException(AsrError.Auth, detail = "鉴权失败，请检查密钥")
-            code.startsWith("Throttling") -> throw AsrException(AsrError.Server)
+            status in setOf(401, 403) || code == "InvalidApiKey" ->
+                throw AsrException(AsrError.Auth, status = status, diagnosis = diagnosis)
+            status == 429 || status >= 500 || code.startsWith("Throttling") ->
+                throw AsrException(AsrError.Server, status = status, diagnosis = diagnosis)
             code == "DataInspectionFailed" -> throw AsrException(AsrError.Protocol, detail = "内容没通过千问审核，这段跳过")
             status !in 200..299 || code.isNotEmpty() -> {
                 // 只保留短错误编号；服务文案和响应正文可能含请求内容或凭据，不进日志。
                 val safeCode = code.takeIf { it.length <= 80 && it.all { c -> c.isLetterOrDigit() || c in "._-" } &&
                     (key.isBlank() || !it.contains(key)) }.orEmpty()
-                throw AsrException(AsrError.Protocol, detail = "千问接口返回错误" + if (safeCode.isEmpty()) "" else "（$safeCode）")
+                throw AsrException(AsrError.Protocol, detail = "千问接口返回错误" + if (safeCode.isEmpty()) "" else "（$safeCode）", status = status, diagnosis = diagnosis)
             }
         }
         try { qwenTranscription(text, duration, separateSpeakers) }

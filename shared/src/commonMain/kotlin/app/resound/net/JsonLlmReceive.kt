@@ -72,7 +72,7 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
                                     }
                                     val json = runCatching { Obj(raw) }.getOrNull()
                                     val usage = usage(json)?.also { trace?.usage(it) }
-                                    if (status !in 200..299) throw NetLlmClient.httpError(status, usage, raw)
+                                    if (status !in 200..299 || json?.has("error") == true) throw NetLlmClient.httpError(status, usage, raw)
                                     val choice = json?.optJSONArray("choices")?.optJSONObject(0)
                                     val reason = choice?.optString("finish_reason")?.takeUnless { it.isBlank() || it == "null" }
                                     trace?.finishReason(reason)
@@ -148,7 +148,7 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
             if (payload.isEmpty()) return
             if (payload == "[DONE]") { done = true; return }
             val json = try { Obj(payload) } catch (_: Exception) { throw NetLlmException(NetLlmError.Format) }
-            if (json.has("error")) throw NetLlmException(NetLlmError.Server)
+            if (json.has("error")) throw NetLlmClient.httpError(200, raw = json.toString())
             usage(json)?.let { tokens = it; trace?.usage(it) }
             val choices = json.optJSONArray("choices") ?: return
             for (i in 0 until choices.length()) {

@@ -101,9 +101,7 @@ class AndroidDigestSettings internal constructor(
 
     override suspend fun test(): Result<String> {
         val (selected, key) = skillCredentials(null)
-        if (selected.id != OfficialLlmProvider.ID && (selected.baseUrl.isBlank() || selected.model.isBlank()))
-            return Result.failure(IllegalStateException("请先保存服务地址和模型"))
-        if (key.isBlank() && !canUseWithoutKey(selected)) return Result.failure(IllegalStateException("还没填写大模型密钥"))
+        if (selected.id != OfficialLlmProvider.ID) return providers.test(selected.id, selected.baseUrl, selected.model, null)
         return try {
             val reply = client.probeJson(selected, key, BuiltinPromptTemplates.render("probe.json_system"), BuiltinPromptTemplates.render("probe.json_user"))
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { recordUsage(reply) }

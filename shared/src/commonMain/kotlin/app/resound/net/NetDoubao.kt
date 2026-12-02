@@ -21,10 +21,20 @@ class NetDoubao(private val client: HttpClient, private val config: DoubaoConfig
     private val gunzip: (ByteArray, Int) -> ByteArray, private val metrics: NetworkAsrMetrics, private val socket: NetworkSocketControl,
     private val configureSocketRequest: HttpRequestBuilder.() -> Unit = {}) {
     suspend fun recognize(duration: Long, format: String, separateSpeakers: Boolean, words: List<String>, key: String,
-        connectId: String, headers: List<HeaderEntry>, beforeAudio: suspend () -> Unit,
+        connectId: String, headers: List<HeaderEntry>, beforeAudio: suspend () -> Unit, authenticateOnly: Boolean = false,
         chunks: suspend (suspend (ByteArray, Boolean) -> Unit) -> Unit): AsrResult = coroutineScope {
         var logId: String? = null
         fun safe(value: String?) = TranscribePolicy.safeLogId(value, key)?.takeIf { id -> headers.none { it.value.isNotEmpty() && id.contains(it.value, true) } }
+        fun failure(status: Int?, code: Long?, id: String?, limited: Boolean, timeout: Boolean = false): AsrException {
+            val type = when {
+                limited -> AsrError.Server
+                status != null || code != null -> NetDoubaoProtocol.error(code, status)
+                timeout -> AsrError.Timeout
+                else -> AsrError.Network
+            }
+            val diagnosis = status?.let { serviceErrorKind(it) }
+            return AsrException(type, id, concurrencyLimited = limited, status = status, diagnosis = diagnosis)
+        }
         try {
             withTimeout(config.timeoutFor(duration)) {
                 // 非 101 响应由 Ktor 抛出 WebSocketException；保留响应头以按旧规则分类。
@@ -45,14 +55,13 @@ class NetDoubao(private val client: HttpClient, private val config: DoubaoConfig
                     } }
                 } catch(e: CancellationException) { throw e }
                 catch(e: Exception) {
-                    val failure = generateSequence(e as Throwable?) { it.cause }.take(8).filterIsInstance<NetworkHandshakeFailure>().firstOrNull()
-                    if(failure != null) throw AsrException(if(failure.limited) AsrError.Server else if(failure.status != null) NetDoubaoProtocol.error(failure.code,
-                        failure.status) else if(failure.timeout) AsrError.Timeout else AsrError.Network,safe(failure.logId),concurrencyLimited=failure.limited)
+                    val rejected = generateSequence(e as Throwable?) { it.cause }.take(8).filterIsInstance<NetworkHandshakeFailure>().firstOrNull()
+                    if (rejected != null) throw failure(rejected.status, rejected.code, safe(rejected.logId), rejected.limited, rejected.timeout)
                     val limited = doubaoRateLimited(handshakeCode, handshakeStatus, handshakeMessage)
-                    throw AsrException(if(limited) AsrError.Server else if(handshakeStatus != null) NetDoubaoProtocol.error(handshakeCode,handshakeStatus) else AsrError
-                        .Network,logId,concurrencyLimited=limited)
+                    throw failure(handshakeStatus, handshakeCode, logId, limited)
                 }
                 try {
+                    if (authenticateOnly) return@withTimeout AsrResult(emptyList(), 0, null)
                     val final = CompletableDeferred<AsrResult>()
                     val receiver = launch {
                         val incremental = NetDoubaoIncremental()
@@ -64,7 +73,7 @@ class NetDoubao(private val client: HttpClient, private val config: DoubaoConfig
                                 val code = packet.code ?: packet.payload.optLong("code",20000000)
                                 if(packet.kind == 15 || code !in setOf(0L,20000000L)) {
                                     val limited = doubaoRateLimited(code,message=packet.payload.optString("message"))
-                                    throw AsrException(if(limited) AsrError.Server else NetDoubaoProtocol.error(code),logId,concurrencyLimited=limited)
+                                    throw failure(null, code, logId, limited)
                                 }
                                 val body = if(config.incrementalResults) incremental.accept(packet.payload,packet.final) else packet.payload
                                 if(packet.final) { final.complete(NetDoubaoProtocol.result(body,duration,logId,separateSpeakers)); return@launch }
@@ -73,8 +82,7 @@ class NetDoubao(private val client: HttpClient, private val config: DoubaoConfig
                         } catch(e: CancellationException) { throw e }
                         catch(e: AsrException) { final.completeExceptionally(e) }
                         catch(e: NetworkHandshakeFailure) {
-                            final.completeExceptionally(AsrException(if(e.limited) AsrError.Server else if(e.status != null) NetDoubaoProtocol.error(e.code,e
-                                .status) else if(e.timeout) AsrError.Timeout else AsrError.Network,safe(e.logId) ?: logId,concurrencyLimited=e.limited))
+                            final.completeExceptionally(failure(e.status, e.code, safe(e.logId) ?: logId, e.limited, e.timeout))
                         }
                         catch(caught: Exception) {
                             FailureNotes.record("net/NetDoubao.kt:77", caught)

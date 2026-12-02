@@ -2,6 +2,9 @@ package app.resound.digest
 
 import app.resound.prompts.BuiltinPromptTemplates
 import app.resound.diagnostics.FailureNotes
+import app.resound.diagnostics.DiagnosticService
+import app.resound.diagnostics.ServiceDiagnostics
+import app.resound.diagnostics.connectionResult
 
 import app.resound.ask.AskCompatibility
 import app.resound.skills.SkillFiles
@@ -60,6 +63,9 @@ class AndroidLlmProviders internal constructor(
     internal val guard = Any()
     internal val officialLlm get() = client.officialLlm
     private val prefs = context.getSharedPreferences("llm-providers", Context.MODE_PRIVATE)
+    private val serviceDiagnostics = ServiceDiagnostics(context)
+    fun latestConclusion(id: String) = serviceDiagnostics.latestConclusion(DiagnosticService.llm(id))
+    fun observeConclusion(id: String) = serviceDiagnostics.observeConclusion(DiagnosticService.llm(id))
     val askCompatibility = AskCompatibility(context)
     override val templates = parseTemplates(context.assets.open("llm-providers.json").bufferedReader().use { it.readText() }.also(LlmInputBudget::configure))
     private val listeners = mutableListOf<(String?) -> Unit>()
@@ -191,6 +197,7 @@ class AndroidLlmProviders internal constructor(
         beforeDelete(id)
         val list = saved.value.filterNot { it.id == id }
         persist(list, activeId.value)
+        serviceDiagnostics.clear(DiagnosticService.llm(id))
         try { keys.remove(id); headerStore.save(id, emptyList()) } finally { publish(list, activeId.value, id) }
     }
     internal fun setKey(key: String) = synchronized(guard) {
@@ -225,22 +232,40 @@ class AndroidLlmProviders internal constructor(
         }
     }
     override suspend fun test(id: String?, baseUrl: String, model: String, key: String?): Result<String> = try {
-        val (p, secret) = if (id == OfficialLlmProvider.ID) OfficialLlmProvider.entry.preset() to "" else {
-            validateBase(baseUrl); require(model.isNotBlank()) { "请填写模型" }
-            val draft = LlmPreset(id ?: "draft", "测试服务", baseUrl.trim(), model.trim())
+        if (id == OfficialLlmProvider.ID) {
+            val reply = client.probeJson(OfficialLlmProvider.entry.preset(), "",
+                BuiltinPromptTemplates.render("probe.json_system"), BuiltinPromptTemplates.render("probe.provider_user"))
+            withContext(NonCancellable) { recordUsage(reply) }
+            onTestSuccess(id)
+            Result.success("连接成功")
+        } else {
+            validateBase(baseUrl)
+            require(model.isNotBlank())
+            val draft = LlmPreset(id ?: "draft", "测试服务", baseUrl.trim().trimEnd('/'), model.trim())
             val secret = draftKey(id, key)
-            require(secret.isNotBlank() || draft.allowsEmptyKey() || hasHeaderAuth(draft.id)) { "还没填写大模型密钥" }
-            draft to secret
+            if (secret.isBlank() && !draft.allowsEmptyKey() && !hasHeaderAuth(draft.id)) {
+                Result.failure(IllegalStateException("还没填写大模型密钥"))
+            } else {
+                val stored = saved.value.firstOrNull { it.id == id }
+                val headers = requestHeaders(draft)
+                connectionResult(onResult = { failure ->
+                    synchronized(guard) {
+                        if (stored != null && stored in saved.value && stored.baseUrl == draft.baseUrl &&
+                            stored.model == draft.model && secret == draftKey(id, null) &&
+                            runCatching { headers == requestHeaders(draft) }.getOrDefault(false)) {
+                            serviceDiagnostics.record(DiagnosticService.llm(stored.id), failure)
+                            if (failure == null) onTestSuccess(stored.id)
+                        }
+                    }
+                }) { client.testConnection(draft, secret, headers) }
+            }
         }
-        val reply = client.probeJson(p, secret, BuiltinPromptTemplates.render("probe.json_system"), BuiltinPromptTemplates.render("probe.provider_user"))
-        withContext(NonCancellable) { recordUsage(reply) }
-        id?.let(onTestSuccess)
-        Result.success("连接成功")
     } catch (e: CancellationException) { throw e }
-    catch (e: LlmException) { Result.failure(IllegalStateException(e.detail)) }
+    catch (e: LlmException) { Result.failure(IllegalStateException(e.type.human)) }
     catch (caught: Exception) {
-        FailureNotes.record("digest/AndroidLlmProviders.kt:219", caught)
-        Result.failure(IllegalStateException("测试失败，请检查地址、模型和密钥")) }
+        FailureNotes.record("digest/AndroidLlmProviders.kt:test", caught)
+        Result.failure(IllegalStateException("测试失败，请检查地址、模型和密钥"))
+    }
 
     override suspend fun models(id: String?, baseUrl: String, key: String?): List<String> = try {
         if (id == OfficialLlmProvider.ID) emptyList() else {

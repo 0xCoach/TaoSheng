@@ -68,6 +68,7 @@ object PreferenceBackupPolicy {
         "imports" to "导入任务及本机路径队列",
         "local-asr-process" to "本机识别进程连接和诊断",
         "llm-diagnostics" to "模型调用诊断和最近异常",
+        "service-diagnostics" to "自带密钥服务商的近期失败结论（本机，换机无意义）",
         "phone-reminders" to "手机提醒去重和发送状态",
         "pipeline-runs" to "自动转写/整理每轮执行记录（诊断）",
         "pipeline-schedule" to "流水线到期/重试状态，属于本机运行状态",

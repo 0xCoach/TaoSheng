@@ -2,12 +2,14 @@ package app.resound.digest
 
 import app.resound.diagnostics.FailureNotes
 
+import app.resound.diagnostics.ServiceFailure
 import app.resound.diagnostics.LlmDiagnostics
 import app.resound.diagnostics.LlmResponseTrace
 import app.resound.net.NetLlmClient
 import app.resound.net.NetReply
 import app.resound.net.NetLlmException
 import app.resound.net.NetworkTrace
+import app.resound.net.ServiceErrorKind
 import app.resound.net.androidNetwork
 import app.resound.net.defaultAndroidHttp
 import app.resound.official.OfficialError
@@ -40,7 +42,7 @@ enum class LlmError(val human: String, val retryable: Boolean) {
 /** 只用固定文案，不带服务端原文或请求内容，避免密钥、原话进日志。status 是 HTTP 状态码（0 = 没拿到），供模型检测分辨原因。 */
 /** [silent] 见 NetLlmException：超时前一个字都没输出。 */
 class LlmException(val type: LlmError, val status: Int = 0, val detail: String = type.human, val usage: LlmReply? = null, val truncated: Boolean = false,
-    val silent: Boolean = false, val officialError: OfficialError? = null) : Exception(detail) {
+    val silent: Boolean = false, val officialError: OfficialError? = null, val diagnosis: ServiceErrorKind? = null) : Exception(detail) {
     companion object {
         const val TRUNCATED = "回答没写完就被截断了：模型思考太久，可在设置里关掉深度思考或换个模型"
     }
@@ -99,13 +101,28 @@ class LlmClient(
     private fun error(e: NetLlmException, official: Boolean = false): LlmException {
         val type = LlmError.valueOf(e.type.name)
         return LlmException(type, e.status, e.detail ?: type.human, e.usage?.let { if (official) LlmReply(it.content, 0, 0) else LlmReply(it.content, it.promptTokens, it.completionTokens, cachedTokens = it.cachedTokens) },
-            e.truncated, e.silent, e.officialError)
+            e.truncated, e.silent, e.officialError, e.diagnosis)
     }
     private fun safeError(e: Throwable, official: Boolean = false) = when (e) {
         is OfficialException -> e.error.toLlmException()
         is NetLlmException -> error(e, official)
         else -> e
     }
+    internal suspend fun testConnection(preset: LlmPreset, key: String, headers: List<HeaderEntry>) = withContext(Dispatchers.IO) {
+        try {
+            core(network(preset), preset).probe(preset, key, headers, "", "你好",
+                thinking = false, trace = null, connectionOnly = true)
+        } catch (e: NetLlmException) {
+            throw error(e)
+        }
+    }
+
+    private fun recordConnection(preset: LlmPreset, error: Throwable? = null) {
+        if (preset.id == OfficialLlmProvider.ID || error is kotlinx.coroutines.CancellationException ||
+            error is LlmInputLimitException) return
+        diagnostics?.recordConnection(preset.id, error?.let(ServiceFailure::from))
+    }
+
     private fun official() = officialLlm ?: throw OfficialException(OfficialError.FeatureDisabled)
     suspend fun chatJson(preset: LlmPreset, key: String, system: String, user: String, thinking: Boolean = false): LlmReply =
         jsonRequest(preset, key, system, user, thinking, probe = kotlin.coroutines.coroutineContext[app.resound.net.LlmProbeRequest] != null)
@@ -131,12 +148,15 @@ class LlmClient(
                 }
             }
             t?.complete()
+            if (!probe) recordConnection(preset)
             // 官方服务按点数计费，token 不计入用量（点数明细在官方服务页）
             if (preset.id == OfficialLlmProvider.ID) LlmReply(reply.content, 0, 0, diagnostics = t, reasoningChars = reasoningChars)
             else LlmReply(reply.content, reply.promptTokens, reply.completionTokens, diagnostics = t, reasoningChars = reasoningChars, cachedTokens = reply.cachedTokens)
         } catch (e: Throwable) {
             val safe = safeError(e, preset.id == OfficialLlmProvider.ID)
-            t?.complete(safe); throw safe
+            t?.complete(safe)
+            if (!probe) recordConnection(preset, safe)
+            throw safe
         }
     }
     suspend fun streamChat(preset: LlmPreset, key: String, messages: JSONArray, tools: JSONArray,
@@ -152,10 +172,13 @@ class LlmClient(
                 core(network(preset), preset).stream(preset, key, requestHeaders(preset), messages.toString(), tools.toString(), onText, onUsage, allowTools, trace(t, onCached))
             }
             t?.content(r.content); t?.complete()
+            recordConnection(preset)
             return LlmStreamReply(r.content, r.calls.map { LlmToolCall(it.id, it.name, it.arguments, it.extraContent?.let(::JSONObject)) }, r.reasoningContent, t)
         } catch(e: Throwable) {
             val safe = safeError(e, preset.id == OfficialLlmProvider.ID)
-            t?.complete(safe); throw safe
+            t?.complete(safe)
+            recordConnection(preset, safe)
+            throw safe
         }
     }
     companion object {

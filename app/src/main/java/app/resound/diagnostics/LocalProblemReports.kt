@@ -3,6 +3,7 @@ package app.resound.diagnostics
 import android.content.Context
 import android.os.Build
 import app.resound.capture.CaptureStatsRepository
+import app.resound.official.validSupportId
 import app.resound.update.AppUpdater
 import app.resound.update.UpdateDiagnostics
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +22,7 @@ internal class LocalProblemReports(
     private val updater: AppUpdater,
     private val memoryDao: app.resound.data.MemoryDao? = null,
     private val failover: app.resound.digest.LlmFailover? = null,
+    private val supportId: () -> String? = { null },
 ) : ProblemReports {
     private val prefs = context.getSharedPreferences("problem-reports", Context.MODE_PRIVATE)
     private val unseen = MutableStateFlow(crashes.latestAt()?.takeIf { it > prefs.getLong("seenCrashAt", 0) })
@@ -42,6 +44,8 @@ internal class LocalProblemReports(
                 appendLine("是否预览版=${updater.isPreviewBuild} 预览通道=${updater.previewChannel.value}")
                 appendLine("手机型号=${Build.MANUFACTURER} ${Build.MODEL} 安卓版本=${Build.VERSION.RELEASE} API=${Build.VERSION.SDK_INT}")
                 appendLine("生成时间=$at")
+                appendLine(validSupportId(supportId())?.let { "支持编号 $it" } ?: NO_OFFICIAL_SUPPORT)
+                LlmDiagnostics(context).supportProblems().forEach { appendLine(it.line(ZoneId.systemDefault())) }
                 appendLine("\n最近闪退（最多 10 条）"); appendLine(crashes.dump())
                 appendLine("\n其他运行日志"); appendLine(diagnostics.readText())
                 appendLine("\n自动转写/整理记录（最近7天，最多2000行）")

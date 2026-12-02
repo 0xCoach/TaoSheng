@@ -280,6 +280,73 @@ class OfficialClientTest {
         for (revision in listOf(2L, 3L)) assertEquals(fresh, client.accept(fresh.copy(revision = revision, paidMillicredits = 0)))
     }
 
+    @Test fun supportIdIsOptionalAndCanArriveAtTheSameWalletRevision() {
+        fun withId(value: String) = walletJson.replaceFirst("{", """{"supportId":$value,""")
+        fun parse(json: String) = parseWallet(Json.parseToJsonElement(json).jsonObject)
+        val old = parse(walletJson)
+        assertNull(old.supportId)
+        assertNull(parse(withId("null")).supportId)
+        assertNull(parse(withId("""{"invalid":true}""")).supportId)
+        val id = "TS-7K3M-9QXA"
+        val client = service { _, _, _ -> error("意外联网") }
+        client.accept(old)
+        assertEquals(id, client.accept(parse(withId("\"$id\""))).supportId)
+        assertEquals(id, client.accept(old.copy(revision = old.revision + 1)).supportId)
+        val charge = parseOfficialCharge(receipt.replace(walletJson, withId("\"$id\"")), OfficialFeature.Asr, 42)
+        assertEquals(id, charge?.wallet?.supportId)
+    }
+
+    @Test fun failedCallsObserveBodyThenHeaderAndKeepLegacyErrors() = runTest {
+        val problems = mutableListOf<Triple<OfficialOperation, OfficialError, String?>>()
+        val replies = ArrayDeque(listOf(
+            OfficialResponse(400, """{"error":{"code":"REDEEM_INVALID"},"ref":"E-4F2K9A7C"}""", "E-9A7C4F2K"),
+            OfficialResponse(400, """{"error":{"code":"REDEEM_INVALID"},"ref":"https://example.test/private"}""", "E-9A7C4F2K"),
+            OfficialResponse(400, """{"error":{"code":"REDEEM_INVALID"}}"""),
+        ))
+        val requests = OfficialRequests(OfficialTransport { _, _, _ -> replies.removeFirst() }, Device("phone"),
+            { 1000L }, { "p1" }, onFailure = { operation, error, ref ->
+                problems += Triple(operation, (error as OfficialException).error, ref)
+            })
+        val client = service(requests)
+        repeat(3) {
+            val failure = runCatching { client.redeem("fixture") }.exceptionOrNull() as OfficialException
+            assertEquals(OfficialError.RedeemInvalid, failure.error)
+        }
+        assertEquals(listOf("E-4F2K9A7C", "E-9A7C4F2K", null).map {
+            Triple(OfficialOperation.Redeem, OfficialError.RedeemInvalid, it)
+        }, problems)
+    }
+
+    @Test fun streamFailureUsesEventRefAndCanFallBackToReceiptRef() = runBlocking {
+        val failures = mutableListOf<Pair<OfficialOperation, String?>>()
+        val charge = receipt.replace("\"requestId\":", "\"ref\":\"E-9A7C4F2K\",\"requestId\":")
+        var count = 0
+        val engine = MockEngine { request ->
+            if (request.url.fullPath == "/v1/trial/claim") return@MockEngine respond(walletJson)
+            val ref = if (count++ == 0) ""","ref":"E-4F2K9A7C"""" else ""
+            val frames = listOf("""{"choices":[{"delta":{"content":"你好"}}]}""", charge,
+                """{"error":{"code":"UPSTREAM_ERROR"}$ref}""", "[DONE]")
+            respond(frames.joinToString("") { frame ->
+                frame.lineSequence().joinToString("\n") { "data: $it" } + "\n\n"
+            }, headers = headersOf(
+                HttpHeaders.ContentType to listOf("text/event-stream"), REF_HEADER to listOf("E-12345678")))
+        }
+        val http = networkClient(engine, NetworkTimeouts(1000, 1000, 1000))
+        val requests = OfficialRequests(OfficialHttpTransport { http }, Device("phone"), { 1000L }, { "p1" },
+            onFailure = { operation, _, ref -> failures += operation to ref })
+        val llm = chat(service(requests), requests)
+        try {
+            repeat(2) {
+                val delta = StringBuilder()
+                val failure = runCatching { llm.stream("[]", { delta.append(it) }, { _, _ -> }, null) }
+                    .exceptionOrNull() as OfficialException
+                assertEquals("你好", delta.toString())
+                assertEquals(OfficialError.Upstream, failure.error)
+            }
+            assertEquals(listOf(OfficialOperation.Ask to "E-4F2K9A7C", OfficialOperation.Ask to "E-9A7C4F2K"), failures)
+        } finally { http.close() }
+    }
+
     @Test fun skewRetriesOnceAndRetainsOffset() = runTest {
         val times = mutableListOf<String>()
         val nonces = mutableSetOf<String>()

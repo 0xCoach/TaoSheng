@@ -73,6 +73,7 @@ object AppGraph {
     var official: app.resound.official.OfficialService? = null
     var strategyProvider: app.resound.official.StrategyProvider? = null
     var officialSettings: app.resound.official.OfficialSettings? = null
+    internal val officialSupportId get() = (officialSettings as? app.resound.official.AndroidOfficialSettings)?.supportId
     var officialLlm: app.resound.official.OfficialLlm? = null
     /** 支付拉起器（卡 A5 装配）：只有装配了的支付方式才会显示 */
     var paymentLaunchers: Map<app.resound.official.PaymentKind, app.resound.official.PaymentLauncher> = emptyMap()

@@ -426,7 +426,8 @@ class ResoundApp : Application() {
             app.resound.update.DisabledAppUpdater(BuildConfig.VERSION_NAME)
         }
         AppGraph.updater = updater
-        AppGraph.problemReports = app.resound.diagnostics.LocalProblemReports(this, crashes, AppGraph.stats, updater, database.memory(), digestSettings.failover)
+        AppGraph.problemReports = app.resound.diagnostics.LocalProblemReports(this, crashes, AppGraph.stats, updater,
+            database.memory(), digestSettings.failover, supportId = { AppGraph.officialSupportId?.value })
         AppGraph.deviceCards = app.resound.devices.createDeviceCards(this)
         val cards = app.resound.devices.createDevices(this, AppGraph.deviceCards)
         cardDevices = cards

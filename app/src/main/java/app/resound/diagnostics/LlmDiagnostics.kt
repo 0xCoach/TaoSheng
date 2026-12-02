@@ -9,6 +9,8 @@ import android.content.SharedPreferences
 import app.resound.digest.LlmError
 import app.resound.digest.LlmException
 import app.resound.digest.LlmPreset
+import app.resound.digest.OfficialLlmProvider
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -55,6 +57,29 @@ class LlmDiagnostics(context: Context) {
 
     internal fun state(): SharedPreferences = prefs
 
+    internal fun problem(feature: SupportFeature, error: Throwable, ref: String?, at: Long = System.currentTimeMillis()) {
+        if (error is CancellationException) return
+        runCatching { synchronized(lock) {
+            val safeRef = validProblemRef(ref)
+            val rows = supportProblems().filterNot { safeRef != null && it.ref == safeRef } +
+                SupportProblem(at, feature, supportFailureReason(error), safeRef)
+            val data = rows.sortedBy { it.at }.takeLast(20).map {
+                JSONObject().put("at", it.at).put("feature", it.feature.name)
+                    .put("reason", it.reason).put("ref", it.ref)
+            }
+            prefs.edit().putString("supportProblems", JSONArray(data).toString()).apply()
+        } }
+    }
+
+    internal fun supportProblems(): List<SupportProblem> = runCatching {
+        val array = JSONArray(prefs.getString("supportProblems", "[]"))
+        (0 until array.length()).map { i ->
+            val row = array.getJSONObject(i)
+            SupportProblem(row.getLong("at"), SupportFeature.valueOf(row.getString("feature")),
+                row.getString("reason"), validProblemRef(row.optString("ref")))
+        }.asReversed()
+    }.getOrDefault(emptyList())
+
     internal fun dumpResponses(): String = rows().joinToString("\n") { row ->
         listOf("at", "purpose", "provider", "model", "endpoint", "elapsedMs", "http", "finish_reason", "truncated",
             "promptTokens", "cachedTokens", "cacheHitPercent", "chars", "json", "topic", "phase", "block", "blocks", "events", "items", "empty", "filtered", "error").joinToString(" ") { key ->
@@ -75,6 +100,9 @@ class LlmResponseTrace internal constructor(
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<LlmResponseTrace>
     private val began = System.nanoTime()
+    private val official = preset.id == OfficialLlmProvider.ID
+    private val supportFeature = SupportFeature.llm(feature)
+    private var supportRecorded = false
     private val row = JSONObject().put("id", UUID.randomUUID().toString()).put("at", System.currentTimeMillis())
         .put("purpose", feature.take(40)).put("provider", scrubProblemReport(preset.name).take(120))
         .put("model", scrubProblemReport(preset.model).take(120))
@@ -102,6 +130,7 @@ class LlmResponseTrace internal constructor(
             put("events", events ?: JSONObject.NULL); put("items", items ?: JSONObject.NULL)
             put("empty", empty); put("filtered", filtered ?: JSONObject.NULL); put("error", error?.name ?: JSONObject.NULL)
         }
+        error?.let { recordLocalProblem(LlmException(it)) }
         persist()
     }
     internal fun complete(error: Throwable? = null) {
@@ -115,7 +144,14 @@ class LlmResponseTrace internal constructor(
                 else -> "Local"
             })
         }
+        error?.let(::recordLocalProblem)
         persist()
+    }
+    private fun recordLocalProblem(error: Throwable) = synchronized(this) {
+        if (!official && !supportRecorded && error !is CancellationException) {
+            supportRecorded = true
+            store.problem(supportFeature, error, localProblemRef())
+        }
     }
     private fun update(block: JSONObject.() -> Unit) { runCatching { synchronized(this) { row.block() } }.onFailure {
         FailureNotes.record("diagnostics/LlmDiagnostics.kt:104", it)

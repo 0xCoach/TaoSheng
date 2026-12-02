@@ -30,6 +30,7 @@ data class Wallet(
     val hasRecoveryCode: Boolean,
     /** 会员状态；没有会员时为 null */
     val membership: Membership? = null,
+    val supportId: String? = null,
 ) {
     val totalMillicredits: Long get() = trialMillicredits + paidMillicredits + (subscriptionMillicredits ?: 0)
 }

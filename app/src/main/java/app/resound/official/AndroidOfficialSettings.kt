@@ -9,10 +9,19 @@ internal class AndroidOfficialSettings(private val prefs: SharedPreferences) : O
     private val cloud = MutableStateFlow(prefs.getBoolean("cloud", false))
     private val cap = MutableStateFlow(prefs.getInt("dailyCap", -1).takeIf { it >= 0 })
     private val revision = MutableStateFlow(prefs.getString("consent", null))
+    private val support = MutableStateFlow(validSupportId(prefs.getString("supportId", null)))
+    val supportId = support.asStateFlow()
     override val allowCreditFallback = fallback.asStateFlow()
     override val cloudAsrEnabled = cloud.asStateFlow()
     override val cloudAsrDailyCap = cap.asStateFlow()
     override val consentedProcessorsRevision = revision.asStateFlow()
+
+    fun rememberSupportId(id: String?) {
+        val valid = validSupportId(id) ?: return
+        if (valid == support.value) return
+        prefs.edit().putString("supportId", valid).apply()
+        support.value = valid
+    }
 
     override fun setAllowCreditFallback(on: Boolean) {
         check(prefs.edit().putBoolean("fallback", on).commit())

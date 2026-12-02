@@ -67,13 +67,21 @@ class OfficialClient(
         val config = resolveConfig()
         if (config.minVersionCode > version) throw OfficialException(OfficialError.UpdateRequired)
         if (purchase && config.switches["purchase"] != true) throw OfficialException(OfficialError.FeatureDisabled)
-        val result = read(requests.request(config.api, "/v1/$path", body, signed), config)
+        val result = requests.observe(OfficialOperation.forPath(path)) { trace ->
+            read(requests.request(config.api, "/v1/$path", body, signed, trace), config)
+        }
         online.value = usable(config)
         result
     }
 
     internal fun accept(next: Wallet): Wallet = balance.updateAndGet { old ->
-        if (old == null || next.revision > old.revision) next else old
+        when {
+            old == null -> next
+            next.revision > old.revision -> next.copy(supportId = next.supportId ?: old.supportId)
+            old.supportId == null && next.supportId != null -> old.copy(supportId = next.supportId)
+            next.revision == old.revision && next.supportId != null -> old.copy(supportId = next.supportId)
+            else -> old
+        }
     }!!
     private fun walletResponse(json: JsonElement) = accept(parseWallet(json.jsonObject))
     private fun fields(vararg values: Pair<String, String>) = buildJsonObject { values.forEach { put(it.first, it.second) } }
@@ -134,7 +142,7 @@ class OfficialClient(
     override suspend fun asset(path: String): ByteArray {
         if (!ASSET_PATH.matches(path)) throw OfficialException(OfficialError.FeatureDisabled)
         val config = resolveConfig()
-        return requests.bytes(config.api, path)
+        return requests.observe(OfficialOperation.Asset) { trace -> requests.bytes(config.api, path, trace) }
     }
     override suspend fun redeem(code: String) = call("redeem", fields("code" to code)) { json, _ -> walletResponse(json) }
     override suspend fun createOrder(productId: String, kind: PaymentKind) =
@@ -163,8 +171,10 @@ class OfficialClient(
     internal suspend fun recognizeAsr(request: OfficialAsrRequest, audio: ByteArray, revision: String, at: Long,
                                       checkAllowed: () -> Unit) = operation {
         val config = asrConfig()
-        val json = requests.postAudio(config.api, request.path(), audio, revision, checkAllowed)
-        val reply = parseOfficialAsr(json, request, at, wallet.value, ::accept)
+        val reply = requests.observe(OfficialOperation.Asr) { trace ->
+            val json = requests.postAudio(config.api, request.path(), audio, revision, trace, checkAllowed)
+            parseOfficialAsr(json, request, at, wallet.value, ::accept)
+        }
         online.value = usable(config)
         reply
     }

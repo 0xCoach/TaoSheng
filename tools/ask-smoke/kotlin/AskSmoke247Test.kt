@@ -68,6 +68,8 @@ class AskSmoke247Test {
                 ownClient?.streamChat(preset, key, ping, JSONArray(), {}, { _, _ -> })
                 if (config.getString("strategy") == "tools") {
                     service!!.chat("ask", ping, tools = definitions)
+                } else if (config.has("group")) {
+                    service!!.chat("ask", ping)
                 }
                 var incompatible = false
                 val assets = File("src/main/assets/prompts")

@@ -17,6 +17,12 @@ import uuid
 from snapshot import HERE, PRIVATE
 
 REPO = HERE.parents[1]
+GROUPS_250 = {
+    "A": ("qwen-flash", "prefetch"),
+    "E": ("qwen-plus", "prefetch"),
+    "F": ("qwen-plus", "tools"),
+    "G": ("qwen-plus", "plan"),
+}
 
 
 def save(path, data):
@@ -78,22 +84,39 @@ def match(case, row):
     return issues
 
 
-def verify(directory, suite, db, cli):
+def verify(directory, suite, db, cli, model=None):
     rows = [json.loads(line) for line in (directory / "observations.jsonl").read_text().splitlines()]
     if db:
         with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+            conn.row_factory = sqlite3.Row
+            columns = "promptTokens,completionTokens"
+            if model:
+                columns += ",model,meter,costNanoUsd,-(trialDelta+paidDelta+subscriptionDelta) AS chargedMillicredits"
             for row in rows:
                 if "requestIds" not in row:
                     continue
                 ids = row["requestIds"]
                 bills = [conn.execute(
-                    "SELECT promptTokens,completionTokens FROM entries WHERE kind='chat' AND requestId=?",
-                    (request_id,)).fetchone() for request_id in ids]
+                    f"SELECT {columns} FROM entries WHERE kind='chat' AND requestId=?", (request_id,)).fetchone()
+                    for request_id in ids]
                 metrics = row["metrics"]
                 if len(ids) != metrics["modelCalls"] or len(set(ids)) != len(ids):
                     raise ValueError("逐题请求凭据不匹配")
-                for index, key in enumerate(("inputTokens", "outputTokens")):
-                    metrics[key] = sum(b[index] for b in bills) if all(b and b[index] is not None for b in bills) else None
+                for column, key in (("promptTokens", "inputTokens"), ("completionTokens", "outputTokens")):
+                    metrics[key] = sum(b[column] for b in bills) if all(b and b[column] is not None for b in bills) else None
+                if model:
+                    row["bills"] = []
+                    for request_id, bill in zip(ids, bills):
+                        if bill is None:
+                            row["bills"].append(None)
+                            continue
+                        if bill["model"] != model:
+                            raise ValueError("问问实测模型与指定模型不一致")
+                        record = dict(bill)
+                        record["meter"] = json.loads(record["meter"])
+                        row["bills"].append(dict(requestId=request_id, **record))
+                    metrics["cachedTokens"] = (sum(b["meter"]["usage"].get("cachedPrompt", 0) for b in row["bills"])
+                                               if metrics["inputTokens"] is not None else None)
         (directory / "observations.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
     cases = suite["ask"] + suite["digest"]
     if [c["id"] for c in cases] != [r["id"] for r in rows]:
@@ -143,15 +166,18 @@ def replay(directory, config):
     print(f"开始 {directory.name}", flush=True)
     gradle = dict(os.environ, TS_ASK_SMOKE_RUN=directory.name)
     with (directory / "gradle.log").open("w") as log:
-        subprocess.run([REPO / "gradlew", "-Dorg.gradle.daemon.registry.base=/tmp/tsv-gradle",
+        subprocess.run([REPO / "gradlew", *(["--offline"] if "group" in config else []), "-Dorg.gradle.daemon.registry.base=/tmp/tsv-gradle",
                         "-PskipSigningSecrets=true", ":app:testDebugUnitTest", "--tests",
                         "app.resound.smoke.AskSmoke247Test"], cwd=REPO, env=gradle, stdout=log,
                        stderr=subprocess.STDOUT, check=True)
 
 
-def run(strategy, service, skip_digest=False, holdout=False, compare_249=False):
-    holdout = holdout or compare_249
-    filename = "holdout-249" if compare_249 else "holdout"
+def run(strategy, service, skip_digest=False, holdout=False, compare_249=False, group=None):
+    model = None
+    if group:
+        model, strategy = GROUPS_250[group]
+    holdout = holdout or compare_249 or group
+    filename = "holdout-250" if group else "holdout-249" if compare_249 else "holdout"
     if holdout:
         frozen = (PRIVATE / f"{filename}.json").read_bytes()
         expected = (PRIVATE / f"{filename}.sha256").read_text().split()[0]
@@ -161,8 +187,10 @@ def run(strategy, service, skip_digest=False, holdout=False, compare_249=False):
     else:
         suite = read(PRIVATE / "questions.json")
     config = dict(strategy=strategy)
+    if group:
+        config.update(group=group, model=model)
     if holdout:
-        config["marker"] = f"holdout-{expected}-{strategy}.run"
+        config["marker"] = f"holdout-{expected}-{group or strategy}.run"
         if (PRIVATE / config["marker"]).exists():
             raise ValueError("这组留出题已经开始运行")
     directory = Path(tempfile.mkdtemp(prefix=f"{strategy}-", dir=PRIVATE))
@@ -187,15 +215,30 @@ def run(strategy, service, skip_digest=False, holdout=False, compare_249=False):
         config.update(device=device, publicKey=cli("strategy", "pubkey"))
         service_config = json.loads(cli("config", "show"))
         modules = ("ask", "digest") if suite["digest"] else ("ask",)
-        if service_config.get("experience") or any(service_config["routes"][name] != ["qwen-flash"] for name in modules):
-            raise ValueError("联调配置须使用已指定的 qwen-flash 路由")
+        if group:
+            # 业务配置留在忽略目录，各组共用同一份基线。
+            service_config = read(PRIVATE / "service-250.json")
+            if service_config["routes"]["ask"] != ["qwen-flash"]:
+                raise ValueError("基线 ask 路由与评测约定不同")
+            if model == "qwen-plus":
+                service_config["models"][model] = read(PRIVATE / "model-plus-250.json")
+            service_config["routes"]["ask"] = [model]
+            if "ask" in service_config["models"][model].get("thinking", {}).get("purposes", []):
+                raise ValueError("评测要求问问关闭思考")
+            path = directory / "service-config.json"
+            save(path, service_config)
+            cli("config", "set", str(path))
+            if json.loads(cli("config", "show")) != service_config:
+                raise ValueError("临时配置读回不一致")
+        if service_config.get("experience") or any(service_config["routes"][name] != [model or "qwen-flash"] for name in modules):
+            raise ValueError("联调配置须使用指定的单模型官方路由")
         code = int(re.search(r'versionCode\s*=\s*(\d+)', (REPO / "app/build.gradle.kts").read_text())[1])
         for module in modules:
             draft = dict(schema=1, version=f"{module}-{run_id}", minApp=code, locale="zh-CN", prompts={}, params={},
                          switches={"strategy": strategy} if module == "ask" else {"includeContext": False})
             if module == "ask" and strategy == "tools":
                 draft["params"]["maxToolCalls"] = 3
-            if not compare_249 and module == "ask" and strategy == "plan" and (PRIVATE / "candidate.json").exists():
+            if not group and not compare_249 and module == "ask" and strategy == "plan" and (PRIVATE / "candidate.json").exists():
                 candidate = read(PRIVATE / "candidate.json")
                 for field in ("params", "prompts"):
                     draft[field] = candidate[field]
@@ -227,7 +270,7 @@ def run(strategy, service, skip_digest=False, holdout=False, compare_249=False):
                 wallet, = conn.execute("SELECT wallet FROM devices WHERE id=?", (device,)).fetchone()
             cli("wallet", "adjust", wallet, "10000", "本地联调")
             replay(directory, config)
-            verify(directory, suite, env["SERVICE_DB_PATH"], cli)
+            verify(directory, suite, env["SERVICE_DB_PATH"], cli, model)
             print(f"统计已核对 {run_id}", flush=True)
         finally:
             server.terminate()
@@ -241,6 +284,7 @@ if __name__ == "__main__":
     parser.add_argument("--skip-digest", action="store_true", help="仅比对问问策略")
     parser.add_argument("--holdout", action="store_true", help="校验冻结指纹，每种策略仅运行一次留出问问题")
     parser.add_argument("--compare-249", action="store_true", help="使用卡 249 独立冻结题集与内置参数")
+    parser.add_argument("--group-250", choices=GROUPS_250, help="运行卡 250 的一组冻结对比")
     parser.add_argument("--service", type=Path, default=Path.home() / "Developer/taosheng-service")
     args = parser.parse_args()
-    run(args.strategy, args.service.resolve(), args.skip_digest or args.strategy == "deepseek", args.holdout, args.compare_249)
+    run(args.strategy, args.service.resolve(), args.skip_digest or args.strategy == "deepseek", args.holdout, args.compare_249, args.group_250)

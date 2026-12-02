@@ -61,3 +61,16 @@ python3 tools/ask-smoke/run.py --compare-249 --strategy deepseek
 前三组从本机官方服务取得签名策略，使用内置提示词，工具组的预算为三次。官方服务的策略白名单和聊天代理都需要支持工具。工具组先发送一条合成消息检查代理能否接受工具定义。自带密钥组通过 App 的 `LlmClient.streamChat` 直连 DeepSeek，沿用现有工具预算，也先做合成消息连通性检查。一次性标记在首道真实问题前创建。
 
 `observations.jsonl` 的 `metrics` 记录逐题模型请求、模型实际执行的工具、输入输出 token、首次可见回答和最终完成的毫秒数。程序预查次数另见 `queries`。首字耗时包含检索与规划，未显示文字记为 null。官方用量按请求编号与本机临时服务库关联，缺少账本依据记为 null。自带密钥组使用上游返回的 usage，本地分类见 `localOutcome`，官方回报为 null。程序初判核对所有工具轮次与已刷新历史中的出处，语义仍需逐题人工核对。
+
+## 卡 250 模型对比
+
+`--group-250 A|E|F|G` 从同一份 `private/holdout-250.json` 及同名 SHA-256 文件读取问问题，四组依次运行。A 为 flash 预查，E 为 plus 预查，F 为 plus 工具（三次预算），G 为 plus 计划。每组用内置提示词和独立的一次性标记，合成连通性检查在创建标记前执行。
+
+运行前在 `private/service-250.json` 准备本机临时库使用的正式点数业务配置，在 `private/model-plus-250.json` 放置服务端可校验的 plus 模型条目。问问采用北京百炼单模型路由，关闭思考。每组保留实际生效配置，并在逐题观察的 `bills` 中按请求编号保留计量记录和结算依据。合成请求不计入逐题统计。
+
+```sh
+python3 tools/ask-smoke/run.py --group-250 A
+python3 tools/ask-smoke/run.py --group-250 E
+python3 tools/ask-smoke/run.py --group-250 F
+python3 tools/ask-smoke/run.py --group-250 G
+```

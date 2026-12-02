@@ -68,12 +68,14 @@ class AskSmoke247Test {
                         strategy.switches.getValue("strategy").content == config.getString("strategy"))
                     var planning = false
                     val plans = JSONArray()
+                    val replies = JSONArray()
                     val before = data.queries.length()
                     val reportsBefore = service.reports.size
                     val engine = AskEngineCore(AskModel { messages, tools, delta, _ ->
                         check(tools == "[]")
                         val reply = service.chat("ask", JSONArray(messages), delta)
                         if (planning) plans.put(runCatching { JSONObject(reply.content) }.getOrElse { reply.content })
+                        else replies.put(reply.content)
                         AskReply(reply)
                     }, AskDefinitions.json(), { name, args, sources -> data.search(name, JSONObject(args), sources).toString() },
                         { _, _ -> }, mode = { AskMode.Prefetch }, prefetch = data.prefetch::read,
@@ -99,6 +101,7 @@ class AskSmoke247Test {
                     val queries = (before until data.queries.length()).map(data.queries::getJSONObject)
                     val label = service.reports.drop(reportsBefore).single()
                     val row = JSONObject().put("id", id).put("question", question).put("plans", plans)
+                        .put("modelReplies", replies)
                         .put("queries", JSONArray(queries)).put("answer", answer.text).put("sources", JSONArray(sources))
                         .put("report", label).put("error", answer.error ?: JSONObject.NULL)
                     output.appendText(row.toString() + "\n")

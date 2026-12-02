@@ -12,6 +12,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.coroutineContext
 
 internal class SmokeService(config: JSONObject) {
     private val base = "http://127.0.0.1:" + config.getInt("port")
@@ -49,10 +50,11 @@ internal class SmokeService(config: JSONObject) {
     }
     suspend fun flush() = queue.flush()
 
-    fun chat(module: String, messages: JSONArray, onText: (String) -> Unit = {}): NetStreamReply {
+    suspend fun chat(module: String, messages: JSONArray, onText: (String) -> Unit = {}): NetStreamReply {
         val stream = module == "ask"
         val body = JSONObject().put("requestId", UUID.randomUUID().toString()).put("purpose", module)
             .put("messages", messages).put("stream", stream)
+        if (coroutineContext[OfficialAskPlan.Key] != null) body.put("temperature", OfficialAskPlan.TEMPERATURE)
         if (stream) body.put("stream_options", JSONObject().put("include_usage", true))
         else body.put("response_format", JSONObject().put("type", "json_object"))
         val raw = request("/v1/chat/completions", body.toString().encodeToByteArray()).bytes.decodeToString()

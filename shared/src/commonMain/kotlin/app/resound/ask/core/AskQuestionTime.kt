@@ -7,7 +7,9 @@ import kotlinx.datetime.*
 internal object AskQuestionTime {
     private val day = """[0-9]{4}-[0-9]{2}-[0-9]{2}|(?:[0-9]{4}年)?[0-9]{1,2}月[0-9]{1,2}[日号]|[0-9]{1,2}/[0-9]{1,2}|大前天|前天|昨天|今天|(?:上周|本周|这周|周)[一二三四五六日天]|上周|本周|这周|这个月|本月|上个月|上月|(?:最近|近)(?:[一二三四五六七八九十]|[0-9]{1,2})(?:天|周)"""
     private val part = "早上|上午|中午|下午|傍晚|晚上|凌晨|半夜"
-    private val expression = Regex("""(?<![0-9])(?:(昨晚)|($day)(?:[ \t]*($part))?|($part))(?![0-9])""")
+    private fun expression(parts: String) = Regex("""(?<![0-9])(?:(昨晚)|($day)(?:[ \t]*($parts))?|($parts))(?![0-9])""")
+    private val expression = expression(part)
+    private val planExpression = expression("$part|深夜")
     private val chineseDate = Regex("""(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]""")
     private val shortDate = Regex("""(\d{1,2})/(\d{1,2})""")
     private val recent = Regex("""(?:最近|近)([一二三四五六七八九十]|[0-9]{1,2})(天|周)""")
@@ -31,12 +33,12 @@ internal object AskQuestionTime {
             windows.zipWithNext().count { (left, right) -> left.lastDate == right.from.date }
     }
 
-    fun parse(question: String, today: LocalDate): Parsed {
+    fun parse(question: String, today: LocalDate, planned: Boolean = false): Parsed {
         val windows = mutableListOf<Window>()
         val remaining = StringBuilder()
         var cursor = 0
         var previous: Window? = null
-        for (match in expression.findAll(question)) {
+        for (match in (if (planned) planExpression else expression).findAll(question)) {
             val (lastNight, dateText, attachedPart, standalonePart) = match.destructured
             val dates = dates(if (lastNight.isEmpty()) dateText else "昨天", today) ?: continue
             val hours = when ((attachedPart + standalonePart).ifEmpty { lastNight }) {
@@ -46,6 +48,7 @@ internal object AskQuestionTime {
                 "下午" -> 12 to 18
                 "傍晚" -> 17 to 19
                 "晚上", "昨晚" -> 18 to 24
+                "深夜" -> 23 to 24
                 "凌晨" -> 0 to 6
                 "半夜" -> 0 to 3
                 else -> 0 to 24

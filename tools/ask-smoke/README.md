@@ -25,14 +25,22 @@
 ```sh
 export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 python3 tools/ask-smoke/run.py --strategy plan
+python3 tools/ask-smoke/run.py --strategy prefetch --skip-digest
 ```
 
-选择 `--strategy prefetch` 可单独跑预查。每次运行创建独立临时服务库、签名密钥、设备和策略版本，在回环地址发布至全量。联调采用服务端 development 身份、正式服务约定的北京百炼工作空间和当前服务端的 ask、digest 模型路由。本机钥匙串提供联调密钥，仅服务子进程持有。数据库和密钥随服务结束清理。每次重跑会重新请求上游。
+两种策略使用同一问问题集。`--skip-digest` 复测时沿用前一轮的整理证据。每次运行创建独立临时服务库、签名密钥、设备和策略版本，在回环地址发布至全量。联调采用服务端 development 身份，向北京百炼工作空间的 `qwen-flash` 发请求。密钥由本机钥匙串提供，仅服务子进程持有。临时服务库和密钥随服务结束清理。
 
 计划组默认用内置模板与参数。可在 `private/candidate.json` 提供 `prompts` 和 `params` 两个对象复测候选修改。实网用例只在 `TS_ASK_SMOKE_RUN` 指定本次目录时执行。运行器采用 App 的 `StrategyCache`、`StrategyProvider`、`AskEngineCore`、Room 工具、屏幕时间查询与 `StrategyOutcomes`。整理使用卡 246 的 `FeatureStrategy` 以及 App 的原话编号和解析器。
 
 ## 核对与草稿
 
-每轮私有目录保留这次的题集、草稿、`observations.jsonl`、`stats.json`、`checks.json` 和初判报告。原始观察逐题含计划（含补查或损坏原文）、每次工具返回条数、回答、引用的记录编号与摘录，以及回报的模块、版本、组和标签。预查没有计划请求。核对时先比较服务端接收与丢弃数，再比较 CLI 样本和失败数，最后按临时库的聚合行核对每个标签。100% 放量时，新版 CLI 用 `strategy stats <模块> --all` 取累计；本次临时库仅含这一轮。
+每轮私有目录保留这次的题集、草稿、`observations.jsonl`、`stats.json`、`checks.json` 和初判报告。原始观察逐题含计划、每次工具返回条数、模型原始回复、最终回答、引用编号与摘录，以及回报的模块、版本、组和标签。核对时先比较服务端接收与丢弃数，再比较 CLI 样本和失败数，最后按临时库的聚合行核对每个标签。100% 放量时，新版 CLI 用 `strategy stats <模块> --all` 取累计。
 
-人工对照回答和引用，检查事实、日期、否定表述和追问承接。在本轮目录保存 `review.json` 数组，每项含 `id`、布尔 `passed`、具体复核意见 `note`。运行 `python3 tools/ask-smoke/finalize.py <本轮目录名>` 后，`private/results.md` 列出通过率和失败题，`private/ask-draft.json` 含实测模型及通过状态。脚本在另一个临时库执行服务端 draft 校验。草稿的模块正文来自本轮实测版本。
+人工对照回答和引用，检查事实、日期、否定表述和追问承接。各轮的 `review.json` 每项含 `id`、布尔 `passed`、具体意见 `note`，可用 `category` 统计失败类型。
+
+```sh
+python3 tools/ask-smoke/finalize.py <最终plan目录> --prefetch-run <预查目录> \
+  --digest-run <整理所在plan目录> --baseline-plan <首轮plan目录>
+```
+
+脚本对照题目和期望，合并复核报告到 `private/results.md`，在另一个临时库校验并存入草稿。输出的 `private/ask-draft.json` 使用最终实测版问问策略，附上模型和是否通过的结果。

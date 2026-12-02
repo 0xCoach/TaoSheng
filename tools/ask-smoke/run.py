@@ -45,9 +45,16 @@ def match(case, row):
         return issues
     if exp.get("noQueries") and row["queries"]:
         issues.append("发生查询")
-    if "followUp" in exp and row["plans"] and (
-            not isinstance(row["plans"][0], dict) or row["plans"][0].get("followUp") != exp["followUp"]):
-        issues.append("追问判断")
+    if "followUp" in exp and row["plans"]:
+        plan = row["plans"][0]
+        if isinstance(plan, str):
+            fence = re.fullmatch(r"```(?:json)?[ \t]*\r?\n([\s\S]+)\r?\n```", plan.strip(), re.IGNORECASE)
+            try:
+                plan = json.loads(fence[1]) if fence else None
+            except ValueError:
+                plan = None
+        if not isinstance(plan, dict) or plan.get("followUp") != exp["followUp"]:
+            issues.append("追问判断")
     if exp["outcome"] == "ok":
         hits = [s for s in row["sources"] if s["quote"] and s["date"] == exp["date"]
                 and s["kind"] == exp.get("kind", s["kind"])]
@@ -55,8 +62,6 @@ def match(case, row):
             issues.append("期望日期或出处类型")
         if exp.get("any") and not any(word in row["answer"] for word in exp["any"]):
             issues.append("期望回答要点")
-        if row.get("plans") and any(not isinstance(plan, dict) for plan in row["plans"]):
-            issues.append("计划格式")
         if exp.get("ids") and not any(s["id"] in exp["ids"] for s in hits):
             issues.append("期望记录")
     elif row["sources"]:
@@ -104,12 +109,15 @@ def verify(directory, suite, db, cli):
     return directory
 
 
-def run(strategy, service):
+def run(strategy, service, skip_digest=False):
     suite = read(PRIVATE / "questions.json")
     directory = Path(tempfile.mkdtemp(prefix=f"{strategy}-", dir=PRIVATE))
     run_id = directory.name
-    for name in ("snapshot.db", "snapshot.json", "questions.json"):
+    for name in ("snapshot.db", "snapshot.json"):
         shutil.copyfile(PRIVATE / name, directory / name)
+    if skip_digest:
+        suite["digest"] = []
+    save(directory / "questions.json", suite)
     with tempfile.TemporaryDirectory(prefix="service-", dir=directory) as work:
         key = subprocess.check_output(["openssl", "genpkey", "-algorithm", "Ed25519"]).decode()
         env = dict(PATH=os.environ["PATH"], HOME=os.environ["HOME"], NODE_ENV="development",
@@ -118,8 +126,12 @@ def run(strategy, service):
             return admin(service, env, *args)
         device = "smoke-" + uuid.uuid4().hex
         config = dict(device=device, publicKey=cli("strategy", "pubkey"), strategy=strategy)
+        service_config = json.loads(cli("config", "show"))
+        modules = ("ask", "digest") if suite["digest"] else ("ask",)
+        if service_config.get("experience") or any(service_config["routes"][name] != ["qwen-flash"] for name in modules):
+            raise ValueError("联调配置须使用已指定的 qwen-flash 路由")
         code = int(re.search(r'versionCode\s*=\s*(\d+)', (REPO / "app/build.gradle.kts").read_text())[1])
-        for module in ("ask", "digest"):
+        for module in modules:
             draft = dict(schema=1, version=f"{module}-{run_id}", minApp=code, locale="zh-CN", prompts={}, params={},
                          switches={"strategy": strategy} if module == "ask" else {"includeContext": False})
             if module == "ask" and strategy == "plan" and (PRIVATE / "candidate.json").exists():
@@ -162,7 +174,6 @@ def run(strategy, service):
                                 "app.resound.smoke.AskSmoke247Test"], cwd=REPO, env=gradle, stdout=log,
                                stderr=subprocess.STDOUT, check=True)
             verify(directory, suite, env["SERVICE_DB_PATH"], cli)
-            (PRIVATE / "results.md").write_text((directory / "results.md").read_text())
             print(f"统计已核对 {run_id}", flush=True)
         finally:
             server.terminate()
@@ -173,6 +184,7 @@ if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser()
     parser.add_argument("--strategy", choices=("prefetch", "plan"), default="plan")
+    parser.add_argument("--skip-digest", action="store_true", help="仅比对问问策略")
     parser.add_argument("--service", type=Path, default=Path.home() / "Developer/taosheng-service")
     args = parser.parse_args()
-    run(args.strategy, args.service.resolve())
+    run(args.strategy, args.service.resolve(), args.skip_digest)

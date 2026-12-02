@@ -126,6 +126,32 @@ class OfficialRequests(
             send(api + path, headers, body, audioTransport)
         }
 
+    /** 策略清单和模块须保留 HTTP 解码后的原始字节，沿用设备签名、校时与 nonce。 */
+    suspend fun strategy(http: HttpClient, api: String, path: String, etag: String? = null,
+                         payload: ByteArray? = null): StrategyResponse {
+        require(path == "/v1/strategy/manifest" || path == "/v1/strategy/outcomes" ||
+            path.matches(Regex("/v1/strategy/modules/[a-z_]+/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")))
+        val limit = if (path == "/v1/strategy/manifest") 128 * 1024 else 65536
+        return signed(api, path, payload, etag?.let { listOf(HttpHeaders.IfNoneMatch to it) }.orEmpty()) { headers ->
+            http.consume(api + path, headers, payload) { response ->
+                if (response.status.value !in 200..299 && response.status.value != 304) {
+                    throw parseError(Json.parseToJsonElement(response.limitedText(8192, "策略响应过大")).jsonObject)
+                }
+                val bytes = ByteArray(limit + 1)
+                val channel = response.bodyAsChannel()
+                var size = 0
+                while (size < bytes.size) {
+                    val n = channel.readAvailable(bytes, size, bytes.size - size)
+                    if (n < 0) break
+                    size += n
+                }
+                require(size <= limit)
+                StrategyResponse(response.status.value, bytes.copyOf(size), response.headers[HttpHeaders.ETag],
+                    response.headers["X-TS-Strategy-Signature"])
+            }
+        }
+    }
+
     private suspend fun <T> signed(api: String, path: String, body: ByteArray?, extra: List<Pair<String, String>>,
                                    send: suspend (List<Pair<String, String>>) -> T): T {
         val device = device(api)
@@ -146,3 +172,5 @@ class OfficialRequests(
         }
     }
 }
+
+data class StrategyResponse(val status: Int, val bytes: ByteArray, val etag: String? = null, val signature: String? = null)

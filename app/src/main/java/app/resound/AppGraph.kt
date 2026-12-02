@@ -71,6 +71,7 @@ object AppGraph {
     lateinit var llmBalance: app.resound.usage.LlmBalanceChecker
     /** 官方额度（卡 A2 装配；未装配时设置里不显示入口） */
     var official: app.resound.official.OfficialService? = null
+    var strategyProvider: app.resound.official.StrategyProvider? = null
     var officialSettings: app.resound.official.OfficialSettings? = null
     var officialLlm: app.resound.official.OfficialLlm? = null
     /** 支付拉起器（卡 A5 装配）：只有装配了的支付方式才会显示 */

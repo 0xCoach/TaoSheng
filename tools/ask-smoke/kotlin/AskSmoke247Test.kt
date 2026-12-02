@@ -12,6 +12,11 @@ import app.resound.data.executeSql
 import app.resound.search.SearchIndex
 import app.resound.digest.DigestPrompt
 import app.resound.digest.OfficialLlmProvider
+import app.resound.digest.LlmClient
+import app.resound.digest.LlmPreset
+import app.resound.digest.LlmException
+import app.resound.net.NetStreamReply
+import app.resound.net.NetToolCall
 import app.resound.digest.preset
 import app.resound.official.strategy.FeatureStrategy
 import kotlinx.coroutines.CancellationException
@@ -52,45 +57,89 @@ class AskSmoke247Test {
                 db.useWriterConnection { connection ->
                     connection.immediateTransaction { indexSql.forEach { connection.executeSql(it) } }
                 }
-                val service = SmokeService(config)
-                service.start()
+                val direct = config.getString("strategy") == "deepseek"
+                val service = if (direct) null else SmokeService(config).also { it.start() }
+                val ownClient = if (direct) LlmClient() else null
+                val key = if (direct) File(System.getProperty("user.home"), ".config/resound/deepseek.key").readText().trim() else ""
+                val preset = LlmPreset("deepseek", "DeepSeek", "https://api.deepseek.com", "deepseek-flash")
+                val definitions = AskDefinitions.json()
+                // 用合成消息检查传输，准备失败不占用留出题的唯一运行机会。
+                val ping = JSONArray().put(JSONObject().put("role", "user").put("content", "回复一个好字。"))
+                ownClient?.streamChat(preset, key, ping, JSONArray(), {}, { _, _ -> })
+                if (config.getString("strategy") == "tools") {
+                    service!!.chat("ask", ping, tools = definitions)
+                }
+                var incompatible = false
                 val assets = File("src/main/assets/prompts")
                 val data = SmokeSources(context, db, assets, snapshot)
                 val suite = JSONObject(File(dir, "questions.json").readText())
                 val histories = mutableMapOf<String, List<AskMessage>>()
                 val output = File(dir, "observations.jsonl")
+                if (config.has("marker")) {
+                    val lock = File(root, config.getString("marker")).canonicalFile
+                    require(lock.parentFile == root && lock.createNewFile()) { "该策略已开始运行" }
+                    lock.writeText(dir.name + "\n")
+                }
                 for (case in suite.getJSONArray("ask").objects()) {
                     val parent = case.optString("after")
                     val history = if (parent.isEmpty()) emptyList() else histories.getValue(parent)
                     val question = case.getString("question")
-                    val strategy = service.provider.pin().resolve("ask", true, false)
-                    check(strategy.version == config.getString("askVersion") && strategy.group == "rollout" &&
+                    val strategy = service?.provider?.pin()?.resolve("ask", true, false)
+                    if (strategy != null) check(strategy.version == config.getString("askVersion") && strategy.group == "rollout" &&
                         strategy.switches.getValue("strategy").content == config.getString("strategy"))
                     var planning = false
                     val plans = JSONArray()
                     val replies = JSONArray()
                     val before = data.queries.length()
-                    val reportsBefore = service.reports.size
-                    val engine = AskEngineCore(AskModel { messages, tools, delta, _ ->
-                        check(tools == "[]")
-                        val reply = service.chat("ask", JSONArray(messages), delta)
+                    val reportsBefore = service?.reports?.size ?: 0
+                    val idsBefore = service?.requestIds?.size ?: 0
+                    var modelCalls = 0
+                    var toolCalls = 0
+                    var input = 0L
+                    var generated = 0L
+                    var directPrefetch = incompatible
+                    var outcome = ""
+                    var firstText: Long? = null
+                    val engine = AskEngineCore(AskModel { messages, tools, delta, usage ->
+                        modelCalls++
+                        val reply = if (service != null) service.chat("ask", JSONArray(messages), delta, tools)
+                        else {
+                            val r = try {
+                                ownClient!!.streamChat(preset, key, JSONArray(messages),
+                                    if (directPrefetch) JSONArray() else JSONArray(definitions), delta, usage, tools != "[]")
+                            } catch (e: LlmException) { throw e.toAskNet() }
+                            NetStreamReply(r.content, r.calls.map { NetToolCall(it.id, it.name, it.arguments, it.extraContent?.toString()) },
+                                r.reasoningContent)
+                        }
                         if (planning) plans.put(runCatching { JSONObject(reply.content) }.getOrElse { reply.content })
                         else replies.put(reply.content)
                         AskReply(reply)
-                    }, AskDefinitions.json(), { name, args, sources -> data.search(name, JSONObject(args), sources).toString() },
-                        { _, _ -> }, mode = { AskMode.Prefetch }, prefetch = data.prefetch::read,
-                        adaptivePrefetch = { data.prefetch.core }, resolveStrategy = { strategy }, planningChanged = { planning = it })
+                    }, definitions, { name, args, sources ->
+                        toolCalls++
+                        data.search(name, JSONObject(args), sources).toString()
+                    }, { p, c -> input += p; generated += c },
+                        mode = { if (direct && !incompatible) AskMode.Tools else AskMode.Prefetch },
+                        markFallback = { _, actual -> directPrefetch = true; if (actual) incompatible = true },
+                        prefetch = data.prefetch::read, adaptivePrefetch = { if (direct) null else data.prefetch.core },
+                        resolveStrategy = { strategy }, planningChanged = { planning = it }, observeOutcome = { outcome = it })
                     lateinit var answer: AskEngineCore.Update
                     val system = DigestPrompt.system(File(assets, "ask.md").readText(), data.date, "涛声")
                         .replace("{{TODAY}}", data.date.toString())
+                    var initial = emptyList<AskSource>()
+                    val start = System.nanoTime()
+                    fun elapsed() = (System.nanoTime() - start) / 1_000_000
                     try {
-                        engine.answerWithContext(system, history, question, { AskContextReader(db).followUp(history, it) }) { answer = it }
+                        engine.answerWithContext(system, history, question, { AskContextReader(db).followUp(history, it)?.also { ctx -> initial = ctx.sources } }) {
+                            if (firstText == null && it.text.isNotBlank()) firstText = elapsed()
+                            answer = it
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         // 引擎已分类回报。错误只记类型，继续取得本轮其余题的结果。
                         answer = AskEngineCore.Update("", emptyList(), null, e.javaClass.simpleName)
                     }
+                    val total = elapsed()
                     val id = case.getString("id")
                     histories[id] = history + AskMessage(0, AskRole.User, question, emptyList(), data.at, false) +
                         AskMessage(0, AskRole.Assistant, answer.text, answer.sources, data.at, false)
@@ -99,14 +148,21 @@ class AskSmoke247Test {
                             .put("date", Instant.ofEpochMilli(it.at).atZone(data.zone).toLocalDate().toString())
                     }
                     val queries = (before until data.queries.length()).map(data.queries::getJSONObject)
-                    val label = service.reports.drop(reportsBefore).single()
+                    val label = service?.reports?.drop(reportsBefore)?.single()
+                    val metrics = JSONObject().put("modelCalls", modelCalls).put("toolCalls", toolCalls)
+                        .put("firstMs", firstText ?: JSONObject.NULL).put("totalMs", total)
+                    if (direct) metrics.put("inputTokens", input).put("outputTokens", generated)
+                    val ids = service?.requestIds?.drop(idsBefore).orEmpty()
                     val row = JSONObject().put("id", id).put("question", question).put("plans", plans)
                         .put("modelReplies", replies)
                         .put("queries", JSONArray(queries)).put("answer", answer.text).put("sources", JSONArray(sources))
-                        .put("report", label).put("error", answer.error ?: JSONObject.NULL)
+                        .put("mode", answer.mode.name).put("initialSources", JSONArray(AskCitations.encode(initial)))
+                        .put("requestIds", JSONArray(ids)).put("metrics", metrics).put("localOutcome", outcome)
+                        .put("report", label ?: JSONObject.NULL).put("error", answer.error ?: JSONObject.NULL)
                     output.appendText(row.toString() + "\n")
                 }
                 for (case in suite.getJSONArray("digest").objects()) {
+                    requireNotNull(service)
                     val used = mutableListOf<String>()
                     val attempt = FeatureStrategy(service.provider.pin(), { false }) { _, v -> used += v }
                         .resolve("digest", OfficialLlmProvider.entry.preset())
@@ -135,7 +191,7 @@ class AskSmoke247Test {
                     check(used.single() == config.getString("digestVersion") && used.single() == report.getString("version"))
                     output.appendText(row.put("report", report).put("answer", content).toString() + "\n")
                 }
-                service.flush()
+                service?.flush()
             }
         } finally {
             db.close()

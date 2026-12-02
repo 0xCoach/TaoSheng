@@ -85,8 +85,9 @@ class OfficialLlm(
     }
 
     suspend fun stream(messages: String, onText: (String) -> Unit, onUsage: (Long, Long) -> Unit,
-                       trace: NetworkTrace?): NetStreamReply =
-        complete(OfficialFeature.Ask, null, Json.parseToJsonElement(messages).jsonArray, stream = true, trace = trace) { type, source, inspect ->
+                       trace: NetworkTrace?, tools: String = "[]"): NetStreamReply =
+        complete(OfficialFeature.Ask, null, Json.parseToJsonElement(messages).jsonArray, stream = true, trace = trace,
+            tools = Json.parseToJsonElement(tools).jsonArray) { type, source, inspect ->
             if (type?.substringBefore(';')?.trim()?.equals("application/json", ignoreCase = true) == true) {
                 val reply = jsonReply(inspect(source.readOfficialText()), trace)
                 onUsage(reply.promptTokens, reply.completionTokens)
@@ -135,6 +136,7 @@ class OfficialLlm(
 
     private suspend fun <T> complete(
         feature: OfficialFeature, requestId: String?, messages: JsonArray, stream: Boolean, trace: NetworkTrace?,
+        tools: JsonArray? = null,
         read: suspend (String?, ByteReadChannel, (String) -> JsonObject) -> T,
     ): T = withContext(dispatcher) {
         val config = client.resolveConfig()
@@ -169,6 +171,7 @@ class OfficialLlm(
                 if (usesExperience) put("experienceConsent", "v1")
                 put("requestId", requestId ?: newRequestId())
                 put("messages", messages)
+                if (!tools.isNullOrEmpty()) put("tools", tools)
                 put("stream", stream)
                 if (coroutineContext[OfficialAskPlan.Key] != null) put("temperature", OfficialAskPlan.TEMPERATURE)
                 if (stream) putJsonObject("stream_options") { put("include_usage", true) }
@@ -184,7 +187,12 @@ class OfficialLlm(
                         acceptCharge(it, data, feature)
                     }
                     if (status !in 200..299) {
-                        val error = inspect(source.readOfficialText())?.let(::parseError) ?: OfficialException(OfficialError.Unknown)
+                        val payload = inspect(source.readOfficialText())
+                        if (!tools.isNullOrEmpty() && status == 400 &&
+                            (payload?.get("error") as? JsonObject)?.string("code") == "INVALID_REQUEST") {
+                            throw NetLlmException(NetLlmError.Format, status)
+                        }
+                        val error = payload?.let(::parseError) ?: OfficialException(OfficialError.Unknown)
                         if (feature == OfficialFeature.Digest && (status == 408 || status == 504) &&
                             error.error in setOf(OfficialError.Upstream, OfficialError.Unknown)) {
                             throw NetLlmException(NetLlmError.OfficialTemporary, status, officialError = error.error,

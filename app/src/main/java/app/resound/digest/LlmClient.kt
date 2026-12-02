@@ -167,7 +167,7 @@ class LlmClient(
             }.getOrNull()
         try {
             val r = if (preset.id == OfficialLlmProvider.ID) {
-                official().stream(messages.toString(), onText, { _, _ -> }, trace(t))
+                official().stream(messages.toString(), onText, { _, _ -> }, trace(t), tools.toString())
             } else {
                 core(network(preset), preset).stream(preset, key, requestHeaders(preset), messages.toString(), tools.toString(), onText, onUsage, allowTools, trace(t, onCached))
             }

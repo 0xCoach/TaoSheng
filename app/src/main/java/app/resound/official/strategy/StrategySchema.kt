@@ -43,7 +43,7 @@ internal fun select(entry: JsonObject, installation: String): Selection {
 private data class Rule(val prompts: Set<String>, val today: Boolean = false, val params: Map<String, IntRange> = emptyMap())
 private val rules = mapOf(
     "ask" to Rule(setOf("plan", "answer"), true, mapOf("maxSupplementRounds" to 0..1,
-        "historyTurns" to 0..12, "evidenceChars" to 1..64000, "maxItemsPerSource" to 1..100)),
+        "maxToolCalls" to 1..6, "historyTurns" to 0..12, "evidenceChars" to 1..64000, "maxItemsPerSource" to 1..100)),
     "digest" to Rule(setOf("digest"), true, mapOf("maxBatchLines" to 1..500, "maxBatchChars" to 1..40000)),
     "merge" to Rule(setOf("merge"), params = mapOf("maxGapMinutes" to 0..60,
         "maxSpanMinutes" to 1..240, "maxMergesPerBatch" to 1..32)),
@@ -72,7 +72,7 @@ internal fun validateBody(module: String, meta: Metadata, bytes: ByteArray): Str
     val switches = root.getValue("switches").jsonObject.mapValues { (key, value) ->
         value.jsonPrimitive.also {
             require(when (module to key) {
-                "ask" to "strategy" -> it.isString && it.content in setOf("plan", "prefetch")
+                "ask" to "strategy" -> it.isString && it.content in setOf("plan", "prefetch", "tools")
                 "digest" to "includeContext" -> !it.isString && it.booleanOrNull != null
                 else -> false
             })

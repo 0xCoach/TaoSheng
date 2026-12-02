@@ -18,7 +18,7 @@ object AskStrategyDefaults {
         prompts = mapOf("plan" to BuiltinPromptTemplates.read("ask.plan").text,
             "answer" to listOf("ask.adaptive_system", "ask.plan_answer_rules")
                 .joinToString("\n") { BuiltinPromptTemplates.read(it).text }),
-        params = mapOf("maxSupplementRounds" to 1, "historyTurns" to 12,
+        params = mapOf("maxToolCalls" to 3, "maxSupplementRounds" to 1, "historyTurns" to 12,
             "evidenceChars" to AskPrefetchCore.MATERIAL_BUDGET, "maxItemsPerSource" to AskPrefetchCore.WIDE_LIMIT),
         switches = mapOf("strategy" to JsonPrimitive("prefetch")),
     )

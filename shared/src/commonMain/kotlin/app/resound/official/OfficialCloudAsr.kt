@@ -29,7 +29,7 @@ internal class OfficialAsrDeclined(val reason: OfficialAsrFallbackReason) : Exce
 class OfficialAudioHttpTransport(private val client: suspend () -> HttpClient) : OfficialTransport {
     override suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?) =
         client().consume(url, headers, requireNotNull(body), "application/octet-stream") {
-            OfficialResponse(it.status.value, it.limitedText(1024 * 1024, "官方转写响应过大"))
+            OfficialResponse(it.status.value, it.limitedText(1024 * 1024, "官方转写响应过大"), it.headers[REF_HEADER])
         }
 }
 

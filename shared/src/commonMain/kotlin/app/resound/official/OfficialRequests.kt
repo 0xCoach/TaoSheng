@@ -27,16 +27,16 @@ interface OfficialIdentity {
     fun sign(bytes: ByteArray): String
 }
 
-data class OfficialResponse(val status: Int, val body: String)
+data class OfficialResponse(val status: Int, val body: String, val ref: String? = null)
 internal const val PROCESSORS_HEADER = "X-TaoEcho-Processors-Revision"
 
 fun interface OfficialTransport {
     suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?): OfficialResponse
 
     suspend fun <T> consume(url: String, headers: List<Pair<String, String>>, body: ByteArray?,
-                            read: suspend (Int, String?, ByteReadChannel) -> T): T {
+                            read: suspend (Int, String?, String?, ByteReadChannel) -> T): T {
         val response = send(url, headers, body)
-        return read(response.status, null, ByteReadChannel(response.body.encodeToByteArray()))
+        return read(response.status, null, response.ref, ByteReadChannel(response.body.encodeToByteArray()))
     }
 }
 
@@ -46,12 +46,14 @@ class OfficialHttpTransport(
 ) : OfficialTransport {
     override suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?) =
         client().consume(url, headers, body) {
-            OfficialResponse(it.status.value, it.limitedText(1024 * 1024, "官方响应过大"))
+            OfficialResponse(it.status.value, it.limitedText(1024 * 1024, "官方响应过大"), it.headers[REF_HEADER])
         }
 
     override suspend fun <T> consume(url: String, headers: List<Pair<String, String>>, body: ByteArray?,
-                                     read: suspend (Int, String?, ByteReadChannel) -> T): T =
-        (chatClient ?: client)().consume(url, headers, body) { read(it.status.value, it.headers[HttpHeaders.ContentType], it.bodyAsChannel()) }
+                                     read: suspend (Int, String?, String?, ByteReadChannel) -> T): T =
+        (chatClient ?: client)().consume(url, headers, body) {
+            read(it.status.value, it.headers[HttpHeaders.ContentType], it.headers[REF_HEADER], it.bodyAsChannel())
+        }
 }
 
 class OfficialRequests(
@@ -60,6 +62,7 @@ class OfficialRequests(
     private val audioTransport: OfficialTransport = transport,
     /** 界面语言（BCP 47），服务端据此下发对应语言的商品名与文案；不参与签名 */
     private val language: () -> String? = { null },
+    private val onFailure: (OfficialOperation, Exception, String?) -> Unit = { _, _, _ -> },
 ) {
     /** 本机是否已注册过（只读本地，不发请求） */
     val registered: Boolean get() = identity.registeredId() != null
@@ -67,36 +70,51 @@ class OfficialRequests(
     private val registrationLock = Mutex()
     private val offset = MutableStateFlow(0L)
 
+    internal suspend fun <T> observe(operation: OfficialOperation, call: suspend (OfficialResponseTrace) -> T): T {
+        val trace = OfficialResponseTrace()
+        return try { call(trace) }
+        catch (e: CancellationException) { throw e }
+        catch (e: OfficialAsrDeclined) { throw e }
+        catch (e: Exception) {
+            runCatching { onFailure(operation, e, trace.ref) }
+            throw e
+        }
+    }
+
     private suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?,
-                             using: OfficialTransport = transport): JsonElement {
+                             trace: OfficialResponseTrace, using: OfficialTransport = transport): JsonElement {
+        trace.received(null)
         val response = try { using.send(url, headers, body) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { throw OfficialException(OfficialError.Network) }
+        trace.received(response.ref)
         val json = Json.parseToJsonElement(response.body)
-        if (response.status !in 200..299) throw parseError(json.jsonObject)
+        if (json is JsonObject) trace.inspect(json)
+        if (response.status !in 200..299 || (json is JsonObject && "error" in json)) throw parseError(json.jsonObject)
         return json
     }
 
-    private suspend fun device(api: String): String = registrationLock.withLock {
+    private suspend fun device(api: String, trace: OfficialResponseTrace): String = registrationLock.withLock {
         identity.registeredId()?.let { return it }
-        val challenge = send("$api/v1/challenges", emptyList(), "{}".encodeToByteArray()).jsonObject.text("challenge")
+        val challenge = send("$api/v1/challenges", emptyList(), "{}".encodeToByteArray(), trace).jsonObject.text("challenge")
         val request = identity.registration(challenge).toString().encodeToByteArray()
-        send("$api/v1/devices/register", emptyList(), request).jsonObject.text("deviceId").also(identity::remember)
+        send("$api/v1/devices/register", emptyList(), request, trace).jsonObject.text("deviceId").also(identity::remember)
     }
 
-    suspend fun request(api: String, path: String, payload: JsonObject?, signed: Boolean): JsonElement {
+    internal suspend fun request(api: String, path: String, payload: JsonObject?, signed: Boolean,
+                                 trace: OfficialResponseTrace): JsonElement {
         val body = payload?.toString()?.encodeToByteArray()
         val url = api + path
         val consentHeader = consent()?.let { listOf(PROCESSORS_HEADER to it) }.orEmpty() +
             language()?.let { listOf("Accept-Language" to it) }.orEmpty()
-        if (!signed) return send(url, consentHeader, body)
-        return signed(api, path, body, consentHeader) { headers -> send(url, headers, body) }
+        if (!signed) return send(url, consentHeader, body, trace)
+        return signed(api, path, body, consentHeader, trace) { headers -> send(url, headers, body, trace) }
     }
 
     /** 取服务端图片资源（不签名），超过 [limit] 字节或状态不是 2xx 都算失败 */
-    suspend fun bytes(api: String, path: String, limit: Int = 1024 * 1024): ByteArray = try {
-        transport.consume(api + path, emptyList(), null) { status, _, channel ->
-            if (status !in 200..299) throw OfficialException(OfficialError.Network)
+    internal suspend fun bytes(api: String, path: String, trace: OfficialResponseTrace, limit: Int = 1024 * 1024): ByteArray = try {
+        transport.consume(api + path, emptyList(), null) { status, _, ref, channel ->
+            trace.received(ref)
             var out = ByteArray(0)
             val buffer = ByteArray(8 * 1024)
             while (!channel.isClosedForRead) {
@@ -104,33 +122,42 @@ class OfficialRequests(
                 if (n > 0) out += buffer.copyOf(n)
                 if (out.size > limit) throw OfficialException(OfficialError.Network)
             }
+            if (status !in 200..299) {
+                runCatching { Json.parseToJsonElement(out.decodeToString()) as? JsonObject }.getOrNull()?.let(trace::inspect)
+                throw OfficialException(OfficialError.Network)
+            }
             out
         }
     } catch (e: CancellationException) { throw e }
     catch (e: OfficialException) { throw e }
     catch (_: Exception) { throw OfficialException(OfficialError.Network) }
 
-    internal suspend fun <T> chat(api: String, payload: JsonObject, revision: String,
+    internal suspend fun <T> chat(api: String, payload: JsonObject, revision: String, trace: OfficialResponseTrace,
                                   read: suspend (Int, String?, ByteReadChannel) -> T): T {
         val path = "/v1/chat/completions"
         val body = payload.toString().encodeToByteArray()
-        return signed(api, path, body, listOf(PROCESSORS_HEADER to revision)) { headers ->
-            transport.consume(api + path, headers, body, read)
+        return signed(api, path, body, listOf(PROCESSORS_HEADER to revision), trace) { headers ->
+            transport.consume(api + path, headers, body) { status, type, ref, source ->
+                trace.received(ref)
+                read(status, type, source)
+            }
         }
     }
 
-    internal suspend fun postAudio(api: String, path: String, body: ByteArray, revision: String,
+    internal suspend fun postAudio(api: String, path: String, body: ByteArray, revision: String, trace: OfficialResponseTrace,
                                    checkAllowed: () -> Unit): JsonElement =
-        signed(api, path, body, listOf(PROCESSORS_HEADER to revision)) { headers ->
+        signed(api, path, body, listOf(PROCESSORS_HEADER to revision), trace) { headers ->
             checkAllowed()
-            send(api + path, headers, body, audioTransport)
+            send(api + path, headers, body, trace, audioTransport)
         }
 
     private suspend fun <T> signed(api: String, path: String, body: ByteArray?, extra: List<Pair<String, String>>,
+                                   trace: OfficialResponseTrace,
                                    send: suspend (List<Pair<String, String>>) -> T): T {
-        val device = device(api)
+        val device = device(api, trace)
         val rawPath = api.substringAfter("://").substringAfter('/', "").let { if (it.isEmpty()) path else "/$it$path" }
         suspend fun attempt(): T {
+            trace.received(null)
             val time = now() + offset.value
             val nonce = identity.nonce()
             val bytes = officialSigningBytes(if (body == null) "GET" else "POST", rawPath, time, nonce,

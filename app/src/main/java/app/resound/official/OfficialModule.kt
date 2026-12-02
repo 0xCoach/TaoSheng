@@ -4,11 +4,15 @@ import android.content.Context
 import app.resound.AppGraph
 import app.resound.BuildConfig
 import app.resound.ResoundApp
+import app.resound.diagnostics.LlmDiagnostics
+import app.resound.diagnostics.SupportFeature
 import app.resound.net.*
 import app.resound.notice.verifyRemoteFile
 import io.ktor.client.statement.*
 import io.ktor.utils.io.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.Instant
@@ -25,6 +29,7 @@ private val sources = listOf(
 internal fun ResoundApp.installOfficialModule() {
     val prefs = getSharedPreferences("official-config", Context.MODE_PRIVATE)
     val settings = AndroidOfficialSettings(getSharedPreferences("official-settings", Context.MODE_PRIVATE))
+    val diagnostics = LlmDiagnostics(this)
     // 发现文件允许托管站点重定向。带设备签名、恢复码的 API 请求固定发往已选地址。
     val apiHttp = defaultAndroidHttp.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).build()
@@ -59,13 +64,17 @@ internal fun ResoundApp.installOfficialModule() {
     val requests = OfficialRequests(OfficialHttpTransport(chatClient = { androidNetwork(chatHttp) }) { androidNetwork(apiHttp) },
         AndroidOfficialIdentity(this), System::currentTimeMillis, { settings.consentedProcessorsRevision.value },
         audioTransport = OfficialAudioHttpTransport { androidNetwork(audioHttp) },
-        language = { java.util.Locale.getDefault().toLanguageTag() })
+        language = { java.util.Locale.getDefault().toLanguageTag() },
+        onFailure = { operation, error, ref -> diagnostics.problem(SupportFeature.official(operation), error, ref) })
     val service = OfficialClient(discovery, requests, Dispatchers.IO, BuildConfig.VERSION_CODE) {
         val end = System.currentTimeMillis()
         database.transcribe().recordedSpeechMillis(end - 7 * 86_400_000L, end)
     }
     AppGraph.officialSettings = settings
     AppGraph.official = service
+    scope.launch {
+        service.wallet.mapNotNull { it?.supportId }.distinctUntilChanged().collect(settings::rememberSupportId)
+    }
     AppGraph.officialLlm = OfficialLlm(service, requests, settings, Dispatchers.IO, System::currentTimeMillis, experienceChannel = true) { UUID.randomUUID().toString() }
     AppGraph.officialCloudAsr = OfficialCloudAsr(service, settings, System::currentTimeMillis) { millis ->
         val zone = ZoneId.systemDefault()

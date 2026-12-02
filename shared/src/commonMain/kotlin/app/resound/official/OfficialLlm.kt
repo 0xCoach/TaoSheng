@@ -164,19 +164,23 @@ class OfficialLlm(
                 else putJsonObject("response_format") { put("type", "json_object") }
             }
             submittedRevision = revision
-            requests.chat(config.api, body, revision) { status, contentType, source ->
-                trace?.http(status)
-                if (status !in 200..299) {
-                    val response = source.readOfficialText()
-                    val json = parseObject(response) ?: throw OfficialException(OfficialError.Unknown)
-                    acceptCharge(json, response, feature)
-                    throw parseError(json)
-                }
-                read(contentType, source) { data ->
-                    val frame = parseObject(data) ?: throw NetLlmException(NetLlmError.Format)
-                    acceptCharge(frame, data, feature)
-                    if ("error" in frame) throw parseError(frame)
-                    frame
+            val operation = if (feature == OfficialFeature.Ask) OfficialOperation.Ask else OfficialOperation.Digest
+            requests.observe(operation) { responseTrace ->
+                requests.chat(config.api, body, revision, responseTrace) { status, contentType, source ->
+                    trace?.http(status)
+                    fun inspect(data: String): JsonObject? = parseObject(data)?.also {
+                        responseTrace.inspect(it)
+                        acceptCharge(it, data, feature)
+                    }
+                    if (status !in 200..299) {
+                        val json = inspect(source.readOfficialText()) ?: throw OfficialException(OfficialError.Unknown)
+                        throw parseError(json)
+                    }
+                    read(contentType, source) { data ->
+                        val frame = inspect(data) ?: throw NetLlmException(NetLlmError.Format)
+                        if ("error" in frame) throw parseError(frame)
+                        frame
+                    }
                 }
             }
         } catch (e: OfficialException) {

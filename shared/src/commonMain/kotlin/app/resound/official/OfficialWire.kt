@@ -76,6 +76,7 @@ internal fun parseWallet(o: JsonObject, previous: Wallet? = null): Wallet {
         w["trialClaimed"]?.jsonPrimitive?.boolean ?: previous?.trialClaimed ?: false,
         w["hasRecoveryCode"]?.jsonPrimitive?.boolean ?: previous?.hasRecoveryCode ?: false,
         membership,
+        validSupportId((w["supportId"] as? JsonPrimitive)?.contentOrNull) ?: previous?.supportId,
     )
 }
 
@@ -132,7 +133,7 @@ internal fun parseOrder(o: JsonObject) = Order(o.optional("id") ?: o.text("order
     (o["payParams"] as? JsonObject).orEmpty().mapValues { (_, v) -> v.jsonPrimitive.content })
 
 internal fun parseError(response: JsonObject): OfficialException {
-    val error = response["error"]?.jsonObject
+    val error = response["error"] as? JsonObject
     return OfficialException(OfficialError.fromWire(error?.optional("code")),
         (response["serverTime"] ?: error?.get("serverTime"))?.jsonPrimitive?.longOrNull)
 }

@@ -1,6 +1,9 @@
 package app.resound.transcribe
 
 import app.resound.diagnostics.FailureNotes
+import app.resound.diagnostics.LlmDiagnostics
+import app.resound.diagnostics.SupportFeature
+import app.resound.diagnostics.localProblemRef
 
 import app.resound.net.AudioUpload
 import app.resound.net.androidNetwork
@@ -11,6 +14,7 @@ import app.resound.net.defaultAndroidHttp
 import android.content.Context
 import app.resound.official.OfficialCloudAsr
 import app.resound.transcribe.local.LocalAsrProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -68,10 +72,20 @@ class ConfiguredAsrProvider(
     officialNetwork: () -> Boolean = { false },
     hotwords: () -> List<String> = { emptyList() },
 ) : SourceAsrProvider {
-    private val doubao=DoubaoAsrProvider(AsrAudioReader(context.cacheDir), hotwords = hotwords, headers = { settings.headers(TranscribeSource.Doubao.name) },
-        plan = { settings.doubaoPlan.value })
-    private val local=LocalAsrProvider(context,settings,hotwords)
-    private val custom=CustomAsrProvider(settings, hotwords)
+    private val diagnostics = LlmDiagnostics(context)
+    private fun tracked(provider: AsrProvider) = object : AsrProvider {
+        override suspend fun recognize(audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit): AsrResult =
+            try { provider.recognize(audio, key, beforeAudio) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                diagnostics.problem(SupportFeature.Asr, e, localProblemRef())
+                throw e
+            }
+    }
+    private val doubao = tracked(DoubaoAsrProvider(AsrAudioReader(context.cacheDir), hotwords = hotwords,
+        headers = { settings.headers(TranscribeSource.Doubao.name) }, plan = { settings.doubaoPlan.value }))
+    private val local = tracked(LocalAsrProvider(context, settings, hotwords))
+    private val custom = tracked(CustomAsrProvider(settings, hotwords))
     private val cloud = official?.let { OfficialAsrProvider(it, local, officialNetwork) } ?: local
     override suspend fun recognize(audio:AsrAudio,key:String,beforeAudio:suspend()->Unit):AsrResult =
         recognize(settings.source.value.takeUnless { it == TranscribeSource.OfficialCloud } ?: TranscribeSource.Local, audio, key, beforeAudio)

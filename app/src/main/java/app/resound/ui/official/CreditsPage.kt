@@ -621,6 +621,12 @@ private fun UseCard(settings: OfficialSettings, onOpenTranscript: () -> Unit) {
 // ---------- 恢复码 ----------
 
 @Composable
+private fun RecoveryCodeWarning() {
+    Text("恢复码相当于你的额度，不要发给任何人，包括客服。我们只需要支持编号。",
+        style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = Rs.colors.critical)
+}
+
+@Composable
 private fun RecoveryCard(wallet: Wallet?, onRestore: () -> Unit, onRegenerate: () -> Unit) {
     val c = Rs.colors
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
@@ -649,6 +655,7 @@ internal fun SaveRecoverySheet(service: OfficialService, given: String?, first: 
     // 强制保存：没确认前不能点外面关掉
     RsSheet(if (first) "保存你的恢复码" else "新的恢复码", "额度只存在服务器上。换手机、重装时，用它把额度转过来。丢了就找不回。" +
         if (!first) "旧的恢复码已失效。" else "", onDismiss = { if (confirmed) onDone() }) {
+        RecoveryCodeWarning()
         val shown = code
         if (shown == null) Text(error ?: "正在生成…", style = RsType.body, color = if (error != null) c.critical else c.textSecondary)
         else {
@@ -678,6 +685,7 @@ internal fun RestoreSheet(service: OfficialService, onRestored: (String) -> Unit
     var error by remember { mutableStateOf<String?>(null) }
     val clean = code.filter { it.isLetterOrDigit() }
     RsSheet("用恢复码转入额度", "转过来后，原来那台手机上的额度会失效，恢复码也会换成新的。", onDismiss = onDismiss) {
+        RecoveryCodeWarning()
         SheetInput(code, "XXXXX-XXXXX-XXXXX-XXXXX") { code = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' || ch == ' ' }.take(30); error = null }
         error?.let { Text(it, style = RsType.subhead, color = c.critical) }
         ActionButton(if (busy) "转入中…" else "转入", ActionKind.Primary, enabled = !busy && clean.length == RecoveryCodeFormat.LENGTH) {

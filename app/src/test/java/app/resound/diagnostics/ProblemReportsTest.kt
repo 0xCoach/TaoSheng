@@ -5,6 +5,9 @@ import android.content.Context
 import androidx.room.Room
 import app.resound.capture.RoomCaptureStatsRepository
 import app.resound.data.CaptureDatabase
+import app.resound.digest.LlmError
+import app.resound.digest.LlmException
+import app.resound.official.AndroidOfficialSettings
 import app.resound.update.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,6 +57,24 @@ class ProblemReportsTest {
         assertFalse(text.contains("私人")); assertFalse(text.contains("sk-secret"))
     }
 
+    @Test fun supportHistoryAndWalletIdAreLocalAndSurviveReopeningSettings() {
+        val prefs = context.getSharedPreferences("official-settings", Context.MODE_PRIVATE)
+        val settings = AndroidOfficialSettings(prefs)
+        assertNull(settings.supportId.value)
+        settings.rememberSupportId("TS-7K3M-9QXA")
+        settings.rememberSupportId(null)
+        assertEquals("TS-7K3M-9QXA", AndroidOfficialSettings(prefs).supportId.value)
+        assertFalse(app.resound.backup.BackupArchive.allowed("shared_prefs/official-settings.xml"))
+
+        val diagnostics = LlmDiagnostics(context)
+        repeat(22) { i ->
+            diagnostics.problem(SupportFeature.Recovery, IllegalArgumentException("测试异常"), null, 100L + i)
+        }
+        val problems = LlmDiagnostics(context).supportProblems()
+        assertEquals((121L downTo 102L).toList(), problems.map { it.at })
+        assertTrue(problems.all { it.reason == "服务处理失败" && it.ref == null })
+    }
+
     @Test fun exportIncludesDiagnosticsScrubsKeysAndCrashNoticeStaysDismissedAfterRestart() = runBlocking {
         File(context.filesDir, "crash").deleteRecursively()
         context.getSharedPreferences("problem-reports", 0).edit().clear().commit()
@@ -64,21 +85,38 @@ class ProblemReportsTest {
             val key = "sk-" + "secret".repeat(10)
             val hex = "abcdef12".repeat(4)
             val stats = RoomCaptureStatsRepository(context, database.capture(), app.resound.platform.SystemZone) { "步骤=12 $key $hex" }
-            val reports = LocalProblemReports(context, crashes, stats, updater, database.memory())
+            val reports = LocalProblemReports(context, crashes, stats, updater, database.memory(), supportId = { "TS-7K3M-9QXA" })
             context.getSharedPreferences("onboarding", 0).edit()
                 .putLong("count_wizard_shown", 2)
                 .putLong(app.resound.onboarding.LocalOnboarding.ELAPSED, 1500).commit()
             assertEquals(2000L, reports.lastCrashAt.value)
             // 卡 210：下载安装步骤保留最近 80 行（例行检查另存）
             repeat(85) { UpdateDiagnostics.record(context, "step=$it") }
-            LlmDiagnostics(context).start("整理", app.resound.digest.LlmPreset("fixture", "测试服务商", "https://example.com/v1", "model")).also {
-                it.content("测试原话不能导出"); it.complete()
+            val diagnostics = LlmDiagnostics(context)
+            val exceptionText = listOf("假的原话只在异常里", "sk-exception-secret", "https://exception.example/private")
+            val failure = LlmException(LlmError.TooSlow, detail = exceptionText.joinToString(" "))
+            diagnostics.start("整理", app.resound.digest.LlmPreset("fixture", "测试服务商", "https://example.com/v1", "model")).also {
+                it.content("测试原话不能导出")
+                it.complete(failure)
+                it.complete(failure)
             }
+            diagnostics.problem(SupportFeature.Ask, failure, "E-4F2K9A7C")
+            val problems = diagnostics.supportProblems()
+            assertEquals(2, problems.size)
+            val localRef = problems.single { it.feature == SupportFeature.Digest }.ref!!
+            assertTrue(localRef.matches(Regex("L-[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{6}")))
+            val copy = supportContactText("TS-7K3M-9QXA", "0.7.0", "测试手机", "15", "官方", "本地", problems)
             context.getSharedPreferences("llm-providers", 0).edit().putString("saved",
                 """[{"id":"test","name":"测试","model":"test","baseUrl":"https://example.com/v1?key=$key","headers":{"X-Private-Header":"private-header-value"}}]""").commit()
             val file = reports.export()
             assertTrue(file.canonicalPath.startsWith(context.cacheDir.canonicalPath + "/"))
             val text = file.readText()
+            for (output in listOf(copy, text)) {
+                listOf("TS-7K3M-9QXA", "E-4F2K9A7C", localRef, LlmError.TooSlow.human).forEach {
+                    assertTrue(it, output.contains(it))
+                }
+                exceptionText.forEach { assertFalse(it, output.contains(it)) }
+            }
             assertTrue(text.contains("预览通道=true")); assertTrue(text.contains("步骤=12"))
             assertTrue(text.contains("step=84")); assertFalse(text.contains("step=0\n"))
             assertFalse(text.contains(key)); assertFalse(text.contains(hex)); assertFalse(text.contains("不要导出"))

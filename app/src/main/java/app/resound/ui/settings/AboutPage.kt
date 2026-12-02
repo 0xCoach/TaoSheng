@@ -3,6 +3,7 @@ package app.resound.ui.settings
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import android.content.Intent
 import android.content.Context
+import android.os.Build
 import androidx.compose.foundation.clickable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -12,6 +13,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import app.resound.AppGraph
+import app.resound.BuildConfig
+import app.resound.diagnostics.LlmDiagnostics
+import app.resound.diagnostics.NO_OFFICIAL_SUPPORT
+import app.resound.diagnostics.digestSupportType
+import app.resound.diagnostics.supportContactText
+import app.resound.diagnostics.transcribeSupportType
+import app.resound.transcribe.AndroidTranscribeSettings
 import app.resound.ui.verify.Pill
 import kotlinx.coroutines.launch
 import android.net.Uri
@@ -137,17 +145,48 @@ fun AboutPage(version: String?, bottom: Dp) {
             } else ChangelogCard(version ?: "")
         }
 
-        AboutCard("问题反馈") {
-            Text("遇到闪退或功能不对，在“高级诊断”导出问题记录发给开发。",
-                style = RsType.body, color = c.textSecondary)
-            Spacer(Modifier.height(12.dp))
-            Pill("去高级诊断", filled = false) { app.resound.ui.ShellNav.openSettings(SettingsPage.Advanced) }
-        }
+        ProblemFeedbackCard(version ?: BuildConfig.VERSION_NAME)
 
         AboutCard("源码公开") {
             Text("涛声源码公开（FSL-1.1-MIT），每个版本发布两年后自动转为 MIT。代码、更新记录和问题反馈都在项目主页。", style = RsType.body, color = c.textSecondary)
             Spacer(Modifier.height(12.dp))
             HomepageLink()
+        }
+    }
+}
+
+@Composable
+private fun ProblemFeedbackCard(version: String) {
+    val c = Rs.colors
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val id = AppGraph.officialSupportId?.collectAsStateWithLifecycle()?.value
+    AboutCard("问题反馈") {
+        if (id == null) {
+            Text(NO_OFFICIAL_SUPPORT, style = RsType.body, color = c.textSecondary)
+        } else {
+            Text("支持编号 $id", style = RsType.body, color = c.accent,
+                modifier = Modifier.clickable(onClickLabel = "复制支持编号") {
+                    clipboard.setText(AnnotatedString(id))
+                    Toast.makeText(context, "已复制支持编号", Toast.LENGTH_SHORT).show()
+                }.padding(vertical = 8.dp))
+        }
+        Spacer(Modifier.height(6.dp))
+        Text("一般问题点「联系客服」，闪退或复杂问题再导出问题记录。", style = RsType.body, color = c.textSecondary)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill("联系客服", filled = true) {
+                val digest = digestSupportType(if (AppGraph.isLlmProvidersReady) AppGraph.llmProviders else null)
+                val settings = if (AppGraph.isTranscribeReady) AppGraph.transcribeSettings as? AndroidTranscribeSettings else null
+                val source = settings?.source?.value
+                val device = if (Build.MODEL.startsWith(Build.MANUFACTURER, ignoreCase = true)) Build.MODEL
+                    else "${Build.MANUFACTURER} ${Build.MODEL}"
+                val text = supportContactText(id, version, device, Build.VERSION.RELEASE, digest,
+                    transcribeSupportType(source), LlmDiagnostics(context).supportProblems())
+                clipboard.setText(AnnotatedString(text))
+                Toast.makeText(context, "已复制，发给客服就行", Toast.LENGTH_SHORT).show()
+            }
+            Pill("去高级诊断", filled = false) { app.resound.ui.ShellNav.openSettings(SettingsPage.Advanced) }
         }
     }
 }

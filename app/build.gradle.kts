@@ -21,6 +21,7 @@ fun strategyKey(property: String): String {
 
 android {
     namespace = "app.resound"
+    sourceSets.getByName("test").java.srcDir("../tools/ask-smoke/kotlin")
     sourceSets.getByName("main").java.srcDir("vendor/tinypinyin/java")
     compileSdk = 36
 
@@ -102,6 +103,7 @@ android {
         compose = true
     }
     testOptions.unitTests.isIncludeAndroidResources = true
+    testOptions.unitTests.all { it.inputs.property("askSmokeRun", System.getenv("TS_ASK_SMOKE_RUN").orEmpty()) }
 
     if (storeBuild) {
         applicationVariants.all {

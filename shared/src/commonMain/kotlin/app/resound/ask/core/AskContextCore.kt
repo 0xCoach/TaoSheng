@@ -14,21 +14,22 @@ interface AskContextStore {
 }
 class AskContextCore(private val store: AskContextStore) {
     /** 追问只刷新最近回答引用的少量记录；不重发旧来源快照，不额外调用模型。 */
-    suspend fun followUp(history: List<AskMessage>): AskContext? {
+    suspend fun followUp(history: List<AskMessage>, followUp: Boolean? = null): AskContext? {
+        if (followUp == false) return null
         val recent = history.takeLast(12)
         val previous = recent.lastOrNull { it.role == AskRole.Assistant }?.sources.orEmpty()
         val candidates = previous.ifEmpty { recent.lastOrNull { it.role == AskRole.User && it.sources.isNotEmpty() }?.sources.orEmpty() }
             .distinctBy { it.kind to it.id }.take(8)
         if (candidates.isEmpty()) return null
-        val results = JSONArray(); val sources = mutableListOf<AskSource>()
+        val results = JSONArray(); val previousRows = mutableListOf<Pair<AskSource, String>>()
         for (candidate in candidates) {
             val row = store.refresh(candidate)?.let(::JSONObject) ?: continue
-            row.put("ref", sources.size + 1)
+            row.put("ref", previousRows.size + 1)
             results.put(row)
             if (results.toString().length > 6000) { results.remove(results.length() - 1); break }
-            sources += AskSource(candidate.kind, candidate.id, row.getLong("at"), row.getString("title"), row.getString("quote"))
+            previousRows += AskSource(candidate.kind, candidate.id, row.getLong("at"), row.getString("title"), row.getString("quote")) to row.toString()
         }
-        return AskContext(BuiltinPromptTemplates.render("ask.refreshed_user", "RESULTS" to JSONObject().put("results", results).toString()), sources)
+        return AskContext("", emptyList(), previous = previousRows, followUp = followUp)
     }
 
     suspend fun read(source: AskSource): AskContext {
@@ -52,6 +53,6 @@ class AskContextCore(private val store: AskContextStore) {
             budget -= quote.length + 100
         }
         data.put("ref", 1).put("kind", source.kind).put("id", source.id).put("lines", lines)
-        return AskContext(BuiltinPromptTemplates.render("ask.selected_user", "DATA" to data.toString()), sources)
+        return AskContext(BuiltinPromptTemplates.render("ask.selected_user", "DATA" to data.toString()), sources, selected = true)
     }
 }

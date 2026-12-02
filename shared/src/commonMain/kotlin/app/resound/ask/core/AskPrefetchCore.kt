@@ -31,7 +31,12 @@ class AskPrefetchCore(
         collect(question, context, compact = true, label = BuiltinPromptTemplates.render("ask.adaptive_supplement_user"), request = request)
 
     private fun emptyResult(context: AskContext?) =
-        AskContext(listOfNotNull(context?.text, BuiltinPromptTemplates.render("ask.adaptive_empty")).joinToString("\n\n"), context?.sources.orEmpty())
+        append(context, BuiltinPromptTemplates.render("ask.adaptive_empty"), context?.currentSources.orEmpty())
+
+    private fun append(context: AskContext?, text: String, sources: List<AskSource>): AskContext {
+        if (context == null) return AskContext(text, sources)
+        return context.withCurrent(listOf(context.currentText, text).filter { it.isNotEmpty() }.joinToString("\n\n"), sources)
+    }
 
     internal fun readOnlySystem() = BuiltinPromptTemplates.render("ask.adaptive_system", "TODAY" to today().toString())
 
@@ -52,8 +57,8 @@ class AskPrefetchCore(
         val query = EvidenceQuery(subject, filters.ifEmpty { listOf(Obj()) }, words,
             filters.ifEmpty { listOf(Obj().put("from", date.toString()).put("to", date.toString())) },
             limit, zone, matchesScreenApp)
-        val sources = context?.sources?.toMutableList() ?: mutableListOf()
-        val previousPrefetch = if (request == null) "" else context?.text.orEmpty()
+        val sources = context?.currentSources?.toMutableList() ?: mutableListOf()
+        val previousPrefetch = if (request == null) "" else context?.currentText.orEmpty()
             .substringAfterLast(BuiltinPromptTemplates.render("ask.adaptive_user") + "\n", "")
         val budget = MATERIAL_BUDGET - previousPrefetch.length
         val batch = EvidenceBatch(budget)
@@ -67,7 +72,7 @@ class AskPrefetchCore(
             if (row.toString() !in previousPrefetch) batch.add(row, reserve = 0)
         }
         if (batch.rows.length() == 0) return null
-        return AskContext(listOfNotNull(context?.text, "$label\n${batch.rows}").joinToString("\n\n"), sources)
+        return append(context, "$label\n${batch.rows}", sources)
     }
 
     companion object {

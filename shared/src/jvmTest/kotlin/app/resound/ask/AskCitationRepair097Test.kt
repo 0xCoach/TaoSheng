@@ -11,7 +11,7 @@ import org.junit.Test
 
 class AskCitationRepair097Test {
     private val source = AskSource("line", 42, 1000, "原话", "最终决定先试运行两周，再复盘。")
-    private val context = AskContext("本轮原话 ref=1：${source.quote}", listOf(source))
+    private val context = AskContext("本轮原话 ref=1：${source.quote}", listOf(source), selected = true)
 
     @Test fun wrongDatabaseIdAndMissingReferenceAreRepairedOnceAndUsageIsCounted() = runBlocking {
         for (first in listOf("先试运行两周[^42]", "先试运行两周")) {

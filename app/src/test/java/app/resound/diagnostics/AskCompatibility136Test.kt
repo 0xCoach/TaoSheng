@@ -126,8 +126,8 @@ class AskCompatibility136Test {
             for ((index, date) in dates.withIndex()) {
                 val id = index + 1
                 val at = AskTools.timestamp("$date 09:00", false, zone)
-                db.testSql.execSQL("INSERT INTO segments(id,startAt,endAt,sourceId,path,sizeBytes,status) VALUES(?,?,?,'mic','test',1,'Done')",
-                    arrayOf(id, at, at + 1000))
+                db.testSql.execSQL("INSERT INTO segments(id,startAt,endAt,sourceId,path,sizeBytes,status) VALUES(?,?,?,'mic',?,1,'Done')",
+                    arrayOf(id, at, at + 1000, "test-$id"))
                 val quote = if (id == 2) "发票下周统一报销" else "开会讨论新方案"
                 db.testSql.execSQL("INSERT INTO transcript_lines(id,segmentId,startAt,endAt,text) VALUES(?,?,?,?,?)",
                     arrayOf(id, id, at, at + 1000, quote))

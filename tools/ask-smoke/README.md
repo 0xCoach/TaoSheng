@@ -1,0 +1,46 @@
+# 官方问问冒烟
+
+在电脑上用备份副本运行安卓问问与整理。需要 Python 3.11+、JDK 21、Node.js 24，以及本机服务端工作树已安装的依赖。Gradle 默认跳过实网用例。
+
+## 准备题集
+
+用 `python3 tools/ask-smoke/snapshot.py ~/Developer/taosheng-testdata` 选择时间戳最新的恢复点。脚本核对各对象的 SHA-256，按当前 Room 结构建立查询库，仅解包所需表和开关。运行时使用副本，按 App 的 SQL 重建全文索引，不读取音频、备份密钥和输入法关联窗口。
+
+在已忽略的 `tools/ask-smoke/private/questions.json` 填写 `ask`、`digest` 两个数组。问问题含唯一的 `id`、`question`、`expect`。需要连续对话时，`after` 指向前面一题，运行器载入该会话的真实历史与出处。整理题填 `id`、同一片段的 `lineIds` 和期望标签。选定片段长度应在联调草稿的批次上限以内。
+
+| 期望字段 | 用途 |
+| --- | --- |
+| `outcome` | 检查引擎回报，例如 `ok`、`empty` 或 `no_lookup` |
+| `date` | 有记录的题必填，按快照时区核对引用日期 |
+| `kind`、`ids` | 可选，限定来源类型、可接受的记录编号 |
+| `any` | 可选，回答至少包含其中一个要点 |
+| `followUp`、`noQueries` | 检查计划对追问的识别、通用问题的实际查询次数 |
+
+相对时间以备份时刻为准，时区取 `private/snapshot.json`（当前备份采用北京时间）。屏幕时间沿用备份开关、采集进度和缺口，使用小米桌面排除项，回放时没有新增设备采集。语义模型取测试环境的可用状态。
+
+## 实网运行
+
+在确认真实片段可以发送到指定上游的环境中，从仓库根目录执行以下命令。
+
+```sh
+export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+python3 tools/ask-smoke/run.py --strategy plan
+python3 tools/ask-smoke/run.py --strategy prefetch --skip-digest
+```
+
+两种策略使用同一问问题集。`--skip-digest` 复测时沿用前一轮的整理证据。每次运行创建独立临时服务库、签名密钥、设备和策略版本，在回环地址发布至全量。联调采用服务端 development 身份，向北京百炼工作空间的 `qwen-flash` 发请求。密钥由本机钥匙串提供，仅服务子进程持有。临时服务库和密钥随服务结束清理。
+
+计划组默认用内置模板与参数。可在 `private/candidate.json` 提供 `prompts` 和 `params` 两个对象复测候选修改。实网用例只在 `TS_ASK_SMOKE_RUN` 指定本次目录时执行。运行器采用 App 的 `StrategyCache`、`StrategyProvider`、`AskEngineCore`、Room 工具、屏幕时间查询与 `StrategyOutcomes`。整理使用卡 246 的 `FeatureStrategy` 以及 App 的原话编号和解析器。
+
+## 核对与草稿
+
+每轮私有目录保留这次的题集、草稿、`observations.jsonl`、`stats.json`、`checks.json` 和初判报告。原始观察逐题含计划、每次工具返回条数、模型原始回复、最终回答、引用编号与摘录，以及回报的模块、版本、组和标签。核对时先比较服务端接收与丢弃数，再比较 CLI 样本和失败数，最后按临时库的聚合行核对每个标签。100% 放量时，新版 CLI 用 `strategy stats <模块> --all` 取累计。
+
+人工对照回答和引用，检查事实、日期、否定表述和追问承接。各轮的 `review.json` 每项含 `id`、布尔 `passed`、具体意见 `note`，可用 `category` 统计失败类型。
+
+```sh
+python3 tools/ask-smoke/finalize.py <最终plan目录> --prefetch-run <预查目录> \
+  --digest-run <整理所在plan目录> --baseline-plan <首轮plan目录>
+```
+
+脚本对照题目和期望，合并复核报告到 `private/results.md`，在另一个临时库校验并存入草稿。输出的 `private/ask-draft.json` 使用最终实测版问问策略，附上模型和是否通过的结果。

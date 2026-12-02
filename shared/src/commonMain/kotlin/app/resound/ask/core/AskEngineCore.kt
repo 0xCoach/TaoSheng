@@ -4,6 +4,7 @@ import app.resound.prompts.BuiltinPromptTemplates
 import app.resound.diagnostics.FailureNotes
 import app.resound.ask.*
 import app.resound.net.*
+import app.resound.official.OfficialAskPlan
 import app.resound.net.Arr as JSONArray
 import app.resound.net.Obj as JSONObject
 import kotlinx.coroutines.NonCancellable
@@ -61,28 +62,34 @@ class AskEngineCore(
             } else history.takeLast(12)
             val rounds = strategy?.params?.get("maxSupplementRounds") ?: 1
             if (planMode) {
-                val execution = AskPlanExecution(requireNotNull(adaptive), requireNotNull(strategy).merged) { messages ->
-                    var prompt = 0L
-                    var completion = 0L
-                    planningChanged(true)
-                    try { stream.call(messages, "[]", {}, { p, c -> prompt = p; completion = c }) }
-                    finally {
-                        planningChanged(false)
-                        withContext(NonCancellable) { usage(prompt, completion) }
+                val outcome = withContext(OfficialAskPlan) {
+                    val execution = AskPlanExecution(requireNotNull(adaptive), requireNotNull(strategy).merged) { messages ->
+                        var prompt = 0L
+                        var completion = 0L
+                        planningChanged(true)
+                        try { stream.call(messages, "[]", {}, { p, c -> prompt = p; completion = c }) }
+                        finally {
+                            planningChanged(false)
+                            withContext(NonCancellable) { usage(prompt, completion) }
+                        }
                     }
-                }
-                val plan = execution.plan(question, recent)
-                if (plan != null) {
-                    val evidence = if (plan.needsLookup) execution.collect(plan, question, loadContext(plan.followUp)) else null
+                    val plan = execution.plan(question, recent) ?: return@withContext null
+                    if (!plan.needsLookup) {
+                        return@withContext answerOnce(system, emptyList(), question, null, currentMode, adaptive, ::emit,
+                            rounds = 0, plannedNoLookup = true)
+                    }
+                    val evidence = execution.collect(plan, question, loadContext(plan.followUp))
                     try {
-                        val outcome = answerOnce(execution.answerPrompt, recent, question, evidence, currentMode, adaptive,
-                            ::emit, execution.answerPrompt, if (plan.needsLookup) rounds else 0) { request ->
+                        answerOnce(execution.answerPrompt, if (plan.followUp) recent else emptyList(),
+                            question, evidence, currentMode, adaptive, ::emit, execution.answerPrompt, rounds) { request ->
                             val next = execution.plan(question, recent, request) ?: throw InvalidSupplementPlan()
                             if (next.needsLookup) execution.collect(next, question, evidence) else null
                         }
-                        report(outcome)
-                        return
-                    } catch (_: InvalidSupplementPlan) { /* 从原问题重新预查。 */ }
+                    } catch (_: InvalidSupplementPlan) { null }
+                }
+                if (outcome != null) {
+                    report(outcome)
+                    return
                 }
                 formatError = true
             }
@@ -127,13 +134,17 @@ class AskEngineCore(
     private suspend fun answerOnce(system: String, history: List<AskMessage>, question: String,
         context: AskContext?, mode: AskMode, adaptive: AskPrefetchCore?, update: (Update) -> Unit,
         answerPrompt: String? = null, rounds: Int = 1, prefetchLimits: Map<String, Int> = emptyMap(),
+        plannedNoLookup: Boolean = false,
         plannedSupplement: (suspend (AskEvidenceRequest) -> AskContext?)? = null,
     ): String {
         var proposal: ChangeProposal? = null
         fun emit(value: Update) = update(value.copy(proposal = proposal))
         val firstSystem = if (adaptive == null) system else listOfNotNull(answerPrompt ?: adaptive.readOnlySystem(),
             AskEvidenceRequest.instruction.takeIf { rounds > 0 }).joinToString("\n\n")
-        var messages = messages(firstSystem, history, question, context, mode)
+        var messages = if (plannedNoLookup) JSONArray()
+            .put(JSONObject().put("role", "system").put("content", BuiltinPromptTemplates.render("ask.plan_no_lookup")))
+            .put(JSONObject().put("role", "user").put("content", question))
+        else messages(firstSystem, history, question, context, mode)
         val initialSources = context?.sources.orEmpty()
         val currentSources = context?.currentSources.orEmpty().toMutableList()
         var evidence = context
@@ -149,7 +160,8 @@ class AskEngineCore(
                 !onlyPrevious(partial.sources, context?.currentSources.orEmpty()) && !it.contains("DSML") }
             val missing = request?.missing?.let { "没找到能核实这部分的记录：$it" } ?: "没找到可核实的后续记录。"
             emit(Update(listOfNotNull(text, missing).joinToString("\n\n"), if (text == null) emptyList() else partial.sources, null))
-            return if (partial.invalid) "citation_failed" else if (text == null) "empty" else "ok"
+            return if (partial.invalid && (plannedSupplement == null || initialSources.isNotEmpty())) "citation_failed"
+                else if (text == null) "empty" else "ok"
         }
         var count = 0
         var repairing = false
@@ -206,7 +218,12 @@ class AskEngineCore(
                     }
                     return finishPartial(supplemented ?: request, AskEvidenceRequest.visibleText(reply.content).take(500))
                 }
-                val casual = reply.content.trimStart().startsWith(NO_RECORDS) && !reply.content.contains("[^")
+                val casual = !reply.content.contains("[^") && (reply.content.trimStart().startsWith(NO_RECORDS) ||
+                    (plannedNoLookup && "没找到" !in reply.content))
+                if (plannedSupplement != null && sources.isEmpty()) {
+                    emit(Update("没找到与本题相关的记录。", emptyList(), null))
+                    return "empty"
+                }
                 val parsed = AskCitations.parse(displayText(reply.content), sources)
                 reply.diagnostics?.parsed(items = parsed.sources.size, empty = parsed.text.isBlank(),
                     filtered = sources.isNotEmpty() && parsed.sources.isEmpty(),

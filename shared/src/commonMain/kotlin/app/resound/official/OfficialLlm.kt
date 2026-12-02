@@ -38,6 +38,12 @@ class OfficialLlmRequest(
     companion object Key : CoroutineContext.Key<OfficialLlmRequest>
 }
 
+/** 计划组需要稳定复现查询和证据回答。预查及别的官方用途沿用服务默认值。 */
+object OfficialAskPlan : AbstractCoroutineContextElement(Key) {
+    object Key : CoroutineContext.Key<OfficialAskPlan>
+    const val TEMPERATURE = 0.1
+}
+
 class OfficialLlm(
     private val client: OfficialClient,
     private val requests: OfficialRequests,
@@ -164,6 +170,7 @@ class OfficialLlm(
                 put("requestId", requestId ?: newRequestId())
                 put("messages", messages)
                 put("stream", stream)
+                if (coroutineContext[OfficialAskPlan.Key] != null) put("temperature", OfficialAskPlan.TEMPERATURE)
                 if (stream) putJsonObject("stream_options") { put("include_usage", true) }
                 else putJsonObject("response_format") { put("type", "json_object") }
             }

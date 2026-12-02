@@ -32,12 +32,17 @@ enum class AskDataSource(val tool: String) {
             return
         }
 
-        val slices = query.filters.map { filter ->
+        suspend fun lookup(words: List<String>) = query.filters.map { filter ->
             val found = mutableListOf<AskSource>()
-            val result = execute(search, arguments(filter, query.question, query.words), found)
-            SearchSlice(result, found)
+            SearchSlice(execute(search, arguments(filter, query.question, words), found), found)
         }
-        if (slices.all { it.rows.isEmpty() && !it.result.optBoolean("truncated") }) {
+        fun List<SearchSlice>.empty() = all { it.rows.isEmpty() && !it.result.optBoolean("truncated") }
+        var slices = lookup(query.words)
+        if (query.planned && this in setOf(events, lines) && slices.empty()) {
+            val shorter = AskKeywords.shorter(query.words)
+            if (shorter.isNotEmpty()) slices = lookup(shorter)
+        }
+        if (slices.empty()) {
             batch.missing += MissingEvidence(name, MissingReason.not_found)
             return
         }

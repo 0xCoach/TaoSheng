@@ -74,11 +74,17 @@ class AskEngineCore(
         val firstSystem = if (adaptive != null) "${adaptive.readOnlySystem()}\n\n${AskEvidenceRequest.instruction}" else system
         var messages = messages(firstSystem, history, question, context, mode)
         val initialSources = context?.sources.orEmpty()
-        val sources = initialSources.toMutableList()
+        val currentSources = context?.currentSources.orEmpty().toMutableList()
+        var evidence = context
+        val questionMessage = messages.getJSONObject(messages.length() - 1)
+        fun onlyPrevious(cited: List<AskSource>, current: List<AskSource>) =
+            context?.previous?.isNotEmpty() == true && context.followUp != true &&
+                cited.isNotEmpty() && cited.none { it in current }
         var supplemented: AskEvidenceRequest? = null
         fun finishPartial(request: AskEvidenceRequest?, fallbackText: String = "") {
             val partial = AskCitations.parse(request?.partial ?: fallbackText, initialSources)
-            val text = partial.text.takeIf { !partial.invalid && partial.sources.isNotEmpty() && !it.contains("DSML") }
+            val text = partial.text.takeIf { !partial.invalid && partial.sources.isNotEmpty() &&
+                !onlyPrevious(partial.sources, context?.currentSources.orEmpty()) && !it.contains("DSML") }
             val missing = request?.missing?.let { "没找到能核实这部分的记录：$it" } ?: "没找到可核实的后续记录。"
             emit(Update(listOfNotNull(text, missing).joinToString("\n\n"), if (text == null) emptyList() else partial.sources, null))
         }
@@ -87,15 +93,25 @@ class AskEngineCore(
         repeat(MAX_ROUNDS) {
             if (count >= MAX_TOOLS) messages.put(JSONObject().put("role", "system").put("content",
                 BuiltinPromptTemplates.render("ask.tools_exhausted_system")))
+            val sources = evidence?.sources ?: currentSources
+            // 工具只给本轮结果编号。每轮重新附上旧资料，旧 ref 不会占用下一次检索的编号。
+            val requestMessages = if (mode == AskMode.Tools && count > 0 && !evidence?.previousText.isNullOrEmpty()) {
+                JSONArray(messages.toString()).put(JSONObject().put("role", "user")
+                    .put("content", "${evidence?.previousText}\n\n$question"))
+            } else messages
+            val waitForCurrentCitation = !evidence?.previousText.isNullOrEmpty() &&
+                (context?.followUp != true || (mode == AskMode.Tools && count == 0))
             var text = ""
             var prompt = 0L; var completion = 0L
             val raw = try {
-                stream.call(messages.toString(), if (mode == AskMode.Tools && count < MAX_TOOLS && !repairing) definitions else "[]", { delta ->
+                stream.call(requestMessages.toString(), if (mode == AskMode.Tools && count < MAX_TOOLS && !repairing) definitions else "[]", { delta ->
                     text += delta
                     val visible = if (adaptive == null) text else AskEvidenceRequest.visibleText(text)
                     if (visible.isNotBlank() && !visible.contains("DSML")) {
                         val parsed = AskCitations.parse(displayText(visible), sources)
-                        emit(Update(parsed.text, parsed.sources, null))
+                        if (!waitForCurrentCitation || parsed.sources.any { it in currentSources }) {
+                            emit(Update(parsed.text, parsed.sources, null))
+                        }
                     }
                 }, { p, c -> prompt = p; completion = c })
             } catch (e: NetLlmException) {
@@ -117,8 +133,9 @@ class AskEngineCore(
                         val expanded = adaptive.supplement(question, context, request)
                         if (expanded != null) {
                             supplemented = request
-                            sources.clear()
-                            sources.addAll(expanded.sources)
+                            evidence = expanded
+                            currentSources.clear()
+                            currentSources.addAll(expanded.currentSources)
                             messages = supplementMessages(question, expanded, request.missing)
                             return@repeat
                         }
@@ -132,7 +149,7 @@ class AskEngineCore(
                     filtered = sources.isNotEmpty() && parsed.sources.isEmpty(),
                     error = if (parsed.invalid || reply.content.contains("DSML") || parsed.text.isBlank()) NetLlmError.Format else null)
                 if (supplemented != null && (parsed.invalid || parsed.text.isBlank() || reply.content.contains("DSML") ||
-                        parsed.sources.none { it !in initialSources })) {
+                        parsed.sources.none { it in currentSources && it !in context?.currentSources.orEmpty() })) {
                     finishPartial(supplemented)
                     return
                 }
@@ -140,11 +157,16 @@ class AskEngineCore(
                     if (mode == AskMode.Tools) throw AskPrefetchRequired(AskFailure.ToolFormat)
                     emit(Update("", emptyList(), null, AskFailure.AnswerFormat.human)); return
                 }
-                if (mode == AskMode.Tools && !casual && count == 0 && sources.isEmpty() && context == null &&
+                if (mode == AskMode.Tools && !casual && count == 0 && context?.selected != true &&
                     parsed.text.isNotBlank()) throw AskPrefetchRequired(AskFailure.NoLookup)
+                val previousOnly = onlyPrevious(parsed.sources, currentSources)
+                if (previousOnly && (currentSources.isEmpty() || repairing)) {
+                    emit(Update("没找到与本题相关的记录。", emptyList(), null))
+                    return
+                }
                 val missing = !casual && proposal == null && sources.isNotEmpty() && parsed.sources.isEmpty() &&
                     parsed.text.isNotBlank() && !parsed.text.contains("没找到")
-                if (!repairing && (parsed.invalid || missing)) {
+                if (!repairing && (parsed.invalid || missing || previousOnly)) {
                     repairing = true
                     emit(Update("", emptyList(), "正在核对回答出处…"))
                     messages.put(JSONObject().put("role", "assistant").put("content", reply.content.take(4000)))
@@ -171,6 +193,7 @@ class AskEngineCore(
             if (mode == AskMode.Prefetch || repairing) {
                 emit(Update("", emptyList(), null, "模型未完成出处核对，已停止自动重试")); return
             }
+            if (context?.previous?.isNotEmpty() == true) questionMessage.put("content", question)
             messages.put(reply.message())
             for (call in reply.calls) {
                 val result = if (count >= MAX_TOOLS) {
@@ -185,11 +208,11 @@ class AskEngineCore(
                         if (call.name == "propose_change") {
                             require(proposal == null) { "一条回答最多一个改动" }
                             val handler = requireNotNull(propose)
-                            proposal = handler(args.toString(), sources)
+                            proposal = handler(args.toString(), currentSources)
                             emit(Update("", emptyList(), "已准备确认卡片，等待你确认"))
                             JSONObject().put("pending", true).put("summary", proposal!!.action.summary)
                                 .put("detail", proposal!!.action.detail).put("notice", BuiltinPromptTemplates.render("ask.proposal_notice"))
-                        } else JSONObject(search(call.name, args.toString(), sources))
+                        } else JSONObject(search(call.name, args.toString(), currentSources))
                     } catch (caught: AskArgumentFormatException) {
                         FailureNotes.record("ask/core/AskEngineCore.kt:150", caught)
 
@@ -203,6 +226,7 @@ class AskEngineCore(
                 }
                 messages.put(JSONObject().put("role", "tool").put("tool_call_id", call.id).put("content", result.toString()))
             }
+            evidence = context?.withCurrent(context.currentText, currentSources.toList())
             emit(Update("", emptyList(), "正在整理找到的内容…"))
         }
         emit(Update("", emptyList(), null, "查询次数已达上限，请缩小问题范围"))

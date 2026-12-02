@@ -29,7 +29,7 @@ class AskFollowUp097Test {
     }
     private fun source(kind: String, id: Long) = AskSource(kind, id, 0, "旧标题不应发送", "旧原话不应发送")
 
-    @Test fun eventConversationCanResumeAndAnswerTwoFollowUpsWithoutExtraSearch() = runBlocking {
+    @Test fun eventConversationCanResumeAndVerifyEachFollowUp() = runBlocking {
         val db = database()
         var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         var calls = 0
@@ -39,9 +39,16 @@ class AskFollowUp097Test {
                 val request = messages.getJSONObject(messages.length() - 1).getString("content")
                 assertTrue(request.contains("最终决定先试运行两周"))
                 assertFalse(request.contains("旧原话不应发送"))
-                if (calls > 1) assertTrue(request.contains("重新核验"))
+                if (calls == 2 || calls == 4) assertTrue(request.contains("重新核验"))
                 LlmStreamReply("先试运行两周，再复盘。[^${if (calls == 1) 2 else 1}]", emptyList())
-            }, JSONArray(), { _, _, _ -> error("不应重复搜索") }, { _, _ -> })
+            }, JSONArray(), { name, _, sources ->
+                val rows = JSONArray()
+                if (name == "search_lines") {
+                    sources += AskSource("line", 42, 1000, "我", "最终决定先试运行两周，再复盘。")
+                    rows.put(JSONObject().put("ref", sources.size).put("quote", sources.last().quote))
+                }
+                JSONObject().put("results", rows)
+            }, { _, _ -> })
         }, system = { "根据原话回答" }, recommended = AskSuggestions(context.getSharedPreferences("follow-up097", 0), { false }, { "" }, { emptyList() }),
             contextReader = AskContextReader(db), now = System::currentTimeMillis)
         try {
@@ -61,7 +68,7 @@ class AskFollowUp097Test {
             repo.ask("再简短一点")
             val third = withTimeout(5000) { repo.messages.first { it.size == 6 && !it.last().streaming } }
             assertNull(third.last().error); assertEquals("先试运行两周，再复盘。[^1]", third.last().text)
-            assertEquals(3, calls)
+            assertEquals(5, calls)
         } finally { scope.cancel(); scope.coroutineContext[Job]!!.join(); db.close() }
     }
 
@@ -84,7 +91,7 @@ class AskFollowUp097Test {
             assertTrue(deleted.sources.isEmpty()); assertFalse(deleted.text.contains("现已取消"))
             var sent = ""
             AskEngine(AskStream { messages, _, _, _ -> sent = messages.toString(); LlmStreamReply("没找到仍可核实的记录", emptyList()) },
-                JSONArray(), { _, _, _ -> error("不用工具") }, { _, _ -> })
+                JSONArray(), { _, _, _ -> JSONObject() }, { _, _ -> })
                 .answer("", listOf(previous), "最后结论是啥", deleted) { assertNull(it.error) }
             assertFalse(sent.contains("已删除前的结论"))
             val sql = db.testSql

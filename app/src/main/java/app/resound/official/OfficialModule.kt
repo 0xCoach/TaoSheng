@@ -17,6 +17,8 @@ import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -81,13 +83,17 @@ internal fun ResoundApp.installOfficialModule() {
         requests.strategy(androidNetwork(apiHttp), discovery.resolve().api, path, tag, body)
     }
     AppGraph.strategyProvider = officialStrategies.provider
+    AppGraph.recordStrategyVersion = officialStrategies::recordUsed
     officialStrategies.start(this)
     AppGraph.officialSettings = settings
     AppGraph.official = service
     scope.launch {
         service.wallet.mapNotNull { it?.supportId }.distinctUntilChanged().collect(settings::rememberSupportId)
     }
-    AppGraph.officialLlm = OfficialLlm(service, requests, settings, Dispatchers.IO, System::currentTimeMillis, experienceChannel = true) { UUID.randomUUID().toString() }
+    AppGraph.officialLlm = OfficialLlm(service, requests, settings, Dispatchers.IO, System::currentTimeMillis,
+        experienceChannel = true, socketTimedOut = {
+            it is SocketTimeoutException || (it is InterruptedIOException && it.message == "timeout")
+        }) { UUID.randomUUID().toString() }
     AppGraph.officialCloudAsr = OfficialCloudAsr(service, settings, System::currentTimeMillis) { millis ->
         val zone = ZoneId.systemDefault()
         val date = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()

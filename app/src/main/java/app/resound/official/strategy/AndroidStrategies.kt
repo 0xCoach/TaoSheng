@@ -40,7 +40,7 @@ internal class AndroidStrategies(
     }
 
     val provider = StrategyProvider(::builtin, { cache.active() }, { module, version, group, outcome ->
-        outcomes.report(module, version, group, outcome)
+        if (signature.configured) outcomes.report(module, version, group, outcome)
     })
     private val signals = Channel<Unit>(Channel.CONFLATED)
     private val advertised = AtomicLong()
@@ -91,10 +91,18 @@ internal class AndroidStrategies(
     fun diagnosticVersions(): String {
         val active = cache.active()
         val custom = if (AppGraph.isPromptsReady) AppGraph.prompts.list.value.filter { it.customized }.map { it.id } else emptyList()
-        return "官方策略版本 " + strategyModules.joinToString(" ") { module ->
-            val version = active[module]?.version?.takeUnless { module in custom } ?: "builtin"
+        val current = strategyModules.joinToString(" ") { module ->
+            val version = active[module]?.takeUnless {
+                module in custom && (module == "ask" || (it.overrides.params.isEmpty() && it.overrides.switches.isEmpty()))
+            }?.version ?: "builtin"
             "$module=$version"
         }
+        val used = featureModules.joinToString(" ") { module -> "$module=${prefs.getString("used:$module", null) ?: "暂无"}" }
+        return "官方策略版本 $current\n最近任务策略版本 $used"
+    }
+
+    fun recordUsed(module: String, version: String) {
+        prefs.edit().putString("used:$module", version).apply()
     }
 
     private fun builtin(module: String): StrategyValues {

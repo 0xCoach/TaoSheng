@@ -54,10 +54,22 @@ class PinnedStrategy internal constructor(
 ) {
     fun resolve(module: String, isOfficial: Boolean, userCustomized: Boolean): ResolvedStrategy {
         val chosen = versions[module]?.takeIf { isOfficial && !userCustomized }
+        return resolve(module, chosen, chosen != null)
+    }
+
+    /** 功能任务允许官方参数与本地自定义提示词同时生效。 */
+    fun resolveFeature(module: String, isOfficial: Boolean, userCustomized: Boolean): ResolvedStrategy {
+        val chosen = versions[module]?.takeIf { isOfficial }?.let { version ->
+            if (!userCustomized) version else version.copy(overrides = version.overrides.copy(prompts = emptyMap()))
+                .takeIf { it.overrides.params.isNotEmpty() || it.overrides.switches.isNotEmpty() }
+        }
+        return resolve(module, chosen, isOfficial)
+    }
+
+    private fun resolve(module: String, chosen: StrategyVersion?, report: Boolean): ResolvedStrategy {
         val values = chosen?.overrides ?: StrategyValues()
         return ResolvedStrategy(module, chosen?.version ?: "builtin", chosen?.group ?: "fallback",
             values, builtin(module).overlay(values),
-            // 自定义、总开关和未发布模块不属于实验；首次放量的内置对照有明确分组。
-            if (chosen != null) record else { _, _, _, _ -> })
+            if (report) record else { _, _, _, _ -> })
     }
 }

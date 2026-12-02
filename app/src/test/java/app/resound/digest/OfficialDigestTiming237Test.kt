@@ -3,10 +3,14 @@ package app.resound.digest
 import android.app.Application
 import androidx.room.Room
 import androidx.sqlite.driver.AndroidSQLiteDriver
+import app.resound.AppGraph
 import app.resound.data.CaptureDatabase
 import app.resound.data.SegmentEntity
 import app.resound.data.TranscriptLineEntity
 import app.resound.digest.core.DigestOutcome
+import app.resound.official.StrategyProvider
+import app.resound.official.StrategyValues
+import app.resound.official.StrategyVersion
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -35,6 +39,7 @@ class OfficialDigestTiming237Test {
     private var elapsed = 10_000L
     private var deferred = 0
     private var beforeReply: suspend () -> Unit = {}
+    private var respond: (LlmPreset, String, String) -> Unit = { _, _, _ -> }
 
     @Before fun setup() {
         db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java)
@@ -50,9 +55,10 @@ class OfficialDigestTiming237Test {
 
     private fun runner() = DigestRunner(
         context, db.memory(), client, settings, { "测试" }, { true },
-        now = { base + now }, elapsed = { elapsed }, readKey = { "" }, request = { preset, _, _, _ ->
+        now = { base + now }, elapsed = { elapsed }, readKey = { "" }, request = { preset, _, system, user ->
             requested += preset.id
             beforeReply()
+            respond(preset, system, user)
             LlmReply("""{"events":[],"items":[]}""", 0, 0)
         },
     )
@@ -64,6 +70,57 @@ class OfficialDigestTiming237Test {
 
     private suspend fun interval(runner: DigestRunner) =
         runner.runOutcome(force = false, onIntervalDeferred = { deferred++ })
+
+    @Test fun officialStrategyChangesActualBatchCountAndDoesNotEnableUserDisabledContext() = runBlocking {
+        val previous = AppGraph.strategyProvider
+        val outcomes = mutableListOf<String>()
+        val sizes = mutableListOf<Int>()
+        AppGraph.strategyProvider = StrategyProvider({ StrategyValues() }, {
+            mapOf("digest" to StrategyVersion("digest-v1", "rollout", StrategyValues(
+                mapOf("digest" to "策略 {{TODAY}}"), mapOf("maxBatchLines" to 2),
+                mapOf("includeContext" to kotlinx.serialization.json.JsonPrimitive(true)))))
+        }) { _, _, _, outcome -> outcomes += outcome }
+        try {
+            settings.setIncludeSituation(false)
+            respond = { _, system, user ->
+                assertTrue(system.startsWith("策略 " + LocalDate.now()))
+                assertFalse(system.contains(SituationPrompt.RULE))
+                sizes += Regex("原话[1-5]").findAll(user).count()
+            }
+            for (id in 1L..5L) line(id, id * 1_000, id * 1_000 + 500)
+            assertEquals(DigestOutcome.Done, runner().runOutcome(force = true))
+            assertEquals(listOf(2, 2, 1), sizes)
+            assertEquals(listOf("empty", "empty", "empty"), outcomes)
+        } finally { AppGraph.strategyProvider = previous }
+    }
+
+    @Test fun officialFailureRestoresLocalPromptAndContextOnFallback() = runBlocking {
+        val previous = AppGraph.strategyProvider
+        val outcomes = mutableListOf<String>()
+        val prompts = mutableListOf<String>()
+        AppGraph.strategyProvider = StrategyProvider({ StrategyValues() }, {
+            mapOf("digest" to StrategyVersion("digest-v1", "rollout", StrategyValues(
+                mapOf("digest" to "下发"), switches = mapOf("includeContext" to kotlinx.serialization.json.JsonPrimitive(false)))))
+        }) { _, _, _, outcome -> outcomes += outcome }
+        try {
+            settings.saveCustomAll("http://localhost:8000/v1", "fixture", "")
+            settings.setPreset(OfficialLlmProvider.ID)
+            settings.setFailoverEnabled(true)
+            settings.setIncludeSituation(true)
+            respond = { preset, system, _ ->
+                prompts += system
+                if (preset.id == OfficialLlmProvider.ID) throw LlmException(LlmError.TooSlow, silent = true)
+            }
+            line(1, 0, 1_000)
+            assertEquals(DigestOutcome.Done, runner().runOutcome(force = true))
+            assertEquals(listOf(OfficialLlmProvider.ID, "custom"), requested)
+            assertTrue(prompts[0].startsWith("下发"))
+            assertFalse(prompts[0].contains(SituationPrompt.RULE))
+            assertTrue(prompts[1].startsWith("测试"))
+            assertTrue(prompts[1].contains(SituationPrompt.RULE))
+            assertEquals(listOf("timeout"), outcomes)
+        } finally { AppGraph.strategyProvider = previous }
+    }
 
     @Test fun shortIntervalWaitsOnlyOnceAcrossRestartAndIncludesNewLines() = runBlocking {
         // 两句跨度过了一分钟，实际说话仍不足一分钟。

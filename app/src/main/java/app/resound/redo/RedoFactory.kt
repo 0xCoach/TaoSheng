@@ -10,12 +10,16 @@ import app.resound.data.*
 import app.resound.digest.*
 import app.resound.transcribe.*
 import app.resound.digest.snapshot
+import app.resound.official.strategy.FeatureAttempt
+import app.resound.official.strategy.FeatureStrategy
 import app.resound.skills.*
 import app.resound.usage.UsagePurpose
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import java.io.File
 import java.time.LocalDate
+
+private class ResizeRedo(val batches: List<List<TranscriptLineEntity>>, val actual: LlmPreset) : Exception()
 
 internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: AndroidAsrChooser,
     settings: AndroidTranscribeSettings, digestSettings: AndroidDigestSettings, llm: LlmClient,
@@ -58,29 +62,63 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
             require(presetId == null || digestSettings.presets.any { it.id == presetId }) { "重做所选服务商已删除，请重新选择" }
             digestSettings.skillCredentials(presetId)
         }
-        val recordings = db.transcribe().playbackMillis(lines.map { it.segmentId }.distinct())
-        val contextPrompt = SituationPrompt(digestSettings.includeSituation.value, situation,
-            recordings.associate { it.id to it.playbackMillis }, db.marks()::overlapping, recordings)
-        val (text, indexed) = contextPrompt.transcript(lines, unseparated = db.transcribe().unseparated(lines.map { it.segmentId }.distinct()).toSet())
-        val input = DigestPrompt.withTodoContext(DigestPrompt.withHotwords(text, hotwords()), db.memory().unfinishedForDigest(), db.memory().ignoredForDigest(System
-            .currentTimeMillis() - 60L * 86_400_000))
-        val reply = digestSettings.failover.request("重新整理", db.memory(), UsagePurpose.Digest, digestSettings.digestRequest(llm))(preset, key, contextPrompt.system(
-            DigestPrompt.system(template(), LocalDate.now(), context.appName)), input)
-        withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Digest, reply.cachedTokens) }
-        val (events, items) = DigestPrompt.parse(reply.content, indexed, diagnostics = reply.diagnostics).let { (parsed, extracted) ->
-            DigestPrompt.coalesce(parsed, extracted) { _, parts ->
-                val merged = digestSettings.failover.request("合并事件", db.memory(), UsagePurpose.Digest, digestSettings.digestRequest(llm))(preset, key,
-                    MergePrompt.system(mergeTemplate(), LocalDate.now(), context.appName),
-                    app.resound.digest.core.DigestCoalesce.mergeInput(parts, kotlinx.datetime.TimeZone.currentSystemDefault()))
-                withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), merged.promptTokens, merged.completionTokens, UsagePurpose.Digest, merged.cachedTokens) }
-                merged.content
+        val task = FeatureStrategy()
+        val memory = db.memory()
+        val request = digestSettings.digestRequest(llm)
+        val includeSituation = digestSettings.includeSituation.value
+        val events = mutableListOf<DigestPrompt.ParsedEvent>()
+        val items = mutableListOf<DigestPrompt.ParsedItem>()
+        val models = mutableListOf<String>()
+        suspend fun generate(batch: List<TranscriptLineEntity>, preferred: LlmPreset? = null) {
+            lateinit var attempt: FeatureAttempt
+            val reply = try {
+                digestSettings.failover.chatPrepared("重新整理", preset, key, preferred, failedUsage = {
+                    memory.addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, UsagePurpose.Digest, it.cachedTokens)
+                }, prepare = { actual ->
+                    attempt = task.resolve("digest", actual)
+                    val maxLines = attempt.param("maxBatchLines")
+                    val maxChars = attempt.param("maxBatchChars")
+                    if (maxLines != null || maxChars != null) {
+                        val batches = DigestBatches.batches(batch, maxChars ?: DigestBatches.OFFICIAL_MAX_CHARS,
+                            maxLines ?: DigestBatches.OFFICIAL_MAX_LINES, { it.startAt }) { it.text }
+                        if (batches.size > 1) throw ResizeRedo(batches, actual)
+                    }
+                    val segments = batch.map { it.segmentId }.distinct()
+                    val recordings = db.transcribe().playbackMillis(segments)
+                    val contextPrompt = SituationPrompt(attempt.includeContext(includeSituation), situation,
+                        recordings.associate { it.id to it.playbackMillis }, db.marks()::overlapping, recordings)
+                    val (text, _) = contextPrompt.transcript(batch, unseparated = db.transcribe().unseparated(segments).toSet())
+                    val input = DigestPrompt.withTodoContext(DigestPrompt.withHotwords(text, hotwords()), memory.unfinishedForDigest(),
+                        memory.ignoredForDigest(System.currentTimeMillis() - 60L * 86_400_000))
+                    val today = LocalDate.now()
+                    val prompt = attempt.prompt(template, today.toString()) {
+                        app.resound.digest.core.DigestPrompt.withUserRules(it, digestSettings.userRules.value)
+                    }
+                    contextPrompt.system(DigestPrompt.system(prompt, today, context.appName)) to input
+                }) { actual, secret, system, input -> attempt.request { request(actual, secret, system, input) } }
+            } catch (e: ResizeRedo) {
+                for (part in e.batches) generate(part, e.actual)
+                return
             }
+            withContext(NonCancellable) {
+                memory.addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Digest, reply.cachedTokens)
+            }
+            val parsed = attempt.parse(reply.content, { it.first.isEmpty() && it.second.isEmpty() }) {
+                DigestPrompt.parse(reply.content, batch, diagnostics = reply.diagnostics)
+            }
+            val (merged, extracted) = coalesceWithStrategy(parsed, digestSettings, preset, key, memory, mergeTemplate, context.appName) { _, actual, secret, system, input ->
+                request(actual, secret, system, input)
+            }
+            items += extracted.map { it.copy(eventIndex = it.eventIndex + events.size) }
+            events += merged
+            models += merged.map { reply.actualModel ?: preset.model }
         }
+        generate(lines)
         val at = System.currentTimeMillis()
         RedoDigest(events.mapIndexed { eventIndex, e -> MemoryEventEntity(startAt = e.startAt, endAt = e.endAt,
             scene = if (items.none { it.eventIndex == eventIndex && it.category in setOf("待办", "约定") } && db.envSound().media(e.startAt, e.endAt)) "媒体" else e.scene, title = e.title, summary = e.summary,
             pointsJson = JSONArray(e.points).toString(), peopleJson = JSONArray(e.people).toString(), place = e.place,
-            emotion = e.emotion, intensity = e.intensity, important = e.important, createdAt = at, model = reply.actualModel ?: preset.model) to e.lineIds },
+            emotion = e.emotion, intensity = e.intensity, important = e.important, createdAt = at, model = models[eventIndex]) to e.lineIds },
             { ids -> items.map { i -> MemoryItemEntity(eventId = ids[i.eventIndex], category = i.category, kind = i.kind, content = i.content,
                 dueText = i.dueText, dueAt = i.dueAt, who = i.who, lineId = i.lineId, status = "Pending", createdAt = at) } })
     }, merge = { events, lines, presetId ->
@@ -90,13 +128,20 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
         }
         val contextPrompt = SituationPrompt(digestSettings.includeSituation.value, situation)
         val memory = db.memory()
-        val request = digestSettings.failover.request("合并事件", memory, UsagePurpose.Digest, digestSettings.digestRequest(llm))
-        val system = contextPrompt.system(MergePrompt.system(mergeTemplate(), LocalDate.now(), context.appName))
-        val reply = request(preset, key, system, contextPrompt.merge(events))
+        val request = digestSettings.digestRequest(llm)
+        val task = FeatureStrategy()
+        val input = contextPrompt.merge(events)
+        lateinit var attempt: FeatureAttempt
+        val reply = digestSettings.failover.featureChat("合并事件", preset, key, memory, UsagePurpose.Digest, prepare = { actual ->
+            attempt = task.resolve("merge", actual)
+            contextPrompt.system(MergePrompt.system(attempt.prompt(mergeTemplate), LocalDate.now(), context.appName)) to input
+        }) { actual, secret, system, user -> attempt.request { request(actual, secret, system, user) } }
         withContext(NonCancellable) {
             memory.addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Digest, reply.cachedTokens)
         }
-        val (event, details) = MergePrompt.parse(reply.content, lines.sortedBy { it.startAt })
+        val (event, details) = attempt.parse(reply.content, { false }) {
+            MergePrompt.parse(reply.content, lines.sortedBy { it.startAt })
+        }
         val created = System.currentTimeMillis()
         val scene = if (db.envSound().media(event.startAt, event.endAt)) "媒体" else event.scene
         val merged = MemoryEventEntity(

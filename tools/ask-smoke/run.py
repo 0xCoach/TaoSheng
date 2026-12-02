@@ -1,5 +1,6 @@
 """使用回环地址、独立临时数据库与一次性签名密钥运行 Kotlin 冒烟。"""
 import argparse
+import hashlib
 from collections import Counter
 import json
 import os
@@ -109,13 +110,20 @@ def verify(directory, suite, db, cli):
     return directory
 
 
-def run(strategy, service, skip_digest=False):
-    suite = read(PRIVATE / "questions.json")
+def run(strategy, service, skip_digest=False, holdout=False):
+    if holdout:
+        frozen = (PRIVATE / "holdout.json").read_bytes()
+        expected = (PRIVATE / "holdout.sha256").read_text().split()[0]
+        if hashlib.sha256(frozen).hexdigest() != expected:
+            raise ValueError("留出题指纹不符")
+        suite = json.loads(frozen)
+    else:
+        suite = read(PRIVATE / "questions.json")
     directory = Path(tempfile.mkdtemp(prefix=f"{strategy}-", dir=PRIVATE))
     run_id = directory.name
     for name in ("snapshot.db", "snapshot.json"):
         shutil.copyfile(PRIVATE / name, directory / name)
-    if skip_digest:
+    if skip_digest or holdout:
         suite["digest"] = []
     save(directory / "questions.json", suite)
     with tempfile.TemporaryDirectory(prefix="service-", dir=directory) as work:
@@ -166,6 +174,11 @@ def run(strategy, service, skip_digest=False):
                 wallet, = conn.execute("SELECT wallet FROM devices WHERE id=?", (device,)).fetchone()
             cli("wallet", "adjust", wallet, "10000", "本地联调")
             save(directory / "run.json", config)
+            if holdout:
+                # 在第一道题之前留存占位；中断也不能悄悄重跑同一份留出题。
+                marker = PRIVATE / f"holdout-{expected}-{strategy}.run"
+                with marker.open("x") as locked:
+                    locked.write(run_id + "\n")
             print(f"开始 {run_id}", flush=True)
             gradle = dict(os.environ, TS_ASK_SMOKE_RUN=run_id)
             with (directory / "gradle.log").open("w") as log:
@@ -185,6 +198,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--strategy", choices=("prefetch", "plan"), default="plan")
     parser.add_argument("--skip-digest", action="store_true", help="仅比对问问策略")
+    parser.add_argument("--holdout", action="store_true", help="校验冻结指纹，每种策略仅运行一次留出问问题")
     parser.add_argument("--service", type=Path, default=Path.home() / "Developer/taosheng-service")
     args = parser.parse_args()
-    run(args.strategy, args.service.resolve(), args.skip_digest)
+    run(args.strategy, args.service.resolve(), args.skip_digest, args.holdout)

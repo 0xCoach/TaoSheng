@@ -6,74 +6,133 @@ import kotlinx.datetime.*
 /** 以本地日历解析，工具边界再按设备时区转换成时间戳。 */
 internal object AskQuestionTime {
     private val day = """[0-9]{4}-[0-9]{2}-[0-9]{2}|(?:[0-9]{4}年)?[0-9]{1,2}月[0-9]{1,2}[日号]|[0-9]{1,2}/[0-9]{1,2}|大前天|前天|昨天|今天|(?:上周|本周|这周|周)[一二三四五六日天]|上周|本周|这周|这个月|本月|上个月|上月|(?:最近|近)(?:[一二三四五六七八九十]|[0-9]{1,2})(?:天|周)"""
-    private val part = "早上|上午|中午|下午|傍晚|晚上|凌晨|半夜"
-    private fun expression(parts: String) = Regex("""(?<![0-9])(?:(昨晚)|($day)(?:[ \t]*($parts))?|($parts))(?![0-9])""")
-    private val expression = expression(part)
-    private val planExpression = expression("$part|深夜")
+    // 本地日历，范围内每个小时包含其全部分钟。昨晚使用昨天的“晚上”。
+    private val hours = mapOf("凌晨" to 0..5, "半夜" to 0..2, "早上" to 6..8, "上午" to 6..11,
+        "中午" to 11..13, "下午" to 12..17, "傍晚" to 17..18, "晚上" to 18..23,
+        "夜里" to 18..23, "深夜" to 23..23)
+    private val part = hours.keys.joinToString("|")
+    private const val number = "[0-9零〇一二两三四五六七八九十]{1,3}"
+    private val clock = """(?:$number(?:点|时)(?:半|${number}分)?|[0-9]{1,2}[:：][0-9]{2})(?:多|左右|前后)?"""
+    private val expression = Regex("""(?<![0-9])(?:(昨晚|$day)[ \t]*($part)?[ \t]*($clock)?|($part)[ \t]*($clock)?|($clock))""")
+    private val clockFields = Regex("""($number)(?:点|时|[:：])(?:(半)|($number)分?)?(多|左右|前后)?""")
+    private val minuteEnd = Regex("""[ \t]*(?:到|至|[-～~])[ \t]*($number)分""")
+    private val connectors = setOf("到", "至", "-", "～", "~")
     private val chineseDate = Regex("""(?:(\d{4})年)?(\d{1,2})月(\d{1,2})[日号]""")
     private val shortDate = Regex("""(\d{1,2})/(\d{1,2})""")
     private val recent = Regex("""(?:最近|近)([一二三四五六七八九十]|[0-9]{1,2})(天|周)""")
     private val weekdays = "一二三四五六日"
 
-    data class Window(val from: LocalDateTime, val until: LocalDateTime) {
-        val lastDate: LocalDate get() = if (until.hour == 0) until.date.minus(1, DateTimeUnit.DAY) else until.date
-        val days: Int get() = from.date.daysUntil(lastDate) + 1
-
-        private fun LocalDateTime.minute() = "$date ${hour.toString().padStart(2, '0')}:00"
-
-        // 工具的 to 包含最后一分钟，内部区间采用左闭右开。
-        fun filters(): Obj = Obj().put("from", from.minute()).put("to", when {
-            until.hour == 0 -> "${until.date.minus(1, DateTimeUnit.DAY)} 23:59"
-            else -> "${until.date} ${(until.hour - 1).toString().padStart(2, '0')}:59"
-        })
+    // 工具接受首尾都包含的分钟，内部也沿用同一口径。
+    data class Window(val from: LocalDateTime, val to: LocalDateTime) {
+        val days: Int get() = from.date.daysUntil(to.date) + 1
+        private fun LocalDateTime.stamp() =
+            "$date ${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}"
+        fun filters(): Obj = Obj().put("from", from.stamp()).put("to", to.stamp())
     }
 
     data class Parsed(val windows: List<Window>, val withoutTime: String) {
         val days: Int get() = windows.sumOf { it.days } -
-            windows.zipWithNext().count { (left, right) -> left.lastDate == right.from.date }
+            windows.zipWithNext().count { (left, right) -> left.to.date == right.from.date }
     }
 
-    fun parse(question: String, today: LocalDate, planned: Boolean = false): Parsed {
+    private fun numeral(text: String): Int? {
+        text.toIntOrNull()?.let { return it }
+        val digits = text.replace('两', '二').replace('〇', '零')
+        fun digitsOf(s: String) = s.map { "零一二三四五六七八九".indexOf(it) }
+            .takeIf { it.isNotEmpty() && it.all { digit -> digit >= 0 } }?.joinToString("")?.toIntOrNull()
+        if ('十' !in digits) return digitsOf(digits)
+        val (tens, ones) = digits.split('十').takeIf { it.size == 2 } ?: return null
+        val ten = if (tens.isEmpty()) 1 else digitsOf(tens) ?: return null
+        return ten * 10 + (if (ones.isEmpty()) 0 else digitsOf(ones) ?: return null)
+    }
+
+    // 明确钟点精确到一分钟，“多”覆盖该小时，“前后/左右”包含中心前后各五分钟。
+    private fun minutes(period: String, clockText: String): IntRange? {
+        val span = hours[period] ?: 0..23
+        if (clockText.isEmpty()) return span.first * 60..span.last * 60 + 59
+        val (h, half, m, qualifier) = clockFields.matchEntire(clockText)?.destructured ?: return null
+        var hour = numeral(h)?.takeIf { it in 0..23 } ?: return null
+        if (hour == 12 && period in setOf("深夜", "晚上", "夜里")) hour = 24
+        else if (hour == 12 && period in setOf("凌晨", "半夜")) hour = 0
+        else if (hour in 1..11 && (span.first >= 12 || (period == "中午" && hour in 1..2))) hour += 12
+        val minute = when {
+            half.isNotEmpty() -> 30
+            m.isEmpty() -> 0
+            else -> numeral(m)?.takeIf { it in 0..59 } ?: return null
+        }
+        val center = hour * 60 + minute
+        return when (qualifier) {
+            "多" -> center..hour * 60 + 59
+            "前后", "左右" -> center - 5..center + 5
+            else -> center..center
+        }
+    }
+
+    private fun LocalDate.atMinute(offset: Int): LocalDateTime {
+        val minute = offset.mod(1440)
+        return plus((offset - minute) / 1440, DateTimeUnit.DAY).atTime(minute / 60, minute % 60)
+    }
+
+    fun parse(question: String, today: LocalDate): Parsed {
         val windows = mutableListOf<Window>()
         val remaining = StringBuilder()
         var cursor = 0
-        var previous: Window? = null
-        for (match in (if (planned) planExpression else expression).findAll(question)) {
-            val (lastNight, dateText, attachedPart, standalonePart) = match.destructured
-            val dates = dates(if (lastNight.isEmpty()) dateText else "昨天", today) ?: continue
-            val hours = when ((attachedPart + standalonePart).ifEmpty { lastNight }) {
-                "早上" -> 6 to 9
-                "上午" -> 0 to 12
-                "中午" -> 11 to 14
-                "下午" -> 12 to 18
-                "傍晚" -> 17 to 19
-                "晚上", "昨晚" -> 18 to 24
-                "深夜" -> 23 to 24
-                "凌晨" -> 0 to 6
-                "半夜" -> 0 to 3
-                else -> 0 to 24
-            }
-            val current = Window(dates.first.atTime(hours.first, 0),
-                if (hours.second == 24) dates.second.atTime(0, 0)
-                else dates.second.minus(1, DateTimeUnit.DAY).atTime(hours.second, 0))
+        var previousPeriod = ""
+        while (true) {
+            val match = expression.find(question, cursor) ?: break
+            val (date, attached, timed, standalone, standaloneTime, bareTime) = match.destructured
             val between = question.substring(cursor, match.range.first)
-            val before = previous
-            if (before != null && between.trim() in setOf("到", "至", "-", "～", "~") && before.from <= current.from) {
-                windows[windows.lastIndex] = Window(before.from, maxOf(before.until, current.until))
+            val previous = windows.lastOrNull()
+            val connected = previous != null && between.trim() in connectors
+            val period = when {
+                date == "昨晚" -> "晚上"
+                attached.isNotEmpty() -> attached
+                standalone.isNotEmpty() -> standalone
+                connected && date.isEmpty() -> previousPeriod
+                else -> ""
+            }
+            val base = if (connected && date.isEmpty()) requireNotNull(previous).to.date else today
+            val dates = dates(if (date == "昨晚") "昨天" else date, base)
+            val clockText = timed + standaloneTime + bareTime
+            var span = minutes(period, clockText)
+            cursor = match.range.last + 1
+            if (dates == null || span == null) {
+                remaining.append(between).append(match.value)
+                continue
+            }
+            if (clockText.isNotEmpty()) {
+                val end = minuteEnd.matchAt(question, cursor)
+                val minute = end?.groupValues?.get(1)?.let(::numeral)
+                if (end != null && minute != null && minute in span.first.mod(60)..59) {
+                    span = span.first..span.first - span.first.mod(60) + minute
+                    cursor = end.range.last + 1
+                }
+            }
+            val first = dates.first.atMinute(span.first)
+            val lastDay = dates.second.minus(1, DateTimeUnit.DAY)
+            val last = lastDay.atMinute(span.last)
+            if (connected && first >= requireNotNull(previous).from) {
+                windows[windows.lastIndex] = Window(previous.from, maxOf(previous.to, last))
             } else {
                 remaining.append(between)
-                windows.add(current)
+                if (period.isEmpty() && clockText.isEmpty()) windows += Window(first, last)
+                else {
+                    var day = dates.first
+                    while (day <= lastDay) {
+                        windows += Window(day.atMinute(span.first), day.atMinute(span.last))
+                        day = day.plus(1, DateTimeUnit.DAY)
+                    }
+                }
             }
-            previous = windows.last()
+            previousPeriod = period
             remaining.append(' ')
-            cursor = match.range.last + 1
         }
         remaining.append(question.substring(cursor))
         val merged = mutableListOf<Window>()
         for (window in windows.sortedBy { it.from }) {
             val last = merged.lastOrNull()
-            if (last != null && window.from <= last.until) {
-                merged[merged.lastIndex] = Window(last.from, maxOf(last.until, window.until))
+            if (last != null && window.from <= last.to) {
+                merged[merged.lastIndex] = Window(last.from, maxOf(last.to, window.to))
             } else merged.add(window)
         }
         return Parsed(merged, remaining.toString())

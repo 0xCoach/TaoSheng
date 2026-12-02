@@ -71,6 +71,20 @@ class AskPrefetch241Test {
         assertEquals(ranges.takeLast(2), rows(disjoint).take(2).map { it.getString("time") })
     }
 
+    @Test fun emptyExactPhraseRetriesOnceWithShorterWordsAndSameFilters() = runTest {
+        val calls = mutableListOf<Obj>()
+        val core = AskPrefetchCore({ tool, args, _ ->
+            if (tool == "search_lines") calls += Obj(args)
+            """{"results":[]}"""
+        }) { today }
+        core.readCompact("昨天光栅样机", null)
+        assertEquals(2, calls.size)
+        assertEquals("""["光栅样机"]""", calls.first().getJSONArray("keywords").toString())
+        assertTrue("光栅" in calls.last().getJSONArray("keywords").toString())
+        assertEquals(calls.first().getString("from"), calls.last().getString("from"))
+        assertEquals(calls.first().getString("to"), calls.last().getString("to"))
+    }
+
     @Test fun disabledFootprintsRetainTheExistingNoticeInBothPrefetchModes() = runTest {
         val core = AskPrefetchCore({ _, _, _ -> """{"results":[]}""" }, { _, _, _ -> false },
             TimeZone.UTC, footprintsEnabled = { false }) { today }

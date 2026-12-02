@@ -28,6 +28,8 @@ python3 tools/ask-smoke/run.py --strategy plan
 python3 tools/ask-smoke/run.py --strategy prefetch --skip-digest
 ```
 
+冻结评估题时，将题集和对应的 SHA-256 分别保存在 `private/holdout.json`、`private/holdout.sha256`。加 `--holdout` 会验证指纹，仅运行问问题，并在首题前记录运行目录，防止对同一份留出题重复调用同一策略。
+
 两种策略使用同一问问题集。`--skip-digest` 复测时沿用前一轮的整理证据。每次运行创建独立临时服务库、签名密钥、设备和策略版本，在回环地址发布至全量。联调采用服务端 development 身份，向北京百炼工作空间的 `qwen-flash` 发请求。密钥由本机钥匙串提供，仅服务子进程持有。临时服务库和密钥随服务结束清理。
 
 计划组默认用内置模板与参数。可在 `private/candidate.json` 提供 `prompts` 和 `params` 两个对象复测候选修改。实网用例只在 `TS_ASK_SMOKE_RUN` 指定本次目录时执行。运行器采用 App 的 `StrategyCache`、`StrategyProvider`、`AskEngineCore`、Room 工具、屏幕时间查询与 `StrategyOutcomes`。整理使用卡 246 的 `FeatureStrategy` 以及 App 的原话编号和解析器。

@@ -219,7 +219,7 @@ class AskEngineCore(
                     return finishPartial(supplemented ?: request, AskEvidenceRequest.visibleText(reply.content).take(500))
                 }
                 val casual = !reply.content.contains("[^") && (reply.content.trimStart().startsWith(NO_RECORDS) ||
-                    (plannedNoLookup && "没找到" !in reply.content))
+                    plannedNoLookup)
                 if (plannedSupplement != null && sources.isEmpty()) {
                     emit(Update("没找到与本题相关的记录。", emptyList(), null))
                     return "empty"

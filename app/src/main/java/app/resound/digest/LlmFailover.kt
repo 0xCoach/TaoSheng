@@ -129,15 +129,15 @@ class LlmFailover(
     }
     private suspend fun <T> execute(feature: String, primary: LlmPreset, key: String,
         selected: LlmPreset = primary, officialFeature: OfficialFeature = OfficialFeature.Digest,
-        canSwitch: () -> Boolean = { true }, preferred: LlmPreset? = null,
+        canSwitch: () -> Boolean = { true }, previousServices: Set<String> = emptySet(), preferred: LlmPreset? = null,
         call: suspend (LlmPreset, String) -> T): Pair<T, LlmPreset> {
         val on = enabled.value && canSwitch()
         val context = kotlin.coroutines.coroutineContext
         val splits = context[LlmSplitsOnSlow.Key] != null || context[app.resound.topic.core.TopicRequestContext] != null
-        val candidates = candidates(primary, key, on).let { list ->
+        val available = candidates(primary, key, on).filter { it.preset.id !in previousServices }.let { list ->
             if (preferred == null) list else list.sortedBy { it.preset.id != preferred.id }
         }
-        return rules.execute(primary, candidates, on, canSwitch, switched = { p, reason ->
+        return rules.execute(primary, available, on, canSwitch, switched = { p, reason ->
             recent.value = LlmSwitch(now(), feature, primary.name + " / " + primary.model, p.name + " / " + p.model, reason)
             recent.value?.let { diagnostics.switched(it.at, it.originalModel, it.actualModel, it.reason) }
         }, classifyHere = { e -> classify(e, splits) },
@@ -209,13 +209,24 @@ class LlmFailover(
     class StreamSession(var primary: LlmPreset, var key: String) {
         internal val selected = primary
         var emitted = false
-        /** 仅问问启用：工具兼容错误交给本轮 Prefetch，不能先切换服务掩盖原因。 */
+        internal var planning = false
+        internal val previousAskServices = mutableSetOf<String>()
+        var restartAskOnSwitch = false
+        /** 工具兼容错误交给本轮 Prefetch。 */
         var askFallback = false
     }
     suspend fun stream(feature: String, session: StreamSession, messages: JSONArray, tools: JSONArray,
         client: LlmClient, onText: (String) -> Unit, usage: suspend (Long, Long, Long) -> Unit, allowTools: Boolean,
     ): LlmStreamReply {
-        val (reply, actual) = execute(feature, session.primary, session.key, session.selected, OfficialFeature.Ask, { !session.emitted }) { p, secret ->
+        val (reply, actual) = execute(feature, session.primary, session.key, session.selected, OfficialFeature.Ask,
+            { !session.emitted && session.previousAskServices.size < 2 }, session.previousAskServices) { p, secret ->
+            if (session.restartAskOnSwitch && p.id != session.primary.id &&
+                (p.id == OfficialLlmProvider.ID || session.primary.id == OfficialLlmProvider.ID)) {
+                session.previousAskServices += session.primary.id
+                session.primary = p
+                session.key = secret
+                throw app.resound.ask.core.AskServiceChanged()
+            }
             if (session.askFallback && tools.length() > 0 && p.id == OfficialLlmProvider.ID) {
                 session.primary = p
                 session.key = secret
@@ -229,7 +240,7 @@ class LlmFailover(
             try {
                 if (secret.isBlank() && !p.allowsEmptyKey() && !providers.hasHeaderAuth(p.id)) throw LlmException(LlmError.Auth)
                 val result = client.streamChat(p, secret, messages, tools, { delta ->
-                    if (delta.isNotEmpty()) session.emitted = true
+                    if (!session.planning && delta.isNotEmpty()) session.emitted = true
                     onText(delta)
                 }, { a, b -> prompt = a; completion = b }, allowTools) { cached = it }
                 session.key = secret

@@ -21,6 +21,8 @@ class AskEngineCore(
     private val recordFailure: (AskFailure) -> Unit = {},
     private val prefetch: suspend (String, AskContext?) -> AskContext,
     private val adaptivePrefetch: () -> AskPrefetchCore? = { null },
+    private val resolveStrategy: () -> app.resound.official.ResolvedStrategy? = { null },
+    private val planningChanged: (Boolean) -> Unit = {},
 ) {
     data class Update(val text: String, val sources: List<AskSource>, val progress: String?, val error: String? = null, val proposal: ChangeProposal? = null, val mode: AskMode = AskMode.Tools)
 
@@ -28,6 +30,17 @@ class AskEngineCore(
         answer(system, history, question, null, update)
 
     suspend fun answer(system: String, history: List<AskMessage>, question: String, context: AskContext?, update: (Update) -> Unit) {
+        answerWithContext(system, history, question, { context?.forFollowUp(it) }, update)
+    }
+
+    suspend fun answerWithContext(system: String, history: List<AskMessage>, question: String,
+        loadContext: suspend (Boolean?) -> AskContext?, update: (Update) -> Unit) {
+        val strategy = resolveStrategy()
+        var formatError = false
+        fun report(outcome: String) {
+            try { strategy?.report(outcome = if (formatError) "format_error" else outcome) }
+            catch (e: Exception) { FailureNotes.record("ask/report", e) }
+        }
         var currentMode = mode()
         fun emit(value: Update) {
             value.error?.let { recordFailure(when (it) {
@@ -40,12 +53,50 @@ class AskEngineCore(
         suspend fun run() {
             emit(Update("", emptyList(), if (currentMode == AskMode.Prefetch) "正在由程序查找相关记录…" else "正在查找相关记录…"))
             val adaptive = if (currentMode == AskMode.Prefetch) adaptivePrefetch() else null
+            val planMode = adaptive != null && strategy?.switches?.get("strategy")?.content == "plan"
+            val turns = strategy?.params?.get("historyTurns") ?: 12
+            val recent = if (planMode || strategy?.overrides?.params?.containsKey("historyTurns") == true) {
+                val first = history.indices.filter { history[it].role == AskRole.User }.takeLast(turns).firstOrNull()
+                first?.let(history::drop).orEmpty()
+            } else history.takeLast(12)
+            val rounds = strategy?.params?.get("maxSupplementRounds") ?: 1
+            if (planMode) {
+                val execution = AskPlanExecution(requireNotNull(adaptive), requireNotNull(strategy).merged) { messages ->
+                    var prompt = 0L
+                    var completion = 0L
+                    planningChanged(true)
+                    try { stream.call(messages, "[]", {}, { p, c -> prompt = p; completion = c }) }
+                    finally {
+                        planningChanged(false)
+                        withContext(NonCancellable) { usage(prompt, completion) }
+                    }
+                }
+                val plan = execution.plan(question, recent)
+                if (plan != null) {
+                    val evidence = if (plan.needsLookup) execution.collect(plan, question, loadContext(plan.followUp)) else null
+                    try {
+                        val outcome = answerOnce(execution.answerPrompt, recent, question, evidence, currentMode, adaptive,
+                            ::emit, execution.answerPrompt, if (plan.needsLookup) rounds else 0) { request ->
+                            val next = execution.plan(question, recent, request) ?: throw InvalidSupplementPlan()
+                            if (next.needsLookup) execution.collect(next, question, evidence) else null
+                        }
+                        report(outcome)
+                        return
+                    } catch (_: InvalidSupplementPlan) { /* 从原问题重新预查。 */ }
+                }
+                formatError = true
+            }
+            val overrides = strategy?.overrides
+            val limits = overrides?.params.orEmpty()
+            val context = loadContext(null)?.withinBudget(limits["evidenceChars"])
             val evidence = when {
-                adaptive != null -> adaptive.readCompact(question, context)
+                adaptive != null -> adaptive.readCompact(question, context, limits)
                 currentMode == AskMode.Prefetch -> prefetch(question, context)
                 else -> context
             }
-            answerOnce(system, history, question, evidence, currentMode, adaptive, ::emit)
+            report(answerOnce(system, recent, question, evidence, currentMode, adaptive, ::emit,
+                answerPrompt = adaptive?.let { overrides?.prompts?.get("answer")?.replace("{{TODAY}}", it.today().toString()) },
+                rounds = rounds, prefetchLimits = limits))
         }
         try {
             try { run() } catch (fallback: AskPrefetchRequired) {
@@ -55,6 +106,11 @@ class AskEngineCore(
                 run() // 同一次问答只兜底一次，丢弃失败轮的文字和工具消息。
             }
         } catch (e: NetLlmException) {
+            report(when (e.type) {
+                NetLlmError.TooSlow -> "timeout"
+                NetLlmError.Format -> "format_error"
+                else -> "upstream_error"
+            })
             recordFailure(AskFailure.from(e, withTools = currentMode == AskMode.Tools))
             when {
                 e.type == NetLlmError.Server -> throw NetLlmException(NetLlmError.Server, e.status, usage = e.usage)
@@ -62,16 +118,21 @@ class AskEngineCore(
                 else -> throw e
             }
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
-            recordFailure(AskFailure.Timeout); throw e
+            report("timeout"); recordFailure(AskFailure.Timeout); throw e
         } catch (e: kotlinx.coroutines.CancellationException) { throw e
-        } catch (e: Exception) { recordFailure(AskFailure.Query); throw e }
+        } catch (e: AskServiceChanged) { throw e
+        } catch (e: Exception) { report("upstream_error"); recordFailure(AskFailure.Query); throw e }
     }
 
     private suspend fun answerOnce(system: String, history: List<AskMessage>, question: String,
-        context: AskContext?, mode: AskMode, adaptive: AskPrefetchCore?, update: (Update) -> Unit) {
+        context: AskContext?, mode: AskMode, adaptive: AskPrefetchCore?, update: (Update) -> Unit,
+        answerPrompt: String? = null, rounds: Int = 1, prefetchLimits: Map<String, Int> = emptyMap(),
+        plannedSupplement: (suspend (AskEvidenceRequest) -> AskContext?)? = null,
+    ): String {
         var proposal: ChangeProposal? = null
         fun emit(value: Update) = update(value.copy(proposal = proposal))
-        val firstSystem = if (adaptive != null) "${adaptive.readOnlySystem()}\n\n${AskEvidenceRequest.instruction}" else system
+        val firstSystem = if (adaptive == null) system else listOfNotNull(answerPrompt ?: adaptive.readOnlySystem(),
+            AskEvidenceRequest.instruction.takeIf { rounds > 0 }).joinToString("\n\n")
         var messages = messages(firstSystem, history, question, context, mode)
         val initialSources = context?.sources.orEmpty()
         val currentSources = context?.currentSources.orEmpty().toMutableList()
@@ -82,12 +143,13 @@ class AskEngineCore(
                 cited.isNotEmpty() && cited.none { it in current }
         var supplemented: AskEvidenceRequest? = null
         var supplementOnlyReportsMissing = false
-        fun finishPartial(request: AskEvidenceRequest?, fallbackText: String = "") {
+        fun finishPartial(request: AskEvidenceRequest?, fallbackText: String = ""): String {
             val partial = AskCitations.parse(request?.partial ?: fallbackText, initialSources)
             val text = partial.text.takeIf { !partial.invalid && partial.sources.isNotEmpty() &&
                 !onlyPrevious(partial.sources, context?.currentSources.orEmpty()) && !it.contains("DSML") }
             val missing = request?.missing?.let { "没找到能核实这部分的记录：$it" } ?: "没找到可核实的后续记录。"
             emit(Update(listOfNotNull(text, missing).joinToString("\n\n"), if (text == null) emptyList() else partial.sources, null))
+            return if (partial.invalid) "citation_failed" else if (text == null) "empty" else "ok"
         }
         var count = 0
         var repairing = false
@@ -129,21 +191,20 @@ class AskEngineCore(
             if (reply.calls.isEmpty()) {
                 if (adaptive != null && AskEvidenceRequest.isRequest(reply.content)) {
                     val request = AskEvidenceRequest.parse(reply.content)
-                    if (request != null && supplemented == null && !repairing) {
+                    if (rounds > 0 && request != null && supplemented == null && !repairing) {
                         emit(Update("", emptyList(), "正在补查相关记录…"))
-                        val expanded = adaptive.supplement(question, context, request)
+                        val expanded = if (plannedSupplement != null) plannedSupplement(request) else adaptive.supplement(question, context, request, prefetchLimits)
                         if (expanded != null) {
                             supplemented = request
                             supplementOnlyReportsMissing = expanded.currentSources.size == context?.currentSources.orEmpty().size
                             evidence = expanded
                             currentSources.clear()
                             currentSources.addAll(expanded.currentSources)
-                            messages = supplementMessages(question, expanded, request.missing)
+                            messages = supplementMessages(question, expanded, request.missing, answerPrompt)
                             return@repeat
                         }
                     }
-                    finishPartial(supplemented ?: request, AskEvidenceRequest.visibleText(reply.content).take(500))
-                    return
+                    return finishPartial(supplemented ?: request, AskEvidenceRequest.visibleText(reply.content).take(500))
                 }
                 val casual = reply.content.trimStart().startsWith(NO_RECORDS) && !reply.content.contains("[^")
                 val parsed = AskCitations.parse(displayText(reply.content), sources)
@@ -153,19 +214,18 @@ class AskEngineCore(
                 if (supplemented != null && (parsed.invalid || parsed.text.isBlank() || reply.content.contains("DSML") ||
                         (parsed.sources.none { it in currentSources && it !in context?.currentSources.orEmpty() } &&
                             !(supplementOnlyReportsMissing && parsed.text.contains("没找到"))))) {
-                    finishPartial(supplemented)
-                    return
+                    return finishPartial(supplemented)
                 }
                 if (reply.content.contains("DSML")) {
                     if (mode == AskMode.Tools) throw AskPrefetchRequired(AskFailure.ToolFormat)
-                    emit(Update("", emptyList(), null, AskFailure.AnswerFormat.human)); return
+                    emit(Update("", emptyList(), null, AskFailure.AnswerFormat.human)); return "format_error"
                 }
                 if (mode == AskMode.Tools && !casual && count == 0 && context?.selected != true &&
                     parsed.text.isNotBlank()) throw AskPrefetchRequired(AskFailure.NoLookup)
                 val previousOnly = onlyPrevious(parsed.sources, currentSources)
                 if (previousOnly && (currentSources.isEmpty() || repairing)) {
                     emit(Update("没找到与本题相关的记录。", emptyList(), null))
-                    return
+                    return "empty"
                 }
                 val missing = !casual && proposal == null && sources.isNotEmpty() && parsed.sources.isEmpty() &&
                     parsed.text.isNotBlank() && !parsed.text.contains("没找到")
@@ -189,12 +249,19 @@ class AskEngineCore(
                 }
                 reply.diagnostics?.parsed(items = parsed.sources.size, empty = parsed.text.isBlank(),
                     filtered = sources.isNotEmpty() && parsed.sources.isEmpty(), error = error?.let { NetLlmError.Format })
-                emit(Update(parsed.text, parsed.sources, null, error)); return
+                emit(Update(parsed.text, parsed.sources, null, error))
+                return when {
+                    parsed.text.isBlank() -> "empty"
+                    parsed.invalid || (error != null && sources.isNotEmpty()) -> "citation_failed"
+                    casual -> "no_lookup"
+                    parsed.sources.isEmpty() -> "empty"
+                    else -> "ok"
+                }
             }
             reply.diagnostics?.parsed(items = reply.calls.size, empty = false,
                 error = if (repairing) NetLlmError.Format else null)
             if (mode == AskMode.Prefetch || repairing) {
-                emit(Update("", emptyList(), null, "模型未完成出处核对，已停止自动重试")); return
+                emit(Update("", emptyList(), null, "模型未完成出处核对，已停止自动重试")); return "citation_failed"
             }
             if (context?.previous?.isNotEmpty() == true) questionMessage.put("content", question)
             messages.put(reply.message())
@@ -233,11 +300,12 @@ class AskEngineCore(
             emit(Update("", emptyList(), "正在整理找到的内容…"))
         }
         emit(Update("", emptyList(), null, "查询次数已达上限，请缩小问题范围"))
+        return "citation_failed"
     }
 
-    private fun supplementMessages(question: String, context: AskContext, missing: String): JSONArray = JSONArray()
+    private fun supplementMessages(question: String, context: AskContext, missing: String, answerPrompt: String?): JSONArray = JSONArray()
         .put(JSONObject().put("role", "system").put("content",
-            BuiltinPromptTemplates.render("ask.supplement_system")))
+            listOfNotNull(answerPrompt, BuiltinPromptTemplates.render("ask.supplement_system")).joinToString("\n\n")))
         .put(JSONObject().put("role", "user").put("content",
             BuiltinPromptTemplates.render("ask.supplement_user", "QUESTION" to question, "MISSING" to missing, "CONTEXT" to context.text)))
 
@@ -246,7 +314,7 @@ class AskEngineCore(
             (if (mode == AskMode.Prefetch) BuiltinPromptTemplates.render("ask.prefetch_suffix") else "") +
             BuiltinPromptTemplates.render("ask.system_suffix")))
         val refreshed = context?.sources.orEmpty().associateBy { it.kind to it.id }
-        history.takeLast(12).forEach {
+        history.forEach {
             // 上轮错误答案、以及未重新核验的旧回答不进入证据上下文，防止已删记录从聊天摘要复活。
             if (it.role == AskRole.Assistant && (it.error != null || it.sources.any { source ->
                 refreshed[source.kind to source.id]?.quote != source.quote
@@ -281,3 +349,6 @@ class AskEngineCore(
         }
     }
 }
+
+private class InvalidSupplementPlan : RuntimeException()
+class AskServiceChanged : RuntimeException()

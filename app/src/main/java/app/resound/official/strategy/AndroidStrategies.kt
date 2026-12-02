@@ -110,8 +110,7 @@ internal class AndroidStrategies(
         val prompt = AppGraph.prompts.defaultText(module)
         val prompts = mapOf((if (module == "ask") "answer" else module) to prompt)
         return when (module) {
-            "ask" -> StrategyValues(prompts, mapOf("historyTurns" to 12, "evidenceChars" to 12000,
-                "maxSupplementRounds" to 1, "maxItemsPerSource" to 2), mapOf("strategy" to JsonPrimitive("prefetch")))
+            "ask" -> app.resound.ask.core.AskStrategyDefaults.values
             "digest" -> StrategyValues(prompts, mapOf("maxBatchLines" to DigestBatches.OFFICIAL_MAX_LINES,
                 "maxBatchChars" to DigestBatches.OFFICIAL_MAX_CHARS), mapOf("includeContext" to JsonPrimitive(true)))
             "merge" -> StrategyValues(prompts, mapOf("maxGapMinutes" to (DigestCoalesce.MAX_GAP_MS / 60000).toInt(),

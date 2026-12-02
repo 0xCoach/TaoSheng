@@ -23,6 +23,9 @@ class AskContext(
     }
     val text = listOf(currentText, previousText).filter { it.isNotEmpty() }.joinToString("\n\n")
 
+    fun forFollowUp(value: Boolean?): AskContext = if (value == null) this else
+        AskContext(currentText, currentSources, selected, if (value) previous else emptyList(), value)
+
     internal fun withCurrent(text: String, sources: List<AskSource>) =
         AskContext(text, sources, selected, previous, followUp)
 }

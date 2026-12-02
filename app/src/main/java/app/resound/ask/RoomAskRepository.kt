@@ -15,14 +15,14 @@ class RoomAskRepository private constructor(private val store: AskStoreRepositor
 ) : this(AskStoreRepository(dao, scope, hasKey, {
     val delegate = engine()
     AskSessionEngine { prompt, history, question, context, update ->
-        delegate.answer(prompt, history, question, context) {
+        delegate.answerWithContext(prompt, history, question, context) {
             update(AskSessionUpdate(it.text, it.sources, it.progress, it.error,
                 it.proposal?.let { proposal -> AskStoredProposal(proposal.action, proposal.encode()) }, it.mode))
         }
     }
 }, system, recommended.questions, recommended::refresh, now, timeoutMs, readSelected, saveSelected,
-    changes?.let { it::resolve }, { source, history ->
-        if (source != null) contextReader?.read(source) else contextReader?.followUp(history)
+    changes?.let { it::resolve }, { source, history, followUp ->
+        if (source != null) contextReader?.read(source) else contextReader?.followUp(history, followUp)
     }, { ProposedChange.decode(it)?.action }, { if (it is LlmException) it.detail else "查询失败，请重试" }))
     override val messages get() = store.messages
 }

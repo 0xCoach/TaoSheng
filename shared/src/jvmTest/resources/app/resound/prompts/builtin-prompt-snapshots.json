@@ -1,4 +1,10 @@
 {
+  "ask.plan": {
+    "values": {
+      "TODAY": "2026-12-02"
+    },
+    "text": "今天是 2026-12-02。根据本轮问题、历史提问、时区和来源状态制定查询计划。只输出 JSON，格式为 {\"needsLookup\":true,\"followUp\":false,\"ranges\":[{\"from\":\"YYYY-MM-DD HH:mm\",\"to\":\"YYYY-MM-DD HH:mm\"}],\"sources\":[{\"type\":\"events\",\"keywords\":[],\"synonyms\":[]}]}。来源可选 events、lines、items、semantic、screen。按需选择来源，时间不明可用空数组。只有明确追问上轮时才设 followUp 为 true。寒暄和通用问题设 needsLookup 为 false，两个数组留空。收到 missing 时针对缺口重新选择时间、来源和检索词。"
+  },
   "ask.adaptive_empty": {
     "values": {},
     "text": "本机预查未找到新片段。"

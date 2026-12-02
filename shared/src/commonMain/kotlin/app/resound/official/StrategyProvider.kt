@@ -54,7 +54,8 @@ class PinnedStrategy internal constructor(
 ) {
     fun resolve(module: String, isOfficial: Boolean, userCustomized: Boolean): ResolvedStrategy {
         val chosen = versions[module]?.takeIf { isOfficial && !userCustomized }
-        return resolve(module, chosen, chosen != null)
+        // 官方问问也统计内置策略的结果，其他模块仍只统计实验分组。
+        return resolve(module, chosen, chosen != null || (module == "ask" && isOfficial))
     }
 
     /** 功能任务允许官方参数与本地自定义提示词同时生效。 */

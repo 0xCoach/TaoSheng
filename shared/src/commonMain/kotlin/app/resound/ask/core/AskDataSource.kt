@@ -21,12 +21,13 @@ enum class AskDataSource(val tool: String) {
     ) {
         if (this == screen) {
             val ranges = query.screenRanges
-            if (screenHints.none { query.question.contains(it, ignoreCase = true) } &&
+            if (!query.planned && screenHints.none { query.question.contains(it, ignoreCase = true) } &&
                 ranges.none {
                     query.matchesApp(query.question, AskTime.timestamp(it.getString("from"), false, query.zone),
                         AskTime.timestamp(it.getString("to"), true, query.zone))
                 }) return
-            val failures = ranges.map { range -> screenEvidence(search, query, range, sources, batch) }
+            val ceiling = query.screenLimit?.let { sources.size + it } ?: Int.MAX_VALUE
+            val failures = ranges.map { range -> screenEvidence(search, query, range, sources, batch, ceiling) }
             if (failures.all { it != null }) batch.missing += MissingEvidence(name, failures.filterNotNull().minBy { it.ordinal })
             return
         }
@@ -107,7 +108,8 @@ enum class AskDataSource(val tool: String) {
 
 internal data class EvidenceQuery(
     val question: String, val filters: List<Obj>, val words: List<String>, val screenRanges: List<Obj>,
-    val limit: Int, val zone: TimeZone, val matchesApp: suspend (String, Long, Long) -> Boolean,
+    val limit: Int, val zone: TimeZone, val matchesApp: suspend (String, Long, Long) -> Boolean, val planned: Boolean = false,
+    val screenLimit: Int? = if (planned) limit else null,
 )
 
 internal enum class MissingReason { disabled, privacy_off, no_permission, no_coverage, not_found }
@@ -130,10 +132,11 @@ internal class EvidenceBatch(private val limit: Int) {
     val missing = mutableListOf<MissingEvidence>()
     private var length = 2
     private var screenLength = 0
-    val remaining get() = limit - REASON_RESERVE - length
+    private val reasonReserve = minOf(REASON_RESERVE, limit.coerceAtLeast(0) / 8)
+    val remaining get() = limit - reasonReserve - length
     fun fits(row: Obj) = size(row) <= remaining
 
-    fun add(row: Obj, reserve: Int = REASON_RESERVE): Boolean {
+    fun add(row: Obj, reserve: Int = reasonReserve): Boolean {
         val size = size(row)
         if (length + size > limit - reserve) return false
         rows.put(row)

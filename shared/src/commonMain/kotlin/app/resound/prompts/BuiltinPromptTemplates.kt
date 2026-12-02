@@ -204,6 +204,8 @@ object BuiltinPromptTemplates {
         template("ask.tools_exhausted_reply", "工具次数已用完，请根据已有出处回答；没有就说没找到"),
         template("ask.proposal_notice", "尚未修改数据，必须由用户在卡片上确认"),
         template("ask.invalid_tool_arguments", "参数无效，请检查日期与工具参数"),
+        template("ask.plan",
+            """今天是 {{TODAY}}。根据本轮问题、历史提问、时区和来源状态制定查询计划。只输出 JSON，格式为 {"needsLookup":true,"followUp":false,"ranges":[{"from":"YYYY-MM-DD HH:mm","to":"YYYY-MM-DD HH:mm"}],"sources":[{"type":"events","keywords":[],"synonyms":[]}]}。来源可选 events、lines、items、semantic、screen。按需选择来源，时间不明可用空数组。只有明确追问上轮时才设 followUp 为 true。寒暄和通用问题设 needsLookup 为 false，两个数组留空。收到 missing 时针对缺口重新选择时间、来源和检索词。""", "TODAY"),
         template("ask.adaptive_system",
             """
             |你是涛声的记忆查询助手。今天是 {{TODAY}}。只根据本轮给出的记录和重新核验的出处回答，用简体中文，时间尽量写成具体日期。

@@ -24,7 +24,7 @@ class AskStoreRepository(
     private val readSelected: () -> Long? = { null },
     private val saveSelected: (Long) -> Unit = {},
     private val resolve: (suspend (Long, Boolean) -> Unit)?,
-    private val context: suspend (AskSource?, List<AskMessage>) -> AskContext?,
+    private val context: suspend (AskSource?, List<AskMessage>, Boolean?) -> AskContext?,
     private val decodeAction: (String?) -> AskAction?,
     private val failureMessage: (Exception) -> String,
 ) : AskRepository {
@@ -137,8 +137,7 @@ class AskStoreRepository(
         try {
             if (!hasKey()) updates.trySend { current = current.copy(error = "还没填写大模型密钥") }
             else withTimeout(timeoutMs) {
-                val context = context(source, history)
-                engine().answer(system(), history, user.text, context) { update ->
+                engine().answer(system(), history, user.text, { followUp -> context(source, history, followUp) }) { update ->
                     updates.trySend {
                         proposal = if (update.mode == AskMode.Prefetch) null else update.proposal ?: proposal
                         current = current.copy(mode = update.mode, action = proposal?.action, text = update.text, sources = update.sources, progress = update.progress, error = update.error)
@@ -187,5 +186,5 @@ data class AskStoredProposal(val action: AskAction, val encoded: String)
 data class AskSessionUpdate(val text: String, val sources: List<AskSource>, val progress: String?,
     val error: String?, val proposal: AskStoredProposal?, val mode: AskMode)
 fun interface AskSessionEngine {
-    suspend fun answer(system: String, history: List<AskMessage>, question: String, context: AskContext?, update: (AskSessionUpdate) -> Unit)
+    suspend fun answer(system: String, history: List<AskMessage>, question: String, context: suspend (Boolean?) -> AskContext?, update: (AskSessionUpdate) -> Unit)
 }

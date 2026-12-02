@@ -81,7 +81,7 @@ fun createAskRepository(
                 label.isNotEmpty() && question.contains(label, ignoreCase = true)
             }
         }
-    }, footprintsEnabled = { places.enabled() })
+    }, footprintsEnabled = { places.enabled() }, status = AskPlanningStatusReader(context, database)::read)
     val changes = AskChanges(database, onChanged = { EmbeddingScheduler.enqueue(context) })
     val suggestions = AskSuggestions(
         context.getSharedPreferences("ask-suggestions", Context.MODE_PRIVATE),
@@ -121,8 +121,9 @@ fun createAskRepository(
             Triple(settings.preset, readKey(), settings.providers.saved.value.associate { it.id to compatibility.generation(it.id) })
         }
         if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset, OfficialFeature.Ask)) throw LlmException(LlmError.Auth)
-        val session = LlmFailover.StreamSession(preset, key).also { it.askFallback = true }
+        val session = LlmFailover.StreamSession(preset, key).also { it.askFallback = true; it.restartAskOnSwitch = true }
         fun generation() = generations[session.primary.id] ?: -1L
+        val custom = AppGraph.prompts.list.value.any { it.id == "ask" && it.customized }
         var prefetching = false
         AskEngine(
             stream = AskStream { messages, requested, delta, _ ->
@@ -135,7 +136,7 @@ fun createAskRepository(
             usage = { _, _ -> }, // 发送层已记账。
             propose = changes::propose,
             mode = {
-                prefetching = preset.id == OfficialLlmProvider.ID || compatibility.state(preset).fallback != null
+                prefetching = session.primary.id == OfficialLlmProvider.ID || compatibility.state(session.primary).fallback != null
                 if (prefetching) AskMode.Prefetch else AskMode.Tools
             },
             markFallback = { reason, actualFailure ->
@@ -144,9 +145,13 @@ fun createAskRepository(
             },
             recordFailure = { compatibility.failed(session.primary, it, generation()) },
             prefetch = localPrefetch::read,
+            planningChanged = { session.planning = it },
+            resolveStrategy = {
+                app.resound.ask.core.AskStrategyDefaults.resolve(AppGraph.strategyProvider, session.primary.id == OfficialLlmProvider.ID, custom)
+            },
             adaptivePrefetch = {
                 localPrefetch.core.takeIf {
-                    session.primary.id == OfficialLlmProvider.ID && AppGraph.prompts.text("ask") == AppGraph.prompts.defaultText("ask")
+                    session.primary.id == OfficialLlmProvider.ID && !custom
                 }
             },
         )

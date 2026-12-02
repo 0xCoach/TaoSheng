@@ -20,7 +20,7 @@ internal inline fun <T> promptResult(block: () -> T): T = try { block() } catch 
 }
 /** 安卓日期、Room 快照和诊断适配；规则在 shared。 */
 object DigestPrompt {
-    const val VOICE_INPUT_RULES = Core.VOICE_INPUT_RULES
+    val VOICE_INPUT_RULES get() = Core.VOICE_INPUT_RULES
     val CATEGORIES = Core.CATEGORIES
     internal val NO_ITEMS_SCENES = setOf("媒体")
     fun calendar(today: LocalDate) = Core.calendar(today.toKotlinLocalDate())

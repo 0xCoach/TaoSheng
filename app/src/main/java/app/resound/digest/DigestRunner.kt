@@ -1,5 +1,6 @@
 package app.resound.digest
 
+import app.resound.prompts.BuiltinPromptTemplates
 import app.resound.data.saveDigest
 import app.resound.digest.core.DigestOutcome
 import app.resound.digest.core.DigestRecovery
@@ -317,7 +318,7 @@ class DigestRunner(
             storedId = cached?.id ?: batchId
             val stored = cached ?: run {
                 val system = contextPrompt.system(DigestPrompt.system(template(), LocalDate.now(), appName)) + (thingBatch?.system?.let { "\n\n$it" } ?: "")
-                val user = (thingBatch?.input?.let { "$it\n\n以下为本次新原话与整理参考：\n" } ?: "") + input
+                val user = (thingBatch?.input?.let { BuiltinPromptTemplates.render("digest.things_user_separator", "THINGS_DATA" to it) } ?: "") + input
                 check(prefs.edit().putString("inflight", batchId).putString("inflight-lines", lines.joinToString(",") { it.id.toString() }).commit())
                 val received = try {
                     val adaptiveRequest: suspend (LlmPreset, String, String, String) -> LlmReply = { p, secret, a, b ->
@@ -510,8 +511,8 @@ class DigestRunner(
          */
         const val MAX_LINES = 600
         const val MAX_FORMAT_FAILURES = 3
-        internal const val PROBE_SYSTEM = "你是格式检测助手，只输出 JSON。"
-        internal const val PROBE_USER = "请原样返回这个 JSON：{\"ok\":true}"
+        internal val PROBE_SYSTEM get() = DigestBatches.PROBE_SYSTEM
+        internal val PROBE_USER get() = DigestBatches.PROBE_USER
         const val MAX_BATCH_CHARS = 40_000
         /** 每句除正文外的编号、时间、说话人（如“[123] 12:34:56 说话人1：”）约 20 字，留点余量 */
         const val LINE_OVERHEAD_CHARS = 30

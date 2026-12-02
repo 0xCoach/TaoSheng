@@ -1,13 +1,14 @@
 package app.resound.digest
 
+import app.resound.prompts.BuiltinPromptTemplates
 object DigestBatches {
         const val MAX_LINES = 600
         /** 官方服务整理先思考、输出上限更大；按真实录音评测，同一轮不再切碎、每批这么大时质量不降、请求减少 */
         const val OFFICIAL_MAX_LINES = 400
         const val OFFICIAL_MAX_CHARS = 20_000
         const val MAX_FORMAT_FAILURES = 3
-        const val PROBE_SYSTEM = "你是格式检测助手，只输出 JSON。"
-        const val PROBE_USER = "请原样返回这个 JSON：{\"ok\":true}"
+        val PROBE_SYSTEM get() = BuiltinPromptTemplates.render("probe.digest_system")
+        val PROBE_USER get() = BuiltinPromptTemplates.render("probe.digest_user")
         const val MAX_BATCH_CHARS = 40_000
         /** 每句除正文外的编号、时间、说话人（如“[123] 12:34:56 说话人1：”）约 20 字，留点余量 */
         const val LINE_OVERHEAD_CHARS = 30

@@ -41,7 +41,7 @@ internal class TopicGenerator(
         return app.resound.marks.MarkPrompt.context(stored, lines.map { it.snapshot() }, true)
     }
     companion object {
-        const val SCRIPT_PROMPT = TopicGenerationRules.SCRIPT_PROMPT
+        val SCRIPT_PROMPT get() = TopicGenerationRules.SCRIPT_PROMPT
         fun scriptSize(text: String) = TopicGenerationRules.scriptSize(text)
     }
 }

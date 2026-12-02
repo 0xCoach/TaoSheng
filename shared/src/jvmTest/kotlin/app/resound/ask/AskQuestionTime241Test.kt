@@ -1,0 +1,94 @@
+package app.resound.ask
+
+import app.resound.ask.core.AskKeywords
+import app.resound.ask.core.AskQuestionTime
+import app.resound.ask.core.AskTime
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.TimeZone
+import org.junit.Assert.*
+import org.junit.Test
+
+class AskQuestionTime241Test {
+    private val today = LocalDate(2026, 12, 2)
+
+    @Test fun relativeDatesAndAliasesUseMondayAndCalendarBoundaries() {
+        val cases = listOf(
+            Triple("今天", "2026-12-02", "2026-12-02"),
+            Triple("昨天", "2026-12-01", "2026-12-01"),
+            Triple("前天", "2026-11-30", "2026-11-30"),
+            Triple("大前天", "2026-11-29", "2026-11-29"),
+            Triple("上周", "2026-11-23", "2026-11-29"),
+            Triple("本周", "2026-11-30", "2026-12-06"),
+            Triple("这周", "2026-11-30", "2026-12-06"),
+            Triple("这个月", "2026-12-01", "2026-12-31"),
+            Triple("本月", "2026-12-01", "2026-12-31"),
+            Triple("上个月", "2026-11-01", "2026-11-30"),
+            Triple("最近三天", "2026-11-30", "2026-12-02"),
+            Triple("近一周", "2026-11-26", "2026-12-02"),
+            Triple("周一", "2026-11-30", "2026-11-30"),
+            Triple("上周三", "2026-11-25", "2026-11-25"),
+            Triple("12月1日", "2026-12-01", "2026-12-01"),
+            Triple("11/30", "2026-11-30", "2026-11-30"),
+            Triple("2025-12-31", "2025-12-31", "2025-12-31"),
+        )
+        for ((expression, from, to) in cases) {
+            val range = AskQuestionTime.parse("聊聊${expression}的事", today).windows.single().filters()
+            assertEquals(expression, "$from 00:00", range.getString("from"))
+            assertEquals(expression, "$to 23:59", range.getString("to"))
+        }
+        val previousMonth = AskQuestionTime.parse("上个月", LocalDate(2027, 1, 1)).windows.single().filters()
+        assertEquals("2026-12-01 00:00", previousMonth.getString("from"))
+        assertEquals("2026-12-31 23:59", previousMonth.getString("to"))
+    }
+
+    @Test fun periodsUseLocalHoursIncludingDaylightSaving() {
+        val cases = listOf(
+            Triple("今天早上", "06:00", "08:59"),
+            Triple("早上", "06:00", "08:59"),
+            Triple("上午", "00:00", "11:59"),
+            Triple("中午", "11:00", "13:59"),
+            Triple("下午", "12:00", "17:59"),
+            Triple("傍晚", "17:00", "18:59"),
+            Triple("晚上", "18:00", "23:59"),
+            Triple("凌晨", "00:00", "05:59"),
+            Triple("半夜", "00:00", "02:59"),
+        )
+        for ((expression, from, to) in cases) {
+            val range = AskQuestionTime.parse(expression, today).windows.single().filters()
+            assertEquals(expression, "$today $from", range.getString("from"))
+            assertEquals(expression, "$today $to", range.getString("to"))
+        }
+        val lastNight = AskQuestionTime.parse("昨晚", LocalDate(2027, 1, 1)).windows.single().filters()
+        assertEquals("2026-12-31 18:00", lastNight.getString("from"))
+        assertEquals("2026-12-31 23:59", lastNight.getString("to"))
+
+        val dst = AskQuestionTime.parse("2026-03-08凌晨", today).windows.single().filters()
+        val zone = TimeZone.of("America/New_York")
+        val from = AskTime.timestamp(dst.getString("from"), false, zone)
+        val until = AskTime.timestamp(dst.getString("to"), true, zone)
+        assertEquals("2026-03-08 05:00", AskTime.format(from, TimeZone.UTC))
+        assertEquals(5 * 3600000L, until - from)
+    }
+
+    @Test fun disjointPeriodsKeepTheirGapsAndInvalidDatesDoNotCrash() {
+        val parsed = AskQuestionTime.parse("周一和上周三上午开会说了什么", today)
+        assertEquals(listOf("2026-11-25 00:00", "2026-11-30 00:00"), parsed.windows.map { it.filters().getString("from") })
+        assertEquals("2026-11-25 11:59", parsed.windows.first().filters().getString("to"))
+        assertEquals(3, AskQuestionTime.parse("周一到周三", today).windows.single().days)
+        assertTrue(AskQuestionTime.parse("2月30日的方案", today).windows.isEmpty())
+        assertTrue(AskQuestionTime.parse("我的方案", today).windows.isEmpty())
+    }
+
+    @Test fun keywordsPreserveTermsAndAddShortHanFragmentsWithinToolLimit() {
+        fun words(question: String) = AskKeywords.from(listOf(AskQuestionTime.parse(question, today).withoutTime))
+        val destination = words("我想了解一下目的地")
+        assertTrue(destination.containsAll(listOf("了解", "目的地")))
+        assertEquals(listOf("抖音"), words("昨天刷了多久抖音"))
+        assertEquals(listOf("小说"), words("小说看了多少"))
+        assertEquals(listOf("自我", "Android", "241"), words("自我 Android 241"))
+        val long = words("会议讨论财务报销流程")
+        assertEquals("会议讨论财务报销流程", long.first())
+        assertTrue("报销" in long)
+        assertTrue(long.size <= 8)
+    }
+}

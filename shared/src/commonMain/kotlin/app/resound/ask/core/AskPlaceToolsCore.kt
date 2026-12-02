@@ -26,7 +26,8 @@ class AskPlaceToolsCore(
         val filters = JSONObject(args.toString()).apply { remove("place") }
         tools.query(name, filters) // 足迹关闭/未找到时也不能吞掉日期、关键词等参数错误。
         if (!enabled()) return tools.execute(name, filters, sources)
-            .put("notice", "没有开启足迹；以下是按原条件检索的结果，不能据此判断内容发生在该地点。")
+            .put("notice", FOOTPRINTS_DISABLED_NOTICE)
+            .put("unavailable", MissingEvidence("place", MissingReason.disabled).row())
         val from = filters.opt("from").takeIf { it is String }?.let { AskTime.timestamp(it as String, false, zone) } ?: Long.MIN_VALUE
         val to = filters.opt("to").takeIf { it is String }?.let { AskTime.timestamp(it as String, true, zone) } ?: Long.MAX_VALUE
         val stays = staysAt(place, from, to).mapNotNull {
@@ -41,6 +42,7 @@ class AskPlaceToolsCore(
                 .put("notice", "没找到：足迹里没有叫 $place 的地方（所查时间范围内）。" +
                     if (names.isEmpty()) "这段时间没有可用的停留地点。" else "这段时间去过：${names.joinToString("、")}。")
                 .put("places", JSONArray(names))
+                .put("unavailable", MissingEvidence("place", MissingReason.not_found).row())
         }
         return tools.execute(name, filters, sources, stays)
     }

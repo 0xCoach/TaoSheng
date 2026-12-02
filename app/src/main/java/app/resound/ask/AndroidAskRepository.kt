@@ -81,7 +81,7 @@ fun createAskRepository(
                 label.isNotEmpty() && question.contains(label, ignoreCase = true)
             }
         }
-    })
+    }, footprintsEnabled = { places.enabled() })
     val changes = AskChanges(database, onChanged = { EmbeddingScheduler.enqueue(context) })
     val suggestions = AskSuggestions(
         context.getSharedPreferences("ask-suggestions", Context.MODE_PRIVATE),

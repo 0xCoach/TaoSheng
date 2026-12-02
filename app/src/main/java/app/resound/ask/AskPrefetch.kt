@@ -6,11 +6,12 @@ import java.time.LocalDate
 internal class AskPrefetch(
     search: suspend (String, JSONObject, MutableList<AskSource>) -> JSONObject,
     matchesScreenApp: suspend (String, Long, Long) -> Boolean = { _, _, _ -> false },
+    footprintsEnabled: () -> Boolean = { true },
     today: () -> LocalDate = LocalDate::now,
 ) {
     val core = AskPrefetchCore({ name, args, sources -> search(name, JSONObject(args), sources).toString() },
         matchesScreenApp, kotlinx.datetime.TimeZone.of(java.time.ZoneId.systemDefault().id),
-        { kotlinx.datetime.LocalDate.parse(today().toString()) })
+        footprintsEnabled, { kotlinx.datetime.LocalDate.parse(today().toString()) })
     suspend fun read(question: String, context: AskContext?) = core.read(question, context)
     companion object {
         internal fun timeRange(question: String, today: LocalDate): JSONObject = JSONObject(

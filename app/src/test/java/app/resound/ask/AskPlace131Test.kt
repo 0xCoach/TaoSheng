@@ -139,6 +139,10 @@ class AskPlace131Test {
             val result = wrapper().execute(name, JSONObject(args.toString()).put("place", "公司"), sources)
             assertTrue(result.getString("notice").contains("没有开启足迹"))
             assertFalse(result.has("error"))
+            val unavailable = result.getJSONObject("unavailable")
+            assertEquals("place", unavailable.getString("source"))
+            assertEquals("disabled", unavailable.getString("reason"))
+            result.remove("unavailable")
             result.remove("notice")
             assertEquals(expected.toString(), result.toString())
         }

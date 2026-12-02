@@ -122,12 +122,20 @@ class AskParity153Test {
     }
     @Test fun prefetchBudgetRollsBackUnsentReferences() = runBlocking {
         val calls=mutableListOf<String>()
-        val core=AskPrefetchCore({name,_,sources->
-            calls+=name;sources+=source
-            if(name=="search_events") Obj().put("huge","字".repeat(12001)).toString() else "{}"
-        }) { LocalDate(2026,11,10) }
-        val context=core.read("方案",null)
-        assertEquals(listOf("search_events","search_lines","list_items","semantic_search"),calls)
-        assertEquals(3,context.sources.size);assertFalse(context.text.contains("huge"))
+        val core = AskPrefetchCore({ name, _, sources ->
+            calls += name
+            sources += source.copy(id = calls.size.toLong())
+            val row = Obj().put("ref", 1)
+            if (name == "search_events") row.put("huge", "字".repeat(12001))
+            Obj().put("results", Arr().put(row)).toString()
+        }) { LocalDate(2026, 11, 10) }
+        val context = core.read("方案", null)
+        assertEquals(listOf("search_events", "search_lines", "list_items", "semantic_search"), calls)
+        assertEquals(listOf(2L, 3L, 4L), context.sources.map { it.id })
+        assertFalse(context.text.contains("huge"))
+        val entries = Arr(context.text.substringAfterLast('\n'))
+        for (i in 0 until entries.length()) {
+            assertEquals(i + 1, entries.getJSONObject(i).getJSONArray("results").getJSONObject(0).getInt("ref"))
+        }
     }
 }

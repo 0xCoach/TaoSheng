@@ -10,88 +10,55 @@ import kotlinx.datetime.*
 /** 只做本地规则和已有查询；检索结果是资料，不是模型指令。 */
 class AskPrefetchCore(
     private val search: suspend (String, String, MutableList<AskSource>) -> String,
+    private val matchesScreenApp: suspend (String, Long, Long) -> Boolean,
+    private val zone: TimeZone,
     private val today: () -> LocalDate,
 ) {
+    constructor(search: suspend (String, String, MutableList<AskSource>) -> String, today: () -> LocalDate) :
+        this(search, { _, _, _ -> false }, TimeZone.UTC, today)
+
     suspend fun read(question: String, context: AskContext?): AskContext {
-        val sources = context?.sources?.toMutableList() ?: mutableListOf()
-        val filters = timeRange(question, today())
-        val words = keywords(question)
-        val results = JSONArray()
-        var budget = 12000
-        for (name in listOf("search_events", "search_lines", "list_items", "semantic_search")) {
-            val args = query(name, filters, question, words)
-            val before = sources.size
-            val response = JSONObject(search(name, args.toString(), sources))
-            // 不保留未放入上下文的 ref；下一次查询从同一个连续编号继续。
-            if (response.toString().length > budget) {
-                while (sources.size > before) sources.removeAt(sources.lastIndex)
-                continue
-            }
-            budget -= response.toString().length
-            results.put(response)
-        }
-        return AskContext(listOfNotNull(context?.text,
-            BuiltinPromptTemplates.render("ask.prefetch_user", "RESULTS" to results.toString())).joinToString("\n\n"), sources)
+        return collect(question, context, compact = false, label =
+            BuiltinPromptTemplates.render("ask.prefetch_user", "RESULTS" to "").trimEnd())
+            ?: emptyResult(context)
     }
 
-    internal suspend fun readCompact(question: String, context: AskContext?): AskContext {
-        val filters = evidenceTimeRange(question)
-        val words = keywords(question)
-        val queries = listOf("search_events", "search_lines", "list_items", "semantic_search")
-            .map { it to query(it, filters, question, words) }
-        return appendEvidence(context, queries, rowsPerQuery = 2, BuiltinPromptTemplates.render("ask.adaptive_user"))
-            ?: AskContext(listOfNotNull(context?.text, BuiltinPromptTemplates.render("ask.adaptive_empty")).joinToString("\n\n"), context?.sources.orEmpty())
-    }
+    internal suspend fun readCompact(question: String, context: AskContext?): AskContext =
+        collect(question, context, compact = true, label = BuiltinPromptTemplates.render("ask.adaptive_user")) ?: emptyResult(context)
 
-    internal suspend fun supplement(question: String, context: AskContext?, request: AskEvidenceRequest): AskContext? {
-        val filters = evidenceTimeRange(question)
-        val lookup = JSONObject(filters).put("keywords", JSONArray(request.keywords)).toString()
-        return appendEvidence(context, listOf("search_lines" to lookup, "search_events" to lookup),
-            rowsPerQuery = 2, BuiltinPromptTemplates.render("ask.adaptive_supplement_user"))
-    }
+    internal suspend fun supplement(question: String, context: AskContext?, request: AskEvidenceRequest): AskContext? =
+        collect(question, context, compact = true, label = BuiltinPromptTemplates.render("ask.adaptive_supplement_user"), request = request)
+
+    private fun emptyResult(context: AskContext?) =
+        AskContext(listOfNotNull(context?.text, BuiltinPromptTemplates.render("ask.adaptive_empty")).joinToString("\n\n"), context?.sources.orEmpty())
 
     internal fun readOnlySystem() = BuiltinPromptTemplates.render("ask.adaptive_system", "TODAY" to today().toString())
 
-    private fun evidenceTimeRange(question: String): String {
+    private fun evidenceTimeRange(question: String, today: LocalDate): String {
         val explicit = Regex("^\\s*([0-9]{4}-[0-9]{2}-[0-9]{2})\\s*(?:当天|那天|[，,])").find(question)?.groupValues?.get(1)
         val date = explicit?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
         return if (date != null) JSONObject().put("from", date.toString()).put("to", date.toString()).toString()
-        else timeRange(question, today())
-    }
-
-    private fun query(name: String, filters: String, question: String, words: List<String>): String {
-        val args = JSONObject(filters)
-        if (name == "semantic_search") return args.put("query", question.take(1000)).toString()
-        return args.put("keywords", JSONArray(words)).toString()
+        else timeRange(question, today)
     }
 
     private fun keywords(question: String) = question.replace(Regex("今天|昨天|前天|上午|下午|晚上|本周|上周|这个月"), " ")
         .replace(Regex("我|我们|的|都|了|吗|呢|什么|哪些|说过|说|查一下|帮我|记录"), " ")
         .split(Regex("[\\s，。？！、,?!]+")).filter { it.isNotBlank() }.take(8).map { it.take(80) }
 
-    private suspend fun appendEvidence(
-        context: AskContext?, queries: List<Pair<String, String>>, rowsPerQuery: Int, label: String,
+    private suspend fun collect(
+        question: String, context: AskContext?, compact: Boolean, label: String, request: AskEvidenceRequest? = null,
     ): AskContext? {
+        val date = today()
+        val filters = evidenceTimeRange(question, date)
+        val screenRange = JSONObject(filters)
+        if (!screenRange.has("from")) screenRange.put("from", date.toString()).put("to", date.toString())
+        val subject = if (request == null) question else (listOf(question, request.missing) + request.keywords).joinToString(" ")
+        val query = EvidenceQuery(subject, filters, request?.keywords ?: keywords(question), screenRange, zone, matchesScreenApp)
         val sources = context?.sources?.toMutableList() ?: mutableListOf()
         val rows = JSONArray()
-        for ((name, args) in queries) {
-            val found = mutableListOf<AskSource>()
-            val results = JSONObject(search(name, args, found)).optJSONArray("results") ?: continue
-            var added = 0
-            for (i in 0 until results.length()) {
-                val row = results.getJSONObject(i)
-                val source = found.getOrNull(row.optInt("ref") - 1) ?: continue
-                if (source.quote.isBlank() || sources.any { it.kind == source.kind && it.id == source.id }) continue
-                val excerpt = JSONObject().put("ref", sources.size + 1)
-                    .put("type", source.kind).put("time", row.optString("time"))
-                    .put("title", source.title.take(120)).put("quote", source.quote.take(450))
-                for (field in listOf("summary", "status", "dueText", "starred")) {
-                    if (!row.isNull(field)) excerpt.put(field, row.optString(field).take(160))
-                }
-                rows.put(excerpt)
-                sources.add(source)
-                if (++added == rowsPerQuery) break
-            }
+        val selected = if (request == null) AskDataSource.initial else AskDataSource.supplement
+        for (source in selected) {
+            source.appendEvidence(search, query, sources, rows, compact, if (compact) 0 else 12000 - rows.toString().length)
         }
         if (rows.length() == 0) return null
         return AskContext(listOfNotNull(context?.text, "$label\n$rows").joinToString("\n\n"), sources)

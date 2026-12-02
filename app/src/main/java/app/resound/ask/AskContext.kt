@@ -11,7 +11,7 @@ import org.json.JSONObject
 
 class AskContextReader(private val db: CaptureDatabase) : AskContextStore {
     private val core = AskContextCore(this)
-    suspend fun followUp(history: List<AskMessage>) = core.followUp(history)
+    suspend fun followUp(history: List<AskMessage>, followUp: Boolean? = null) = core.followUp(history, followUp)
     suspend fun read(source: AskSource) = core.read(source)
 
     override suspend fun refresh(source: AskSource): String? {

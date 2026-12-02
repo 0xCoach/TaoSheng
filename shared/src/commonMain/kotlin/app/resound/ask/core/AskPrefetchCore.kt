@@ -30,7 +30,12 @@ class AskPrefetchCore(
         collect(question, context, compact = true, label = BuiltinPromptTemplates.render("ask.adaptive_supplement_user"), request = request)
 
     private fun emptyResult(context: AskContext?) =
-        AskContext(listOfNotNull(context?.text, BuiltinPromptTemplates.render("ask.adaptive_empty")).joinToString("\n\n"), context?.sources.orEmpty())
+        append(context, BuiltinPromptTemplates.render("ask.adaptive_empty"), context?.currentSources.orEmpty())
+
+    private fun append(context: AskContext?, text: String, sources: List<AskSource>): AskContext {
+        if (context == null) return AskContext(text, sources)
+        return context.withCurrent(listOf(context.currentText, text).filter { it.isNotEmpty() }.joinToString("\n\n"), sources)
+    }
 
     internal fun readOnlySystem() = BuiltinPromptTemplates.render("ask.adaptive_system", "TODAY" to today().toString())
 
@@ -54,14 +59,14 @@ class AskPrefetchCore(
         if (!screenRange.has("from")) screenRange.put("from", date.toString()).put("to", date.toString())
         val subject = if (request == null) question else (listOf(question, request.missing) + request.keywords).joinToString(" ")
         val query = EvidenceQuery(subject, filters, request?.keywords ?: keywords(question), screenRange, zone, matchesScreenApp)
-        val sources = context?.sources?.toMutableList() ?: mutableListOf()
+        val sources = context?.currentSources?.toMutableList() ?: mutableListOf()
         val rows = JSONArray()
         val selected = if (request == null) AskDataSource.initial else AskDataSource.supplement
         for (source in selected) {
             source.appendEvidence(search, query, sources, rows, compact, if (compact) 0 else 12000 - rows.toString().length)
         }
         if (rows.length() == 0) return null
-        return AskContext(listOfNotNull(context?.text, "$label\n$rows").joinToString("\n\n"), sources)
+        return append(context, "$label\n$rows", sources)
     }
 
     companion object {

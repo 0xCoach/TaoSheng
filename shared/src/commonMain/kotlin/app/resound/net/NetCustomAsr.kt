@@ -40,6 +40,7 @@ suspend fun customRecognize(client: HttpClient, urls: List<String>, key: String,
     speakerFormat: CustomSpeakerFormat = CustomSpeakerFormat.Auto, hotwords: List<String> = emptyList()): AsrResult {
     if (urls.isEmpty() || model.isBlank()) throw AsrException(AsrError.Protocol)
     val phrases = CustomPhraseList.normalize(hotwords)
+    var missingStatus: Int? = null
     for (url in urls) {
         var format = if (speakerFormat == CustomSpeakerFormat.Diarized) "diarized_json" else formats?.format(url) ?: "verbose_json"
         var fallback = false
@@ -55,22 +56,33 @@ suspend fun customRecognize(client: HttpClient, urls: List<String>, key: String,
                 setBody(customMultipart(audio, model, prompt, boundary, format, if (withPhrases) phrases else emptyList()))
             }.execute { r ->
                 val code = r.status.value
-                if (code in setOf(401,403)) throw AsrException(AsrError.Auth, detail = "鉴权失败，请检查密钥")
-                if (format == "diarized_json" && withPhrases && code in 400..499 && code !in setOf(404, 405, 429)) {
-                    retryPlain = true
-                    return@execute null
-                }
-                if (format == "diarized_json" && code in 400..499 && code != 429)
-                    throw AsrException(AsrError.Protocol, detail = "这个模型不支持分说话人，请把说话人改成自动")
-                if (format == "verbose_json" && code in 400..499 && code != 429) {
+                if (code !in 200..299) {
                     val errorBody = r.limitedText(1_000_000, "识别响应不完整或格式异常")
-                    if (CustomAsrFormats.shouldFallback(code, errorBody)) {
+                    val diagnosis = serviceErrorKind(code, errorBody)
+                    if (code in setOf(404, 405) && serviceErrorKind(0, errorBody) == null &&
+                        format != "diarized_json" && !CustomAsrFormats.shouldFallback(code, errorBody)) {
+                        missingStatus = code
+                        return@execute null
+                    }
+                    if (diagnosis == null && format == "diarized_json" && withPhrases && code in 400..499) {
+                        retryPlain = true
+                        return@execute null
+                    }
+                    if ((diagnosis == null || (code == 404 && serviceErrorKind(0, errorBody) == null)) &&
+                        format == "verbose_json" && code in 400..499 &&
+                        CustomAsrFormats.shouldFallback(code, errorBody)) {
                         retry = true
                         return@execute null
                     }
+                    val type = when {
+                        code in setOf(401, 403) -> AsrError.Auth
+                        code >= 500 || code == 429 -> AsrError.Server
+                        else -> AsrError.Protocol
+                    }
+                    val detail = if (diagnosis == null && format == "diarized_json" && code in 400..499)
+                        "这个模型不支持分说话人，请把说话人改成自动" else type.human
+                    throw AsrException(type, detail = detail, status = code, diagnosis = diagnosis)
                 }
-                if (code in setOf(404,405)) return@execute null
-                if (code !in 200..299) throw AsrException(if (code >= 500 || code == 429) AsrError.Server else AsrError.Protocol)
                 val sentences = try { customTranscription(r.limitedText(1_000_000, "识别响应不完整或格式异常"), duration, separateSpeakers) }
                     catch(e: AsrException) { throw e }
                     catch(caught: IllegalArgumentException) {
@@ -97,7 +109,7 @@ suspend fun customRecognize(client: HttpClient, urls: List<String>, key: String,
             break
         }
     }
-    throw AsrException(AsrError.Protocol)
+    throw AsrException(AsrError.Protocol, status = missingStatus, diagnosis = missingStatus?.let { serviceErrorKind(it) })
 }
 
 /**

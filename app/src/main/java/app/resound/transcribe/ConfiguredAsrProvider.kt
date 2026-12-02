@@ -1,6 +1,9 @@
 package app.resound.transcribe
 
 import app.resound.diagnostics.FailureNotes
+import app.resound.diagnostics.DiagnosticService
+import app.resound.diagnostics.ServiceDiagnostics
+import app.resound.diagnostics.ServiceFailure
 
 import app.resound.net.AudioUpload
 import app.resound.net.androidNetwork
@@ -18,10 +21,30 @@ import java.util.concurrent.TimeUnit
 
 /** 自定义服务共用长超时客户端，按接口发送 OpenAI multipart 或千问 JSON。 */
 class CustomAsrProvider(private val settings: AndroidTranscribeSettings, private val hotwords: () -> List<String> = { emptyList() }) : AsrProvider {
-    override suspend fun recognize(audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit): AsrResult = withContext(Dispatchers.IO) {
+    override suspend fun recognize(audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit): AsrResult =
+        recognize(AudioUpload(audio.file.name, audio.format, audio.file.length()) { consume ->
+            audio.file.inputStream().use { input ->
+                val bytes = ByteArray(8192)
+                while (true) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                    val n = input.read(bytes)
+                    if (n < 0) break
+                    consume(bytes.copyOf(n))
+                }
+            }
+        }, audio.durationMillis, audio.separateSpeakers, key, beforeAudio)
+
+    internal suspend fun testConnection(key: String): AsrResult {
+        val bytes = silentWav()
+        return recognize(AudioUpload("silence.wav", "wav", bytes.size.toLong()) { it(bytes) },
+            1_000, false, key, {}, probe = true)
+    }
+
+    private suspend fun recognize(upload: AudioUpload, duration: Long, separateSpeakers: Boolean, key: String,
+        beforeAudio: suspend () -> Unit, probe: Boolean = false): AsrResult = withContext(Dispatchers.IO) {
         val api = settings.customApi.value
         val speakerFormat = settings.customSpeakerFormat.value
-        val attachPrompt = settings.customPrompt.value
+        val attachPrompt = !probe && settings.customPrompt.value
         val headers = settings.headers(TranscribeSource.Custom.name)
         val endpoint = settings.customEndpoint
         val model = settings.customModel
@@ -36,24 +59,14 @@ class CustomAsrProvider(private val settings: AndroidTranscribeSettings, private
             .followRedirects(false).followSslRedirects(false).build()
         val network = androidNetwork(http)
         try {
-            val upload = AudioUpload(audio.file.name, audio.format, audio.file.length()) { consume ->
-                audio.file.inputStream().use { input ->
-                    val bytes = ByteArray(8192)
-                    while(true) {
-                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        val n = input.read(bytes); if(n < 0) break
-                        consume(bytes.copyOf(n))
-                    }
-                }
-            }
             if (api == CustomAsrApi.Qwen) {
-                qwenRecognize(network, urls.single(), key, headers, upload, audio.durationMillis, model,
-                    if (attachPrompt) hotwords() else emptyList(), beforeAudio, audio.separateSpeakers)
+                qwenRecognize(network, urls.single(), key, headers, upload, duration, model,
+                    if (attachPrompt) hotwords() else emptyList(), beforeAudio, separateSpeakers)
             } else {
-                val sendHotwords = mode == CustomEndpointMode.Auto || attachPrompt
+                val sendHotwords = !probe && (mode == CustomEndpointMode.Auto || attachPrompt)
                 val prompt = if (sendHotwords) Hotwords.customPrompt(hotwords()) else null
-                customRecognize(network, urls, key, headers, upload, audio.durationMillis, model, prompt,
-                    java.util.UUID.randomUUID().toString(), beforeAudio, audio.separateSpeakers,
+                customRecognize(network, urls, key, headers, upload, duration, model, prompt,
+                    java.util.UUID.randomUUID().toString(), beforeAudio, separateSpeakers,
                     settings.customFormats(endpoint, model, mode), speakerFormat, if (sendHotwords) hotwords() else emptyList())
             }
         } catch(e:kotlinx.coroutines.CancellationException){throw e}
@@ -61,6 +74,15 @@ class CustomAsrProvider(private val settings: AndroidTranscribeSettings, private
         catch(e:java.io.IOException){throw AsrException(AsrError.Network,detail=modelServiceError(endpoint,e,AsrError.Network.human))}
     }
 }
+/** 一秒单声道 PCM 16 kHz，测试只发全零采样。 */
+private fun silentWav(): ByteArray {
+    val sampleBytes = 16_000 * 2
+    return java.nio.ByteBuffer.allocate(44 + sampleBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        .put("RIFF".toByteArray()).putInt(36 + sampleBytes).put("WAVEfmt ".toByteArray())
+        .putInt(16).putShort(1).putShort(1).putInt(16_000).putInt(32_000).putShort(2).putShort(16)
+        .put("data".toByteArray()).putInt(sampleBytes).array()
+}
+
 class ConfiguredAsrProvider(
     context: Context,
     private val settings: AndroidTranscribeSettings,
@@ -68,6 +90,7 @@ class ConfiguredAsrProvider(
     officialNetwork: () -> Boolean = { false },
     hotwords: () -> List<String> = { emptyList() },
 ) : SourceAsrProvider {
+    private val diagnostics = ServiceDiagnostics(context)
     private val doubao=DoubaoAsrProvider(AsrAudioReader(context.cacheDir), hotwords = hotwords, headers = { settings.headers(TranscribeSource.Doubao.name) },
         plan = { settings.doubaoPlan.value })
     private val local=LocalAsrProvider(context,settings,hotwords)
@@ -77,9 +100,29 @@ class ConfiguredAsrProvider(
         recognize(settings.source.value.takeUnless { it == TranscribeSource.OfficialCloud } ?: TranscribeSource.Local, audio, key, beforeAudio)
     override suspend fun recognize(source: TranscribeSource, audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit): AsrResult = when(source){
         // 073 审核：同批没有节省时长，默认不剪音，也不为剪音额外解码。
-        TranscribeSource.Doubao->doubao.recognize(audio,key,beforeAudio)
+        TranscribeSource.Doubao -> {
+            val plan = settings.doubaoPlan.value
+            diagnose(DiagnosticService.doubao(plan)) { doubao.recognize(audio, key, beforeAudio, plan) }
+        }
         TranscribeSource.Local->local.recognize(audio,key,beforeAudio)
-        TranscribeSource.Custom->custom.recognize(audio,key,beforeAudio)
+        TranscribeSource.Custom -> diagnose(settings.customDiagnosticService()) { custom.recognize(audio, key, beforeAudio) }
         TranscribeSource.OfficialCloud->cloud.recognize(audio,"",beforeAudio)
+    }
+
+    internal suspend fun testCloudConnection(source: TranscribeSource, key: String, plan: Boolean): CustomCapability? =
+        when (source) {
+            TranscribeSource.Doubao -> { doubao.testConnection(key, plan); null }
+            TranscribeSource.Custom -> custom.testConnection(key).customCapability
+            else -> error("当前转写服务不支持测试连接")
+        }
+
+    private suspend fun diagnose(service: DiagnosticService, request: suspend () -> AsrResult): AsrResult {
+        try {
+            return request().also { diagnostics.clear(service) }
+        } catch (e: AsrException) {
+            if (e.type !in setOf(AsrError.Audio, AsrError.Storage, AsrError.Interrupted))
+                diagnostics.record(service, ServiceFailure.from(e))
+            throw e
+        }
     }
 }

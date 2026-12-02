@@ -22,32 +22,53 @@ class DoubaoAsrProvider(
     /** #52：选了 Agent Plan 时连套餐专属地址；失败照常报错，不退回按量接口 */
     private val plan: () -> Boolean = { false },
 ) : AsrProvider {
-    override suspend fun recognize(audio: AsrAudio,key: String,beforeAudio: suspend () -> Unit): AsrResult {
-        val config = if (plan()) config.plan() else config
+    override suspend fun recognize(audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit): AsrResult =
+        recognize(audio, key, beforeAudio, plan())
+
+    internal suspend fun recognize(audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit, onPlan: Boolean): AsrResult {
+        val selected = if (onPlan) config.plan() else config
         return DoubaoConcurrency.global.withPermit {
             try {
                 withContext(Dispatchers.IO) {
-                    // 外层计时也覆盖音频准备，与旧实现一致。
-                    try { kotlinx.coroutines.withTimeout(config.timeoutFor(audio.durationMillis)) {
-                        measureAsr(AsrPart.Prepare) { reader.prepare(audio) }.use { prepared ->
-                            val connectId = java.util.UUID.randomUUID().toString()
-                            withAndroidSocket(client, connectId) { network, sockets, configureSocket ->
-                                NetDoubao(network,config,::gunzip,object : NetworkAsrMetrics {
-                                    override suspend fun <T> measure(part: String, block: suspend () -> T): T = measureAsr(AsrPart.valueOf(part),block)
-                                },sockets,configureSocket).recognize(audio.durationMillis,prepared.format,audio.separateSpeakers,
-                                    Hotwords.doubao(hotwords()),key,connectId,headers(),beforeAudio) { emit ->
-                                    AsrAudioReader.chunks(prepared,emit)
+                    try {
+                        kotlinx.coroutines.withTimeout(selected.timeoutFor(audio.durationMillis)) {
+                            measureAsr(AsrPart.Prepare) { reader.prepare(audio) }.use { prepared ->
+                                request(selected, audio.durationMillis, prepared.format, audio.separateSpeakers,
+                                    Hotwords.doubao(hotwords()), key, beforeAudio) { emit ->
+                                    AsrAudioReader.chunks(prepared, emit)
                                 }
                             }
                         }
-                    } } catch(e: kotlinx.coroutines.TimeoutCancellationException) {
+                    } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         throw AsrException(AsrError.Timeout)
                     }
                 }
-            } catch(e: AsrException) { if(e.concurrencyLimited) DoubaoConcurrency.global.reduce(); throw e }
+            } catch (e: AsrException) {
+                if (e.concurrencyLimited) DoubaoConcurrency.global.reduce()
+                throw e
+            }
         }
     }
+
+    internal suspend fun testConnection(key: String, onPlan: Boolean) {
+        request(if (onPlan) config.plan() else config, 0, "pcm", false, emptyList(), key, {},
+            authenticateOnly = true) {}
+    }
+
+    private suspend fun request(config: DoubaoConfig, duration: Long, format: String, separateSpeakers: Boolean,
+        words: List<String>, key: String, beforeAudio: suspend () -> Unit, authenticateOnly: Boolean = false,
+        chunks: suspend (suspend (ByteArray, Boolean) -> Unit) -> Unit): AsrResult {
+        val connectId = java.util.UUID.randomUUID().toString()
+        return withAndroidSocket(client, connectId) { network, sockets, configureSocket ->
+            NetDoubao(network, config, ::gunzip, object : NetworkAsrMetrics {
+                override suspend fun <T> measure(part: String, block: suspend () -> T): T =
+                    if (authenticateOnly) block() else measureAsr(AsrPart.valueOf(part), block)
+            }, sockets, configureSocket).recognize(duration, format, separateSpeakers, words, key, connectId,
+                headers(), beforeAudio, authenticateOnly, chunks)
+        }
+    }
+
     private fun gunzip(bytes: ByteArray,limit: Int): ByteArray = java.util.zip.GZIPInputStream(bytes.inputStream()).use { input ->
         val out = java.io.ByteArrayOutputStream()
         val block = ByteArray(8192)

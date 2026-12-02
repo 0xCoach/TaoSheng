@@ -263,6 +263,7 @@ class ResoundApp : Application() {
             updateProgress = { total, done -> transcripts.updateProgress(total, done); if (total > 0) PipelineProgress.progress(done, total) },
             identity = settings::queueIdentity, ready = { settings.queueReady }, networkAllowed = { sourceNetwork(settings.queueSource) })
         transcribeRunner.localResume = app.resound.transcribe.local.LocalResumeQueue(this)
+        settings.testCloudConnection = asrProvider::testCloudConnection
         settings.testWithCapability = { key, capability ->
             val file = File.createTempFile("asr-test-", ".ogg", cacheDir)
             try {

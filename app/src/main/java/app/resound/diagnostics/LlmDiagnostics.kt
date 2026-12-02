@@ -19,7 +19,14 @@ import kotlin.coroutines.CoroutineContext
 /** 只存类型、计数和配置标识。独立偏好不在任何备份白名单内。所有写入失败均不影响业务。 */
 class LlmDiagnostics(context: Context) {
     private val appContext = context.applicationContext
+    private val services by lazy { ServiceDiagnostics(appContext) }
     private val prefs get() = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    internal fun recordConnection(presetId: String, failure: ServiceFailure?) {
+        runCatching { services.record(DiagnosticService.llm(presetId), failure) }.onFailure {
+            FailureNotes.record("diagnostics/LlmDiagnostics.kt:connection", it)
+        }
+    }
 
     internal fun start(feature: String, preset: LlmPreset) = LlmResponseTrace(this, feature, preset)
 

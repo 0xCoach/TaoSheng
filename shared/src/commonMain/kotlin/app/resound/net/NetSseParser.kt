@@ -36,7 +36,7 @@ class NetSseParser(
         try {
             val json = Obj(payload)
             json.optJSONObject("usage")?.tokenUsage()?.let { diagnostics?.usage(it); onUsage(it.promptTokens, it.completionTokens) }
-            if (json.has("error")) throw NetLlmException(NetLlmError.Server)
+            if (json.has("error")) throw NetLlmClient.httpError(200, raw = json.toString())
             val choices = json.optJSONArray("choices") ?: return
             for (i in 0 until choices.length()) {
                 val choice = choices.getJSONObject(i)

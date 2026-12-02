@@ -5,6 +5,9 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import app.resound.diagnostics.FailureNotes
+import app.resound.diagnostics.DiagnosticService
+import app.resound.diagnostics.ServiceDiagnostics
+import app.resound.diagnostics.connectionResult
 import app.resound.digest.HeaderEntry
 import app.resound.digest.ServiceHeaders
 import app.resound.transcribe.local.LocalAsrLanguage
@@ -42,6 +45,18 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
         if (presetId == TranscribeSource.Custom.name) customSettings.invalidateAll()
         refreshReady(); onChanged()
     }
+    private val serviceDiagnostics = ServiceDiagnostics(context)
+    internal fun customDiagnosticService() = DiagnosticService.customAsr(customApi.value)
+    private fun diagnosticService(source: TranscribeSource, plan: Boolean, api: CustomAsrApi) = when (source) {
+        TranscribeSource.Doubao -> DiagnosticService.doubao(plan)
+        TranscribeSource.Custom -> DiagnosticService.customAsr(api)
+        else -> null
+    }
+    fun latestConclusion(source: TranscribeSource, plan: Boolean = doubaoPlan.value, api: CustomAsrApi = customApi.value) =
+        diagnosticService(source, plan, api)?.let(serviceDiagnostics::latestConclusion)
+    fun observeConclusion(source: TranscribeSource, plan: Boolean = doubaoPlan.value, api: CustomAsrApi = customApi.value) =
+        diagnosticService(source, plan, api)?.let(serviceDiagnostics::observeConclusion) ?: kotlinx.coroutines.flow.flowOf(null)
+
     private val formatPrefs = context.getSharedPreferences("custom-asr-formats", Context.MODE_PRIVATE)
     internal fun customFormats(endpoint: String, model: String, mode: CustomEndpointMode) = app.resound.net.CustomAsrFormats(
         ::keyFingerprint,
@@ -325,18 +340,28 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     override fun setIntervalMinutes(minutes: Int) = preferences.setIntervalMinutes(minutes)
     override fun setWifiOnly(value: Boolean) = preferences.setWifiOnly(value)
     internal var testWithCapability: suspend (String, (CustomCapability) -> Unit) -> Result<String> = { key, _ -> testKey(key) }
+    internal var testCloudConnection: (suspend (TranscribeSource, String, Boolean) -> CustomCapability?)? = null
     override suspend fun test(): Result<String> = withContext(Dispatchers.IO) {
         val ticket = customSettings.testTicket()
         val testedSource = source.value
+        val plan = doubaoPlan.value
+        val api = customApi.value
         if (testedSource == TranscribeSource.OfficialCloud)
             return@withContext Result.failure(IllegalStateException("请在“官方服务”里管理官方转写服务"))
-        val key = try { credential() } catch (caught: Exception) {
+        val key = try { credential(testedSource) } catch (caught: Exception) {
             FailureNotes.record("transcribe/AndroidTranscribeSettings.kt:158", caught)
             return@withContext Result.failure(IllegalStateException("密钥安全读取失败，请重新填写")) }
-        if (key.isBlank() && headers(source.value.name).isEmpty() && source.value != TranscribeSource.Custom) Result.failure(IllegalStateException("还没填写转写密钥"))
+        if (key.isBlank() && headers(testedSource.name).isEmpty() && testedSource != TranscribeSource.Custom) Result.failure(IllegalStateException("还没填写转写密钥"))
         else try {
             var capability: CustomCapability? = null
-            val result = testWithCapability(key) { capability = it }
+            val service = diagnosticService(testedSource, plan, api)
+            val cloudProbe = testCloudConnection
+            val configuration = identity()
+            val result = if (service != null && cloudProbe != null) {
+                connectionResult(onResult = { failure ->
+                    if (configuration == runCatching { identity() }.getOrNull()) serviceDiagnostics.record(service, failure)
+                }) { capability = cloudProbe(testedSource, key, plan) }
+            } else testWithCapability(key) { capability = it }
             if (result.isSuccess && testedSource == TranscribeSource.Custom && source.value == testedSource)
                 capability?.let { customSettings.tested(ticket, it) }
             result

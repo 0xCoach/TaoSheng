@@ -1,5 +1,6 @@
 package app.resound.redo
 
+import app.resound.prompts.BuiltinPromptTemplates
 import app.resound.context.SituationLookup
 import app.resound.update.UpdateDiagnostics
 
@@ -132,10 +133,10 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
             val bounded = SkillInputs.boundedLines(raw, skill.scope.speakers)
             val indexed = bounded.mapIndexed { i, l -> "L${i + 1}" to l }.toMap()
             val input = SkillInput(buildString {
-                appendLine("归属日期：$date；以下是这段时间重新整理后的事件：")
+                appendLine(BuiltinPromptTemplates.render("redo.skill_input_header", "DATE" to date.toString()))
                 events.filter { it.first.startAt < end && it.first.endAt > start }.forEach { (e, _) -> appendLine("${SkillInputs.time(e.startAt)}～${SkillInputs.time(e
                     .endAt)} ${e.title}：${e.summary}") }
-                appendLine("原话：")
+                appendLine(BuiltinPromptTemplates.render("skill.input_lines"))
                 indexed.forEach { (id, l) -> appendLine("[$id] ${SkillInputs.time(l.startAt)} ${SkillInputs.speaker(l)}：${l.text}") }
             }, indexed)
             val (preset, key) = digestSettings.skillCredentials(skill.presetId)

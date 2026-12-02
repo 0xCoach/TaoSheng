@@ -1,5 +1,6 @@
 package app.resound.things
 
+import app.resound.prompts.BuiltinPromptTemplates
 import app.resound.platform.legacyText
 import app.resound.platform.legacyValue
 import app.resound.platform.legacyLong
@@ -7,7 +8,7 @@ import app.resound.platform.SharedJson
 import kotlinx.serialization.json.*
 
 object ThingPromptRules {
-    fun system(template: String, today: String) = template.replace("{{CALENDAR}}", "今天：$today。事实时间以原话时间为准。")
+    fun system(template: String, today: String) = template.replace("{{CALENDAR}}", BuiltinPromptTemplates.render("things.calendar", "TODAY" to today))
     /** 不丢弃新原话；只裁剪参考资料。跨批问答保留最近十分钟的上下文。 */
     fun context(lines: List<ThingLine>, previous: List<ThingLine>): List<ThingLine> {
         val first = lines.minOfOrNull { it.startAt } ?: return emptyList()
@@ -25,7 +26,7 @@ object ThingPromptRules {
             put("speaker", l.speakerName ?: if (l.speakerPersonId == 0L) "我" else "未知"); put("text", l.text)
         } })
         return buildJsonObject {
-            put("mode", if (manual) "manual" else "live"); put("contextNote", "已处理过，只作参考，不得输出旧事实")
+            put("mode", if (manual) "manual" else "live"); put("contextNote", BuiltinPromptTemplates.render("things.processed_context_note"))
             put("context", rows(context)); put("lines", rows(lines))
             put("known", JsonArray(known.take(200).map { t -> buildJsonObject {
                 put("id", t.id); put("name", t.name); put("aliases", JsonArray(t.aliases.map(::JsonPrimitive)))

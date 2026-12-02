@@ -1,0 +1,14 @@
+// 单次注入回放用例，普通构建与测试不包含本目录。
+gradle.beforeProject { project ->
+    if (project.path == ':app') {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.android.sourceSets.test.java.srcDir(project.rootProject.file('tools/digest-smoke/kotlin'))
+        }
+    }
+}
+gradle.afterProject { p ->
+    if (p.path == ':app') p.tasks.withType(Test).configureEach {
+        inputs.property('digestReplayMode', System.getenv('DIGEST_251') ?: '')
+        outputs.upToDateWhen { false }
+    }
+}

@@ -372,7 +372,8 @@ class ResoundApp : Application() {
             app.resound.push.ChannelNotifier(app.resound.push.LocalNotifier(this), pushChannels), { reviewScheduler.schedule(it, changed = true) },
             dailyMemory = pushChannels::dispatchDailyMemory,
             beforeReview = { app.resound.review.ReviewPreparation.run(this) },
-            work = androidx.work.WorkManager.getInstance(this), hasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it) }, now = AppGraph.platform.now::now, zone = { java.time.ZoneId.of(AppGraph.platform.zone.zoneId()) }, io = AppGraph.platform.dispatchers.io)
+            work = androidx.work.WorkManager.getInstance(this), hasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it) }, now = AppGraph.platform.now::now, zone = { java.time.ZoneId.of(AppGraph.platform.zone.zoneId()) }, io = AppGraph.platform.dispatchers.io,
+            settings = digestSettings, modelRequest = llm::chatJson)
         val skillFiles = app.resound.skills.SkillFiles(this)
         val skillPhoneScheduler = app.resound.skills.SkillPhoneNotificationScheduler(this)
         val skillLocalNotifier = app.resound.push.LocalNotifier(this)

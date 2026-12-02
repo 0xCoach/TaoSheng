@@ -17,6 +17,8 @@ import app.resound.MainActivity
 import app.resound.data.CaptureDatabase
 import app.resound.data.TranscriptLineEntity
 import app.resound.digest.*
+import app.resound.official.strategy.FeatureAttempt
+import app.resound.official.strategy.FeatureStrategy
 import app.resound.usage.UsagePurpose
 import kotlinx.coroutines.*
 import java.time.LocalDate
@@ -30,14 +32,23 @@ internal fun createThings(context: Context, db: CaptureDatabase, scope: Coroutin
         if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset)) throw LlmException(LlmError.Auth)
         val nearby = emptyList<TranscriptLineEntity>()
         val selected = ThingPrompt.known(lines, nearby, known)
-        val system = ThingPrompt.system(template())
+        var system = ""
         val input = ThingPrompt.input(lines, nearby, selected, manual = true)
+        val task = FeatureStrategy()
+        lateinit var attempt: FeatureAttempt
         var reply: LlmReply? = null
         var resultCount = 0
         var outcome = "failed"
         try {
-            reply = settings.failover.request("寻物", db.memory(), UsagePurpose.Things, manualClient::chatJson)(preset, key, system, input)
-            return ThingPrompt.parse(reply.content, lines, selected.map { it.id }.toSet(), System.currentTimeMillis()).also {
+            val result = settings.failover.featureChat("寻物", preset, key, db.memory(), UsagePurpose.Things, prepare = { actual ->
+                attempt = task.resolve("things", actual)
+                system = ThingPrompt.system(attempt.prompt(template))
+                system to input
+            }) { actual, secret, a, b -> attempt.request { manualClient.chatJson(actual, secret, a, b) } }
+            reply = result
+            return attempt.parse(result.content, { it.isEmpty() }) {
+                ThingPrompt.parse(result.content, lines, selected.map { it.id }.toSet(), System.currentTimeMillis())
+            }.also {
                 resultCount = it.size; outcome = "ok"
             }
         } finally {

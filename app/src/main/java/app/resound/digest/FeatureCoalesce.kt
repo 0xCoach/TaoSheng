@@ -1,0 +1,68 @@
+package app.resound.digest
+
+import app.resound.data.MemoryDao
+import app.resound.diagnostics.FailureNotes
+import app.resound.digest.core.DigestCoalesce
+import app.resound.digest.core.DigestPrompt as CorePrompt
+import app.resound.official.strategy.FeatureAttempt
+import app.resound.official.strategy.FeatureStrategy
+import app.resound.usage.UsagePurpose
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.datetime.TimeZone
+import java.time.LocalDate
+
+private fun FeatureAttempt.mergeLimits() = DigestCoalesce.Limits(
+    gap = param("maxGapMinutes", (DigestCoalesce.MAX_GAP_MS / 60_000L).toInt()) * 60_000L,
+    span = param("maxSpanMinutes", (DigestCoalesce.MAX_SPAN_MS / 60_000L).toInt()) * 60_000L,
+    calls = param("maxMergesPerBatch", DigestCoalesce.MAX_MERGE_CALLS),
+)
+
+private class MechanicalMerge : Exception()
+
+internal suspend fun coalesceWithStrategy(
+    parsed: Pair<List<DigestPrompt.ParsedEvent>, List<DigestPrompt.ParsedItem>>,
+    settings: AndroidDigestSettings, preset: LlmPreset, key: String, memory: MemoryDao,
+    template: () -> String, appName: String, networkAllowed: () -> Boolean = { true },
+    request: suspend (Int, LlmPreset, String, String, String) -> LlmReply,
+): Pair<List<DigestPrompt.ParsedEvent>, List<DigestPrompt.ParsedItem>> {
+    val task = FeatureStrategy()
+    var limits = task.resolve("merge", settings.failover.expected(preset)).mergeLimits()
+    val (events, items) = DigestCoalesce.coalesceResolved(parsed.first.map { it.core() }, parsed.second.map { it.core() }, { limits }) { index, calls, group ->
+        if (!networkAllowed()) return@coalesceResolved null
+        lateinit var attempt: FeatureAttempt
+        var parts: List<CorePrompt.ParsedEvent> = group(limits)
+        val reply = try {
+            settings.failover.featureChat("合并事件", preset, key, memory, UsagePurpose.Digest, prepare = { actual ->
+                attempt = task.resolve("merge", actual)
+                limits = attempt.mergeLimits()
+                parts = group(limits)
+                val prompt = attempt.prompt(template)
+                if (parts.size == 1 || calls >= limits.calls || prompt.isBlank()) throw MechanicalMerge()
+                MergePrompt.system(prompt, LocalDate.now(), appName) to DigestCoalesce.mergeInput(parts, TimeZone.currentSystemDefault())
+            }) { actual, secret, system, input ->
+                attempt.request { request(index, actual, secret, system, input) }
+            }
+        } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        val rewritten = reply?.let {
+            val event = DigestCoalesce.parseMerged(it.content, parts)
+            attempt.report(when {
+                it.content.isBlank() -> "empty"
+                event == null -> "format_error"
+                else -> "ok"
+            })
+            try {
+                withContext(NonCancellable) {
+                    memory.addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, UsagePurpose.Digest, it.cachedTokens)
+                }
+                event
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                FailureNotes.record("digest/merge/usage", e)
+                null
+            }
+        }
+        DigestCoalesce.MergeResult(parts.size, rewritten)
+    }
+    return events.map { it.android() } to items.map { it.android() }
+}

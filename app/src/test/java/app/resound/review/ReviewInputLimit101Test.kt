@@ -3,11 +3,16 @@ package app.resound.review
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
+import app.resound.AppGraph
 import app.resound.data.*
 import app.resound.digest.*
+import app.resound.official.StrategyProvider
+import app.resound.official.StrategyValues
+import app.resound.official.StrategyVersion
 import app.resound.push.Notifier
 import app.resound.push.PushTopic
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.toResponseBody
@@ -108,6 +113,46 @@ class ReviewInputLimit101Test {
             { _, _, _, _ -> error("不得发请求") }) { repo ->
             assertFalse(repo.run(date, false))
             assertEquals("内容超出所选模型的容量，请换用容量更大的模型", repo.state.value.lastError)
+        }
+    }
+
+    @Test fun officialEventLimitUsesSameSourcesForPromptAndReviewCitations() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java)
+            .setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val previous = AppGraph.strategyProvider
+        val outcomes = mutableListOf<String>()
+        AppGraph.strategyProvider = StrategyProvider({ StrategyValues() }, {
+            mapOf("review" to StrategyVersion("review-v1", "rollout", StrategyValues(
+                mapOf("review" to "回顾 {{TODAY}}"), mapOf("maxEvents" to 1))))
+        }) { _, _, _, outcome -> outcomes += outcome }
+        val settings = AndroidDigestSettings(context, LlmClient())
+        val official = OfficialLlmProvider.entry.preset()
+        val repo = RoomReviewRepository(db.review(), db.memory(), context.getSharedPreferences("review246", 0), scope,
+            { official to "" }, { _, _, _, _ -> error("应当取得实际服务的配置") }, { "内置" }, "涛声",
+            object : Notifier {
+                override suspend fun send(title: String, body: String, deepLink: String?, topic: PushTopic?) = Unit
+            }, {}, now = { at + 22 * 3600000 }, zone = { zone }, io = Dispatchers.IO, settings = settings,
+            modelRequest = { _, _, system, source ->
+                assertTrue(system.startsWith("回顾 $date"))
+                val input = JSONObject(source)
+                assertEquals(1L, input.getJSONArray("events").getJSONObject(0).getLong("id"))
+                assertEquals(1, input.getJSONArray("events").length())
+                assertEquals(1, input.getJSONArray("standalone_items").length())
+                LlmReply(response.replace("}]}]}", "},{\"text\":\"被排除的事件\",\"eventId\":2}]}]}"), 0, 0)
+            })
+        try {
+            db.memory().insertEvent(event(1))
+            db.memory().insertEvent(event(2))
+            db.memory().insertItems(listOf(item(3, null)))
+            assertFalse(repo.run(date, false))
+            assertNull(repo.state.value.lastError)
+            assertEquals(listOf("ok"), outcomes)
+            assertTrue(repo.recent().first().single().sections.flatMap { it.eventIds }.all { it == 1L })
+        } finally {
+            AppGraph.strategyProvider = previous
+            scope.cancel()
+            db.close()
         }
     }
 

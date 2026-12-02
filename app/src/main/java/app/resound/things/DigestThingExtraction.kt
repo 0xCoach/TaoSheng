@@ -9,6 +9,10 @@ import app.resound.data.CaptureDatabase
 import app.resound.data.EventEntity
 import app.resound.data.TranscriptLineEntity
 import app.resound.digest.DigestPrompt
+import app.resound.official.strategy.FeatureAttempt
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 
 /** 自动寻物复用整理请求；本类不持有 LLM 客户端，不发起任何网络请求。 */
 class DigestThingExtraction internal constructor(
@@ -20,7 +24,22 @@ class DigestThingExtraction internal constructor(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     internal data class Batch(val lines: List<TranscriptLineEntity>, val eligible: Set<Long>,
-        val known: Set<Long>, val revision: Long, val system: String, val input: String)
+        val known: Set<Long>, val revision: Long, val input: String)
+
+    internal fun system(strategy: FeatureAttempt): String =
+        DigestThingRules.system(strategy.prompt(template), java.time.LocalDate.now().toString())
+
+    internal fun report(strategy: FeatureAttempt, content: String) {
+        val array = runCatching {
+            val normalized = runCatching { app.resound.digest.core.normalizedDigest(content) }.getOrDefault(content)
+            (Json.parseToJsonElement(normalizeThingJson(normalized)) as? JsonObject)?.get("things") as? JsonArray
+        }.getOrNull()
+        strategy.report(when {
+            content.isBlank() || array?.isEmpty() == true -> "empty"
+            array == null -> "format_error"
+            else -> "ok"
+        })
+    }
 
     internal suspend fun prepare(lines: List<TranscriptLineEntity>): Batch? {
         initialize()
@@ -32,9 +51,8 @@ class DigestThingExtraction internal constructor(
         val catalog = things(rows, db.things().allRecords()).sortedByDescending { t -> rows.first { it.id == t.id }.updatedAt }
         val previous = ThingPrompt.context(lines, db.things().context(lines.minOf { it.id } - 1).reversed())
         val selected = ThingPrompt.known(lines, previous, catalog)
-        val rules = DigestThingRules.system(template(), java.time.LocalDate.now().toString())
         val input = DigestThingRules.input(lines.map { it.shared() }, previous.map { it.shared() }, selected, eligible)
-        return Batch(lines, eligible, selected.map { it.id }.toSet(), state.revision, rules, input)
+        return Batch(lines, eligible, selected.map { it.id }.toSet(), state.revision, input)
     }
 
     /** 整理与寻物同事务入库；寻物格式问题不触发另一轮付费请求。 */

@@ -22,22 +22,25 @@ object DigestCoalesce {
     private const val MEDIA = "媒体"
     private const val SELF = "我"
 
+    data class Limits(val gap: Long = MAX_GAP_MS, val span: Long = MAX_SPAN_MS, val calls: Int = MAX_MERGE_CALLS)
+
     /** 场景可由用户在提示词里自定义，这里只把空值记为“其他” */
     fun scene(raw: String?): String = raw?.trim()?.takeIf { it.isNotEmpty() } ?: "其他"
 
     /** 按时间顺序把可以合并的相邻事件分组，返回每组的下标 */
     fun groups(events: List<DigestPrompt.ParsedEvent>): List<List<Int>> {
         val out = mutableListOf<MutableList<Int>>()
+        val limits = Limits()
         events.forEachIndexed { index, event ->
             val group = out.lastOrNull()
-            if (group != null && joins(events[group.first()], events[group.last()], event)) group += index
+            if (group != null && joins(events[group.first()], events[group.last()], event, limits)) group += index
             else out += mutableListOf(index)
         }
         return out
     }
 
-    private fun joins(first: DigestPrompt.ParsedEvent, previous: DigestPrompt.ParsedEvent, next: DigestPrompt.ParsedEvent): Boolean {
-        if (next.startAt - previous.endAt >= MAX_GAP_MS || next.endAt - first.startAt > MAX_SPAN_MS) return false
+    private fun joins(first: DigestPrompt.ParsedEvent, previous: DigestPrompt.ParsedEvent, next: DigestPrompt.ParsedEvent, limits: Limits): Boolean {
+        if (next.startAt - previous.endAt >= limits.gap || next.endAt - first.startAt > limits.span) return false
         if ((previous.scene == MEDIA) != (next.scene == MEDIA)) return false
         // 两边都叫得出人、却没有一个共同的人：换了一拨人，不合并
         val a = previous.people.filter { it != SELF }.toSet(); val b = next.people.filter { it != SELF }.toSet()
@@ -94,22 +97,41 @@ object DigestCoalesce {
         events: List<DigestPrompt.ParsedEvent>,
         items: List<DigestPrompt.ParsedItem>,
         merge: (suspend (Int, List<DigestPrompt.ParsedEvent>) -> String?)? = null,
+    ): Pair<List<DigestPrompt.ParsedEvent>, List<DigestPrompt.ParsedItem>> = coalesceResolved(events, items, { Limits() }) { index, _, group ->
+        val parts = group(Limits())
+        val reply = try { merge?.invoke(index, parts) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        MergeResult(parts.size, reply?.let { parseMerged(it, parts) })
+    }
+
+    data class MergeResult(val size: Int, val event: DigestPrompt.ParsedEvent?)
+
+    /** 备用服务可以按自己的限制重新选择本组，已处理的组不受影响。 */
+    suspend fun coalesceResolved(
+        events: List<DigestPrompt.ParsedEvent>,
+        items: List<DigestPrompt.ParsedItem>,
+        limits: () -> Limits,
+        merge: suspend (Int, Int, (Limits) -> List<DigestPrompt.ParsedEvent>) -> MergeResult?,
     ): Pair<List<DigestPrompt.ParsedEvent>, List<DigestPrompt.ParsedItem>> {
         val normalized = events.map { it.copy(scene = scene(it.scene)) }
-        val groups = groups(normalized)
-        if (groups.all { it.size == 1 }) return normalized to items
-        var calls = 0
-        val merged = groups.mapIndexed { index, group ->
-            val parts = group.map { normalized[it] }
-            if (parts.size == 1) return@mapIndexed parts.single()
-            val reply = if (merge != null && calls < MAX_MERGE_CALLS) {
-                calls++
-                try { merge(index, parts) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-            } else null
-            reply?.let { parseMerged(it, parts) } ?: mechanical(parts)
-        }
+        val merged = mutableListOf<DigestPrompt.ParsedEvent>()
         val owner = IntArray(normalized.size)
-        groups.forEachIndexed { index, group -> group.forEach { owner[it] = index } }
+        var start = 0
+        var calls = 0
+        while (start < normalized.size) {
+            fun group(config: Limits): List<DigestPrompt.ParsedEvent> {
+                var end = start + 1
+                while (end < normalized.size && joins(normalized[start], normalized[end - 1], normalized[end], config)) end++
+                return normalized.subList(start, end)
+            }
+            val config = limits()
+            val parts = group(config)
+            val rewritten = if (parts.size > 1 && calls < config.calls) merge(merged.size, calls, ::group) else null
+            val actual = rewritten?.let { normalized.subList(start, start + it.size) } ?: parts
+            if (rewritten != null && actual.size > 1) calls++
+            for (index in start until start + actual.size) owner[index] = merged.size
+            merged += rewritten?.event ?: if (actual.size == 1) actual.single() else mechanical(actual)
+            start += actual.size
+        }
         return merged to items.map { it.copy(eventIndex = owner[it.eventIndex]) }
     }
 }

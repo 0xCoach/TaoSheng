@@ -9,6 +9,7 @@ import app.resound.data.*
 import app.resound.digest.LlmPreset
 import app.resound.digest.snapshot
 import app.resound.digest.core.ReviewClock
+import app.resound.digest.core.ReviewInput as PromptInput
 import app.resound.digest.core.ReviewPrompt as CorePrompt
 import app.resound.platform.ZoneProvider
 import app.resound.usage.UsagePurpose
@@ -39,6 +40,7 @@ class ReviewStoreRepository(
     private val presentationChanges: () -> Flow<Unit>, private val decorate: suspend (DailyReview) -> DailyReview,
     private val saveDailyAt: (Int) -> Unit, private val savePush: (Boolean) -> Unit,
     private val saveError: (String?, String?) -> Unit,
+    private val modelReview: (suspend (LlmPreset, String, LocalDate, PromptInput, TimeZone, Int) -> ReviewReply)? = null,
 ) : ReviewRepository {
     private val gate = Mutex()
     private val mutable = MutableStateFlow(ReviewState(false, initial.lastError?.let { if (it.startsWith("生成失败：")) REVIEW_FAILURE else it },
@@ -121,18 +123,22 @@ class ReviewStoreRepository(
                 } else {
                     val (preset, key) = credentials()
                     if (key.isBlank() && !allowsEmptyKey(preset) && !hasBackup(preset)) { error("还没填写整理模型的密钥", date); return@withLock false }
-                    val system = CorePrompt.system(template(), appName)
-                    val rawInput = CorePrompt.input(date, source.snapshot(), timezone, minutes)
-                    val input = try { ReviewInputBudgetRules.fit(rawInput, system, inputChars(preset)) }
-                    catch (e: LlmInputLimitException) { if (hasBackup(preset)) rawInput else throw e }
-                    val reply = chat(preset, key, system, input)
+                    val material = source.snapshot()
+                    val reply = modelReview?.invoke(preset, key, date, material, timezone, minutes) ?: run {
+                        val system = CorePrompt.system(template(), appName)
+                        val rawInput = CorePrompt.input(date, material, timezone, minutes)
+                        val input = try { ReviewInputBudgetRules.fit(rawInput, system, inputChars(preset)) }
+                        catch (e: LlmInputLimitException) { if (hasBackup(preset)) rawInput else throw e }
+                        chat(preset, key, system, input)
+                    }
                     // 格式错误的成功调用也实际消耗了 token。
                     memory.addUsage(Instant.fromEpochMilliseconds(now()).toLocalDateTime(timezone).date.toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Review, reply.cachedTokens)
                     model = reply.actualModel ?: preset.model
-                    try { CorePrompt.parse(reply.content, source.snapshot(), timezone) }
+                    try { CorePrompt.parse(reply.content, reply.source ?: material, timezone).also { reply.report("ok") } }
                     catch (e: CancellationException) { throw e }
                     catch (caught: Exception) {
                         FailureNotes.record("review/ReviewStoreRepository.kt:128", caught)
+                        reply.report(if (reply.content.isBlank()) "empty" else "format_error")
 
                         error("模型返回的格式不对，换个模型或稍后再试", date)
                         return@withLock false
@@ -179,5 +185,6 @@ class ReviewStoreRepository(
 }
 
 data class ReviewStoredSettings(val lastError: String?, val dailyAtMinutes: Int, val pushEnabled: Boolean, val lastErrorDate: String?)
-data class ReviewReply(val content: String, val promptTokens: Long, val completionTokens: Long, val actualModel: String?, val cachedTokens: Long = 0)
+data class ReviewReply(val content: String, val promptTokens: Long, val completionTokens: Long, val actualModel: String?, val cachedTokens: Long = 0,
+    val source: PromptInput? = null, val report: (String) -> Unit = {})
 data class ReviewFailure(val message: String, val retryable: Boolean)

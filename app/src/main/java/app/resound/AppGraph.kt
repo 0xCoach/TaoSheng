@@ -72,6 +72,7 @@ object AppGraph {
     /** 官方额度（卡 A2 装配；未装配时设置里不显示入口） */
     var official: app.resound.official.OfficialService? = null
     var strategyProvider: app.resound.official.StrategyProvider? = null
+    internal var recordStrategyVersion: (String, String) -> Unit = { _, _ -> }
     var officialSettings: app.resound.official.OfficialSettings? = null
     internal val officialSupportId get() = (officialSettings as? app.resound.official.AndroidOfficialSettings)?.supportId
     var officialLlm: app.resound.official.OfficialLlm? = null

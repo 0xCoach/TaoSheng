@@ -8,6 +8,9 @@ import app.resound.net.NetReply
 import app.resound.net.NetSseParser
 import app.resound.net.NetStreamReply
 import app.resound.net.NetworkTrace
+import app.resound.net.ServiceErrorKind
+import io.ktor.client.network.sockets.ConnectTimeoutException
+import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.CancellationException
@@ -43,6 +46,7 @@ class OfficialLlm(
     private val now: () -> Long,
     /** 服务端开了体验通道时，体验点走单独的服务商：按处理方名单判断，用体验点的请求带上 experienceConsent */
     private val experienceChannel: Boolean = false,
+    private val socketTimedOut: (IOException) -> Boolean = { false },
     private val newRequestId: () -> String,
 ) {
     val featureBlockers = client.featureBlockers
@@ -173,8 +177,13 @@ class OfficialLlm(
                         acceptCharge(it, data, feature)
                     }
                     if (status !in 200..299) {
-                        val json = inspect(source.readOfficialText()) ?: throw OfficialException(OfficialError.Unknown)
-                        throw parseError(json)
+                        val error = inspect(source.readOfficialText())?.let(::parseError) ?: OfficialException(OfficialError.Unknown)
+                        if (feature == OfficialFeature.Digest && (status == 408 || status == 504) &&
+                            error.error in setOf(OfficialError.Upstream, OfficialError.Unknown)) {
+                            throw NetLlmException(NetLlmError.OfficialTemporary, status, officialError = error.error,
+                                diagnosis = ServiceErrorKind.Timeout)
+                        }
+                        throw error
                     }
                     read(contentType, source) { data ->
                         val frame = inspect(data) ?: throw NetLlmException(NetLlmError.Format)
@@ -193,7 +202,12 @@ class OfficialLlm(
             throw e
         } catch (e: CancellationException) {
             throw e
-        } catch (_: IOException) {
+        } catch (e: IOException) {
+            if (feature == OfficialFeature.Digest &&
+                (e is HttpRequestTimeoutException || e is ConnectTimeoutException || socketTimedOut(e))) {
+                throw NetLlmException(NetLlmError.OfficialTemporary, detail = "暂时无法连接官方整理服务，请稍后再试",
+                    officialError = OfficialError.Network, diagnosis = ServiceErrorKind.Timeout)
+            }
             throw OfficialException(OfficialError.Network)
         }
     }

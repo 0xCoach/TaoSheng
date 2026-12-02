@@ -7,6 +7,11 @@ import app.resound.data.*
 import app.resound.digest.*
 import app.resound.push.*
 import app.resound.platform.ZoneProvider
+import app.resound.digest.core.ReviewPrompt as CorePrompt
+import app.resound.digest.core.ReviewInput as PromptInput
+import app.resound.official.strategy.FeatureAttempt
+import app.resound.official.strategy.FeatureStrategy
+import app.resound.usage.UsagePurpose
 import kotlinx.coroutines.*
 import java.time.LocalDate
 import java.time.ZoneId
@@ -22,6 +27,8 @@ class RoomReviewRepository(
     dailyMemory: suspend (LocalDate) -> Unit = {}, beforeReview: suspend () -> Boolean = { true },
     work: androidx.work.WorkManager? = null, hasBackup: (LlmPreset) -> Boolean = { false },
     io: CoroutineDispatcher,
+    settings: AndroidDigestSettings? = null,
+    modelRequest: suspend (LlmPreset, String, String, String) -> LlmReply = chat,
 ) : ReviewRepository {
     private var generation: ManualReviewGeneration? = null
     private val store = ReviewStoreRepository(dao, memory,
@@ -35,7 +42,22 @@ class RoomReviewRepository(
         { generation?.isActive() == true }, EnvSoundPresentation::changes,
         EnvSoundPresentation::decorate,
         { prefs.edit().putInt("dailyAtMinutes", it).apply() }, { prefs.edit().putBoolean("pushEnabled", it).apply() },
-        { message, date -> prefs.edit().putString("lastError", message).putString("lastErrorDate", date).apply() })
+        { message, date -> prefs.edit().putString("lastError", message).putString("lastErrorDate", date).apply() },
+        modelReview = settings?.let { configured ->
+            { preset, key, date, material, timezone, minutes ->
+                val task = FeatureStrategy()
+                lateinit var attempt: FeatureAttempt
+                var source = material
+                val reply = configured.failover.featureChat("回顾", preset, key, memory, UsagePurpose.Review, prepare = { actual ->
+                    attempt = task.resolve("review", actual)
+                    source = limitReviewEvents(material, attempt.param("maxEvents"))
+                    val system = CorePrompt.system(attempt.prompt(template, date.toString()), appName)
+                    val input = CorePrompt.input(date, source, timezone, minutes)
+                    system to ReviewInputBudgetRules.fit(input, system, LlmInputBudget.inputChars(actual))
+                }) { actual, secret, system, input -> attempt.request { modelRequest(actual, secret, system, input) } }
+                ReviewReply(reply.content, reply.promptTokens, reply.completionTokens, reply.actualModel, reply.cachedTokens, source, attempt::report)
+            }
+        })
     init {
         generation = work?.let { ManualReviewGeneration(it, scope, store::generationChanged,
             { date, message -> store.generationFailed(date.toKotlinLocalDate(), message) }) }
@@ -57,4 +79,11 @@ class RoomReviewRepository(
         if (notifier is ChannelNotifier) notifier.send(title, body, link, PushTopic.DailyReview, remoteReview = store.review(row))
         else notifier.send(title, body, link, PushTopic.DailyReview)
     }
+}
+
+internal fun limitReviewEvents(source: PromptInput, maxEvents: Int?): PromptInput {
+    if (maxEvents == null || source.events.size <= maxEvents) return source
+    val ids = source.events.sortedByDescending { it.starred }.take(maxEvents).mapTo(hashSetOf()) { it.id }
+    return source.copy(events = source.events.filter { it.id in ids },
+        items = source.items.filter { it.eventId == null || it.eventId in ids })
 }

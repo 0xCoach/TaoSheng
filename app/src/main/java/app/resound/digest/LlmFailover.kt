@@ -129,11 +129,14 @@ class LlmFailover(
     }
     private suspend fun <T> execute(feature: String, primary: LlmPreset, key: String,
         selected: LlmPreset = primary, officialFeature: OfficialFeature = OfficialFeature.Digest,
-        canSwitch: () -> Boolean = { true }, previousServices: Set<String> = emptySet(), call: suspend (LlmPreset, String) -> T): Pair<T, LlmPreset> {
+        canSwitch: () -> Boolean = { true }, previousServices: Set<String> = emptySet(), preferred: LlmPreset? = null,
+        call: suspend (LlmPreset, String) -> T): Pair<T, LlmPreset> {
         val on = enabled.value && canSwitch()
         val context = kotlin.coroutines.coroutineContext
         val splits = context[LlmSplitsOnSlow.Key] != null || context[app.resound.topic.core.TopicRequestContext] != null
-        val available = candidates(primary, key, on).filter { it.preset.id !in previousServices }
+        val available = candidates(primary, key, on).filter { it.preset.id !in previousServices }.let { list ->
+            if (preferred == null) list else list.sortedBy { it.preset.id != preferred.id }
+        }
         return rules.execute(primary, available, on, canSwitch, switched = { p, reason ->
             recent.value = LlmSwitch(now(), feature, primary.name + " / " + primary.model, p.name + " / " + p.model, reason)
             recent.value?.let { diagnostics.switched(it.at, it.originalModel, it.actualModel, it.reason) }
@@ -162,11 +165,19 @@ class LlmFailover(
     suspend fun chat(feature: String, primary: LlmPreset, key: String, system: String, user: String,
         request: suspend (LlmPreset, String, String, String) -> LlmReply,
         failedUsage: suspend (LlmReply) -> Unit = {},
+    ): LlmReply = chatPrepared(feature, primary, key, failedUsage = failedUsage, prepare = { system to user }, request = request)
+
+    internal suspend fun chatPrepared(feature: String, primary: LlmPreset, key: String,
+        preferred: LlmPreset? = null,
+        failedUsage: suspend (LlmReply) -> Unit = {},
+        prepare: suspend (LlmPreset) -> Pair<String, String>,
+        request: suspend (LlmPreset, String, String, String) -> LlmReply,
     ): LlmReply {
         val officialFeature = kotlin.coroutines.coroutineContext[OfficialLlmRequest]?.feature ?: OfficialFeature.Digest
-        val (reply, actual) = execute(feature, primary, key, officialFeature = officialFeature) { p, secret ->
+        val (reply, actual) = execute(feature, primary, key, officialFeature = officialFeature, preferred = preferred) { p, secret ->
             try {
                 if (secret.isBlank() && !p.allowsEmptyKey() && !providers.hasHeaderAuth(p.id)) throw LlmException(LlmError.Auth)
+                val (system, user) = prepare(p)
                 if (system.length.toLong() + user.length > LlmInputBudget.inputChars(p)) throw LlmInputLimitException()
                 request(p, secret, system, user)
             } catch (e: LlmException) {
@@ -185,6 +196,14 @@ class LlmFailover(
         }
         if (purpose == UsagePurpose.Ask) withContext(OfficialLlmRequest(OfficialFeature.Ask)) { run() } else run()
     }
+
+    internal suspend fun featureChat(feature: String, primary: LlmPreset, key: String,
+        dao: MemoryDao, purpose: UsagePurpose,
+        prepare: suspend (LlmPreset) -> Pair<String, String>,
+        request: suspend (LlmPreset, String, String, String) -> LlmReply,
+    ) = chatPrepared(feature, primary, key, failedUsage = {
+        dao.addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, purpose, it.cachedTokens)
+    }, prepare = prepare, request = request)
 
     /** 一轮问答共用 Session；跨工具轮次或出处修复也不能在已输出后切换。 */
     class StreamSession(var primary: LlmPreset, var key: String) {

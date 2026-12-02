@@ -79,4 +79,19 @@ class DigestCoalesceTest {
         assertEquals(20, merged.size)
         assertEquals(DigestCoalesce.MAX_MERGE_CALLS, calls)
     }
+
+    @Test fun switchedLimitsRegroupRemainingEventsAndCapRewrites() = runBlocking {
+        val events = listOf(event(0, 4), event(5, 8), event(9, 11), event(14, 16), event(17, 20), event(25, 27))
+        var limits = DigestCoalesce.Limits()
+        var requests = 0
+        val (merged, items) = DigestCoalesce.coalesceResolved(events, listOf(item(2), item(4)), { limits }) { _, _, group ->
+            assertEquals(3, group(limits).size)
+            limits = DigestCoalesce.Limits(gap = 3 * min, span = 8 * min, calls = 1)
+            requests++
+            DigestCoalesce.MergeResult(group(limits).size, null)
+        }
+        assertEquals(1, requests)
+        assertEquals(listOf(0L, 9 * min, 14 * min, 25 * min), merged.map { it.startAt })
+        assertEquals(listOf(1, 2), items.map { it.eventIndex })
+    }
 }

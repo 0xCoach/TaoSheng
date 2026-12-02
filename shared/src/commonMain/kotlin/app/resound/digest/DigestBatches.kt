@@ -26,7 +26,9 @@ object DigestBatches {
                     val carry = if (start != null && chunks.isNotEmpty()) tailAfterLongestPause(chunks.last(), start) else emptyList()
                     repeat(carry.size) { chunks.last().removeAt(chunks.last().lastIndex) }
                     chunks += carry.toMutableList(); chars = carry.sumOf { text(it).length + LINE_OVERHEAD_CHARS }
-                    if (chunks.last().size >= maxLines || chars + size > maxChars) { chunks += mutableListOf<T>(); chars = 0 }
+                    if (chunks.last().isNotEmpty() && (chunks.last().size >= maxLines || chars + size > maxChars)) {
+                        chunks += mutableListOf<T>(); chars = 0
+                    }
                 }
                 chunks.last() += line; chars += size
             }

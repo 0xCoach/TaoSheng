@@ -54,10 +54,23 @@ class PinnedStrategy internal constructor(
 ) {
     fun resolve(module: String, isOfficial: Boolean, userCustomized: Boolean): ResolvedStrategy {
         val chosen = versions[module]?.takeIf { isOfficial && !userCustomized }
+        // 官方问问也统计内置策略的结果，其他模块仍只统计实验分组。
+        return resolve(module, chosen, chosen != null || (module == "ask" && isOfficial))
+    }
+
+    /** 功能任务允许官方参数与本地自定义提示词同时生效。 */
+    fun resolveFeature(module: String, isOfficial: Boolean, userCustomized: Boolean): ResolvedStrategy {
+        val chosen = versions[module]?.takeIf { isOfficial }?.let { version ->
+            if (!userCustomized) version else version.copy(overrides = version.overrides.copy(prompts = emptyMap()))
+                .takeIf { it.overrides.params.isNotEmpty() || it.overrides.switches.isNotEmpty() }
+        }
+        return resolve(module, chosen, isOfficial)
+    }
+
+    private fun resolve(module: String, chosen: StrategyVersion?, report: Boolean): ResolvedStrategy {
         val values = chosen?.overrides ?: StrategyValues()
         return ResolvedStrategy(module, chosen?.version ?: "builtin", chosen?.group ?: "fallback",
             values, builtin(module).overlay(values),
-            // 官方问问也统计内置策略的结果，其他模块仍只统计实验分组。
-            if (chosen != null || (module == "ask" && isOfficial)) record else { _, _, _, _ -> })
+            if (report) record else { _, _, _, _ -> })
     }
 }

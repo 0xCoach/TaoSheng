@@ -6,6 +6,8 @@ import android.os.BatteryManager
 import app.resound.AppGraph
 import app.resound.digest.AndroidDigestSettings
 import app.resound.digest.LlmClient
+import app.resound.official.strategy.FeatureAttempt
+import app.resound.official.strategy.FeatureStrategy
 import app.resound.platform.HistoricalZones
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
@@ -14,6 +16,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.*
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlin.time.Instant
 
 class NightInsightsAndroid(private val context: Context,private val owner: AndroidNight) {
@@ -68,10 +72,20 @@ class NightInsightsAndroid(private val context: Context,private val owner: Andro
         return try {
             val client=LlmClient(requestHeaders=settings.providers::requestHeaders, streamSupport=settings.jsonStreamSupport,
                 officialLlm=settings.providers.officialLlm)
-            val prompt=AppGraph.prompts.text("night_week")
-            val response=settings.failover.chat("夜里周报",settings.preset,settings.readKey(),prompt,report.markdown,settings.digestRequest(client))
+            val task = FeatureStrategy()
+            lateinit var attempt: FeatureAttempt
+            val request = settings.digestRequest(client)
+            val response = settings.failover.chatPrepared("夜里周报", settings.preset, settings.readKey(), prepare = { actual ->
+                attempt = task.resolve("night_week", actual)
+                attempt.prompt({ AppGraph.prompts.text("night_week") }, java.time.LocalDate.now().toString()) to report.markdown
+            }) { actual, key, system, input -> attempt.request { request(actual, key, system, input) } }
             owner.store.db.memory().addUsage(java.time.LocalDate.now().toString(),response.promptTokens,response.completionTokens,app.resound.usage.UsagePurpose.Review, response.cachedTokens)
-            val text=Json.parseToJsonElement(response.content).let {it as? kotlinx.serialization.json.JsonObject}?.get("text")?.let {it as? kotlinx.serialization.json.JsonPrimitive}?.content?.takeIf {it.isNotBlank()} ?: return report
+            val text = attempt.parse(response.content, String::isBlank) {
+                val root = Json.parseToJsonElement(response.content) as JsonObject
+                val summary = root.getValue("text") as JsonPrimitive
+                require(summary.isString)
+                summary.content
+            }.takeIf { it.isNotBlank() } ?: return report
             report.copy(markdown=report.markdown+"\n\n## 本周小结\n"+text,polished=true)
         } catch(e: CancellationException) {throw e} catch(e: Exception) {app.resound.diagnostics.FailureNotes.record("night/weekly-polish",e);report}
     }

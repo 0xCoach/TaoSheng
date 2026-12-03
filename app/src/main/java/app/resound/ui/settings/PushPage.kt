@@ -56,6 +56,8 @@ import app.resound.push.PushFormat
 import app.resound.push.PushKind
 import app.resound.push.FolderLayout
 import app.resound.push.LinesMode
+import app.resound.push.keeping
+import app.resound.push.keepsText
 import app.resound.push.RecordTrigger
 import app.resound.push.RecordKind
 import app.resound.push.PushChannelStatus
@@ -100,7 +102,7 @@ fun PushPage(repo: PushChannels, bottomPadding: Dp) {
         if (channels.isNotEmpty()) item {
             RsCard(padding = PaddingValues(vertical = 4.dp)) {
                 channels.forEachIndexed { i, ch ->
-                    ChannelRow(ch, onToggle = { repo.setEnabled(ch.id, it) }) { editing = ch }
+                    ChannelRow(repo, ch, onToggle = { repo.setEnabled(ch.id, it) }) { editing = ch }
                     if (i != channels.lastIndex) Box(Modifier.padding(start = 68.dp).fillMaxWidth().height(0.5.dp).background(c.separator))
                 }
             }
@@ -124,7 +126,7 @@ fun PushPage(repo: PushChannels, bottomPadding: Dp) {
 }
 
 @Composable
-private fun ChannelRow(ch: PushChannel, onToggle: (Boolean) -> Unit, onOpen: () -> Unit) {
+private fun ChannelRow(repo: PushChannels, ch: PushChannel, onToggle: (Boolean) -> Unit, onOpen: () -> Unit) {
     val c = Rs.colors
     Row(Modifier.fillMaxWidth().springClick(onOpen).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(40.dp).clip(CircleShape).background(kindColor(ch.kind).copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
@@ -137,6 +139,12 @@ private fun ChannelRow(ch: PushChannel, onToggle: (Boolean) -> Unit, onOpen: () 
                 subscriptionLine(ch.subscription) + " → " + destinationName(ch),
                 style = RsType.caption, color = c.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            // 同步在后台跑：进行中和失败都在这里看得到
+            val st by remember(ch.id) { repo.status(ch.id) }.collectAsStateWithLifecycle(initialValue = null)
+            st?.let { s ->
+                if (s.running) Text("正在同步…", style = RsType.caption, color = c.accent)
+                else s.lastError?.let { Text("上次没成功：$it", style = RsType.caption, color = c.critical, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            }
         }
         Spacer(Modifier.width(10.dp))
         Switch(ch.enabled, onToggle)
@@ -179,11 +187,14 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
     val caps = remember(kind) { repo.capabilities(kind) }
     var busy by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<Result<String>?>(null) }
+    // 新建时已存下但测试没过：再点保存是改这一个，不重复新建
+    var savedId by remember { mutableStateOf(ch?.id) }
+    var more by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmRebuild by remember { mutableStateOf(false) }
     val fields = remember(kind) { repo.fields(kind) }
 
-    RsSheet(if (ch == null) "添加推送通道" else ch.name, ch?.summary, onDismiss = { if (!busy) onDismiss() }, fixedHeight = true) {
+    RsSheet(if (ch == null) "添加推送通道" else ch.name, ch?.summary, onDismiss = onDismiss, fixedHeight = true) {
         if (ch == null) {
             KIND_GROUPS.forEach { (group, kinds) ->
                 Label(group)
@@ -231,7 +242,20 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
         if (kind == PushKind.Ima) Text("每天一篇笔记，同一天后来整理出的内容追加在后面。涛声里删掉的记录不会从 ima 笔记里消失，需要自己在 ima 里删。",
             style = RsType.caption, color = c.warning)
         val allowed = remember(kind) { repo.topics(kind) }
-        SubscriptionEditor(sub, caps, format, kind, isNew = ch == null) { sub = it }
+        // 能推资料的通道选项很多：先给一句话概括，细调收进“更多设置”
+        if (caps.audio) KeepWhat(sub, kind, isNew = ch == null) { sub = it }
+        else if (caps.records) {
+            Label("推什么")
+            Text(subscriptionLine(sub), style = RsType.body, color = c.text)
+        }
+        if (caps.records) Row(Modifier.fillMaxWidth().springClick { more = !more }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("更多设置", style = RsType.body, color = c.text)
+                Text("推哪几类、什么时候推、范围等，不改也能用", style = RsType.caption, color = c.textSecondary)
+            }
+            Text(if (more) "收起" else "展开", style = RsType.subhead, color = c.accent, modifier = Modifier.padding(start = 8.dp))
+        }
+        if (!caps.records || more) SubscriptionEditor(sub, caps, format, kind, isNew = ch == null) { sub = it }
         if (caps.formats.size > 1) {
             Label("格式")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -256,22 +280,28 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
         // 卡 214：关掉推录音（或删通道）前，算一下有多少段到期录音会失去保护
         var offWarn by remember { mutableStateOf<Int?>(null) }
         offWarn?.takeIf { it > 0 }?.let { n ->
-            Text("关掉推录音后，有 $n 段还没推上去的到期录音会按原声保留规则删除，找不回来。再点一次确认。", style = RsType.subhead, color = c.critical)
+            Text(if (n == UNKNOWN_LOSS) "关掉推录音后，还没推上去的到期录音会按原声保留规则删除，找不回来。再点一次确认。"
+                else "关掉推录音后，有 $n 段还没推上去的到期录音会按原声保留规则删除，找不回来。再点一次确认。", style = RsType.subhead, color = c.critical)
         }
         ActionButton(if (busy) "正在保存…" else if (ch == null) "保存并测试" else if ((offWarn ?: 0) > 0) "仍然保存" else "保存", ActionKind.Primary, enabled = canSave) {
             val turningOff = ch != null && ch.subscription.audio != app.resound.push.AudioPush.Off && sub.audio == app.resound.push.AudioPush.Off
             if (turningOff && offWarn == null) {
                 busy = true
-                scope.launch { offWarn = runCatching { repo.audioOffPreview(ch!!.id) }.getOrDefault(0); busy = false
+                scope.launch { offWarn = runCatching { repo.audioOffPreview(ch!!.id) }.getOrNull() ?: UNKNOWN_LOSS; busy = false
                     if (offWarn == 0) offWarn = -1 }
                 return@ActionButton
             }
             busy = true; result = null
             scope.launch {
-                val saved = repo.saveWithSubscription(ch?.id, kind, name.trim(), values.toMap(), sub, format, kind == PushKind.MarkdownFolder && linked)
-                result = saved.fold({ id -> if (ch == null) repo.test(id) else Result.success("已保存") }, { Result.failure(it) })
+                val saved = repo.saveWithSubscription(savedId, kind, name.trim(), values.toMap(), sub, format, kind == PushKind.MarkdownFolder && linked)
+                val id = saved.getOrNull()
+                if (id != null) savedId = id
+                // 第一次同步可能要几分钟：最多等几秒，没跑完就转到后台，进度看通道列表
+                val outcome = if (id == null) Result.failure(saved.exceptionOrNull()!!)
+                    else if (ch == null) repo.detached { repo.test(id) } else Result.success("已保存")
+                result = outcome
                 busy = false
-                if (saved.isSuccess && result?.isSuccess == true) onDismiss()
+                if (outcome?.isSuccess != false) onDismiss()
             }
         }
         if (ch != null) {
@@ -293,30 +323,50 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
             if (caps.records && (ch.subscription.records.isNotEmpty() || ch.subscription.lines != LinesMode.Off)) {
                 ActionButton(if (st?.running == true) "正在推…" else "现在推一次", ActionKind.Secondary, enabled = !busy && st?.running != true) {
                     busy = true; result = null
-                    scope.launch { result = repo.pushNow(ch.id); busy = false }
+                    scope.launch { result = repo.detached { repo.pushNow(ch.id) } ?: IN_BACKGROUND; busy = false }
                 }
                 if (caps.folder) ActionButton(if (confirmRebuild) "确定全部重新生成？再点一次" else "全部重新生成", ActionKind.Secondary, enabled = !busy && st?.running != true) {
                     if (!confirmRebuild) { confirmRebuild = true; return@ActionButton }
                     confirmRebuild = false; busy = true; result = null
-                    scope.launch { result = repo.rebuild(ch.id); busy = false }
+                    scope.launch { result = repo.detached { repo.rebuild(ch.id) } ?: IN_BACKGROUND; busy = false }
                 }
             }
             if (ch.kind == PushKind.MarkdownFolder) AgentCopy(repo, ch.id)
-            ActionButton(if (busy) "正在发送…" else "测试一下", ActionKind.Secondary, enabled = !busy) {
+            ActionButton(if (busy) "正在发送…" else "测试一下", ActionKind.Secondary, enabled = !busy && st?.running != true) {
                 busy = true; result = null
-                scope.launch { result = repo.test(ch.id); busy = false }
+                scope.launch { result = repo.detached { repo.test(ch.id) } ?: IN_BACKGROUND; busy = false }
             }
-            var deleteLoss by remember { mutableStateOf(0) }
-            if (confirmDelete && deleteLoss > 0) Text("删掉后，有 $deleteLoss 段还没推上去的到期录音会按原声保留规则删除，找不回来。",
+            var deleteLoss by remember { mutableStateOf<Int?>(0) }
+            if (confirmDelete && deleteLoss != 0) Text("删掉后，${deleteLoss?.let { "有 $it 段" }.orEmpty()}还没推上去的到期录音会按原声保留规则删除，找不回来。",
                 style = RsType.subhead, color = c.critical)
             ActionButton(if (confirmDelete) "确定删除？再点一次" else "删除这个通道", ActionKind.Danger) {
                 if (!confirmDelete) {
                     confirmDelete = true
-                    if (ch.subscription.audio != app.resound.push.AudioPush.Off) scope.launch { deleteLoss = runCatching { repo.audioOffPreview(ch.id) }.getOrDefault(0) }
-                } else { repo.delete(ch.id); onDismiss() }
+                    if (ch.subscription.audio != app.resound.push.AudioPush.Off) scope.launch { deleteLoss = runCatching { repo.audioOffPreview(ch.id) }.getOrNull() }
+                } else runCatching { repo.delete(ch.id) }.fold({ onDismiss() }) { result = Result.failure(it); confirmDelete = false }
             }
         }
     }
+}
+
+/** 没算出会失去保护的录音有几段 */
+private const val UNKNOWN_LOSS = Int.MAX_VALUE
+private val IN_BACKGROUND = Result.success("还在后台进行，可以先关掉这里，结果在通道列表里看")
+
+/** 文件夹类通道最常用的选择：存文字、录音，还是都要 */
+@Composable
+private fun KeepWhat(sub: PushSubscription, kind: PushKind, isNew: Boolean, onChange: (PushSubscription) -> Unit) {
+    val c = Rs.colors
+    val audio = sub.audio != app.resound.push.AudioPush.Off
+    Label("存什么")
+    app.resound.ui.skills.Segments(listOf("文字", "录音", "都要"), if (!audio) 0 else if (sub.keepsText) 2 else 1) {
+        onChange(sub.keeping(text = it != 1, audio = it != 0))
+    }
+    val what = when { !audio -> "每天的整理结果存成文档"; sub.keepsText -> "整理结果存成文档，录音也存一份"; else -> "只存录音，附逐字稿".takeIf { sub.audioText != app.resound.push.AudioText.None } ?: "只存录音" }
+    val past = when (val d = sub.backfillDays) { null -> "，以前的也会补上"; 0 -> "，从今天开始"; else -> "，最近 $d 天的也会补上" }
+    Text(what + if (isNew) past else "", style = RsType.caption, color = c.textSecondary)
+    if (audio) Text("录音没存过去之前，手机上到期也不会删。" + if (kind == PushKind.MarkdownFolder) "坚果云免费版每月只能上传约 1 GB。" else "",
+        style = RsType.caption, color = c.textTertiary)
 }
 
 /** 同步文件夹：复制一段话给 Claude Code、Codex 等智能体，让它只读这个文件夹。S3 不是 WebDAV，不显示。 */
@@ -550,12 +600,12 @@ private fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, fo
                 app.resound.push.AudioText.Both -> "每天一份，外加每段一个同名 txt"
                 app.resound.push.AudioText.None -> "只推录音，不带文字"
             }, style = RsType.caption, color = c.textTertiary)
-            ToggleRow("只在连 WiFi 时传", "用流量时先攒着，连上 WiFi 再传", sub.audioWifiOnly) { onChange(sub.copy(audioWifiOnly = it)) }
+            if (kind != PushKind.LocalFolder) ToggleRow("只在连 WiFi 时传", "用流量时先攒着，连上 WiFi 再传", sub.audioWifiOnly) { onChange(sub.copy(audioWifiOnly = it)) }
             ToggleRow("只在充电时传", "录音多时更省电，一般晚上充电时传完", sub.audioChargingOnly) { onChange(sub.copy(audioChargingOnly = it)) }
             ToggleRow("推通话录音", "系统通话录音手机里本来就有，一般不用推", sub.audioCalls) { onChange(sub.copy(audioCalls = it)) }
             ToggleRow("推导入的录音", "导入的原文件你手里本来就有，一般不用推", sub.audioImports) { onChange(sub.copy(audioImports = it)) }
             Text("推出去的文件由你自己管理，涛声不会去删。做隐私删除时，会列出这里需要你自己删的文件。", style = RsType.caption, color = c.textTertiary)
-            Text("“全部录音”一天几十 MB；坚果云免费版每月只能上传约 1 GB，建议选“只推人声”，或把录音推到 S3、手机文件夹。",
+            if (kind != PushKind.LocalFolder) Text("“全部录音”一天几十 MB；坚果云免费版每月只能上传约 1 GB，建议选“只推人声”，或把录音推到 S3、手机文件夹。",
                 style = RsType.caption, color = c.warning)
         }
     }
@@ -564,6 +614,7 @@ private fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, fo
     // 卡 210：同步文件夹、Notion 的摘要也按间隔合并推，免得每出一张卡就连一次云端
     val document = caps.folder || (caps.incremental && app.resound.push.PushFormat.Json !in caps.formats)
     Block("什么时候推", when {
+        kind == PushKind.LocalFolder -> "摘要和整理结果、原话按下面的设置合并写入；提醒到点写入"
         !document -> "摘要生成后自动推、提醒到点推；下面只管整理结果和原话"
         sub.trigger is RecordTrigger.OnChange -> "摘要和整理结果、原话一起按下面的间隔合并推（避免云端限流）；提醒到点推"
         else -> "摘要至少隔 15 分钟合并推（避免云端限流）、提醒到点推；下面只管整理结果和原话"
@@ -696,7 +747,7 @@ private fun LocalFolderPicker(values: MutableMap<String, String>) {
         Pill(if (chosen != null) "换一个" else "选文件夹", filled = chosen == null) { pick.launch(null) }
     }
     error?.let { Text(it, style = RsType.caption, color = c.critical) }
-    Text("可以选 SD 卡、U 盘，或网盘 App 会自动同步的文件夹。不需要联网，录音写完会逐个核对。", style = RsType.caption, color = c.textTertiary)
+    Text("不需要联网。也可以选 SD 卡、U 盘，或网盘 App 会自动同步的文件夹。", style = RsType.caption, color = c.textTertiary)
 }
 
 /** 树地址 → “内部存储/Music/涛声”“SD 卡/涛声” 这样的名字 */

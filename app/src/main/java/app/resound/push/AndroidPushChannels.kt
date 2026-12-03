@@ -52,7 +52,23 @@ class AndroidPushChannels internal constructor(
     internal var audioPush: RecordingAudioPush? = null
     override fun audioStatus(id: Long): Flow<AudioPushStatus> = audioPush?.status(id)
         ?: flowOf(AudioPushStatus(0, 0, 0, null, null, null))
-    override suspend fun audioOffPreview(id: Long): Int = audioPush?.offPreview(id) ?: 0
+    // 核算要等声纹锁，云端整理期间可能被占几分钟，所以限时。
+    override suspend fun audioOffPreview(id: Long): Int? {
+        val audio = audioPush ?: return 0
+        return withTimeoutOrNull(3_000) { withContext(Dispatchers.IO) { audio.offPreview(id) } }
+    }
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    override suspend fun detached(waitMillis: Long, block: suspend () -> Result<String>): Result<String>? {
+        val job = background.async {
+            try { block() }
+            catch (e: CancellationException) { throw e }
+            catch (caught: Exception) {
+                FailureNotes.record("push/AndroidPushChannels.kt:detached", caught)
+                Result.failure(if (caught is PushFailure) caught else PushFailure("没成功，请稍后重试"))
+            }
+        }
+        return withTimeoutOrNull(waitMillis) { job.await() }
+    }
     override val pendingRemoteDeletes: Flow<List<PendingRemoteDelete>> get() = audioPush?.pendingDeletes ?: flowOf(emptyList())
     override suspend fun dismissRemoteDelete(channelId: Long, path: String) { audioPush?.dismiss(channelId, path) }
     internal fun resolveAudio(id: Long) = resolve(id)
@@ -93,7 +109,12 @@ class AndroidPushChannels internal constructor(
     }
     override suspend fun pushNow(id: Long): Result<String> {
         val s = channels.value.find { it.id == id }?.subscription ?: return subscriptions.run(id)
-        if (s.audio != AudioPush.Off) audioPush?.refresh()
+        // 录音排队要等录音上传和声纹的锁，不能挡住文字同步。
+        if (s.audio != AudioPush.Off) audioPush?.let { audio -> background.launch {
+            try { audio.refresh() }
+            catch (e: CancellationException) { throw e }
+            catch (caught: Exception) { FailureNotes.record("push/AndroidPushChannels.kt:audio-refresh", caught) }
+        } }
         if (s.audio != AudioPush.Off && !s.summaries && !s.reminders && s.records.isEmpty() && s.lines == LinesMode.Off && !s.footprint && !s.screenTime)
             return Result.success("录音已加入推送队列，将按网络与充电设置执行")
         val other = s.summaries || s.reminders || s.records.isNotEmpty() || s.lines != LinesMode.Off
@@ -284,12 +305,21 @@ class AndroidPushChannels internal constructor(
                 .keys.forEach { outbox.edit().remove(it).commit() }
         } catch (caught: Exception) {
             FailureNotes.record("push/AndroidPushChannels.kt:241", caught)
-            throw PushFailure("通道删除失败，请重试") }
+            throw if (caught is PushFailure) caught else PushFailure("通道删除失败，请重试") }
     }
 
     override suspend fun test(id: Long): Result<String> {
         val channel = channels.value.find { it.id == id } ?: return Result.failure(PushFailure("通道不存在，请重新打开"))
-        if (channel.kind in setOf(PushKind.MarkdownFolder, PushKind.LocalFolder)) return pushNow(id)
+        if (channel.kind == PushKind.LocalFolder) {
+            try { withContext(Dispatchers.IO) { transport.checkLocalFolder(checkNotNull(resolve(id)).second) } }
+            catch (e: CancellationException) { throw e }
+            catch (caught: Exception) {
+                FailureNotes.record("push/AndroidPushChannels.kt:check-folder", caught)
+                return Result.failure(if (caught is PushFailure) caught else PushFailure("文件夹不可用，请重新选择")) }
+            detached(0) { pushNow(id) }
+            return Result.success("文件夹可以写入，正在后台同步")
+        }
+        if (channel.kind == PushKind.MarkdownFolder) return pushNow(id)
         if (channel.subscription.records.isNotEmpty() || channel.subscription.lines != LinesMode.Off) return pushNow(id)
         val review = try { latestReview() }
         catch (e: CancellationException) { throw e }

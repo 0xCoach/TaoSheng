@@ -74,7 +74,7 @@ internal class RecordingAudioPush(
     suspend fun protectedIds(): Set<Long> = if (channels.channels.value.none(::active)) emptySet() else urgent { protection(load()) }
     suspend fun offPreview(id: Long): Int {
         (AppGraph.originalAudio as? app.resound.transcribe.LocalOriginalAudio)?.refreshHeld()
-        return gate.withLock {
+        return urgent {
         val rows = load()
         val lost = protection(rows) - protection(rows, id)
         // 只计当前已到期且满足原声清理条件的失保护段。

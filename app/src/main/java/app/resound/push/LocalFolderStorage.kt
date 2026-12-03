@@ -3,6 +3,7 @@ package app.resound.push
 import android.content.Context
 import android.net.Uri
 import androidx.documentfile.provider.DocumentFile
+import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document as DocumentColumns
 import java.io.File
 import java.io.InputStream
@@ -24,66 +25,52 @@ internal class SafFolderDocuments(private val context: Context, tree: String) : 
         check(context.contentResolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission && it.isWritePermission })
         return checkNotNull(DocumentFile.fromTreeUri(context, uri)).also { check(it.exists() && it.isDirectory && it.canWrite()) }
     }
-    private fun parent(path: String, create: Boolean): Pair<DocumentFile?, String> {
+    private class Node(val uri: Uri, val directory: Boolean, val size: Long?)
+    /** DocumentFile.findFile 对每个文件各查一次名字，文件一多就很慢，还会吞掉查询错误；这里一次查询找到，区分缺文件与权限/存储失败。 */
+    private fun child(directory: Uri, name: String): Node? {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(directory, DocumentsContract.getDocumentId(directory))
+        val cursor = context.contentResolver.query(children, arrayOf(DocumentColumns.COLUMN_DOCUMENT_ID, DocumentColumns.COLUMN_DISPLAY_NAME,
+            DocumentColumns.COLUMN_MIME_TYPE, DocumentColumns.COLUMN_SIZE), null, null, null) ?: error("无法查询文件夹")
+        return cursor.use {
+            while (it.moveToNext()) if (it.getString(1) == name) return@use Node(DocumentsContract.buildDocumentUriUsingTree(directory, it.getString(0)),
+                it.getString(2) == DocumentColumns.MIME_TYPE_DIR, if (it.isNull(3)) null else it.getLong(3))
+            null
+        }
+    }
+    private fun create(directory: Uri, type: String, name: String): Uri =
+        checkNotNull(DocumentsContract.createDocument(context.contentResolver, directory, type, name))
+    private fun parent(path: String, create: Boolean): Pair<Uri?, String> {
         val parts = path.split('/')
         require(parts.none { it.isBlank() || it == "." || it == ".." || '\\' in it })
-        var dir: DocumentFile? = root()
+        var directory = root().uri
         for (part in parts.dropLast(1)) {
-            val current = dir ?: return null to parts.last()
-            dir = current.findFile(part) ?: if (create) checkNotNull(current.createDirectory(part)) else null
-            check(dir == null || dir.isDirectory)
+            val found = child(directory, part)
+            check(found == null || found.directory)
+            directory = found?.uri ?: if (create) create(directory, DocumentColumns.MIME_TYPE_DIR, part) else return null to parts.last()
         }
-        return dir to parts.last()
+        return directory to parts.last()
+    }
+    private fun file(path: String): Node? {
+        val (directory, name) = parent(path, false)
+        return directory?.let { child(it, name) }?.also { check(!it.directory) }
     }
     override fun directories(path: String) { parent(if (path.isBlank()) "_" else "$path/_", true) }
     override fun write(path: String): OutputStream {
-        val (dir, name) = parent(path, true)
-        val file = dir!!.findFile(name) ?: checkNotNull(dir.createFile("application/octet-stream", name))
-        check(file.isFile)
-        return checkNotNull(context.contentResolver.openOutputStream(file.uri, "wt"))
+        val (directory, name) = parent(path, true)
+        val found = child(directory!!, name)
+        check(found?.directory != true)
+        return checkNotNull(context.contentResolver.openOutputStream(found?.uri ?: create(directory, "application/octet-stream", name), "wt"))
     }
-    override fun read(path: String): InputStream? {
-        val (dir, name) = parent(path, false)
-        val file = dir?.findFile(name) ?: return null
-        check(file.isFile)
-        return checkNotNull(context.contentResolver.openInputStream(file.uri))
-    }
-    override fun size(path: String): Long? {
-        val parts = path.split('/')
-        require(parts.none { it.isBlank() || it == "." || it == ".." || '\\' in it })
-        var document = root().uri
-        // DocumentFile 的 findFile/length 会吞查询错误；直接查询，区分缺文件与权限/存储失败。
-        for ((index, name) in parts.withIndex()) {
-            val children = android.provider.DocumentsContract.buildChildDocumentsUriUsingTree(document,
-                android.provider.DocumentsContract.getDocumentId(document))
-            var found: Uri? = null
-            context.contentResolver.query(children, arrayOf(DocumentColumns.COLUMN_DOCUMENT_ID, DocumentColumns.COLUMN_DISPLAY_NAME,
-                DocumentColumns.COLUMN_MIME_TYPE, DocumentColumns.COLUMN_SIZE), null, null, null)?.use { cursor ->
-                while (cursor.moveToNext()) {
-                    if (cursor.getString(1) != name) continue
-                    found = android.provider.DocumentsContract.buildDocumentUriUsingTree(document, cursor.getString(0))
-                    if (index == parts.lastIndex) {
-                        check(cursor.getString(2) != DocumentColumns.MIME_TYPE_DIR && !cursor.isNull(3))
-                        return cursor.getLong(3).also { check(it >= 0) }
-                    }
-                    check(cursor.getString(2) == DocumentColumns.MIME_TYPE_DIR)
-                    break
-                }
-            } ?: error("无法查询文件夹")
-            document = found ?: return null
-        }
-        return null
-    }
-    override fun delete(path: String) {
-        val (dir, name) = parent(path, false)
-        dir?.findFile(name)?.let { check(it.isFile && it.delete()) }
-    }
+    override fun read(path: String): InputStream? = file(path)?.let { checkNotNull(context.contentResolver.openInputStream(it.uri)) }
+    override fun size(path: String): Long? = file(path)?.let { node -> checkNotNull(node.size).also { check(it >= 0) } }
+    override fun delete(path: String) { file(path)?.let { check(DocumentsContract.deleteDocument(context.contentResolver, it.uri)) } }
     override fun rename(from: String, to: String) {
         require(from.substringBeforeLast('/', "") == to.substringBeforeLast('/', ""))
-        val (dir, name) = parent(from, false)
-        val file = checkNotNull(dir?.findFile(name))
+        val source = checkNotNull(file(from))
         val target = to.substringAfterLast('/')
-        check(file.renameTo(target) && file.name == target)
+        // 重名时系统会自动改成别的名字，要核对最终文件名。
+        val renamed = DocumentsContract.renameDocument(context.contentResolver, source.uri, target) ?: source.uri
+        check(DocumentFile.fromSingleUri(context, renamed)?.name == target)
     }
 }
 internal class LocalFolderStorage(private val docs: FolderDocuments) : FolderStorage {
@@ -94,6 +81,8 @@ internal class LocalFolderStorage(private val docs: FolderDocuments) : FolderSto
     override fun directories(path: String) = available { docs.directories(path) }
     override fun delete(path: String) = available { docs.delete(path) }
     override fun put(path: String, content: String, state: PushSyncState) = text(path, content)
+    /** 保存通道时先确认能写、能读回、能删，不等正式同步。 */
+    fun probe() { text(PROBE, "ok"); delete(PROBE) }
     fun size(path: String): Long? = available { docs.size(path) }
     fun audio(path: String, file: File, checkActive: () -> Unit = {}) = writeVerified(path, { file.inputStream() }, checkActive)
     fun text(path: String, content: String) = writeVerified(path, { content.byteInputStream(Charsets.UTF_8) })
@@ -120,4 +109,5 @@ internal class LocalFolderStorage(private val docs: FolderDocuments) : FolderSto
             "\n\n## ${app.resound.OutputTime().moment(message.at)} ${message.title}\n\n${message.rendered(format)}\n")
         text(path, text)
     }
+    private companion object { const val PROBE = "taosheng-check.txt" }
 }

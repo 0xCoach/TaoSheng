@@ -169,7 +169,13 @@ data class PushLog(val id: Long, val channelId: Long, val channelName: String, v
 
 interface PushChannels {
     val channels: Flow<List<PushChannel>>
-    suspend fun audioOffPreview(id: Long): Int = 0
+    /** 关掉推录音会失去保护的到期录音段数；几秒内算不出来为 null，界面改用笼统提醒 */
+    suspend fun audioOffPreview(id: Long): Int? = 0
+    /**
+     * 在后台跑 [block]，最多等 [waitMillis]：等到了返回结果，没等到返回 null，任务继续跑。
+     * 第一次同步可能要几分钟，界面不能一直等；结果看 [status] 和 [logs]。
+     */
+    suspend fun detached(waitMillis: Long = 5_000, block: suspend () -> Result<String>): Result<String>? = block()
     val pendingRemoteDeletes: Flow<List<PendingRemoteDelete>> get() = kotlinx.coroutines.flow.flowOf(emptyList())
     suspend fun dismissRemoteDelete(channelId: Long, path: String) {}
 

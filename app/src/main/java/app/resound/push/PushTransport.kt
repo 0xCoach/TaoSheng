@@ -71,6 +71,7 @@ internal class PushTransport(private val client: OkHttpClient = OkHttpClient(), 
             FolderSync(remote, state).run(files, category, now, limit,partial)
         }
     }
+    internal fun checkLocalFolder(values: Map<String, String>) { classified(values) { localFolder(values).probe() } }
     internal fun deleteNotionDay(values: Map<String, String>, date: String) {
         classified(values) {
             notion.send(values, PushFormat.Markdown, PushMessage("", "", PushTopic.DailyMemory, null, now(),

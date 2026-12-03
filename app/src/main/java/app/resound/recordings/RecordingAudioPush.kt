@@ -130,7 +130,7 @@ internal class RecordingAudioPush(
     }
     suspend fun offPreview(id: Long): Int {
         (AppGraph.originalAudio as? app.resound.transcribe.LocalOriginalAudio)?.refreshHeld()
-        return gate.withLock {
+        return urgent {
         val held=(AppGraph.originalAudio as? app.resound.transcribe.LocalOriginalAudio)?.heldIds.orEmpty()
         val rows=if(held.isEmpty())emptyList() else visible(source(Long.MAX_VALUE to held))
         val lost = protection(rows) - protection(rows, id)

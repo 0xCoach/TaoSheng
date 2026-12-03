@@ -30,4 +30,19 @@ class LocalFolder214Test {
         assertEquals("文件夹不可用，请重新选择",runCatching{store.size("录音/a.txt")}.exceptionOrNull()?.message)
         assertEquals("文件夹不可用，请重新选择",runCatching{store.text("录音/a.txt","body")}.exceptionOrNull()?.message)
     }
+    @Test fun probeLeavesNothingAndReportsRevokedPermission() {
+        val docs=Memory(); val store=LocalFolderStorage(docs)
+        store.probe(); assertTrue(docs.files.isEmpty())
+        docs.revoked=true
+        assertEquals("文件夹不可用，请重新选择",runCatching{store.probe()}.exceptionOrNull()?.message)
+    }
+    @Test fun keepWhatSwitchesTextAndAudioOnly() {
+        val start=PushSubscription.ForAgents.copy(lines=LinesMode.All)
+        val both=start.keeping(text=true,audio=true)
+        assertEquals(AudioPush.Speech,both.audio); assertEquals(LinesMode.All,both.lines)
+        val audio=both.keeping(text=false,audio=true)
+        assertFalse(audio.keepsText); assertEquals(AudioPush.Speech,audio.audio)
+        val text=audio.keeping(text=true,audio=false)
+        assertTrue(text.keepsText); assertEquals(AudioPush.Off,text.audio)
+    }
 }

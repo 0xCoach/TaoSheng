@@ -279,4 +279,17 @@ class PushChannelsTest {
             assertEquals(2, repository.channels.first().size)
         }
     }
+
+    @Test fun detachedReturnsEarlyAndKeepsRunning() = runBlocking {
+        FakeServer().use { fake ->
+            val repository = repository(fake)
+            val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val finished = kotlinx.coroutines.CompletableDeferred<Unit>()
+            assertNull(repository.detached(50) { release.await(); finished.complete(Unit); Result.success("完成") })
+            release.complete(Unit)
+            kotlinx.coroutines.withTimeout(2_000) { finished.await() }
+            assertEquals("完成", repository.detached { Result.success("完成") }?.getOrNull())
+            assertTrue(repository.detached { error("内部错误") }!!.isFailure)
+        }
+    }
 }

@@ -6,7 +6,7 @@ import app.resound.usage.UsagePurpose
 import kotlinx.coroutines.flow.Flow
 
 /** 大模型切出的一件事。points / people 存 JSON 数组文本。 */
-@Entity(tableName = "memory_events", indices = [Index(value = ["createdAt"]), Index("endAt"), Index(value = ["starred", "starredAt"]), Index(value = ["important", "startAt"]), Index("startAt")])
+@Entity(tableName = "memory_events", indices = [Index(value = ["createdAt"]), Index(value = ["starred", "starredAt"]), Index(value = ["important", "startAt"]), Index("startAt")])
 data class MemoryEventEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val startAt: Long,
@@ -36,7 +36,7 @@ data class MemoryEventEntity(
 /** 提取项：待办、约定、备忘、灵感、关键信息、决定、知识。 */
 @Entity(
     tableName = "memory_items",
-    indices = [Index(value = ["deleted"]), Index(value = ["editedAt"]), Index("createdAt"), Index("doneAt"), Index("mergedInto"), Index("lineId"), Index("doneHintLineId"), Index(value = ["category", "createdAt"]), Index(value = ["origin", "createdAt"]), Index("eventId"), Index("status"), Index("dueAt")],
+    indices = [Index(value = ["deleted"]), Index(value = ["editedAt"]), Index("createdAt"), Index("mergedInto"), Index("lineId"), Index("doneHintLineId"), Index("doneAt"), Index(value = ["category", "createdAt"]), Index(value = ["origin", "createdAt"]), Index("eventId"), Index("status"), Index("dueAt")],
     foreignKeys = [ForeignKey(entity = MemoryEventEntity::class, parentColumns = ["id"], childColumns = ["eventId"], onDelete = ForeignKey.CASCADE)],
 )
 data class MemoryItemEntity(
@@ -185,7 +185,7 @@ abstract class MemoryDao {
 
 
     // 内部保护/修改读取有意包含墓碑，不能作为展示或模型输入。
-    @Query("SELECT * FROM memory_items WHERE id IN (SELECT id FROM memory_items WHERE deleted=1 UNION SELECT id FROM memory_items WHERE editedAt >= -9223372036854775808 UNION SELECT id FROM memory_items WHERE mergedInto IN (SELECT id FROM memory_items WHERE deleted=1))")
+    @Query("SELECT * FROM memory_items WHERE id IN (SELECT id FROM memory_items WHERE deleted=1 UNION ALL SELECT id FROM memory_items WHERE editedAt IS NOT NULL AND editedAt >= -9223372036854775808 UNION ALL SELECT id FROM memory_items WHERE mergedInto IN (SELECT id FROM memory_items WHERE deleted=1))")
     abstract suspend fun protectedItems(): List<MemoryItemEntity>
     @Query("SELECT * FROM memory_items WHERE id = :id")
     abstract suspend fun itemIncludingDeleted(id: Long): MemoryItemEntity?

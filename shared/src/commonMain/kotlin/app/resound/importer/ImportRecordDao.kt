@@ -9,7 +9,7 @@ import app.resound.data.SegmentEntity
 import app.resound.data.TranscriptLineEntity
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "import_records", indices = [Index("endAt"), Index(value = ["pendingId"], unique = true), Index("startAt")])
+@Entity(tableName = "import_records", indices = [Index(value = ["pendingId"], unique = true), Index("startAt"), Index("cardId")])
 data class ImportRecordRow(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val pendingId: String, val fileName: String, val kind: String,

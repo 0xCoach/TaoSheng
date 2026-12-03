@@ -100,9 +100,6 @@ interface EnvSoundRepository {
     /** 某天各件事的环境；没有记录的事不在表里 */
     fun eventSounds(date: LocalDate): Flow<Map<Long, EventSounds>>
 
-    /** 带某个标签 / 特别声音的事件 id，新的在前（点标签看同类） */
-    fun eventsWith(tag: EnvTag?, sound: SpecialSound?): Flow<List<Long>>
-
     fun hourly(date: LocalDate): Flow<List<HourSound>>
 
     fun stats(days: Int = 7): Flow<EnvStats>

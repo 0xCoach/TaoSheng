@@ -63,10 +63,15 @@ internal class TopicEngine(
         var pending = false
         // 已完成的专题只在有新原话（未整理或未归到本专题事件）时才补整理；改字、认人不自动重做、不覆盖已有纪要，
         // 需要时由用户点“重新整理”（会把状态改回 Ended）。与 observeLateTranscriptIds 同一条规则，一次查出。
-        val late = dao.observeLateTranscriptIds().first().toSet()
-        for (initial in dao.all().filter { it.row.status in setOf("Running", "Paused", "Ended", "Summarizing", "Done") &&
-            (activeOnly == null || app.resound.topic.core.TopicBlocks.active(it.row.status) == activeOnly) }) {
-            if (initial.row.status == "Done" && initial.row.id !in late) continue
+        val states=when(activeOnly) {
+            true -> listOf("Running","Paused")
+            false -> listOf("Ended","Summarizing")
+            null -> listOf("Running","Paused","Ended","Summarizing")
+        }
+        val late=if(activeOnly==true) emptyList() else TopicMaintenance(db).late()
+        val pendingTopics=(dao.byStates(states)+late.chunked(400).flatMap { dao.byIds(it) })
+            .distinctBy { it.row.id }.sortedWith(compareBy({ it.row.createdAt },{ it.row.id }))
+        for (initial in pendingTopics) {
             val g = dao.get(initial.row.id) ?: continue
             val revision = g.row.revision
             val active = app.resound.topic.core.TopicBlocks.active(g.row.status)

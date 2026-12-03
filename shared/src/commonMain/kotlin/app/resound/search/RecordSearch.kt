@@ -25,5 +25,5 @@ object RecordSearchRules {
 
 /** 记录搜索入口：对话、事件、待办、记忆和其他五类各自计数、时间过滤与分页（卡 194）。 */
 class RecordSearch(private val db: RoomDatabase) {
-    suspend fun searchAll(request: ExpandedSearchRequest): ExpandedSearchResult = ExpandedSearch(db).search(request)
+    suspend fun searchAll(request: ExpandedSearchRequest): ExpandedSearchResult = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { ExpandedSearch(db).search(request) }
 }

@@ -112,7 +112,7 @@ class TableObservers182Test {
         val date=LocalDate.of(2026,11,13);val start=date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();val end=date.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val clips=listOf(segment(1,start=start-60_000,end=start+60_000),segment(2,start=start+60_000,end=start+180_000),segment(3,start=end,end=end+60_000))
         clips.forEach { db.envSound().insert(env(it,"Skipped")) }
-        val all=db.envSound().observe().first();val repo=repository()
+        val all=db.envSound().observeSince(Long.MIN_VALUE).first();val repo=repository()
         assertEquals(all.filter { it.startAt<end && it.endAt>start }.map { it.view() },repo.flagged(date.toKotlinLocalDate()).first())
         assertEquals(hourlySounds(date,db.transcribe().observeSegments().first(),all,ZoneId.systemDefault()),repo.hourly(date.toKotlinLocalDate()).first())
         val probe=Probe(db.envSound().observeBetween(start,end));probe.next();db.envSound().wrong(3);probe.unchanged()
@@ -121,7 +121,7 @@ class TableObservers182Test {
         val date=LocalDate.of(2026,11,13);val start=date.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val s=segment(1,start=start-120_000,end=start-60_000);db.envSound().insert(env(s))
         val id=db.memory().insertEvent(event(start-180_000,start+60_000));val repo=repository()
-        val old=mergeSounds(db.envSound().events().first(),db.envSound().observe().first())
+        val old=mergeSounds(db.envSound().eventsBetween(Long.MIN_VALUE, Long.MAX_VALUE).first(),db.envSound().observeSince(Long.MIN_VALUE).first())
         assertEquals(old,repo.eventSounds(date.toKotlinLocalDate()).first());assertEquals(old[id],repo.eventSound(id))
         val f=File.createTempFile("env182", ".ogg", RuntimeEnvironment.getApplication().cacheDir)
         try {
@@ -180,11 +180,13 @@ class TableObservers182Test {
         val dao=db.topics();val eventId=db.memory().insertEvent(event(1000,2000))
         val id=dao.insert(TopicRow(kind="Normal",name=null,status="Done",createdAt=0,eventId=eventId));dao.span(TopicSpanRow(topicId=id,startAt=1000,endAt=2000))
         segment(1,start=1000,end=1500)
-        val probe=Probe(dao.observeLateTranscriptIds());assertTrue(probe.next().isEmpty())
+        val maintenance=app.resound.topic.TopicMaintenance(db)
+        val probe=Probe(dao.observeLateTranscriptIds());assertEquals(probe.next(),maintenance.late())
         db.transcribe().insertLines(listOf(TranscriptLineEntity(segmentId=1,startAt=1100,endAt=1200,text="迟到原话",speakerTag=null)))
-        assertEquals(listOf(id),probe.next())
+        assertEquals(listOf(id),probe.next());assertEquals(listOf(id),maintenance.late())
         db.memory().assignLines(db.transcribe().linesForRedo(1).map { it.id },eventId);db.memory().markDigested(db.transcribe().linesForRedo(1).map { it.id },2000)
         assertTrue(withTimeout(3000) { dao.observeLateTranscriptIds().first { it.isEmpty() } }.isEmpty())
+        assertTrue(maintenance.late().isEmpty())
     }
     @Test fun checkpointRefreshDoesNotRescanSourcesOrDiscardBlocks() = runBlocking {
         val reads=mutableListOf<Long>()

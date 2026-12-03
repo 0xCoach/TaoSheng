@@ -81,17 +81,15 @@ internal class TopicCheckpointFiles(context: Context, private val currentRevisio
     } }
     override suspend fun remove(id: Long) = withContext(Dispatchers.IO) { mutex.withLock { epochs[id] = (epochs[id] ?: 0L) + 1; AtomicFile(file(id)).delete(); changes.value = changes.value + 1 } }
     /** 只校验磁盘上已有的检查点；不再因整场原话变化删除有效块。 */
-    suspend fun refresh(ids: Set<Long>? = null) = withContext(Dispatchers.IO) {
-        val selected = ids ?: dir.listFiles()?.filter { it.extension == "json" }
-            ?.mapNotNull { it.nameWithoutExtension.toLongOrNull() }.orEmpty().toSet()
-        selected.forEach { read(it) }
+    suspend fun refresh(@Suppress("UNUSED_PARAMETER") ids: Set<Long>? = null) {
+        // 已订阅的专题会按编号重读文件。没有订阅者时只发出变化通知。
         changes.value = changes.value + 1
     }
-    suspend fun retain(ids: Set<Long>) = withContext(Dispatchers.IO) {
-        dir.listFiles()?.filter { it.extension == "json" }?.forEach {
-            it.nameWithoutExtension.toLongOrNull()?.let { id -> if (id !in ids) remove(id) else read(id) }
+    suspend fun cleanExisting(status: suspend (Long)->String?) = withContext(Dispatchers.IO) {
+        dir.listFiles()?.filter { it.extension=="json" }?.forEach { f ->
+            val id=f.nameWithoutExtension.toLongOrNull()
+            if(id!=null && status(id) in setOf(null,"Cancelled")) remove(id)
         }
-        changes.value = changes.value + 1
     }
 }
 internal fun topicHash(text: String): String = MessageDigest.getInstance("SHA-256").digest(text.toByteArray()).joinToString("") { "%02x".format(it) }

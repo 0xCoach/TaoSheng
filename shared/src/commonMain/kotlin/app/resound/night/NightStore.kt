@@ -4,6 +4,8 @@ package app.resound.night
 import app.resound.capture.QuietRule
 import app.resound.data.CaptureDatabase
 import app.resound.data.PrivacyFileCleanup
+import app.resound.data.readSql
+import app.resound.data.writeSql
 import app.resound.data.writeTransaction
 import app.resound.platform.FileRef
 import app.resound.platform.ZoneHistory
@@ -126,13 +128,28 @@ class NightStore(val db: CaptureDatabase,private val scope: CoroutineScope,initi
     suspend fun deleteNight(nightId: Long,why: String)=gate.withLock {
         dao.get(nightId)?.let { log("删除 ${it.date} 状态=${it.state} 原因=$why") }
         db.writeTransaction { erase(nightId) };try { privacyChanged() } finally { cleanup() } }
+    private suspend fun prepareNightWindows() = db.writeTransaction {
+        for ((table,start,end) in listOf(Triple("nights","start","end"),Triple("night_dreams","at","until"))) {
+            val prefix="night_bounds_$table"
+            val ready=db.readSql("SELECT COUNT(*) FROM sqlite_master WHERE name IN (?,?)",
+                arrayOf("${prefix}_insert","${prefix}_update")) { c -> c.step();c.getLong(0)==2L }
+            if (ready) continue
+            for ((name,op) in listOf("insert" to "INSERT","update" to "UPDATE OF $start,$end")) {
+                db.writeSql("""CREATE TRIGGER IF NOT EXISTS ${prefix}_$name AFTER $op ON $table
+                    WHEN NEW.$end-NEW.$start>(SELECT duration FROM history_bounds WHERE source='$table')
+                    BEGIN UPDATE history_bounds SET duration=NEW.$end-NEW.$start WHERE source='$table'; END""")
+            }
+            db.writeSql("INSERT OR REPLACE INTO history_bounds SELECT '$table',MAX(1,COALESCE(MAX($end-$start),0)) FROM $table")
+        }
+    }
     /**
      * 时间线上删录音/事件时：夜里记录不删（睡眠时间、鼾声、咳嗽没有隐私问题），
      * 只把指向已删录音的梦话去掉；已整理的夜晚重算一次数字。
      */
     suspend fun forgetSpeech(ranges: List<Pair<Long,Long>>) {
-        for(row in dao.all()) {
-            if(ranges.none { (from,until)-> row.start<until && row.end>from })continue
+        if(ranges.isNotEmpty()) prepareNightWindows()
+        val affected=ranges.distinct().flatMap { (from,until) -> dao.overlapping(from,until) }.distinctBy { it.id }
+        for(row in affected) {
             refreshSpeech(row.id)
             if(row.state==NightState.Ready.name)recompute(row.id)
             log("时间线删除与 ${row.date} 重叠：保留夜里记录，只刷新梦话")
@@ -146,7 +163,9 @@ class NightStore(val db: CaptureDatabase,private val scope: CoroutineScope,initi
         if(dao.get(id)?.state in setOf("Active","Provisional"))dao.notice(NightNoticeRow("privacy-floor",now(),false))
         dao.clips(id).mapNotNull { it.path }.forEach { db.privacy().queueCleanup(PrivacyFileCleanup(fileRef(it).id)) };dao.delete(id);if(learned)dao.clearPersonal();NightWeekPrivacy.refresh(this,zones()) }
     suspend fun eraseRange(from: Long,until: Long) {
-        for(row in dao.all()) {
+        prepareNightWindows()
+        val rows=dao.overlapping(from,until)+dao.overlappingDreams(from,until)+dao.inStates(listOf("Active","Provisional"))
+        for(row in rows.distinctBy { it.id }) {
             // 活跃会话在两次落盘之间仍在录制，删除范围也要覆盖这段尾部。
             val end = if (row.state == "Active" || row.state == "Provisional") maxOf(row.end, now()) else row.end
             if(row.start<until && end>from) { log("全部清除 ${row.date}");erase(row.id) }

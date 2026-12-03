@@ -157,7 +157,7 @@ class CallRecording199AndroidTest {
         db.transcribe().insertLines(listOf(
             app.resound.data.TranscriptLineEntity(id=1,segmentId=1,startAt=1,endAt=1000,text="你好",speakerTag="call:0",speakerName="我",speakerPersonId=0),
             app.resound.data.TranscriptLineEntity(id=2,segmentId=1,startAt=1001,endAt=3000,text="你好",speakerTag="call:1")))
-        assertEquals(setOf(1L,2L),db.folderRecordings().quietLines(now).toSet())
+        assertEquals(setOf(1L,2L),db.folderRecordings().quietLines(now,listOf(1,2,3)).toSet())
     }
     @Test fun migration38ToCurrentPreservesOldDataAndAddsTables()=runBlocking {
         val name="call199-migration.db";context.deleteDatabase(name)

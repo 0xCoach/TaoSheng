@@ -123,7 +123,6 @@ class EnvSound070Test {
         val id=db.memory().insertEvent(MemoryEventEntity(startAt=start,endAt=start+120000,scene="其他",title="事",summary="",pointsJson="[]",peopleJson="[]",place=null,emotion=null,intensity=null,important=false,createdAt=start,model="test"))
         val merged=withTimeout(5000) { repo.eventSounds(date.toKotlinLocalDate()).first { id in it } }.getValue(id)
         assertEquals(setOf(EnvTag.Rain),merged.tags);assertEquals(setOf(SpecialSound.Knock),merged.sounds)
-        assertEquals(listOf(id),repo.eventsWith(EnvTag.Rain,SpecialSound.Knock).first())
         val hours=repo.hourly(date.toKotlinLocalDate()).first();assertEquals(listOf(10,11),hours.map { it.hour });assertEquals(listOf(1,1),hours.map { it.speechMinutes })
         db.privacy().deleteSegment(1)
         withTimeout(5000) { repo.eventSounds(date.toKotlinLocalDate()).first { it.isEmpty() } }

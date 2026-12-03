@@ -1,6 +1,11 @@
 @file:OptIn(kotlin.time.ExperimentalTime::class)
 package app.resound.night
 
+import androidx.room.deferredTransaction
+import androidx.room.useReaderConnection
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import app.resound.data.observeNightFeedbackCounts
 import app.resound.data.readSql
 import app.resound.data.writeSql
@@ -25,7 +30,15 @@ class NightInsightsStore(val store: NightStore,private val now: ()->Long,private
         require(dao.tagList().none {it.name==text}) {"标签已存在"};require(dao.tagList().count {!it.preset}<20) {"最多自建 20 个标签"}
         val id=dao.insertTag(NightTagRow(name=text,preset=false));NightTag(id,text,false)
     } }
-    override suspend fun deleteTag(tagId: Long) {dao.deleteTag(tagId);for(row in dao.all())refreshTags(row.id);refreshWeekPrivacy();store.notifyChanged()}
+    override suspend fun deleteTag(tagId: Long) {
+        store.db.writeTransaction {
+            val ids=dao.taggedNights(tagId)
+            dao.deleteTag(tagId)
+            for(id in ids) refreshTags(id)
+            refreshWeekPrivacy()
+        }
+        store.notifyChanged()
+    }
     override suspend fun setTag(nightId: Long,tagId: Long,on: Boolean) {require(dao.get(nightId)!=null && dao.tagList().any {it.id==tagId});dao.tagLink(NightTagLink(nightId,tagId,if(on)"on" else "off"));refreshTags(nightId);store.notifyChanged()}
     override suspend fun dismissSuggestion(nightId: Long,tagId: Long) {dao.tagLink(NightTagLink(nightId,tagId,"dismissed"));touch(nightId)}
     private suspend fun touch(id: Long) {dao.get(id)?.let {dao.update(it.copy(updatedAt=now()))}}
@@ -39,7 +52,21 @@ class NightInsightsStore(val store: NightStore,private val now: ()->Long,private
         NightTags.suggest(text,dao.tagList().map {NightTag(it.id,it.name,it.preset)}).filter {it.id !in existing}.forEach {dao.tagLink(NightTagLink(id,it.id,"suggested"))};touch(id)
     }
     override fun findings(): Flow<List<TagFinding>> = combine(dao.observe(),tags) {n,t->NightTags.findings(n.map(store::summary),t)}
-    override fun weeklyReports()=dao.weeks().map {rows->rows.map {json.decodeFromString<WeeklyReport>(it.payload)}}
+    override fun weeklyReports():Flow<List<WeeklyReport>> = store.db.invalidationTracker.createFlow("night_weeks").map {
+        store.db.useReaderConnection { connection -> connection.deferredTransaction {
+            buildList {
+                // 主键为 ISO 日期，逐页按原来的倒序返回。
+                var before=Char.MAX_VALUE.toString()
+                while(true) {
+                    currentCoroutineContext().ensureActive()
+                    val page=dao.weekPage(before)
+                    for(row in page) add(json.decodeFromString<WeeklyReport>(row.payload))
+                    if(page.size<64) break
+                    before=page.last().weekStart
+                }
+            }
+        } }
+    }.flowOn(Dispatchers.Default)
     override val personal = combine(dao.personal(), store.db.observeNightFeedbackCounts(), dao.excludedCounts(), store.settings) { rows, feedback, counts, settings ->
         PersonalKind.entries.map { kind ->
             val row = rows.find { it.kind == kind.name }
@@ -73,15 +100,18 @@ class NightInsightsStore(val store: NightStore,private val now: ()->Long,private
         val id=dao.insertDream(NightDreamRow(nightId=nightId,at=at,until=at,payload=json.encodeToString(d)));touch(nightId);store.notifyChanged();return d.copy(id=id)
     }
     override suspend fun deleteDream(dreamId: Long) {val d=dao.dream(dreamId) ?: return;dao.deleteDream(dreamId);touch(d.nightId);store.notifyPrivacyChanged()}
+    suspend fun refreshChangedDreams() = DreamRefresh(store.db).refresh(now(), ::refreshDream)
     suspend fun refreshDreams(nightId: Long) {
-        for(row in dao.dreams(nightId).filter {it.until>it.at}) {
+        for (row in dao.dreams(nightId)) if (row.until > row.at) refreshDream(row)
+    }
+    private suspend fun refreshDream(row: NightDreamRow) {
+            val nightId = row.nightId
             val segments=store.db.capture().segments(row.at,row.until).first().filter {it.importRecordId==null && it.startAt>=row.at && it.startAt<row.until}
             val lines=segments.flatMap {store.db.voiceprint().lines(it.id)}
             val pending=now()<row.until || segments.any {it.status !in setOf("Done","Empty","SkippedEnv","SkippedPlayback")}
             val d=Dream(row.id,nightId,row.at,lines.takeIf {it.isNotEmpty()}?.joinToString(" ") {it.text},segments.map {it.id},pending)
             val payload=json.encodeToString(d)
             if(payload!=row.payload) {dao.updateDream(row.copy(payload=payload));touch(nightId);store.notifyChanged()}
-        }
     }
     override suspend fun loudestClip(nightId: Long)=loudest(nightId)
     override suspend fun exportClip(clipId: Long,name: String)=exporter(clipId,name)

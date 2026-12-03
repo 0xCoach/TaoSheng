@@ -36,12 +36,13 @@ internal data class PreparedDay(val date: LocalDate, val thread: DayThread, val 
 internal suspend fun prepareDayThreads(
     files: MutableMap<String, String>, state: PushSyncState, channel: PushChannel, raw: PushSnapshot,
     today: LocalDate, hour: Int, zones: ZoneHistory,
+    changed: Set<LocalDate>? = null,
     source: suspend (LocalDate, PushSnapshot, PushSubscription, ZoneHistory, Boolean) -> DayThreadSource,
 ): List<PreparedDay> {
     val saved = state.json.optJSONObject("dayThreads") ?: JSONObject()
     val eligible = DayThreadPolicy.eligible(channel.kind, channel.subscription)
     val dates = if (eligible) (DayThreadPolicy.dates(today.toKotlinLocalDate(), hour, !state.json.optBoolean("dayThreadInitialized"))
-        .map { LocalDate.parse(it.toString()) } + saved.keys().asSequence().map(LocalDate::parse).toList()).distinct() else emptyList()
+        .map { LocalDate.parse(it.toString()) } + (changed?.filter { saved.has(it.toString()) } ?: saved.keys().asSequence().map(LocalDate::parse).toList())).distinct() else emptyList()
     val prepared = mutableListOf<PreparedDay>()
     for (date in dates) {
         if (date >= today) continue

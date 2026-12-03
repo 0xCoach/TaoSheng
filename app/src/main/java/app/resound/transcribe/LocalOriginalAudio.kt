@@ -28,7 +28,7 @@ class LocalOriginalAudio(
     private val guard: suspend (suspend (Set<Long>) -> Unit) -> Unit = { it(emptySet()) },
     private val playback: PlaybackCaptureHold,
     private val now: () -> Long = System::currentTimeMillis,
-    private val protection: suspend () -> Set<Long> = { emptySet() },
+    private val protection: suspend (Set<Long>) -> Set<Long> = { emptySet() },
     private val keepChannels: () -> List<String> = { emptyList() },
 ) : OriginalAudio {
     private val dao = database.transcribe()
@@ -89,7 +89,7 @@ class LocalOriginalAudio(
                 s.id !in reading &&
                     (retention == null || originalAudioRemainingDays(s.completedAt ?: s.firstFailedAt ?: timestamp, s.status, retention, false, timestamp) == 0)
             }
-            val protected = protection()
+            val protected = candidates.mapTo(mutableSetOf()) { it.id }.let { if(it.isEmpty()) emptySet() else protection(it) }
             if (retention == retentionDays.value && range == null) publishHeld(candidates, protected, timestamp, retention)
             val unpushed = candidates.count { it.id in protected }
             val selected = when {

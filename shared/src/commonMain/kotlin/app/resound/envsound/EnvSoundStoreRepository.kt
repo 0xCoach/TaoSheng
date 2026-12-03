@@ -68,10 +68,6 @@ class EnvSoundStoreRepository(
                 .distinctUntilChanged().map { rows -> mergeSounds(events, rows) }
         }.distinctUntilChanged().flowOn(io)
     }
-    override fun eventsWith(tag: EnvTag?, sound: SpecialSound?): Flow<List<Long>> = combine(dao.events().distinctUntilChanged(), dao.observe().distinctUntilChanged()) { events, rows ->
-        val merged = mergeSounds(events,rows)
-        events.filter { e -> merged[e.id]?.let { (tag == null || tag in it.tags) && (sound == null || sound in it.sounds) } == true }.map { it.id }
-    }
     override fun hourly(date: kotlinx.datetime.LocalDate): Flow<List<HourSound>> {
         val zone = TimeZone.of(zoneProvider.zoneId())
         val (from, to) = bounds(date, zone)

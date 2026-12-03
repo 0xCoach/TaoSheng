@@ -6,7 +6,7 @@ import app.resound.data.MemoryEventEntity
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "env_sounds", foreignKeys = [ForeignKey(entity = SegmentEntity::class, parentColumns = ["id"], childColumns = ["segmentId"], onDelete = ForeignKey
-    .CASCADE)], indices = [Index("endAt"), Index("startAt")])
+    .CASCADE)], indices = [Index("startAt")])
 data class EnvSoundRow(@PrimaryKey val segmentId: Long, val startAt: Long, val endAt: Long,
     val path: String, val verdict: String, val reason: String?, val tags: String, val sounds: String,
     val scores: String, val skipped: Boolean, val markMedia: Boolean, val restored: Boolean = false,
@@ -18,10 +18,6 @@ interface EnvSoundDao {
     @Query("SELECT * FROM env_sounds WHERE segmentId = :id") suspend fun get(id: Long): EnvSoundRow?
     @Query("SELECT * FROM env_sounds WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='env_sounds'), 1e25) AND startAt < :end AND endAt > :start AND reportedWrong = 0 ORDER BY startAt")
     suspend fun between(start: Long, end: Long): List<EnvSoundRow>
-    @Transaction
-    @Query("SELECT * FROM env_sounds ORDER BY startAt") fun observe(): Flow<List<EnvSoundRow>>
-    @Transaction
-    @Query("SELECT * FROM memory_events WHERE deleted = 0 ORDER BY startAt DESC") fun events(): Flow<List<MemoryEventEntity>>
     @Query("SELECT * FROM env_sounds WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='env_sounds'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt")
     fun observeBetween(start: Long, end: Long): Flow<List<EnvSoundRow>>
     @Query("SELECT * FROM env_sounds WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='env_sounds'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt")

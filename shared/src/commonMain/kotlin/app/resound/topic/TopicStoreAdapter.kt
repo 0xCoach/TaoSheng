@@ -1,4 +1,10 @@
 package app.resound.topic
+import androidx.room.useReaderConnection
+import androidx.room.deferredTransaction
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOn
 
 import app.resound.data.CaptureDatabase
 // 与本包的 Room 类型同名，core 模型保留全限定名，避免改变已有类型解析。
@@ -20,7 +26,25 @@ fun TopicGroup.snapshot() = app.resound.topic.core.TopicGroup(row.snapshot(),spa
 class RoomTopicStore(private val db: CaptureDatabase, private val markRange: () -> app.resound.marks.MarkRange = { app.resound.marks.MarkRange() }) : TopicStore {
  private val dao = db.topics()
  override fun observeCurrent() = dao.observeCurrent().map { it?.snapshot() }
- override fun observeAll() = dao.observeAll().map { rows -> rows.map { it.snapshot() } }
+ override fun observeAll() = db.invalidationTracker.createFlow("topics","topic_spans","topic_marks").map {
+     db.useReaderConnection { connection -> connection.deferredTransaction {
+         buildList {
+             var page=dao.firstHistoryPage()
+             while(page.isNotEmpty()) {
+                 currentCoroutineContext().ensureActive()
+                 addAll(page.map { it.snapshot() })
+                 if(page.size<256) break
+                 val last=page.last().row
+                 page=dao.nextHistoryPage(last.createdAt,last.id)
+             }
+         }
+     } }
+ }.flowOn(Dispatchers.Default)
+ private val maintenance=TopicMaintenance(db)
+ override suspend fun byStates(states:List<String>)=dao.byStates(states).map { it.snapshot() }
+ override suspend fun hasOwnedEvents(ids:List<Long>)=maintenance.hasOwnedEvents(ids)
+ override suspend fun conflictWindow(start:Long,end:Long,repeats:Boolean)=maintenance.conflictIds(start,end,repeats)
+     .chunked(400).flatMap { dao.byIds(it) }.map { it.snapshot() }
  override suspend fun all() = dao.all().map { it.snapshot() }
  override suspend fun get(id: Long) = dao.get(id)?.snapshot()
  override suspend fun insert(row: app.resound.topic.core.TopicRow) = dao.insert(row.android())

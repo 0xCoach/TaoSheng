@@ -74,7 +74,7 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
         }
     }
     suspend fun generate(input: PushSnapshot, s: PushSubscription): Map<String, String> =
-        EnvSoundPresentation.prefetched(input.events.minOfOrNull { it.startAt }, input.events.maxOfOrNull { it.endAt }) { generateFiles(input, s) }
+        EnvSoundPresentation.prefetched(input.events) { generateFiles(input, s) }
     private suspend fun generateFiles(input: PushSnapshot, s: PushSubscription): Map<String, String> {
         val data = input.validated()
         val files = sortedMapOf<String, String>()
@@ -135,23 +135,9 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
                 "- $d · ${d.dayOfWeek.getDisplayName(java.time.format.TextStyle.FULL, Locale.CHINESE)} · ${es.size} 件事 · ${brief.replace("\n", " ")} · ${es.count { it
                     .starred }} 个重点" + if (d in days) " · [[${dailyPath(d)}]]" else ""
             })
-            if (RecordKind.Starred in s.records) {
-                val stars = events.filter { it.starred }
-                files["starred-highlights.md"] = card("我的重点", "订阅范围", "标星与进展", "我的重点", stars.size, stars.joinToString("\n") { "- E${it.id} · ${it.title} · [[${dailyPath(
-                    date(it.startAt))}#E${it.id}]]\n${progress(it, data)}" })
-            }
-            if (RecordKind.Todos in s.records) {
-                val tasks = data.items.filter { it.category in setOf("待办", "约定", "备忘") }
-                files["todos-and-appointments.md"] = card("待办与约定", "进行中及最近30天完成", "状态、到期和来源", "待办与约定", tasks.size, tasks.joinToString("\n") { item(it, data) })
-            }
-            listOf(RecordKind.Ideas to "ideas", RecordKind.Decisions to "decisions-and-facts").filter { it.first in s.records }.forEach { (kind, name) ->
-                val rows = data.items.filter { if (kind == RecordKind.Ideas) it.category == "灵感" else it.category in setOf("决定", "关键信息", "知识") }
-                val cutoff = today.minusYears(1)
-                val recent = rows.filter { date(it.createdAt) >= cutoff }
-                files["$name.md"] = card(kind.title, "$cutoff—$today", "最近一年，旧条目见 archive", kind.title, recent.size, recent.joinToString("\n") { item(it, data) })
-                rows.filter { date(it.createdAt) < cutoff }.groupBy { date(it.createdAt).year }.forEach { (year, old) ->
-                    files["archive/$year/$name.md"] = card(kind.title, "$year", "一年以前的归档", "$year 年 · ${kind.title}", old.size, old.joinToString("\n") { item(it, data) })
-                }
+            val parts = categoryRows(data, s).groupBy { it.path }
+            for (path in categoryPaths(s) + parts.keys) {
+                files[path] = categoryDocument(path, parts[path].orEmpty().map { it.body })
             }
         }
         files["README.md"] = card("使用说明", "订阅范围", "文件与智能体使用方法", "记忆 · Resound-Memory", files.size, """
@@ -184,6 +170,49 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
             - 本说明随涛声更新，以这里写的为准。
         """.lines().joinToString("\n") { it.trimStart() }.trim())
         return files
+    }
+    data class CategoryRow(val path: String, val date: LocalDate, val at: Long, val id: Long, val body: String)
+
+    fun categoryPaths(s: PushSubscription): Set<String> = buildSet {
+        if (RecordKind.Starred in s.records) add("starred-highlights.md")
+        if (RecordKind.Todos in s.records) add("todos-and-appointments.md")
+        if (RecordKind.Ideas in s.records) add("ideas.md")
+        if (RecordKind.Decisions in s.records) add("decisions-and-facts.md")
+    }
+
+    fun categoryRows(data: PushSnapshot, s: PushSubscription): List<CategoryRow> = buildList {
+        if (RecordKind.Starred in s.records) for (event in data.events.filter { it.starred }) {
+            val day = date(event.startAt)
+            add(CategoryRow("starred-highlights.md", day, event.startAt, event.id,
+                "- E${event.id} · ${event.title} · [[${dailyPath(day)}#E${event.id}]]\n${progress(event, data)}"))
+        }
+        val cutoff = today.minusYears(1)
+        for (entry in data.items) {
+            val name = when (entry.category) {
+                "待办", "约定", "备忘" -> "todos-and-appointments.md".takeIf { RecordKind.Todos in s.records }
+                "灵感" -> "ideas.md".takeIf { RecordKind.Ideas in s.records }
+                "决定", "关键信息", "知识" -> "decisions-and-facts.md".takeIf { RecordKind.Decisions in s.records }
+                else -> null
+            } ?: continue
+            val day = date(entry.createdAt)
+            val path = if (name != "todos-and-appointments.md" && day < cutoff) "archive/${day.year}/$name" else name
+            add(CategoryRow(path, day, entry.createdAt, entry.id, item(entry, data)))
+        }
+    }
+
+    fun categoryDocument(path: String, rows: List<String>): String {
+        val body = rows.joinToString("\n")
+        return when (path) {
+            "starred-highlights.md" -> card("我的重点", "订阅范围", "标星与进展", "我的重点", rows.size, body)
+            "todos-and-appointments.md" -> card("待办与约定", "进行中及最近30天完成", "状态、到期和来源", "待办与约定", rows.size, body)
+            else -> {
+                val title = if (path.endsWith("ideas.md")) RecordKind.Ideas.title else RecordKind.Decisions.title
+                if (path.startsWith("archive/")) {
+                    val year = path.split('/')[1]
+                    card(title, year, "一年以前的归档", "$year 年 · $title", rows.size, body)
+                } else card(title, "${today.minusYears(1)}—$today", "最近一年，旧条目见 archive", title, rows.size, body)
+            }
+        }
     }
     private fun progress(e: MemoryEventEntity, data: PushSnapshot): String {
         val related = data.items.filter { it.eventId == e.id }

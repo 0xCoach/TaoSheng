@@ -29,12 +29,21 @@ class Night203AndroidTest {
         val insights=NightInsightsStore(store,{now},{zones},{null})
         try {
             val id=store.create(NightSession(0,0,0,now),LocalDate(2026,11,17));store.recompute(id)
+            insights.refreshChangedDreams()
             val dream=insights.startDream(id)
             db.capture().segment(SegmentEntity(101,now+1000,now+2000,"phone","dream.pcm",10,"Done"))
             db.capture().segment(SegmentEntity(102,now+181_000,now+182_000,"phone","later.pcm",10,"Done"))
             db.transcribe().insertLines(listOf(TranscriptLineEntity(segmentId=101,startAt=now+1000,endAt=now+2000,text="梦见海边",speakerTag=null)))
-            now+=200_000;insights.refreshDreams(id)
+            now+=200_000;insights.refreshChangedDreams()
             val actual=store.detail(id)!!.dreams.single();assertEquals(listOf(101L),actual.segmentIds);assertEquals("梦见海边",actual.text);assertFalse(actual.transcribing)
+            now+=60*86_400_000L
+            db.transcribe().editLineText(db.voiceprint().lines(101).single().id,"修改旧日逐字稿",now)
+            insights.refreshChangedDreams()
+            assertEquals("修改旧日逐字稿",store.detail(id)!!.dreams.single().text)
+            db.transcribe().deleteLines(101)
+            insights.refreshChangedDreams()
+            assertNull(store.detail(id)!!.dreams.single().text)
+            assertEquals(0, db.readSql("SELECT COUNT(*) FROM dream_refresh WHERE due<=?",arrayOf(now)) { it.step();it.getInt(0) })
             insights.deleteDream(dream.id);assertTrue(store.detail(id)!!.dreams.isEmpty());assertTrue(refreshes>0)
             insights.initialize();repeat(20) {assertTrue(insights.createTag("自建$it").isSuccess)};assertTrue(insights.createTag("超额").isFailure)
         } finally {scope.cancel();db.close();context.deleteDatabase("night203-dream.db")}

@@ -28,8 +28,34 @@ abstract class PushDao {
     abstract suspend fun repeatChildren(ids: List<Long>): List<MemoryItemEntity>
     @Query("SELECT * FROM skill_cards WHERE deletedAt IS NULL AND at >= :start ORDER BY at,id")
     abstract suspend fun cards(start: Long): List<SkillCardRow>
+    @Query("SELECT startDate FROM reviews WHERE endDate=:date")
+    abstract suspend fun reviewsEnding(date:String):List<String>
+    @Query("SELECT * FROM memory_events WHERE starred=1 AND deleted=0 ORDER BY startAt,id")
+    abstract suspend fun reminderEvents():List<MemoryEventEntity>
     @Query("SELECT * FROM reviews WHERE endDate >= :date ORDER BY startDate,id")
     abstract suspend fun reviews(date: String): List<ReviewEntity>
     @Query("SELECT l.* FROM transcript_lines l INDEXED BY index_transcript_lines_startAt CROSS JOIN segments s ON s.id = l.segmentId WHERE s.status = 'Done' AND l.startAt >= :start ORDER BY l.startAt, l.id") abstract suspend fun lines(start: Long): List<TranscriptLineEntity>
+
+    @Query("""SELECT * FROM memory_events WHERE startAt>=:start-COALESCE((SELECT duration FROM history_bounds WHERE source='memory_events'),1e25)
+        AND startAt<:end AND (endAt>:start OR startAt>=:start) ORDER BY startAt,id""")
+    abstract suspend fun archivedEvents(start:Long,end:Long):List<MemoryEventEntity>
+    @Query("""SELECT i.* FROM memory_items i LEFT JOIN memory_events e ON e.id=i.eventId
+        WHERE i.id IN (SELECT id FROM memory_items WHERE createdAt BETWEEN :start AND :last
+            UNION ALL SELECT id FROM memory_items WHERE dueAt BETWEEN :start AND :last
+            UNION ALL SELECT id FROM memory_items WHERE doneAt BETWEEN :start AND :last
+            UNION ALL SELECT item.id FROM memory_events event CROSS JOIN memory_items item ON item.eventId=event.id
+                WHERE event.startAt BETWEEN :start AND :last)
+        AND i.deleted=0 AND (e.id IS NULL OR e.deleted=0) ORDER BY i.createdAt,i.id""")
+    abstract suspend fun archivedItems(start:Long,last:Long):List<MemoryItemEntity>
+    @Query("SELECT * FROM skill_cards WHERE date=:date AND deletedAt IS NULL ORDER BY at,id")
+    abstract suspend fun archivedCards(date:Long):List<SkillCardRow>
+    @Query("""WITH RECURSIVE types(t) AS (
+        SELECT MIN(type) FROM reviews UNION ALL SELECT (SELECT MIN(type) FROM reviews WHERE type>types.t)
+        FROM types WHERE t IS NOT NULL)
+        SELECT * FROM reviews WHERE type IN (SELECT t FROM types) AND startDate=:date ORDER BY id""")
+    abstract suspend fun archivedReviews(date:String):List<ReviewEntity>
+    @Query("""SELECT l.* FROM transcript_lines l CROSS JOIN segments s ON s.id=l.segmentId WHERE s.status='Done'
+        AND l.startAt>=:start AND l.startAt<:end ORDER BY l.startAt,l.id""")
+    abstract suspend fun archivedLines(start:Long,end:Long):List<TranscriptLineEntity>
 
 }

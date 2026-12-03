@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 47,
-    "identityHash": "1e1a92d9c9d9aeca4f5ba24d50fc00d2",
+    "identityHash": "ceff2aa558c53c5106aebc405f08cf99",
     "entities": [
       {
         "tableName": "nights",
@@ -1812,15 +1812,6 @@
         },
         "indices": [
           {
-            "name": "index_import_records_endAt",
-            "unique": false,
-            "columnNames": [
-              "endAt"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_import_records_endAt` ON `${TABLE_NAME}` (`endAt`)"
-          },
-          {
             "name": "index_import_records_pendingId",
             "unique": true,
             "columnNames": [
@@ -1837,6 +1828,15 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_import_records_startAt` ON `${TABLE_NAME}` (`startAt`)"
+          },
+          {
+            "name": "index_import_records_cardId",
+            "unique": false,
+            "columnNames": [
+              "cardId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_import_records_cardId` ON `${TABLE_NAME}` (`cardId`)"
           }
         ]
       },
@@ -2049,15 +2049,6 @@
             "createSql": "CREATE INDEX IF NOT EXISTS `index_segments_localAudio_startAt` ON `${TABLE_NAME}` (`localAudio`, `startAt`)"
           },
           {
-            "name": "index_segments_endAt",
-            "unique": false,
-            "columnNames": [
-              "endAt"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_segments_endAt` ON `${TABLE_NAME}` (`endAt`)"
-          },
-          {
             "name": "index_segments_sourceId_status",
             "unique": false,
             "columnNames": [
@@ -2198,15 +2189,6 @@
           ]
         },
         "indices": [
-          {
-            "name": "index_watchdog_gapEnd",
-            "unique": false,
-            "columnNames": [
-              "gapEnd"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_watchdog_gapEnd` ON `${TABLE_NAME}` (`gapEnd`)"
-          },
           {
             "name": "index_watchdog_at",
             "unique": false,
@@ -2753,15 +2735,6 @@
             "createSql": "CREATE INDEX IF NOT EXISTS `index_memory_events_createdAt` ON `${TABLE_NAME}` (`createdAt`)"
           },
           {
-            "name": "index_memory_events_endAt",
-            "unique": false,
-            "columnNames": [
-              "endAt"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_memory_events_endAt` ON `${TABLE_NAME}` (`endAt`)"
-          },
-          {
             "name": "index_memory_events_starred_starredAt",
             "unique": false,
             "columnNames": [
@@ -2974,15 +2947,6 @@
             "createSql": "CREATE INDEX IF NOT EXISTS `index_memory_items_createdAt` ON `${TABLE_NAME}` (`createdAt`)"
           },
           {
-            "name": "index_memory_items_doneAt",
-            "unique": false,
-            "columnNames": [
-              "doneAt"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_memory_items_doneAt` ON `${TABLE_NAME}` (`doneAt`)"
-          },
-          {
             "name": "index_memory_items_mergedInto",
             "unique": false,
             "columnNames": [
@@ -3008,6 +2972,15 @@
             ],
             "orders": [],
             "createSql": "CREATE INDEX IF NOT EXISTS `index_memory_items_doneHintLineId` ON `${TABLE_NAME}` (`doneHintLineId`)"
+          },
+          {
+            "name": "index_memory_items_doneAt",
+            "unique": false,
+            "columnNames": [
+              "doneAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_memory_items_doneAt` ON `${TABLE_NAME}` (`doneAt`)"
           },
           {
             "name": "index_memory_items_category_createdAt",
@@ -3909,15 +3882,6 @@
         },
         "indices": [
           {
-            "name": "index_env_sounds_endAt",
-            "unique": false,
-            "columnNames": [
-              "endAt"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_env_sounds_endAt` ON `${TABLE_NAME}` (`endAt`)"
-          },
-          {
             "name": "index_env_sounds_startAt",
             "unique": false,
             "columnNames": [
@@ -4585,7 +4549,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '1e1a92d9c9d9aeca4f5ba24d50fc00d2')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ceff2aa558c53c5106aebc405f08cf99')"
     ]
   }
 }

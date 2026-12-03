@@ -58,7 +58,7 @@ class LocalResume192Test {
         assertEquals(initial(),store.prepare(key) { error("不应重新分人或切块") })
     } }
     @Test fun corruptedFileRestartsAndRecordsOnlyFixedReason() = files { store,dir,notes -> runBlocking {
-        store.save(initial());dir.listFiles()!!.single().writeText("损坏及私密文字")
+        store.save(initial());dir.listFiles()!!.single { it.extension == "progress" }.writeText("损坏及私密文字")
         var calls=0
         assertEquals(initial(),store.prepare(key) { calls++; initial() })
         assertEquals(1,calls);assertEquals(listOf("progress-read-failed"),notes)

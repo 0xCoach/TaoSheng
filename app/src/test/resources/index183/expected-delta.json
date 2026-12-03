@@ -46,11 +46,11 @@
     "table": "room_master_table",
     "columns": "columns=[\"id\",\"identity_hash\"]",
     "oldRow": "[{\"integer\":42},{\"text\":\"c8e25a89cb4bb9cf5903037158d9d8d3\"}]",
-    "newRow": "[{\"integer\":42},{\"text\":\"1e1a92d9c9d9aeca4f5ba24d50fc00d2\"}]",
+    "newRow": "[{\"integer\":42},{\"text\":\"ceff2aa558c53c5106aebc405f08cf99\"}]",
     "occurrences": 1
   },
   "oldIdentityHash": "c8e25a89cb4bb9cf5903037158d9d8d3",
-  "newIdentityHash": "1e1a92d9c9d9aeca4f5ba24d50fc00d2",
+  "newIdentityHash": "ceff2aa558c53c5106aebc405f08cf99",
   "oldSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
     "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c8e25a89cb4bb9cf5903037158d9d8d3')"
@@ -240,12 +240,6 @@
       "occurrences": 1
     },
     {
-      "name": "index_env_sounds_endAt",
-      "table": "env_sounds",
-      "row": "[\"index\",\"index_env_sounds_endAt\",\"env_sounds\",\"CREATE INDEX `index_env_sounds_endAt` ON `env_sounds` (`endAt`)\"]",
-      "occurrences": 1
-    },
-    {
       "name": "index_folder_recordings_backfill_notified",
       "table": "folder_recordings",
       "row": "[\"index\",\"index_folder_recordings_backfill_notified\",\"folder_recordings\",\"CREATE INDEX `index_folder_recordings_backfill_notified` ON `folder_recordings` (`backfill`, `notified`)\"]",
@@ -261,18 +255,6 @@
       "name": "index_folder_recordings_pendingId",
       "table": "folder_recordings",
       "row": "[\"index\",\"index_folder_recordings_pendingId\",\"folder_recordings\",\"CREATE INDEX `index_folder_recordings_pendingId` ON `folder_recordings` (`pendingId`)\"]",
-      "occurrences": 1
-    },
-    {
-      "name": "index_import_records_endAt",
-      "table": "import_records",
-      "row": "[\"index\",\"index_import_records_endAt\",\"import_records\",\"CREATE INDEX `index_import_records_endAt` ON `import_records` (`endAt`)\"]",
-      "occurrences": 1
-    },
-    {
-      "name": "index_memory_events_endAt",
-      "table": "memory_events",
-      "row": "[\"index\",\"index_memory_events_endAt\",\"memory_events\",\"CREATE INDEX `index_memory_events_endAt` ON `memory_events` (`endAt`)\"]",
       "occurrences": 1
     },
     {
@@ -297,6 +279,12 @@
       "name": "index_memory_items_createdAt",
       "table": "memory_items",
       "row": "[\"index\",\"index_memory_items_createdAt\",\"memory_items\",\"CREATE INDEX `index_memory_items_createdAt` ON `memory_items` (`createdAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_import_records_cardId",
+      "table": "import_records",
+      "row": "[\"index\",\"index_import_records_cardId\",\"import_records\",\"CREATE INDEX `index_import_records_cardId` ON `import_records` (`cardId`)\"]",
       "occurrences": 1
     },
     {
@@ -378,12 +366,6 @@
       "occurrences": 1
     },
     {
-      "name": "index_segments_endAt",
-      "table": "segments",
-      "row": "[\"index\",\"index_segments_endAt\",\"segments\",\"CREATE INDEX `index_segments_endAt` ON `segments` (`endAt`)\"]",
-      "occurrences": 1
-    },
-    {
       "name": "index_segments_localAudio_startAt",
       "table": "segments",
       "row": "[\"index\",\"index_segments_localAudio_startAt\",\"segments\",\"CREATE INDEX `index_segments_localAudio_startAt` ON `segments` (`localAudio`, `startAt`)\"]",
@@ -447,12 +429,6 @@
       "name": "index_voiceprint_samples_source_createdAt",
       "table": "voiceprint_samples",
       "row": "[\"index\",\"index_voiceprint_samples_source_createdAt\",\"voiceprint_samples\",\"CREATE INDEX `index_voiceprint_samples_source_createdAt` ON `voiceprint_samples` (`source`, `createdAt`)\"]",
-      "occurrences": 1
-    },
-    {
-      "name": "index_watchdog_gapEnd",
-      "table": "watchdog",
-      "row": "[\"index\",\"index_watchdog_gapEnd\",\"watchdog\",\"CREATE INDEX `index_watchdog_gapEnd` ON `watchdog` (`gapEnd`)\"]",
       "occurrences": 1
     },
     {
@@ -791,6 +767,20 @@
       "case": "fts.search_lines.none",
       "oldLine": "SQL SELECT l.id, l.startAt AS at, COALESCE(l.speakerName,l.speakerTag,'某人') AS title, l.text AS quote, l.voiceInputJson FROM transcript_lines l WHERE (l.eventId IS NULL OR EXISTS (SELECT 1 FROM memory_events e WHERE e.id=l.eventId AND e.deleted=0)) AND (l.id IN (SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?)) ORDER BY l.startAt DESC, l.id DESC LIMIT 41",
       "newLine": "SQL SELECT l.id, l.startAt AS at, COALESCE(l.speakerName,l.speakerTag,'某人') AS title, l.text AS quote, l.voiceInputJson FROM transcript_lines l NOT INDEXED WHERE (l.eventId IS NULL OR EXISTS (SELECT 1 FROM memory_events e WHERE e.id=l.eventId AND e.deleted=0)) AND (l.id IN (SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?)) ORDER BY l.startAt DESC, l.id DESC LIMIT 41",
+      "occurrences": 1
+    },
+    {
+      "snapshot": "queries.txt",
+      "case": "tools.semanticIds",
+      "oldLine": "SQL SELECT v.refId,v.dim,v.vector FROM embeddings v JOIN memory_events e WHERE e.deleted=0 AND v.kind=? AND v.refId=e.id AND v.model=?",
+      "newLine": "SQL SELECT v.refId,v.dim,v.vector FROM embeddings v JOIN memory_events e WHERE e.deleted=0 AND v.kind=? AND v.refId=e.id AND v.model=? ORDER BY v.refId LIMIT 256",
+      "occurrences": 1
+    },
+    {
+      "snapshot": "queries.txt",
+      "case": "tools.semanticIds",
+      "oldLine": "SQL SELECT v.refId,v.dim,v.vector FROM embeddings v JOIN memory_items i LEFT JOIN memory_events e ON e.id=i.eventId WHERE (e.id IS NULL OR e.deleted=0) AND i.deleted = 0 AND i.mergedInto IS NULL AND v.kind=? AND v.refId=i.id AND v.model=?",
+      "newLine": "SQL SELECT v.refId,v.dim,v.vector FROM embeddings v JOIN memory_items i LEFT JOIN memory_events e ON e.id=i.eventId WHERE (e.id IS NULL OR e.deleted=0) AND i.deleted = 0 AND i.mergedInto IS NULL AND v.kind=? AND v.refId=i.id AND v.model=? ORDER BY v.refId LIMIT 256",
       "occurrences": 1
     }
   ],

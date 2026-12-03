@@ -49,7 +49,7 @@ import androidx.room.*
 import androidx.room.migration.Migration
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "segments", indices = [Index(value = ["localAudio", "startAt"]), Index("endAt"), Index(value = ["sourceId", "status"]), Index("startAt"), Index(value = ["path"], unique = true), Index("importRecordId"), Index(value = ["status",
+@Entity(tableName = "segments", indices = [Index(value = ["localAudio", "startAt"]), Index(value = ["sourceId", "status"]), Index("startAt"), Index(value = ["path"], unique = true), Index("importRecordId"), Index(value = ["status",
     "voiceprintProcessedAt"])], foreignKeys = [ForeignKey(entity = ImportRecordRow::class, parentColumns = ["id"], childColumns = ["importRecordId"], onDelete = ForeignKey.SET_NULL)])
 data class SegmentEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val startAt: Long, val endAt: Long,
     val sourceId: String, val path: String, val sizeBytes: Long, val status: String = "Pending",
@@ -63,7 +63,7 @@ data class SegmentEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val 
     @ColumnInfo(defaultValue = "0") val playbackDigest: Int = 0, val speakerIntervals: String? = null,
     /** 本机原声核验状态。0 待核验，1 存在，-1 已清理。日卷恢复后重新核验。 */
     @ColumnInfo(defaultValue = "0") val localAudio: Int = 0)
-@Entity(tableName = "watchdog", indices = [Index("gapEnd"), Index("at")])
+@Entity(tableName = "watchdog", indices = [Index("at")])
 data class EventEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val at: Long, val type: String,
     val detail: String?, val batteryPercent: Int?, val charging: Boolean?, val gapStart: Long? = null, val gapEnd: Long? = null)
 @Entity(tableName = "heartbeats", indices = [Index("at")])
@@ -517,19 +517,18 @@ abstract class CaptureDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_night_clips_confirmed_expiresAt` ON `night_clips` (`confirmed`, `expiresAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_reviews_endDate` ON `reviews` (`endDate`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_segments_localAudio_startAt` ON `segments` (`localAudio`, `startAt`)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS `index_segments_endAt` ON `segments` (`endAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_segments_sourceId_status` ON `segments` (`sourceId`, `status`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_transcript_lines_digestedAt_startAt` ON `transcript_lines` (`digestedAt`, `startAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_transcript_lines_speakerPersonId_startAt` ON `transcript_lines` (`speakerPersonId`, `startAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_transcript_lines_voiceInputPendingUntil` ON `transcript_lines` (`voiceInputPendingUntil`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_createdAt` ON `memory_items` (`createdAt`)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_doneAt` ON `memory_items` (`doneAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_mergedInto` ON `memory_items` (`mergedInto`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_doneAt` ON `memory_items` (`doneAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_lineId` ON `memory_items` (`lineId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_import_records_cardId` ON `import_records` (`cardId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_doneHintLineId` ON `memory_items` (`doneHintLineId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_category_createdAt` ON `memory_items` (`category`, `createdAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_origin_createdAt` ON `memory_items` (`origin`, `createdAt`)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_events_endAt` ON `memory_events` (`endAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_events_starred_starredAt` ON `memory_events` (`starred`, `starredAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_events_important_startAt` ON `memory_events` (`important`, `startAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_asr_attempts_segmentId` ON `asr_attempts` (`segmentId`)")
@@ -537,7 +536,6 @@ abstract class CaptureDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_voiceprint_samples_personId_createdAt` ON `voiceprint_samples` (`personId`, `createdAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_voiceprint_samples_sourceLineId` ON `voiceprint_samples` (`sourceLineId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_voiceprint_samples_source_createdAt` ON `voiceprint_samples` (`source`, `createdAt`)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS `index_env_sounds_endAt` ON `env_sounds` (`endAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_folder_recordings_importRecordId` ON `folder_recordings` (`importRecordId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_folder_recordings_pendingId` ON `folder_recordings` (`pendingId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_folder_recordings_backfill_notified` ON `folder_recordings` (`backfill`, `notified`)")
@@ -553,9 +551,7 @@ abstract class CaptureDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_night_envelope_start` ON `night_envelope` (`start`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_night_feedback_at` ON `night_feedback` (`at`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_night_dreams_at` ON `night_dreams` (`at`)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS `index_import_records_endAt` ON `import_records` (`endAt`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_playback_rows_untilAt` ON `playback_rows` (`untilAt`)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS `index_watchdog_gapEnd` ON `watchdog` (`gapEnd`)")
             }
         }
 

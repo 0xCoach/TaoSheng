@@ -8,6 +8,9 @@ fun observeAll(): Flow<List<TopicGroup>>
 /** 旧内存实现保留默认行为；Room 用带状态条件的查询覆盖。 */
 fun observeCurrent(): Flow<TopicGroup?> = observeAll().map { rows -> rows.firstOrNull { it.row.status in setOf("Running", "Paused") } }
 suspend fun all(): List<TopicGroup>
+suspend fun byStates(states:List<String>):List<TopicGroup> = all().filter { it.row.status in states }
+suspend fun hasOwnedEvents(ids:List<Long>):Boolean = all().any { it.row.status!="Cancelled" && it.row.eventId in ids }
+suspend fun conflictWindow(start:Long,end:Long,repeats:Boolean):List<TopicGroup> = all()
 suspend fun get(id: Long): TopicGroup?
 suspend fun insert(row: TopicRow): Long
 suspend fun update(row: TopicRow)

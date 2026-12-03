@@ -504,7 +504,7 @@ class Topic135Test {
         assertEquals("分段内容", files.read(999)!!.progress.notes["one"])
         try { files.write(999, TopicCheckpoint(format = 3, revision = 1)); fail("旧任务不能覆盖") } catch (_: TopicException) { }
         files.write(999, TopicCheckpoint(format = 3, revision = 2))
-        revision = null; files.retain(emptySet())
+        revision = null; files.cleanExisting { null }
         assertNull(files.read(999))
         try { files.write(999, TopicCheckpoint(format = 3, revision = 2)); fail("已删除来源不能写回") } catch (_: TopicException) { }
     }

@@ -36,6 +36,15 @@ data class NightDreamRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val 
 @Dao interface NightDao {
     @Query("SELECT * FROM nights WHERE kind = 'night' AND date >= :from AND date <= :to ORDER BY date DESC") fun nights(from: String, to: String): Flow<List<NightRow>>
     @Query("SELECT * FROM nights WHERE kind = 'night' ORDER BY date DESC LIMIT 60") fun observe(): Flow<List<NightRow>>
+    @Query("""SELECT * FROM nights WHERE start>=:from-COALESCE((SELECT duration FROM history_bounds WHERE source='nights'),1e25)
+        AND start<:until AND end>:from ORDER BY date DESC""")
+    suspend fun overlapping(from:Long,until:Long):List<NightRow>
+    @Query("""SELECT * FROM nights WHERE id IN (SELECT nightId FROM night_dreams WHERE
+        at>=:from-COALESCE((SELECT duration FROM history_bounds WHERE source='night_dreams'),1e25)
+        AND at<:until AND MAX(until,at+1)>:from) ORDER BY date DESC""")
+    suspend fun overlappingDreams(from:Long,until:Long):List<NightRow>
+    @Query("SELECT nightId FROM night_tag_links WHERE tagId=:tagId")
+    suspend fun taggedNights(tagId:Long):List<Long>
     @Query("SELECT * FROM nights ORDER BY date DESC") suspend fun all(): List<NightRow>
     @Query("SELECT * FROM nights WHERE kind=:kind AND state='Ready' ORDER BY date DESC LIMIT 14")
     suspend fun recentWake(kind: String): List<NightRow>
@@ -54,7 +63,6 @@ data class NightDreamRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val 
     suspend fun hasFeedback(id: Long): Boolean
     @Query("SELECT * FROM nights WHERE id = :id") suspend fun get(id: Long): NightRow?
     @Query("SELECT * FROM nights WHERE date = :date AND kind = :kind") suspend fun onDate(date: String, kind: String = "night"): NightRow?
-    @Query("SELECT * FROM nights WHERE kind='night' ORDER BY date DESC") suspend fun nightHistory(): List<NightRow>
     @Query("SELECT payload FROM nights WHERE kind='night' AND state='Ready' AND date BETWEEN :from AND :to")
     fun autoSamples(from: String, to: String): Flow<List<String>>
     @Query("SELECT * FROM nights WHERE kind='nap' AND date=:date") fun naps(date: String): Flow<List<NightRow>>
@@ -107,6 +115,8 @@ data class NightDreamRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val 
     @Query("DELETE FROM night_personal") suspend fun clearPersonal()
     @Query("SELECT * FROM night_personal") fun personal(): Flow<List<NightPersonalRow>>
     @Upsert suspend fun personal(row: NightPersonalRow)
+    @Query("SELECT * FROM night_weeks WHERE weekStart<:before ORDER BY weekStart DESC LIMIT 64")
+    suspend fun weekPage(before:String):List<NightWeekRow>
     @Query("SELECT * FROM night_weeks ORDER BY weekStart DESC") fun weeks(): Flow<List<NightWeekRow>>
     @Query("SELECT * FROM night_weeks WHERE weekStart BETWEEN :from AND :to ORDER BY weekStart DESC")
     suspend fun weeksBetween(from: String,to: String): List<NightWeekRow>

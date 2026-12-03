@@ -65,9 +65,13 @@ internal class TopicFeature(val repository: RoomTopicRepository, val engine: Top
                     db.topics().get(id)?.row?.let { TopicNotifications.show(app, id, TopicReminder.Ready, TopicKind.valueOf(it.kind)) }
                 }
                     EmbeddingScheduler.enqueue(app) })
+            val maintenance=TopicMaintenance(db)
             repository.onChanged = {
-                val rows = db.topics().all()
-                checkpoints.retain(rows.filter { it.row.status != "Cancelled" }.map { it.row.id }.toSet())
+                val rows=db.topics().byStates(listOf("Scheduled","Running","Paused"))
+                maintenance.cleanup(
+                    first={ checkpoints.cleanExisting { id -> db.topics().get(id)?.row?.status } },
+                    check={ id -> if(db.topics().get(id)?.row?.status in setOf(null,"Cancelled")) checkpoints.remove(id) })
+
                 TopicAlarm(app).schedule(rows)
                 CaptureService.recheck()
                 CaptureService.refreshOngoing()
@@ -98,7 +102,7 @@ internal class TopicFeature(val repository: RoomTopicRepository, val engine: Top
                 }
             }
             app.scope.launch {
-                db.topics().observeLateTranscriptIds().distinctUntilChanged().collect { ids ->
+                db.invalidationTracker.createFlow("topics","topic_spans","transcript_lines","segments").map { maintenance.late() }.distinctUntilChanged().collect { ids ->
                     if (ids.isNotEmpty()) { checkpoints.refresh(ids.toSet()); TopicWork.enqueue(app, lateDone = true) }
                 }
             }
@@ -269,10 +273,10 @@ class TopicWork(context: Context, params: WorkerParameters) : CoroutineWorker(co
         fun enqueue(context: Context, lateDone: Boolean = false) {
             val app = context.applicationContext as ResoundApp
             app.scope.launch {
-                val rows = app.database.topics().all()
+                val dao = app.database.topics()
                 for (activeOnly in listOf(true, false)) {
-                    val needed = rows.any { if (activeOnly) it.row.status in setOf("Running", "Paused")
-                        else it.row.status in setOf("Ended", "Summarizing") || lateDone && it.row.status == "Done" }
+                    val needed=if(activeOnly) dao.hasStates(listOf("Running","Paused"))
+                        else dao.hasStates(listOf("Ended","Summarizing")) || lateDone
                     if (!needed) continue
                     val manager = WorkManager.getInstance(context)
                     val name = if (activeOnly) "topic-blocks-live" else "topic-summaries"

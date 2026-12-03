@@ -34,8 +34,8 @@ class NightInsightsAndroid(private val context: Context,private val owner: Andro
     suspend fun maintain() = gate.withLock {
         repository.initialize();share.cleanup()
         val at=System.currentTimeMillis();val zones=HistoricalZones.history()
-        for(row in dao.nightHistory()) {
-            repository.refreshDreams(row.id)
+        repository.refreshChangedDreams()
+        for(row in dao.recentReady(at - 3 * 86_400_000L).filter { it.kind == "night" }) {
             val summary=owner.store.summary(row)
             if(summary.state!=NightState.Ready)continue
             if(at-row.end<3*86_400_000L) {

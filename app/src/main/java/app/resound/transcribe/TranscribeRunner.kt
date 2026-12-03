@@ -51,7 +51,7 @@ class TranscribeRunner(
         try {
             val timestamp = now()
             val queueSource = defaultSource()
-            localResume?.prepare(dao.resumeCandidates(queueSource?.name, TranscribeSource.entries.filter { it.canRunOffline }.map { it.name }), queueSource)
+            localResume?.prepare(dao,queueSource)
             dao.recoverInterrupted(timestamp, queueSource?.name)
             cleanupImportedAudio(dao, timestamp)
         } finally { gate.unlock() }
@@ -64,7 +64,7 @@ class TranscribeRunner(
             beginBatch()
             val configuration = runCatching { identity() }.getOrDefault("")
             val queueSource = defaultSource()
-            localResume?.prepare(dao.resumeCandidates(queueSource?.name, TranscribeSource.entries.filter { it.canRunOffline }.map { it.name }), queueSource)
+            localResume?.prepare(dao,queueSource)
             dao.recoverInterrupted(now(), queueSource?.name)
             if (retryLocalFailures) dao.retryLocalFailures(now(), queueSource?.name)
             cleanupImportedAudio(dao, now())

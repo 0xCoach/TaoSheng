@@ -13,8 +13,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.datetime.TimeZone
 import java.time.LocalDate
 
-private fun FeatureAttempt.mergeLimits() = DigestCoalesce.Limits(
-    gap = param("maxGapMinutes", (DigestCoalesce.MAX_GAP_MS / 60_000L).toInt()) * 60_000L,
+private fun FeatureAttempt.mergeLimits(pauseMinutes: Int) = DigestCoalesce.Limits(
+    gap = param("maxGapMinutes", pauseMinutes) * 60_000L,
     span = param("maxSpanMinutes", (DigestCoalesce.MAX_SPAN_MS / 60_000L).toInt()) * 60_000L,
     calls = param("maxMergesPerBatch", DigestCoalesce.MAX_MERGE_CALLS),
 )
@@ -29,7 +29,7 @@ internal suspend fun coalesceWithStrategy(
     request: suspend (Int, LlmPreset, String, String, String) -> LlmReply,
 ): Pair<List<DigestPrompt.ParsedEvent>, List<DigestPrompt.ParsedItem>> {
     val task = FeatureStrategy()
-    var limits = task.resolve("merge", settings.failover.expected(preset)).mergeLimits()
+    var limits = task.resolve("merge", settings.failover.expected(preset)).mergeLimits(settings.pauseMinutes.value)
     val (events, items) = DigestCoalesce.coalesceResolved(parsed.first.map { it.core() }, parsed.second.map { it.core() }, { limits }) { index, calls, group ->
         if (requireEvidence || !networkAllowed()) return@coalesceResolved null
         lateinit var attempt: FeatureAttempt
@@ -37,7 +37,7 @@ internal suspend fun coalesceWithStrategy(
         val reply = try {
             settings.failover.featureChat(LlmUse.Merge, preset, key, memory, prepare = { actual ->
                 attempt = task.resolve("merge", actual)
-                limits = attempt.mergeLimits()
+                limits = attempt.mergeLimits(settings.pauseMinutes.value)
                 parts = group(limits)
                 val prompt = attempt.prompt(template)
                 if (parts.size == 1 || calls >= limits.calls || prompt.isBlank()) throw MechanicalMerge()

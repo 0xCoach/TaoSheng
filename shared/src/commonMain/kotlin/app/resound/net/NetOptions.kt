@@ -6,7 +6,7 @@ private val OpenAiCompletionModelFamilies = listOf("gpt-5.4", "gpt-5.6", "gpt-6"
 
 /** 按接口域名和模型能力适配，不能按用户自定 id 判断协议。依据见 076 调研报告。 */
 /**
- * [thinking]：整理时用户打开了“整理前先思考”。只对能明确开关思考的模型生效（DeepSeek 系、火山方舟、智谱 GLM-4.5 及以上、
+ * [thinking]：整理时用户打开了“整理前先思考”。只对能明确开关思考的模型生效（DeepSeek 系、火山方舟、百炼千问 Flash/Plus、智谱 GLM-4.5 及以上、
  * 硅基流动这两个），打开时放宽输出上限（思考过程也算输出），关闭时明确关掉；其他模型照旧。
  */
 internal fun applyNetOptions(preset: LlmPreset, body: Obj, thinking: Boolean = false, adaptiveJson: Boolean = true) {
@@ -60,8 +60,11 @@ internal fun applyNetOptions(preset: LlmPreset, body: Obj, thinking: Boolean = f
             body.put("reasoning_split", true); completionLimit(16_384)
             if (model.startsWith("minimax-m3.1")) body.put("reasoning_effort", "low") else noThinking()
         }
-        (host.endsWith(".maas.aliyuncs.com") || host == "dashscope.aliyuncs.com") && model in setOf("qwen-flash", "qwen-plus") ->
-            body.put("enable_thinking", false)
+        // 百炼千问 Flash/Plus：照“整理前先思考”开关走，打开时放宽输出上限（以前一律关掉，开关不起作用）
+        (host.endsWith(".maas.aliyuncs.com") || host == "dashscope.aliyuncs.com") && model in setOf("qwen-flash", "qwen-plus") -> {
+            body.put("enable_thinking", thinking)
+            if (thinking) body.put("max_tokens", NetLlmClient.THINKING_JSON_OUTPUT_TOKENS)
+        }
         host == "api.stepfun.com" && model == "step-3.5-flash-2603" -> {
             body.put("reasoning_effort", "low").put("max_tokens", 16_384)
         }
@@ -69,6 +72,10 @@ internal fun applyNetOptions(preset: LlmPreset, body: Obj, thinking: Boolean = f
             body.put("reasoning_effort", "low").put("max_tokens", 16_384)
         }
     }
+    // 不分服务商：明确开了思考就不再要求 JSON 结构化输出。不少服务商的思考模式不支持它，
+    // 有的直接拒收，有的偶发吐出残缺内容；提示词已要求只输出 JSON，解析也能去掉代码围栏等包装。
+    val thinkingOn = body.optJSONObject("thinking")?.optString("type") == "enabled" || body.optBoolean("enable_thinking")
+    if (thinkingOn) body.remove("response_format")
 }
 
 /** Android 旧网络门面的 JSON 文本适配入口，复用同一组选项规则。 */

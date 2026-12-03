@@ -405,6 +405,11 @@ class DigestRunner(
                     request(actual, secret, system, user)
                 }
             }
+            // 整理体检：只记结构计数，换模型、换提示词后哪里坏了一眼可见
+            runCatching {
+                DigestHealthLog.record(appContext, actualModels[stored.id] ?: preset.model, app.resound.digest.core.DigestHealth.measure(
+                    content, indexed.size, events.map { it.startAt to it.endAt }, items.count { it.category == "待办" }))
+            }.onFailure { app.resound.diagnostics.FailureNotes.record("digest/DigestRunner.kt:health", it) }
             val at = now()
             val save: suspend () -> Unit = { dao.saveDigest(
                 events = events.mapIndexed { eventIndex, e ->
@@ -447,6 +452,9 @@ class DigestRunner(
             throw e
         } catch (e: LlmException) {
             diagnostics.error(e.type, now())
+            if (e.type == LlmError.Format) runCatching {
+                DigestHealthLog.record(appContext, preset.model, app.resound.digest.core.DigestHealth.formatFailure())
+            }
             failureDetail = e.detail
             if (e.type == LlmError.Format) settings.batchBudget.failed(usedPreset, shrink = false)
             if (e.type in setOf(LlmError.Format, LlmError.TooSlow, LlmError.Truncated)) {

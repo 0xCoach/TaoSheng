@@ -905,8 +905,10 @@ private fun FailedActions(reason: String, retry: (() -> Unit)?, onDelete: () -> 
         if (retry != null) { Pill("重试", filled = false, onClick = retry); Spacer(Modifier.width(8.dp)) }
         Text(if (armed) "确认删除" else "删除", style = RsType.subhead.copy(fontWeight = FontWeight.Medium),
             color = if (armed) Color.White else c.critical,
-            modifier = Modifier.clip(CircleShape).background(if (armed) c.critical else c.critical.copy(alpha = 0.08f))
-                .springClick { if (armed) onDelete() else armed = true }.padding(horizontal = 14.dp, vertical = 8.dp))
+            maxLines = 1,
+            // 同待办多选的删除：缩放在外、背景按形状画，避免真机上红底丢失只剩白字
+            modifier = Modifier.springClick { if (armed) onDelete() else armed = true }
+                .background(if (armed) c.critical else c.critical.copy(alpha = 0.08f), CircleShape).padding(horizontal = 14.dp, vertical = 8.dp))
     }
 }
 

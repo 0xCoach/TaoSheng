@@ -63,7 +63,8 @@ fun VoiceprintCard(repo: VoiceprintRepository) {
                 if (i != people.lastIndex) Box(Modifier.padding(start = 68.dp).fillMaxWidth().height(0.5.dp).background(c.separator))
             }
         }
-        Text("在原话里长按一句，选“这是谁”，就能指定人物并学习声音。", style = RsType.caption, color = c.textTertiary,
+        // 认出“我”要拿身边人的声音作对照：别人的样本越多，越能分清哪句是你说的。
+        Text("在原话里长按一句，选“这是谁”，就能指定人物并学习声音。身边常说话的人标得越多，越容易认出哪句是你说的。", style = RsType.caption, color = c.textTertiary,
             modifier = Modifier.padding(horizontal = 4.dp))
         Spacer(Modifier.height(10.dp))
         SpeakerSegmentationSettings()

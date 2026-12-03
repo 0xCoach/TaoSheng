@@ -1,5 +1,6 @@
 package app.resound.ask
 
+import app.resound.digest.LlmUse
 import app.resound.prompts.BuiltinPromptTemplates
 import app.resound.AppGraph
 import app.resound.ask.core.AskDataSource
@@ -100,7 +101,7 @@ fun createAskRepository(
             var usage: LlmReply? = null
             try {
                 val reply = withTimeout(90_000) {
-                    settings.failover.request("问答推荐", database.memory(), UsagePurpose.Ask, client::chatJson)(preset, key,
+                    settings.failover.request(LlmUse.AskSuggestion, database.memory(), client::chatJson)(preset, key,
                         BuiltinPromptTemplates.render("ask.suggestions_system", "APP_NAME" to context.appName),
                         BuiltinPromptTemplates.render("ask.suggestions_user", "TODAY" to LocalDate.now().toString(), "RECENT_EVENTS" to recent))
                 }

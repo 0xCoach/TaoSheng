@@ -48,7 +48,7 @@ class RoomReviewRepository(
                 val task = FeatureStrategy()
                 lateinit var attempt: FeatureAttempt
                 var source = material
-                val reply = configured.failover.featureChat("回顾", preset, key, memory, UsagePurpose.Review, prepare = { actual ->
+                val reply = configured.failover.featureChat(LlmUse.Review, preset, key, memory, prepare = { actual ->
                     attempt = task.resolve("review", actual)
                     source = limitReviewEvents(material, attempt.param("maxEvents"))
                     val system = CorePrompt.system(attempt.prompt(template, date.toString()), appName)

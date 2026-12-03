@@ -32,8 +32,9 @@ import kotlin.coroutines.coroutineContext
 
 /** 整理批次重试沿用已有在途凭据。问问的每次模型调用有独立编号。 */
 class OfficialLlmRequest(
-    val feature: OfficialFeature,
+    val feature: OfficialPurpose,
     val requestId: String? = null,
+    val deterministic: Boolean = false,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<OfficialLlmRequest>
 }
@@ -135,7 +136,7 @@ class OfficialLlm(
     }
 
     private suspend fun <T> complete(
-        feature: OfficialFeature, requestId: String?, messages: JsonArray, stream: Boolean, trace: NetworkTrace?,
+        feature: OfficialPurpose, requestId: String?, messages: JsonArray, stream: Boolean, trace: NetworkTrace?,
         tools: JsonArray? = null,
         read: suspend (String?, ByteReadChannel, (String) -> JsonObject) -> T,
     ): T = withContext(dispatcher) {
@@ -168,6 +169,11 @@ class OfficialLlm(
             }
             val body = buildJsonObject {
                 put("purpose", feature.wire)
+                put("splitPurposes", true)
+                if (feature == OfficialFeature.Digest && coroutineContext[OfficialLlmRequest]?.deterministic == true) {
+                    put("temperature", 0)
+                    put("top_k", 1)
+                }
                 if (usesExperience) put("experienceConsent", "v1")
                 put("requestId", requestId ?: newRequestId())
                 put("messages", messages)
@@ -178,7 +184,7 @@ class OfficialLlm(
                 else putJsonObject("response_format") { put("type", "json_object") }
             }
             submittedRevision = revision
-            val operation = if (feature == OfficialFeature.Ask) OfficialOperation.Ask else OfficialOperation.Digest
+            val operation = OfficialOperation.valueOf(feature.wire.replaceFirstChar(Char::uppercaseChar))
             requests.observe(operation) { responseTrace ->
                 requests.chat(config.api, body, revision, responseTrace) { status, contentType, source ->
                     trace?.http(status)
@@ -193,7 +199,7 @@ class OfficialLlm(
                             throw NetLlmException(NetLlmError.Format, status)
                         }
                         val error = payload?.let(::parseError) ?: OfficialException(OfficialError.Unknown)
-                        if (feature == OfficialFeature.Digest && (status == 408 || status == 504) &&
+                        if (feature != OfficialFeature.Ask && (status == 408 || status == 504) &&
                             error.error in setOf(OfficialError.Upstream, OfficialError.Unknown)) {
                             throw NetLlmException(NetLlmError.OfficialTemporary, status, officialError = error.error,
                                 diagnosis = ServiceErrorKind.Timeout)
@@ -218,7 +224,7 @@ class OfficialLlm(
         } catch (e: CancellationException) {
             throw e
         } catch (e: IOException) {
-            if (feature == OfficialFeature.Digest &&
+            if (feature != OfficialFeature.Ask &&
                 (e is HttpRequestTimeoutException || e is ConnectTimeoutException || socketTimedOut(e))) {
                 throw NetLlmException(NetLlmError.OfficialTemporary, detail = "暂时无法连接官方整理服务，请稍后再试",
                     officialError = OfficialError.Network, diagnosis = ServiceErrorKind.Timeout)
@@ -227,10 +233,10 @@ class OfficialLlm(
         }
     }
 
-    private fun acceptCharge(json: JsonObject, raw: String, feature: OfficialFeature) {
+    private fun acceptCharge(json: JsonObject, raw: String, feature: OfficialPurpose) {
         if ("taoecho_credit_charge" in json) {
             try {
-                parseOfficialCharge(raw, feature, now(), client.wallet.value)?.let { client.accept(it.wallet) }
+                parseOfficialCharge(raw, feature.group, now(), client.wallet.value)?.let { client.accept(it.wallet) }
             } catch (e: IllegalArgumentException) {
                 if ("error" !in json) throw NetLlmException(NetLlmError.Format)
             } catch (e: NoSuchElementException) {

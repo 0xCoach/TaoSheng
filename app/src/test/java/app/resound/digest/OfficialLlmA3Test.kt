@@ -36,12 +36,14 @@ class OfficialLlmA3Test {
         val base = "https://fixture.invalid"
         private val success = """{"choices":[{"message":{"content":"{}"}}]}"""
         private val wallet = """{"trialMillicredits":1000,"paidMillicredits":0,"revision":1,"trialClaimed":true}"""
-        private val transport = OfficialTransport { url, headers, _ ->
+        val sent = mutableListOf<org.json.JSONObject>()
+        private val transport = OfficialTransport { url, headers, body ->
             val path = url.removePrefix(base)
             requestsSeen += path
             when (path) {
                 "/v1/trial/claim" -> OfficialResponse(200, wallet)
                 "/v1/chat/completions" -> {
+                    sent += org.json.JSONObject(requireNotNull(body).decodeToString())
                     processorHeaders += headers.toMap()["X-TaoEcho-Processors-Revision"]
                     code?.let { OfficialResponse(409, """{"error":{"code":"${it.wire}"}}""") } ?: OfficialResponse(200, success)
                 }
@@ -62,7 +64,7 @@ class OfficialLlmA3Test {
         private val discovery = OfficialDiscovery(emptyList(), { error("意外发现") }, { _, _ -> false }, { null }, {}, config)
         val official = OfficialClient(discovery, requests, Dispatchers.Unconfined, 10) { 0L }
         val llm = OfficialLlm(official, requests, settings, Dispatchers.Unconfined, { 1000L }) { "ask-id" }
-        private val client = LlmClient(officialLlm = llm)
+        val client = LlmClient(officialLlm = llm)
         private val keys = object : ProviderKeys {
             val values = mutableMapOf<String, String>()
             override fun has(id: String) = id in values
@@ -90,6 +92,31 @@ class OfficialLlmA3Test {
                 else LlmReply("{}", 0, 0)
             })
         }
+    }
+
+    @Test fun officialWirePurposeForEveryCallSite() = runBlocking {
+        val expected = mapOf("合并事件" to "digest", "回顾" to "review", "夜里周报" to "review", "技能" to "skill",
+            "重做技能" to "skill", "导入纪要" to "skill", "技能生成" to "draft", "专题整理" to "topic",
+            "手动待办" to "todo", "寻物" to "things", "问答推荐" to "ask")
+        val f = Fixture()
+        f.selectOfficial()
+        f.settings.consentProcessors("p1")
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(f.context, app.resound.data.CaptureDatabase::class.java)
+            .setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).allowMainThreadQueries().build()
+        try {
+            val actual = LlmUse.entries.associate { use ->
+                when (use) {
+                    LlmUse.Things, LlmUse.Merge, LlmUse.Review, LlmUse.NightWeek ->
+                        f.digest.failover.featureChat(use, f.digest.preset, "", db.memory(), prepare = { "s" to "u" }, request = f.client::chatJson)
+                    else -> f.digest.failover.request(use, db.memory(), f.client::chatJson)(f.digest.preset, "", "s", "u")
+                }
+                val body = f.sent.last()
+                assertTrue(body.getBoolean("splitPurposes"))
+                assertFalse(body.has("top_k") || body.has("temperature"))
+                use.label to body.getString("purpose")
+            }
+            assertEquals(expected, actual)
+        } finally { db.close() }
     }
 
     @Test fun keyFailureSwitchesToOfficialOnlyWhenAllowed() = runBlocking {
@@ -140,6 +167,17 @@ class OfficialLlmA3Test {
         assertFalse(f.llm.needsProcessorsConsent.first())
         assertEquals("服务端选模", f.run().actualModel)
         assertEquals(listOf("p1", "p2"), f.processorHeaders)
+    }
+
+    @Test fun serverDisabledPurposeDoesNotCoolOtherOfficialCalls() = runBlocking {
+        val f = Fixture()
+        f.selectOfficial()
+        f.settings.consentProcessors("p1")
+        f.code = OfficialError.FeatureDisabled
+        assertEquals("byok", f.run().actualModel)
+        assertEquals("暂无", f.digest.failover.coolingDiagnostics())
+        f.code = null
+        assertEquals("服务端选模", f.run().actualModel)
     }
 
     @Test fun disabledDigestIsSkippedWithoutAffectingAsk() = runBlocking {

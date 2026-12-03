@@ -167,7 +167,8 @@ import java.time.ZoneId
             if (managing && !live) {
                 val bg by animateColorAsState(if (confirm) c.critical else c.critical.copy(alpha = 0.12f), label = "topicDelete")
                 Text(if (confirm) "确定删除？" else "删除", style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = if (confirm) Color.White else c.critical,
-                    modifier = Modifier.clip(CircleShape).background(bg).springClick { if (confirm) delete() else confirm = true }.padding(horizontal = 14.dp, vertical = 7.dp))
+                    maxLines = 1,
+                    modifier = Modifier.springClick { if (confirm) delete() else confirm = true }.background(bg, CircleShape).padding(horizontal = 14.dp, vertical = 7.dp))
             } else {
                 StatusChip(label, tone)
                 Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary, modifier = Modifier.padding(start = 6.dp))

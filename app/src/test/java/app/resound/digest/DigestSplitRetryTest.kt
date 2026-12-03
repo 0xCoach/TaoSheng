@@ -101,11 +101,11 @@ class DigestSplitRetryTest {
             calls += ids.size
             kotlin.coroutines.coroutineContext[app.resound.net.LlmReceiveProgress]?.update(3200, 1800)
             observed = digest.progress.value
-            if (ids.size == 40) throw LlmException(LlmError.Truncated)
+            if (ids.size > 10) throw LlmException(LlmError.Truncated)
             reply("成功${ids.first()}")
         }
         assertFalse(digest.run())
-        assertEquals(listOf(40, 20, 20), calls)
+        assertEquals(listOf(40, 20, 10, 10, 20, 10, 10), calls)
         assertEquals(3200, observed.reasoningChars); assertEquals(1800, observed.contentChars)
         assertEquals(0, prefs.getInt("fail-1", 0)); assertEquals(0, prefs.getInt("fail-21", 0))
         assertTrue(db.memory().undigestedLines().isEmpty())

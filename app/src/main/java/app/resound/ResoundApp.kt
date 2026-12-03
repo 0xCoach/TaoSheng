@@ -352,10 +352,10 @@ class ResoundApp : Application() {
         // 手动待办仍由业务层的 20 秒 deadline 取消；JSON 传输统一使用自适应接收。
         val todoLlm = LlmClient(requestHeaders = serviceHeaders::forPreset, streamSupport = jsonStreamSupport, officialLlm = AppGraph.officialLlm)
         AppGraph.manualTodos = RoomManualTodos(database.memory(), scope,
-            { digestSettings.skillCredentials(null) }, digestSettings.failover.request("手动待办", database.memory(), app.resound.usage.UsagePurpose.Digest, todoLlm::chatJson), { reply ->
+            { digestSettings.skillCredentials(null) }, digestSettings.failover.request(LlmUse.Todo, database.memory(), todoLlm::chatJson), { reply ->
                 database.memory().addUsage(java.time.LocalDate.now().toString(), reply.promptTokens,
                     reply.completionTokens, app.resound.usage.UsagePurpose.Digest, reply.cachedTokens)
-            }, hasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it) })
+            }, hasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it, LlmUse.Todo.official) })
         AppGraph.todoVoice = AndroidTodoVoiceInput(controller, scope, cacheDir,
             asrProvider, settings::credential,
             recordTokens = { result -> if (settings.source.value != app.resound.transcribe.TranscribeSource.OfficialCloud)
@@ -368,11 +368,11 @@ class ResoundApp : Application() {
         AppGraph.push = pushChannels
         reviews = app.resound.review.RoomReviewRepository(database.review(), database.memory(),
             getSharedPreferences("review", MODE_PRIVATE), scope,
-            { digestSettings.skillCredentials(null) }, digestSettings.failover.request("回顾", database.memory(), app.resound.usage.UsagePurpose.Review, llm::chatJson), { AppGraph.prompts.text("review") }, appName,
+            { digestSettings.skillCredentials(null) }, digestSettings.failover.request(LlmUse.Review, database.memory(), llm::chatJson), { AppGraph.prompts.text("review") }, appName,
             app.resound.push.ChannelNotifier(app.resound.push.LocalNotifier(this), pushChannels), { reviewScheduler.schedule(it, changed = true) },
             dailyMemory = pushChannels::dispatchDailyMemory,
             beforeReview = { app.resound.review.ReviewPreparation.run(this) },
-            work = androidx.work.WorkManager.getInstance(this), hasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it) }, now = AppGraph.platform.now::now, zone = { java.time.ZoneId.of(AppGraph.platform.zone.zoneId()) }, io = AppGraph.platform.dispatchers.io,
+            work = androidx.work.WorkManager.getInstance(this), hasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it, LlmUse.Review.official) }, now = AppGraph.platform.now::now, zone = { java.time.ZoneId.of(AppGraph.platform.zone.zoneId()) }, io = AppGraph.platform.dispatchers.io,
             settings = digestSettings, modelRequest = llm::chatJson)
         val skillFiles = app.resound.skills.SkillFiles(this)
         val skillPhoneScheduler = app.resound.skills.SkillPhoneNotificationScheduler(this)
@@ -381,12 +381,13 @@ class ResoundApp : Application() {
         skillFiles.resetProviders(skillFiles.skills.value.mapNotNull { it.presetId }.toSet() - digestSettings.presets.map { it.id }.toSet())
         val skillRepository = app.resound.skills.LocalSkillRepository(
             skillFiles, database.skills(), database.memory(), scope,
-            digestSettings::skillCredentials, digestSettings.failover.request("技能", database.memory(), app.resound.usage.UsagePurpose.Skill, llm::chatJson), hotwords::merged,
+            digestSettings::skillCredentials, digestSettings.failover.request(LlmUse.Skill, database.memory(), llm::chatJson), hotwords::merged,
             app.resound.push.ChannelNotifier(skillLocalNotifier, pushChannels), skillScheduler::schedule,
             generation = app.resound.skills.SkillGeneration(androidx.work.WorkManager.getInstance(this), database.skills(), scope),
             beforeWeeklyReview = { app.resound.review.ReviewPreparation.run(this) },
-            hasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it) },
-            draftRequest = digestSettings.failover.request("技能生成", database.memory(), app.resound.usage.UsagePurpose.Draft, llm::chatJson), now = app.resound.AppGraph.platform.now::now, io = app.resound.AppGraph.platform.dispatchers.io,
+            hasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it, LlmUse.Skill.official) },
+            draftHasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it, LlmUse.Draft.official) },
+            draftRequest = digestSettings.failover.request(LlmUse.Draft, database.memory(), llm::chatJson), now = app.resound.AppGraph.platform.now::now, io = app.resound.AppGraph.platform.dispatchers.io,
             localNotifier = skillLocalNotifier, wakePhoneQueue = { skillPhoneScheduler.wake() })
         AppGraph.skills = skillRepository
         skillPhoneScheduler.start()

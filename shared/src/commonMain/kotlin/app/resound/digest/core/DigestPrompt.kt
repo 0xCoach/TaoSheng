@@ -135,7 +135,7 @@ object DigestPrompt {
      * 提取项挂到包含它那一行的事件上，找不到就挂最近的事件；媒体事件下的提取项丢弃。
      * 格式完全不对时抛 [LlmException]（Format）。
      */
-    fun parse(content: String, lines: List<TranscriptLineData>, zone: TimeZone, unseparated: Set<Long> = emptySet()): Pair<List<ParsedEvent>, List<ParsedItem>> {
+    fun parse(content: String, lines: List<TranscriptLineData>, zone: TimeZone, unseparated: Set<Long> = emptySet(), requireEvidence: Boolean = false): Pair<List<ParsedEvent>, List<ParsedItem>> {
         val json = digestObject(content)
         val n = lines.size
         val rawEvents = json.optJSONArray("events") ?: throw LlmException(LlmError.Format)
@@ -159,16 +159,22 @@ object DigestPrompt {
         }
         val parsedEvents = events.map { (range, e) ->
             val slice = lines.subList(range.first - 1, range.last)
+            val refs = e.optJSONObject("evidence")
+            fun statement(field: String): String = e.optStringOrNull(field).orEmpty().takeIf {
+                !requireEvidence || DigestEvidence.valid(refs?.optJSONArray(field), range)
+            }.orEmpty()
             ParsedEvent(
                 lineIds = slice.map { it.id },
                 startAt = slice.first().startAt,
                 endAt = slice.maxOf { it.endAt },
                 scene = e.optString("scene").ifBlank { "其他" },
-                title = e.optString("title").ifBlank { "未命名" }.take(30),
-                summary = e.optString("summary"),
-                points = e.optJSONArray("points").strings(),
-                people = e.optJSONArray("people").strings().filterNot { it.startsWith("说话人") },
-                place = e.optStringOrNull("place"),
+                title = statement("title").ifBlank { "未命名" }.take(30),
+                summary = statement("summary"),
+                points = if (requireEvidence) DigestEvidence.points(e, refs?.optJSONArray("points"), range) else e.optJSONArray("points").strings(),
+                people = e.optJSONArray("people").strings().filterNot { it.startsWith("说话人") }.filter {
+                    !requireEvidence || DigestEvidence.named(it, slice, unseparated)
+                },
+                place = e.optStringOrNull("place")?.takeIf { place -> !requireEvidence || slice.any { place in it.text } },
                 emotion = e.optStringOrNull("emotion"),
                 intensity = e.optInt("intensity", 0).takeIf { it in 1..5 },
                 important = e.optBoolean("important", false),
@@ -179,9 +185,10 @@ object DigestPrompt {
         if (parsedEvents.isNotEmpty()) for (i in 0 until rawItems.length()) {
             val it = rawItems.optJSONObject(i) ?: continue
             val category = it.optString("category")
-            val content = it.optString("content").trim()
+            val content = it.optStringOrNull("content").orEmpty()
             if (category !in CATEGORIES || content.isEmpty()) continue
-            val line = it.optInt("line", -1).takeIf { l -> l in 1..n }
+            val line = it.optString("line").toIntOrNull()?.takeIf { l -> l in 1..n }
+            if (requireEvidence && (line == null || events.none { (range, _) -> line in range })) continue
             val eventIndex = line?.let { l -> events.indexOfFirst { (r, _) -> l in r } }?.takeIf { idx -> idx >= 0 }
                 ?: line?.let { l -> events.indices.minBy { idx -> minOf(kotlin.math.abs(events[idx].first.first - l), kotlin.math.abs(events[idx].first.last - l)) } }
                 ?: 0
@@ -194,7 +201,9 @@ object DigestPrompt {
                 content = content,
                 dueText = due,
                 dueAt = due?.let { d -> parseDue(d, zone) },
-                who = it.optStringOrNull("who"),
+                who = it.optStringOrNull("who")?.takeIf { name ->
+                    category == "待办" || !requireEvidence || DigestEvidence.named(name, lines.slice(events[eventIndex].first.let { (it.first - 1) until it.last }), unseparated)
+                },
                 lineId = line?.let { l -> lines[l - 1].id },
             )
         }

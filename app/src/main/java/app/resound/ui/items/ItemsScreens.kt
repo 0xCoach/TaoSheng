@@ -126,13 +126,14 @@ internal fun DeleteSelectedPill(selection: TodoSelection, memory: MemoryReposito
     val c = Rs.colors
     var armed by remember { mutableStateOf(false) }
     LaunchedEffect(armed) { if (armed) { kotlinx.coroutines.delay(3000); armed = false } }
+    // 按压缩放放在最外层，背景直接按圆角形状画、不另开裁剪层：先裁剪再在里面缩放时，真机上变宽那一帧后红底会丢，只剩白字
+    val bg by androidx.compose.animation.animateColorAsState(if (armed) c.critical else c.critical.copy(alpha = 0.08f), label = "deletePill")
     Text(if (armed) "确认删除 ${selection.rows.size} 条" else "删除", style = RsType.subhead.copy(fontWeight = FontWeight.Medium),
-        color = if (armed) androidx.compose.ui.graphics.Color.White else c.critical,
-        modifier = Modifier.clip(CircleShape).background(if (armed) c.critical else c.critical.copy(alpha = 0.08f))
-            .springClick {
+        color = if (armed) androidx.compose.ui.graphics.Color.White else c.critical, maxLines = 1,
+        modifier = Modifier.springClick {
                 if (!armed) armed = true
                 else { selection.rows.keys.forEach(memory::deleteItem); selection.clear(); armed = false }
-            }.padding(horizontal = 14.dp, vertical = 7.dp))
+            }.background(bg, CircleShape).padding(horizontal = 14.dp, vertical = 7.dp))
 }
 
 /** 多选时顶部那一行：已选几条 + 操作 + 取消 */
@@ -333,9 +334,10 @@ fun TodoScreen(memory: MemoryRepository, bottomPadding: Dp) {
                                     // 全部忽略要点两次：第一次变红提示
                                     Text(if (ignoreArmed) "再点一次全部忽略" else "全部忽略", style = RsType.subhead.copy(fontWeight = FontWeight.Medium),
                                         color = if (ignoreArmed) Color.White else c.textSecondary,
-                                        modifier = Modifier.clip(CircleShape).background(if (ignoreArmed) c.critical else c.card).springClick {
+                                        maxLines = 1,
+                                        modifier = Modifier.springClick {
                                             if (ignoreArmed) { ignoreArmed = false; memory.setItemsStatus(list.orEmpty().map { it.id }, ItemStatus.Ignored) } else ignoreArmed = true
-                                        }.padding(horizontal = 16.dp, vertical = 8.dp))
+                                        }.background(if (ignoreArmed) c.critical else c.card, CircleShape).padding(horizontal = 16.dp, vertical = 8.dp))
                                 }
                             }
                             groupedItems(recent, Grouping.Mentioned, checkable = false, keyPrefix = "p", swipe = swipe, onToggle = toggle, onBell = bell) { opened = it }

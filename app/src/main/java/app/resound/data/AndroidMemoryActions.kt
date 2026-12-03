@@ -17,6 +17,11 @@ suspend fun MemoryDao.restoreEvent(id: Long) = transaction {
         restoreEventRaw(id)
     }
 
+internal fun MemoryItemEntity.hasOtherTodoOwner(): Boolean {
+    val owner = who?.trim().orEmpty()
+    return category == "待办" && owner.isNotEmpty() && owner != "我" && owner != "本人"
+}
+
 suspend fun MemoryDao.saveDigest(
         events: List<Pair<MemoryEventEntity, List<Long>>>,
         items: (eventIds: List<Long>) -> List<MemoryItemEntity>,
@@ -40,7 +45,7 @@ suspend fun MemoryDao.saveDigest(
                 if (lineIds.isNotEmpty()) assignLines(lineIds, id)
             }
         }
-        val rows = items(ids).map { it.correctWho(corrections[it.eventId]) }.filterNot { row -> protected.any { old ->
+        val rows = items(ids).map { it.correctWho(corrections[it.eventId]) }.filterNot { it.hasOtherTodoOwner() }.filterNot { row -> protected.any { old ->
             (old.category == row.category || old.category in setOf("待办", "约定", "备忘") && row.category in setOf("待办", "约定", "备忘")) && (
                 (row.lineId != null && row.lineId == old.lineId) ||
                 old.content.trim() == row.content.trim() ||

@@ -30,13 +30,20 @@ internal fun localProblemRef() = "L-" + (1..6).map { LOCAL_ALPHABET.random(Rando
 internal fun validProblemRef(ref: String?) = validOfficialRef(ref) ?: ref?.takeIf(localRefPattern::matches)
 
 internal enum class SupportFeature(val title: String) {
+    Review("回顾"), Skill("技能"), Draft("技能生成"), Topic("专题整理"), Todo("手动待办"), Things("寻物"),
     Digest("整理"), Ask("问问"), Asr("转写"), Wallet("额度查询"), Trial("体验点"),
     Redeem("兑换"), Recovery("恢复码"), Order("订单"), Catalog("官方服务信息"),
     Processors("处理方名单"), Asset("官方资源"), Other("模型调用");
 
     companion object {
         fun llm(purpose: String) = when (purpose) {
-            "整理", "整理（缓存解析）", "专题整理", "手动待办", "回顾", "技能", "技能生成" -> Digest
+            "整理", "整理（缓存解析）", "重新整理", "合并事件" -> Digest
+            "专题整理" -> Topic
+            "手动待办" -> Todo
+            "回顾", "夜里周报" -> Review
+            "技能", "导入纪要", "重做技能" -> Skill
+            "技能生成" -> Draft
+            "寻物" -> Things
             "问问", "问答", "问答推荐" -> Ask
             else -> Other
         }

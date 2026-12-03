@@ -60,9 +60,9 @@ object DigestPrompt {
     )
 
     fun parse(content: String, lines: List<TranscriptLineEntity>, zone: ZoneId = ZoneId.systemDefault(), unseparated: Set<Long> = emptySet(),
-        diagnostics: LlmResponseTrace? = null): Pair<List<ParsedEvent>, List<ParsedItem>> {
+        diagnostics: LlmResponseTrace? = null, requireEvidence: Boolean = false): Pair<List<ParsedEvent>, List<ParsedItem>> {
         return try {
-            val result = promptResult { Core.parse(content, lines.map { it.snapshot() }, zone.sharedZone(), unseparated) }.let { (events, items) -> events.map { it
+            val result = promptResult { Core.parse(content, lines.map { it.snapshot() }, zone.sharedZone(), unseparated, requireEvidence) }.let { (events, items) -> events.map { it
                 .android() } to items.map { it.android() } }
             runCatching {
                 val raw = responseObject(content)

@@ -24,7 +24,7 @@ class OfficialClient(
     override val registered: Boolean get() = requests.registered
 
     /** null 表示服务发现尚未完成。成功发现后，缺省的用途可用。 */
-    private val blockers = MutableStateFlow<Map<OfficialFeature, OfficialError>?>(null)
+    private val blockers = MutableStateFlow<Map<OfficialPurpose, OfficialError>?>(null)
     val featureBlockers = blockers.asStateFlow()
 
     private suspend fun <T> operation(block: suspend () -> T): T = try { withContext(dispatcher) { block() } }
@@ -37,7 +37,7 @@ class OfficialClient(
 
     private fun usable(config: OfficialConfig) = version >= config.minVersionCode && config.switches.values.any { it }
 
-    internal fun featureBlocker(config: OfficialConfig, feature: OfficialFeature): OfficialError? = when {
+    internal fun featureBlocker(config: OfficialConfig, feature: OfficialPurpose): OfficialError? = when {
         version < config.minVersionCode -> OfficialError.UpdateRequired
         config.switches[feature.wire] != true -> OfficialError.FeatureDisabled
         else -> null
@@ -45,11 +45,11 @@ class OfficialClient(
 
     internal suspend fun resolveConfig(refresh: Boolean = false): OfficialConfig {
         val config = try { discovery.resolve(refresh) } catch (e: OfficialException) {
-            blockers.value = OfficialFeature.entries.associateWith { e.error }
+            blockers.value = OfficialPurpose.all.associateWith { e.error }
             throw e
         }
         blockers.value = buildMap {
-            for (feature in OfficialFeature.entries) {
+            for (feature in OfficialPurpose.all) {
                 featureBlocker(config, feature)?.let { put(feature, it) }
             }
         }

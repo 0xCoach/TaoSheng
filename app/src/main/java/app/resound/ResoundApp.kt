@@ -187,6 +187,9 @@ class ResoundApp : Application() {
             createEngine = { CampPlusEmbedding(this) },
             schedule = voiceprintRerun::request,
             sampleAudioStore = savedSamples,
+            improveOwner = {
+                !::officialStrategies.isInitialized || officialStrategies.ownerRecognitionEnabled()
+            },
         )
         AppGraph.voiceprint = voiceprintRepository
         val envSound = app.resound.envsound.LocalEnvSoundRepository.create(this, database, scope,

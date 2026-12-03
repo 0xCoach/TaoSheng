@@ -32,7 +32,7 @@ def banks_for(segment, segments, samples):
 
 
 class Matcher:
-    def __init__(self, bank, cohort, normalize):
+    def __init__(self, bank, cohort, normalize, floor=0.0, z=2.0, stress=False):
         self.bank = bank
         self.cohort = cohort if normalize and len(cohort) >= 5 else []
         unique = {r[0]: r[1] for rows in [*bank.values(), self.cohort] for r in rows}
@@ -41,6 +41,9 @@ class Matcher:
         self.people = {p: [idx[r[0]] for r in rows] for p, rows in bank.items()}
         self.reference = [idx[r[0]] for r in self.cohort]
         self.cosines = 0
+        self.floor = floor
+        self.z = z
+        self.stress = stress
 
     def owner(self, v):
         if 0 not in self.bank:
@@ -49,12 +52,13 @@ class Matcher:
         self.cosines += len(scores)
         ranked = {p: float(np.sort(scores[ids])[-3:].mean()) for p, ids in self.people.items()}
         me = ranked.pop(0)
-        if ranked and me - max(ranked.values()) < 0.08:
+        delta = 0.02 if self.stress else 0.0
+        if ranked and me - max(ranked.values()) < 0.08 - delta:
             return False
         if self.reference:
             top = np.sort(scores[self.reference])[-5:]
-            return (me - top.mean()) / max(0.05, float(top.std())) >= 2.0
-        return me >= 0.50
+            return me >= self.floor - delta and (me - top.mean()) / max(0.05, float(top.std())) >= self.z - (0.25 if self.stress else 0)
+        return me >= 0.50 - delta
 
 
 def center(vectors):
@@ -99,5 +103,6 @@ def predict(rows, bounds, features, matcher, mode):
         if skip_noise and clear_ms < 1500:
             output[row["id"]] = False
         else:
-            output[row["id"]] = group_match or yes_ms >= 0.75 * (clear_ms if skip_noise else duration)
+            fraction = 0.70 if matcher.stress else 0.75
+            output[row["id"]] = group_match or yes_ms >= fraction * (clear_ms if skip_noise else duration)
     return output

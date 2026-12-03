@@ -149,7 +149,11 @@ class WindowSource:
         vectors, valid = [], []
         for a, b in missing:
             start, end = (a + offset) * 16, (b + offset) * 16
-            if not 0 <= start < end <= len(pcm):
+            if audio == original:
+                # 与手机 coerceIn 一致：容器时长与最后一个时间戳可差几毫秒。
+                start = min(max(start, 0), len(pcm))
+                end = min(max(end, start), len(pcm))
+            elif not 0 <= start < end <= len(pcm):
                 return None
             speech = trim(pcm[start:end])
             v = None

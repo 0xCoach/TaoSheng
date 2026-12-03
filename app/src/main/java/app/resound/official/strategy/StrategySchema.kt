@@ -42,7 +42,6 @@ internal fun select(entry: JsonObject, installation: String): Selection {
 
 private data class Rule(val prompts: Set<String>, val today: Boolean = false, val params: Map<String, IntRange> = emptyMap())
 private val rules = mapOf(
-    "voiceprint" to Rule(emptySet()),
     "ask" to Rule(setOf("plan", "answer"), true, mapOf("maxSupplementRounds" to 0..1,
         "maxToolCalls" to 1..6, "historyTurns" to 0..12, "evidenceChars" to 1..64000, "maxItemsPerSource" to 1..100)),
     "digest" to Rule(setOf("digest"), true, mapOf("maxBatchLines" to 1..500, "maxBatchChars" to 1..40000)),
@@ -73,7 +72,6 @@ internal fun validateBody(module: String, meta: Metadata, bytes: ByteArray): Str
     val switches = root.getValue("switches").jsonObject.mapValues { (key, value) ->
         value.jsonPrimitive.also {
             require(when (module to key) {
-                "voiceprint" to "improveOwner" -> !it.isString && it.booleanOrNull != null
                 "ask" to "strategy" -> it.isString && it.content in setOf("plan", "prefetch", "tools")
                 "digest" to "sampling" -> it.isString && it.content == "deterministic"
                 "digest" to "includeContext" -> !it.isString && it.booleanOrNull != null

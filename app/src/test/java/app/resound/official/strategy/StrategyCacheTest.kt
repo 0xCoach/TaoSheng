@@ -58,21 +58,6 @@ class StrategyCacheTest {
         manifest = StrategyResponse(200, raw, "\"$number\"", Base64.getEncoder().encodeToString(signed))
     }
 
-    @Test fun ownerRollbackUsesVerifiedManifestOrModuleAcrossRestart() = runBlocking {
-        assertTrue(cache.ownerRecognitionEnabled())
-        files["v1"] = """{"schema":1,"version":"v1","prompts":{},"params":{},"switches":{"improveOwner":false}}""".encodeToByteArray()
-        publish(1, "v1", module = "voiceprint")
-        cache.refresh()
-        assertFalse(restart().ownerRecognitionEnabled())
-        files["v2"] = body("v2")
-        publish(2, "v2", killed = true)
-        cache.refresh()
-        assertFalse(restart().ownerRecognitionEnabled())
-        publish(3, "v2")
-        cache.refresh()
-        assertTrue(cache.ownerRecognitionEnabled())
-    }
-
     @Test fun signedRawManifestAnd304ReuseVerifiedDiskCache() = runBlocking {
         files["v1"] = body("v1")
         publish(1, "v1")

@@ -13,7 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.booleanOrNull
 import java.net.SocketTimeoutException
 
-internal val featureModules = strategyModules - setOf("ask", "voiceprint")
+internal val featureModules = strategyModules - "ask"
 
 /** 同一次任务的各次请求共用快照，按实际候选服务分别解析。 */
 internal class FeatureStrategy(

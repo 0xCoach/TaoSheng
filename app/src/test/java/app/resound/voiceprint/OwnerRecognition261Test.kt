@@ -37,14 +37,4 @@ class OwnerRecognition261Test {
         assertNull(result(other.vector, 0, true))
         assertNull(result(me.vector, 0, false))
     }
-
-    @Test fun signedStrategySchemaAllowsBooleanRollbackOnly() {
-        fun read(value: String): String? {
-            val bytes = """{"schema":1,"version":"v1","prompts":{},"params":{},"switches":{"improveOwner":$value}}""".encodeToByteArray()
-            val meta = Metadata("v1", 1, 1, "zh", bytes.sha256().toHexString())
-            return validateBody("voiceprint", meta, bytes).switches["improveOwner"]?.content
-        }
-        assertEquals("false", read("false"))
-        assertTrue(runCatching { read("\"false\"") }.isFailure)
-    }
 }

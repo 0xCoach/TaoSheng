@@ -51,14 +51,6 @@
     "reason": "用户明确清除既有声纹匹配结果。",
     "sqlSha256": "c1db1fdd9627fdafb04249f637d28128bc0e350cbbce8a1857f3dad147745406"
   },
-  "EnvSoundDao.observe/env_sounds": {
-    "reason": "兼容接口按声音标签匹配任意历史日期，仍需替换全量联结。",
-    "sqlSha256": "8f0efdfbfbf187e9bebbf91a91d71b9dfd1f0dc45862a36e3c36bb403c9eb7c8"
-  },
-  "EnvSoundDao.events/memory_events": {
-    "reason": "兼容接口返回全部历史匹配事件，仍需替换全量联结。",
-    "sqlSha256": "d35a5186a03bb17bb5a13cd7c47490c228cec6e2becda736da2dbc311e8bd214"
-  },
   "LocationData.latest/location_points": {
     "reason": "时间索引倒序 LIMIT 1。",
     "sqlSha256": "4662d83e6181385665f5b71df803c68dc58048e2852316b9c9ddb20a7f14e971"
@@ -68,7 +60,7 @@
     "sqlSha256": "4662d83e6181385665f5b71df803c68dc58048e2852316b9c9ddb20a7f14e971"
   },
   "NightStorage.all/nights": {
-    "reason": "重新计算既有夜晚或标签时读取历史，仍有待拆分的调用点。",
+    "reason": "旧全夜导出查询用于测试对照，实际选区清理走起始时间索引。",
     "sqlSha256": "fe790a0aead3465bc686c5c2af5f4ac272cf9d842b8642cd45440c789fb2c995"
   },
   "NightStorage.feedback/night_feedback": {
@@ -88,7 +80,7 @@
     "sqlSha256": "324e85b52f2cafedf71c970164a86496eb0743bcf0e80fb3a61ca5e75b79b3b0"
   },
   "NightStorage.weeks/night_weeks": {
-    "reason": "历史周报列表当前展示全部周报，尚待分页。",
+    "reason": "首次或全局发现、时区变化时重建已有周报；用户历史页按周主键分页。",
     "sqlSha256": "08d44f61c08bebf7e66d7039f81ca30c852415ddcd34c11d8c207d2f53112a01"
   },
   "VoiceInputDao.changes/transcript_lines": {

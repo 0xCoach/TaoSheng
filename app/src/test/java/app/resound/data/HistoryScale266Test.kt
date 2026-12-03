@@ -135,6 +135,64 @@ class HistoryScale266Test {
         } finally { room.close() }
     }
 
+    private fun indexNames(entities: JSONArray) = buildSet<String> {
+        for (i in 0 until entities.length()) {
+            val indices = entities.getJSONObject(i).optJSONArray("indices") ?: continue
+            for (j in 0 until indices.length()) add(indices.getJSONObject(j).getString("name"))
+        }
+    }
+
+    private fun installPublicationJournals(target: SQLiteDatabase) = kotlinx.coroutines.runBlocking {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val room = CaptureDatabase.open(context, "scale266-journals")
+        try {
+            app.resound.backup.DayVolumeJournal.seal(room, emptyList())
+            app.resound.push.PublicationChanges(room).seal(null,java.time.ZoneOffset.UTC)
+            app.resound.topic.TopicMaintenance(room).late()
+            val ddl = room.readSql("""SELECT sql FROM sqlite_master WHERE sql IS NOT NULL AND
+                (name GLOB 'publication_*' OR name GLOB 'volume_*' OR name GLOB 'topic_track_*'
+                    OR name IN ('topic_dirty','topic_dirty_day','topic_late','topic_cleanup','topic_open','topic_bound','topic_owner'))
+                ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END""") { c ->
+                buildList { while(c.step()) add(c.getText(0)) }
+            }
+            ddl.forEach(target::execSQL)
+            target.execSQL("INSERT INTO publication_clock VALUES('synthetic',1)")
+            target.execSQL("INSERT INTO volume_clock VALUES(1)")
+            target.execSQL("INSERT INTO topic_bound VALUES(0,1)")
+            val lateQueries=listOf(app.resound.topic.TopicMaintenance.AFFECTED_TOPICS to listOf("index_topic_spans_startAt"),
+                app.resound.topic.TopicMaintenance.LATE_TOPICS to listOf("index_topic_spans_topicId","index_transcript_lines_startAt"))
+            for((sql,expected) in lateQueries) target.rawQuery("EXPLAIN QUERY PLAN $sql",null).use { cursor ->
+                val plan=buildList { while(cursor.moveToNext()) add(cursor.getString(3)) }
+                for(index in expected) assertTrue("$index: $plan",plan.any { it.startsWith("SEARCH") && index in it })
+            }
+        } finally { room.close();context.deleteDatabase("scale266-journals") }
+    }
+
+    private fun measureInserts(db: SQLiteDatabase, label: String = "INSERT266") {
+        for (table in listOf("transcript_lines","screen_events","heartbeats","memory_items")) {
+            val values = db.rawQuery("PRAGMA table_info($table)",null).use { c ->
+                buildList {
+                    while (c.moveToNext()) {
+                        val column = c.getString(1)
+                        add(when (column) {
+                            "id" -> "NULL"
+                            "at" -> "at + ?"
+                            else -> "`$column`"
+                        })
+                    }
+                }
+            }
+            val insert = "INSERT INTO $table SELECT ${values.joinToString()} FROM $table WHERE id=1"
+            val samples = (1..101).map { i ->
+                val args = if ("at + ?" in values) arrayOf(day * (if (label=="JOURNAL_INSERT266") 367 else 366) + i) else emptyArray()
+                val start = System.nanoTime()
+                db.execSQL(insert, args)
+                (System.nanoTime() - start) / 1e3
+            }
+            println("$label $version $table ${samples.sorted()[50]} ${samples.sorted()[95]}")
+        }
+    }
+
     @Test fun daoQueryPlans() {
         if (baseline) return
         val allowed = JSONObject(File("src/test/resources/scale266/plan-exceptions.json").readText())
@@ -145,14 +203,25 @@ class HistoryScale266Test {
         SQLiteDatabase.create(null).use { db ->
             create(db)
             HistoryBounds.install(db::execSQL)
-            seed(db, 0, 1)
-            for (entry in catalog) {
+            seed(db, 0, 365)
+            val plans = mutableMapOf<String,String>()
+            val dateReads = DayVolumeRows.dated.map { (table, column) ->
+                val pk = db.rawQuery("PRAGMA table_info($table)",null).use { c ->
+                    buildList { while (c.moveToNext()) if (c.getInt(5)>0) add(c.getInt(5) to c.getString(1)) }
+                }.sortedBy { it.first }.joinToString { it.second }
+                val where = if (column=="day") "$column=1" else "$column>=1 AND $column<2"
+                JSONObject().put("key","DayVolumeRows.$table").put("sql","SELECT * FROM $table WHERE $where ORDER BY $pk")
+            }
+            for (entry in catalog + dateReads) {
                 val key = entry.getString("key")
                 val sql = entry.getString("sql").replace(Regex(""":\w+"""), "1")
                 val aliases = alias.findAll(sql).associate { it.groupValues[2] to it.groupValues[1] }
                 db.rawQuery("EXPLAIN QUERY PLAN $sql", null).use { cursor ->
                     while (cursor.moveToNext()) {
                         val detail = cursor.getString(3)
+                        Regex("""\bindex_\w+""").find(detail)?.value?.let { index ->
+                            if (index !in plans || detail.startsWith("SEARCH") && " SEARCH " !in plans.getValue(index))
+                                plans[index] = "$key $detail" }
                         val scanned = scan.find(detail)?.groupValues?.get(1) ?: continue
                         fun large(table: String) = table in tables || table.startsWith("night_")
                         val table = if (large(scanned)) scanned else aliases[scanned] ?: continue
@@ -164,6 +233,12 @@ class HistoryScale266Test {
                         }
                     }
                 }
+            }
+            val original = JSONObject(File("../shared/schemas/app.resound.data.CaptureDatabase/46.json").readText())
+                .getJSONObject("database").getJSONArray("entities")
+            for (index in (indexNames(schema)-indexNames(original)).sorted()) {
+                if (index !in plans) failures += "新增索引没有查询命中 $index"
+                else println("INDEX266 $index ${plans.getValue(index)}")
             }
         }
         assertTrue("未审核的大表扫描\n" + failures.distinct().joinToString("\n"), failures.isEmpty())
@@ -199,7 +274,7 @@ class HistoryScale266Test {
                 db.execSQL("UPDATE transcript_lines SET digestedAt=NULL WHERE id=$line")
                 if (!baseline) db.execSQL("UPDATE segments SET localAudio=1 WHERE id BETWEEN $last-3 AND $last")
                 val all = "SELECT * FROM segments"
-                val prepare = if (baseline) all else query("TranscribeDao.resumeCandidates").replace(":defaultSource", "'Local'").replace(":offline", "'Local','OfficialCloud'")
+                val prepare = if (baseline) all else query("TranscribeDao.segmentsByIds").replace(":ids",last.toString())
                 if (!baseline) {
                     db.execSQL("DELETE FROM audio_local WHERE starred=0")
                     db.execSQL("INSERT INTO audio_local VALUES($last,0,0,0)")
@@ -240,6 +315,11 @@ class HistoryScale266Test {
                 db.execSQL("UPDATE segments SET status='Done', voiceprintProcessedAt=startAt WHERE id IN ($last,$last-1)")
                 db.execSQL("UPDATE transcript_lines SET digestedAt=startAt WHERE id=$line")
                 if (!baseline) db.execSQL("UPDATE segments SET localAudio=-1 WHERE id BETWEEN $last-3 AND $last")
+            }
+            measureInserts(db)
+            if(!baseline) {
+                installPublicationJournals(db)
+                measureInserts(db,"JOURNAL_INSERT266")
             }
             assertTrue(failures.joinToString("\n"), failures.isEmpty())
         }

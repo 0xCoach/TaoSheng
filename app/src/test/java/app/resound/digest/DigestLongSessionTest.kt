@@ -35,7 +35,7 @@ class DigestLongSessionTest {
         val settings = AndroidDigestSettings(context, client).also { s -> maxWait?.let(s::setMaxWaitMinutes) }
         return DigestRunner(context, db.memory(), client, settings, { "测试" }, { true },
             now = { now }, readKey = { "synthetic" },
-            request = { _, _, _, input -> calls += input.lines().count { it.contains("合成测试") }; LlmReply("""{"events":[],"items":[]}""", 1, 1) })
+            request = { _, _, _, input -> calls += input.lines().count { it.contains("合成测试") }; LlmReply("""{"events":[{"from":1,"to":1}],"items":[]}""", 1, 1) })
     }
 
     @Test fun nonStopTalkingDigestsTheSettledPartUpToTheLongestPause() = runBlocking {

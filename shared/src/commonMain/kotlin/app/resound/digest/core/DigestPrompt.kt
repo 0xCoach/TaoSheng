@@ -133,7 +133,7 @@ object DigestPrompt {
     /**
      * 解析大模型回复。行号越界的忽略；事件按行号裁剪、去重叠；
      * 提取项挂到包含它那一行的事件上，找不到就挂最近的事件；媒体事件下的提取项丢弃。
-     * 格式完全不对时抛 [LlmException]（Format）。
+     * 事件补齐覆盖本批全部句子；格式完全不对、或有原话却没有任何有效事件时抛 [LlmException]（Format）。
      */
     fun parse(content: String, lines: List<TranscriptLineData>, zone: TimeZone, unseparated: Set<Long> = emptySet(), requireEvidence: Boolean = false): Pair<List<ParsedEvent>, List<ParsedItem>> {
         val json = digestObject(content)
@@ -150,27 +150,36 @@ object DigestPrompt {
         ranges.sortBy { it.first.first }
         // 去重叠：后一个事件从前一个的结束行之后开始
         var covered = 0
-        val events = mutableListOf<Pair<IntRange, JSONObject>>()
+        val kept = mutableListOf<Pair<IntRange, JSONObject>>()
         for ((range, e) in ranges) {
             val start = maxOf(range.first, covered + 1)
             if (start > range.last) continue
-            events += (start..range.last) to e
+            kept += (start..range.last) to e
             covered = range.last
         }
-        val parsedEvents = events.map { (range, e) ->
+        // 一段像样的对话却一件事都没给：当格式错误，交给重试和拆批，不能把整批标成已整理而什么都不留。
+        // 只有几句的零碎声音，模型不出事件是正常的，照旧放行。
+        if (n >= EMPTY_RESULT_MIN_LINES && kept.isEmpty()) throw LlmException(LlmError.Format)
+        // 模型漏掉的行不能就此消失：并入相邻事件，空档在停顿最长处分给前后两件
+        val events = coverAll(kept.map { it.first }, lines).zip(kept.map { it.second })
+        val parsedEvents = events.mapIndexed { index, (range, e) ->
             val slice = lines.subList(range.first - 1, range.last)
             val refs = e.optJSONObject("evidence")
+            val modelRange = kept[index].first
             fun statement(field: String): String = e.optStringOrNull(field).orEmpty().takeIf {
-                !requireEvidence || DigestEvidence.valid(refs?.optJSONArray(field), range)
+                !requireEvidence || DigestEvidence.supported(refs?.optJSONArray(field), modelRange)
             }.orEmpty()
+            val summary = statement("summary")
+            val points = if (requireEvidence) DigestEvidence.points(e, refs?.optJSONArray("points"), modelRange) else e.optJSONArray("points").strings()
             ParsedEvent(
                 lineIds = slice.map { it.id },
                 startAt = slice.first().startAt,
                 endAt = slice.maxOf { it.endAt },
-                scene = e.optString("scene").ifBlank { "其他" },
-                title = statement("title").ifBlank { "未命名" }.take(30),
-                summary = statement("summary"),
-                points = if (requireEvidence) DigestEvidence.points(e, refs?.optJSONArray("points"), range) else e.optJSONArray("points").strings(),
+                scene = scene(e.optString("scene"), requireEvidence),
+                // 标题只是话题标签，不按依据清空
+                title = e.optStringOrNull("title")?.trim().orEmpty().ifBlank { "未命名" }.take(30),
+                summary = summary,
+                points = points,
                 people = e.optJSONArray("people").strings().filterNot { it.startsWith("说话人") }.filter {
                     !requireEvidence || DigestEvidence.named(it, slice, unseparated)
                 },
@@ -208,6 +217,38 @@ object DigestPrompt {
             )
         }
         return parsedEvents to items
+    }
+
+    /** 本批至少这么多句时，空结果按失败处理 */
+    const val EMPTY_RESULT_MIN_LINES = 20
+
+    val SCENES = setOf("会议", "上课", "闲聊", "电话", "独白", "媒体", "其他")
+
+    /** 内置模板列出了固定场景，模型自造的场景记为“其他”，否则合并和会议判断都会失效；旧式自定义模板照旧保留原值。 */
+    internal fun scene(raw: String, enumerated: Boolean): String {
+        val value = raw.trim()
+        return when {
+            value.isEmpty() -> "其他"
+            value in SCENES || !enumerated -> value
+            else -> "其他"
+        }
+    }
+
+    /** 事件区间首尾相接覆盖全部行。两件事之间的空档在停顿最长处切开，前半归前一件、后半归后一件，停顿一样长时整段归前一件；开头和结尾的空档归最近的一件。 */
+    internal fun coverAll(ranges: List<IntRange>, lines: List<TranscriptLineData>): List<IntRange> {
+        if (ranges.isEmpty()) return ranges
+        val starts = ranges.map { it.first }.toMutableList().also { it[0] = 1 }
+        val ends = ranges.map { it.last }.toMutableList().also { it[it.lastIndex] = lines.size }
+        for (i in 0 until ranges.lastIndex) {
+            val gapFirst = ranges[i].last + 1
+            val gapLast = ranges[i + 1].first - 1
+            if (gapFirst > gapLast) continue
+            // 候选切点 k：第 k 行起归后一件。比较 k 与前一行之间的停顿
+            val cut = (ranges[i + 1].first downTo gapFirst).maxBy { k -> lines[k - 1].startAt - lines[k - 2].endAt }
+            ends[i] = cut - 1
+            starts[i + 1] = cut
+        }
+        return starts.indices.map { starts[it]..ends[it] }
     }
 
     /** "2026-10-28 14:00" 或 "2026-10-28"（只给日期时记为当天 0 点） */

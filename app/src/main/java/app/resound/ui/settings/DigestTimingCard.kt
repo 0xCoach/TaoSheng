@@ -138,7 +138,7 @@ fun DigestTimingCard(settings: AndroidDigestSettings, timing: DigestTiming? = if
             app.resound.ui.skills.Toggle(situation, settings::setIncludeSituation)
         }
         Spacer(Modifier.height(6.dp))
-        Text("支持 DeepSeek、火山方舟、硅基流动；其他服务按它自己的默认。",
+        Text("支持 DeepSeek、火山方舟、阿里云百炼的千问 Flash 和 Plus、硅基流动；其他服务按它自己的默认。",
             style = RsType.caption, color = c.textTertiary)
     }
 }

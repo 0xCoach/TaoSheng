@@ -11,14 +11,16 @@ import kotlin.coroutines.cancellation.CancellationException
  * 提取项原样保留，改挂到合并后的事件上。纯逻辑，便于单元测试。
  */
 object DigestCoalesce {
-    /** 两件事之间停不到 3 分钟，才可能是同一件事（切开的标准是停约 10 分钟，这里留足余量） */
-    const val MAX_GAP_MS = 3 * 60_000L
+    /** 两件事之间停不到这么久，才可能是同一件事；与“停多久算说完了”的默认值一致，调用方可按用户设置传入 */
+    const val MAX_GAP_MS = 10 * 60_000L
     /** 合并后的一件事最长 45 分钟，避免整个下午并成一件 */
     const val MAX_SPAN_MS = 45 * 60_000L
     /** 一批最多请模型重写几组，其余机械拼接 */
     const val MAX_MERGE_CALLS = 8
-    /** 只有 1～2 句的碎片，场景不同也并进紧挨着的事（媒体除外） */
+    /** 只有 1～2 句、或不到 2 分钟的碎片，场景不同也并进紧挨着的事（媒体除外）：碎不碎由程序保证，不靠模型守规矩 */
     private const val FRAGMENT_LINES = 2
+    private const val FRAGMENT_MS = 2 * 60_000L
+    private fun DigestPrompt.ParsedEvent.fragment() = lineIds.size <= FRAGMENT_LINES || endAt - startAt < FRAGMENT_MS
     private const val MEDIA = "媒体"
     private const val SELF = "我"
 
@@ -45,7 +47,7 @@ object DigestCoalesce {
         // 两边都叫得出人、却没有一个共同的人：换了一拨人，不合并
         val a = previous.people.filter { it != SELF }.toSet(); val b = next.people.filter { it != SELF }.toSet()
         if (a.isNotEmpty() && b.isNotEmpty() && a.intersect(b).isEmpty()) return false
-        return previous.scene == next.scene || previous.lineIds.size <= FRAGMENT_LINES || next.lineIds.size <= FRAGMENT_LINES
+        return previous.scene == next.scene || previous.fragment() || next.fragment()
     }
 
     /** 不请模型时的拼接：标题、场景、情绪取句子最多的那件，摘要与要点按时间合并去重 */

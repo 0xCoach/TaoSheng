@@ -37,6 +37,7 @@ internal object DayVolumeRows {
     val global = setOf("import_fingerprints", "folder_observations", "device_transfers", "things", "thing_watch_state", "voiceprint_people", "voiceprint_samples",
         "voiceprint_exclusions", "location_places", "screen_app_names", "screen_pull_state", "screen_coverage_gaps",
         "night_tags", "night_tag_links", "night_personal", "night_weeks", "night_notice")
+    fun exported(table: String, column: String) = table != "segments" || column != "localAudio"
     val zone: ZoneId = ZoneId.of("Asia/Shanghai")
     fun day(at: Long): String = Instant.ofEpochMilli(at).atZone(zone).toLocalDate().toString()
     private val dayFields = listOf("date", "fingerprint", "path", "schema", "sha256", "size")
@@ -78,7 +79,7 @@ internal object DayVolumeRows {
         }
     }
 
-    suspend fun write(directory: File, dates: Set<String>?, state: Boolean,
+    suspend fun write(directory: File, dates: Set<String>?, state: Boolean, checkActive: ()->Unit = {},
         query: suspend (String, Array<out Any?>, (SQLiteStatement) -> Unit) -> Unit): Map<String, File> {
         check(directory.mkdirs())
         val files = sortedMapOf<String, File>()
@@ -107,46 +108,63 @@ internal object DayVolumeRows {
                             " WHERE `$dateColumn` >= ? AND `$dateColumn` < ?"
                         }
                     }
-                    query("SELECT * FROM `$table`$filter ORDER BY $order", args) { c ->
-                        val names = c.columnNames
-                        val indices = names.indices.filter { table != "segments" || names[it] != "localAudio" }.sortedBy { names[it] }
-                        val labels = indices.mapIndexed { n, i -> (if (n == 0) "" else ",") + JSONObject.quote(names[i]) + ":" }
-                        val dateIndex = names.indexOf(dateColumn)
-                        var priorAt = Long.MIN_VALUE
-                        var nextDay = Long.MIN_VALUE
-                        var priorDay = ""
-                        while (c.step()) {
-                            val date = window ?: when (dateColumn) {
-                                null -> "state"
-                                "day" -> java.time.LocalDate.parse(c.getText(dateIndex)).toString()
-                                else -> {
-                                    val at = c.getLong(dateIndex)
-                                    if (at < priorAt || at >= nextDay) {
-                                        val local = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
-                                        priorDay = local.toString()
-                                        priorAt = local.atStartOfDay(zone).toInstant().toEpochMilli()
-                                        nextDay = local.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-                                    }
-                                    priorDay
+                    // 全量导出用复合主键续页；所有页共用调用方的读事务。
+                    val paged = dates == null
+                    var after: List<Any> = emptyList()
+                    do {
+                        checkActive()
+                        val predicate = if (after.isEmpty()) filter else " WHERE ($order) > (${after.joinToString { "?" }})"
+                        val limit = if(paged) " LIMIT 1024" else ""
+                        val arguments = if(after.isEmpty()) args else after.toTypedArray()
+                        after = emptyList()
+                        query("SELECT * FROM `$table`$predicate ORDER BY $order$limit", arguments) { c ->
+                            val names = c.columnNames
+                            val indices = names.indices.filter { exported(table, names[it]) }.sortedBy { names[it] }
+                            val labels = indices.mapIndexed { n, i -> (if (n == 0) "" else ",") + JSONObject.quote(names[i]) + ":" }
+                            val dateIndex = names.indexOf(dateColumn)
+                            var priorAt = Long.MIN_VALUE
+                            var nextDay = Long.MIN_VALUE
+                            var priorDay = ""
+                            val primary = keys.sortedBy { it.first }.map { names.indexOf(it.second) }
+                            var count = 0
+                            while (c.step()) {
+                                count++
+                                if(count % 256 == 0) checkActive()
+                                if(paged && count==1024) after = primary.map { i ->
+                                    if(c.getColumnType(i)==SQLITE_DATA_INTEGER) c.getLong(i) else c.getText(i)
                                 }
+                                val date = window ?: when (dateColumn) {
+                                    null -> "state"
+                                    "day" -> java.time.LocalDate.parse(c.getText(dateIndex)).toString()
+                                    else -> {
+                                        val at = c.getLong(dateIndex)
+                                        if (at < priorAt || at >= nextDay) {
+                                            val local = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
+                                            priorDay = local.toString()
+                                            priorAt = local.atStartOfDay(zone).toInstant().toEpochMilli()
+                                            nextDay = local.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                                        }
+                                        priorDay
+                                    }
+                                }
+                                val file = files.getOrPut(date) { File(directory, "$date.jsonl") }
+                                val writer = writers.getOrPut(date) { java.io.FileOutputStream(file, true).bufferedWriter() }
+                                writer.write(prefix)
+                                indices.forEachIndexed { n, i ->
+                                    writer.write(labels[n])
+                                    writer.write(when (c.getColumnType(i)) {
+                                        SQLITE_DATA_NULL -> "null"
+                                        SQLITE_DATA_INTEGER -> c.getLong(i).toString()
+                                        SQLITE_DATA_FLOAT -> c.getDouble(i).toString()
+                                        SQLITE_DATA_TEXT -> JSONObject.quote(c.getText(i))
+                                        else -> "{\"blob\":" + JSONObject.quote(android.util.Base64.encodeToString(c.getBlob(i), android.util.Base64.NO_WRAP)) + "}"
+                                    })
+                                }
+                                writer.write("}}\n")
+                                if (writers.size > 16) writers.entries.iterator().let { iter -> iter.next().value.close(); iter.remove() }
                             }
-                            val file = files.getOrPut(date) { File(directory, "$date.jsonl") }
-                            val writer = writers.getOrPut(date) { java.io.FileOutputStream(file, true).bufferedWriter() }
-                            writer.write(prefix)
-                            indices.forEachIndexed { n, i ->
-                                writer.write(labels[n])
-                                writer.write(when (c.getColumnType(i)) {
-                                    SQLITE_DATA_NULL -> "null"
-                                    SQLITE_DATA_INTEGER -> c.getLong(i).toString()
-                                    SQLITE_DATA_FLOAT -> c.getDouble(i).toString()
-                                    SQLITE_DATA_TEXT -> JSONObject.quote(c.getText(i))
-                                    else -> "{\"blob\":" + JSONObject.quote(android.util.Base64.encodeToString(c.getBlob(i), android.util.Base64.NO_WRAP)) + "}"
-                                })
-                            }
-                            writer.write("}}\n")
-                            if (writers.size > 16) writers.entries.iterator().let { iter -> iter.next().value.close(); iter.remove() }
                         }
-                    }
+                    } while (after.isNotEmpty())
                 }
             }
             if (state) files.getOrPut("state") { File(directory, "state.jsonl").apply { writeText("") } }

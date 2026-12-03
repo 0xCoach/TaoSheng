@@ -111,9 +111,14 @@ class BackupHistoryTest {
         repeat(5) { edit("version-$it");sync() }
         assertEquals(6,HistoryVolumes.list(store).size)
         File(remote,"objects").listFiles()!!.forEach { check(it.setLastModified(time-2*86400000L)) }
+        sync(keep=3)
+        assertEquals(3, HistoryVolumes.list(store).size)
+        val oldObjects = store.files("objects").size
+        time += 7 * 86_400_000L
         edit("latest");sync(keep=3)
+        assertTrue(store.files("objects").size < oldObjects)
         val retained=HistoryVolumes.list(store);assertEquals(3,retained.size)
-        assertEquals(listOf("latest","version-4","version-3"),retained.map { title(restored(it.name)) })
+        assertEquals(listOf("latest","version-4","version-4"),retained.map { title(restored(it.name)) })
         val referenced=retained.flatMap { pointRefs(it.name).values }.toSet()
         assertEquals(referenced,store.files("objects").map { it.path }.toSet())
         assertTrue(File(remote,shared).exists())

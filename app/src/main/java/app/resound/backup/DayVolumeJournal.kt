@@ -5,6 +5,7 @@ import androidx.room.immediateTransaction
 import androidx.room.useWriterConnection
 import app.resound.data.CaptureDatabase
 import app.resound.data.executeSql
+import java.security.MessageDigest
 import java.time.LocalDate
 
 /** 只存本机分卷水位。旧清单、换库或上次未完成提交均可安全地重新核算。 */
@@ -21,8 +22,7 @@ internal object DayVolumeJournal {
 
     suspend fun seal(database: CaptureDatabase, features: List<String>): Long = database.useWriterConnection { db ->
         db.immediateTransaction {
-            val ready = usePrepared("SELECT 1 FROM sqlite_master WHERE name='volume_checkpoints'") { it.step() }
-            if (!ready) install(this)
+            verifyTracking(this)
             for (name in features) executeSql("""INSERT OR REPLACE INTO volume_changes(bucket,rev)
                 SELECT ?,epoch FROM volume_clock""", arrayOf("feature:$name"))
             val sealed = usePrepared("SELECT epoch FROM volume_clock") { it.step(); it.getLong(0) }
@@ -31,13 +31,40 @@ internal object DayVolumeJournal {
         }
     }
 
-    private suspend fun install(db: PooledConnection) = with(db) {
-        executeSql("CREATE TABLE volume_clock(epoch INTEGER NOT NULL)")
-        executeSql("INSERT INTO volume_clock VALUES(1)")
-        executeSql("CREATE TABLE volume_changes(bucket TEXT PRIMARY KEY NOT NULL, rev INTEGER NOT NULL)")
-        executeSql("CREATE INDEX volume_changes_rev ON volume_changes(rev)")
-        executeSql("CREATE TABLE volume_checkpoints(target TEXT PRIMARY KEY, token TEXT NOT NULL, revision INTEGER NOT NULL)")
-        for (table in DayVolumeRows.dated.keys + DayVolumeRows.global) {
+    private val tables = (DayVolumeRows.dated.keys + DayVolumeRows.global).sorted()
+    private val operations = listOf("INSERT", "UPDATE", "DELETE")
+    private val triggers = tables.flatMap { table -> operations.map { "volume_${table}_$it" } }.toSortedSet()
+    private val tableNames = tables.joinToString { "'$it'" }
+
+    private suspend fun verifyTracking(db: PooledConnection) = with(db) {
+        val version = usePrepared("PRAGMA user_version") { it.step(); it.getLong(0) }
+        // UNIQUE 索引也参与 REPLACE 的旧日期定位。按对象名排序，避免建表顺序影响指纹。
+        val schema = usePrepared("""SELECT sql FROM sqlite_master WHERE tbl_name IN ($tableNames)
+            AND type IN ('table','index') AND sql IS NOT NULL ORDER BY type,name""") { cursor ->
+            buildString {
+                appendLine(version)
+                while (cursor.step()) appendLine(cursor.getText(0))
+            }
+        }
+        val fingerprint = MessageDigest.getInstance("SHA-256").digest(schema.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+        val installed = usePrepared("SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'volume_*'") { cursor ->
+            buildSet { while (cursor.step()) add(cursor.getText(0)) }
+        }
+        executeSql("CREATE TABLE IF NOT EXISTS volume_structure(fingerprint TEXT, triggers TEXT, since INTEGER NOT NULL)")
+        val expected = triggers.joinToString(",")
+        val matches = usePrepared("SELECT 1 FROM volume_structure WHERE fingerprint=? AND triggers=?") {
+            it.bindText(1, fingerprint); it.bindText(2, expected); it.step()
+        }
+        if (matches && installed == triggers) return@with
+        executeSql("CREATE TABLE IF NOT EXISTS volume_clock(epoch INTEGER NOT NULL)")
+        executeSql("INSERT INTO volume_clock SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM volume_clock)")
+        executeSql("CREATE TABLE IF NOT EXISTS volume_changes(bucket TEXT PRIMARY KEY NOT NULL, rev INTEGER NOT NULL)")
+        executeSql("CREATE INDEX IF NOT EXISTS volume_changes_rev ON volume_changes(rev)")
+        executeSql("CREATE TABLE IF NOT EXISTS volume_checkpoints(target TEXT PRIMARY KEY, token TEXT NOT NULL, revision INTEGER NOT NULL)")
+        executeSql("DELETE FROM volume_checkpoints")
+        for (name in installed) executeSql("DROP TRIGGER `" + name.replace("`", "``") + "`")
+        for (table in tables) {
             val column = DayVolumeRows.dated[table]
             val fields = usePrepared("PRAGMA table_info(`$table`)") { c ->
                 buildList { while (c.step()) add(c.getText(1) to c.getLong(5)) }
@@ -52,8 +79,8 @@ internal object DayVolumeJournal {
                 WHERE bucket=$value AND rev < (SELECT epoch FROM volume_clock);
                 INSERT INTO volume_changes(bucket,rev) SELECT $value,epoch FROM volume_clock
                 WHERE $value IS NOT NULL AND NOT EXISTS(SELECT 1 FROM volume_changes WHERE bucket=$value);"""
-            for (op in listOf("INSERT", "UPDATE", "DELETE")) {
-                val update = if (op == "UPDATE") " OF " + fields.map { it.first }.filter { it != "localAudio" }
+            for (op in operations) {
+                val update = if (op == "UPDATE") " OF " + fields.map { it.first }.filter { DayVolumeRows.exported(table, it) }
                     .joinToString { "`$it`" } else ""
                 val statements = buildString {
                     if (op != "INSERT") appendLine(mark(bucket(column, "OLD")))
@@ -72,6 +99,8 @@ internal object DayVolumeJournal {
                 executeSql("CREATE TRIGGER volume_${table}_$op BEFORE $op$update ON `$table` BEGIN $statements END")
             }
         }
+        executeSql("DELETE FROM volume_structure")
+        executeSql("INSERT INTO volume_structure SELECT ?,?,epoch FROM volume_clock", arrayOf(fingerprint, expected))
     }
 
     data class Window(val revision: Long, val dates: Set<String>?, val stateChanged: Boolean, val featureNames: Set<String>?)

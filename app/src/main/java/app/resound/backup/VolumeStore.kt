@@ -24,7 +24,7 @@ private val featureVolume = Regex("features/resound-features-\\d{4}-\\d{2}-\\d{2
 private val previousVolume = Regex("(days|features)/[.]previous-[a-f0-9]{64}[.](zip|bin)([.]enc)?")
 private val sha256Pattern = Regex("[a-f0-9]{64}")
 
-internal fun volumePath(path: String): Boolean = historyPath(path) || objectPath(path) || legacyVolumePath(path) ||
+internal fun volumePath(path: String): Boolean = path == HistoryVolumes.GC_MARKER || historyPath(path) || objectPath(path) || legacyVolumePath(path) ||
     path.matches(deviceArchive)
 internal fun objectPath(path: String) = path.matches(contentObject)
 internal fun historyPath(path: String) = path.matches(historyPoint)

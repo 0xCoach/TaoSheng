@@ -154,10 +154,10 @@ internal class LocalBackupFiles(
         }
         throw BackupFailure(UNSUPPORTED)
     }
-    fun export(file: File, target: Uri) {
+    fun export(file: File, target: Uri, checkActive: ()->Unit = {}) {
         try {
-            output(target).use { output -> file.inputStream().use { it.copyTo(output) } }
-        } catch (e: Exception) {
+            output(target).use { output -> file.inputStream().use { DayVolumes.copyChecked(it,output,checkActive) } }
+        } catch(e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
             BackupDiagnostics.record(context, "export-write", e)
             throw BackupFailure(if (e is BackupFailure) e.human else "本机备份写入失败，请检查目标位置和授权").also { it.initCause(e) }
         }
@@ -165,11 +165,11 @@ internal class LocalBackupFiles(
             val digest = java.security.MessageDigest.getInstance("SHA-256")
             openInput(target)?.use { input ->
                 val buffer = ByteArray(65536)
-                while (true) { val size = input.read(buffer); if (size < 0) break; digest.update(buffer, 0, size) }
+                while (true) { checkActive();val size = input.read(buffer); if (size < 0) break; digest.update(buffer, 0, size) }
             } ?: throw java.io.IOException("read stream unavailable")
             val actual = digest.digest().joinToString("") { "%02x".format(it) }
             check(actual == BackupArchive.sha(file)) { "checksum mismatch" }
-        } catch (e: Exception) {
+        } catch(e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
             BackupDiagnostics.record(context, "export-readback", e)
             throw BackupFailure("备份已写入，但无法读回校验，请换一个位置重试")
         }

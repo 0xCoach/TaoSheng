@@ -125,6 +125,94 @@ class DayVolumesTest {
         assertEquals(expected, rows(incremental))
     }
 
+    private fun compareWithFull() {
+        val incremental = restore()
+        val independent = DirectoryVolumeStore(work())
+        DayVolumes.sync(context, db, independent, work(), null)
+        val full = File(work(), "verified")
+        DayVolumes.restore(context, independent, work(), full, null, null)
+        fun rows(dir: File) = DayVolumeRows.write(File(dir, BackupArchive.DATABASE), File(work(), "rows"))
+            .second.mapValues { it.value.readLines() }
+        assertEquals(rows(full), rows(incremental))
+    }
+
+    @Test fun addedExportColumnInvalidatesEveryTarget() {
+        val sql = db.testSql
+        sql.execSQL("DROP TABLE ask_conversations")
+        sql.execSQL("CREATE TABLE ask_conversations(id INTEGER PRIMARY KEY, createdAt INTEGER NOT NULL)")
+        sql.execSQL("INSERT INTO ask_conversations VALUES(1,?)", arrayOf(at("2020-05-01")))
+        sync()
+        val another = DirectoryVolumeStore(work())
+        DayVolumes.sync(context, db, another, work(), null)
+        sql.execSQL("ALTER TABLE ask_conversations ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+        update(1)
+        sync()
+        sql.query("SELECT COUNT(*) FROM volume_checkpoints").use { it.moveToFirst(); assertEquals(1,it.getInt(0)) }
+        compareWithFull()
+        update(1)
+        sync()
+        compareWithFull()
+    }
+
+    @Test fun rebuiltTableAndMissingTriggerRecoverPreviouslyMissedEdits() {
+        add(1, "2020-05-01")
+        sync()
+        val sql = db.testSql
+        sql.execSQL("CREATE TABLE rebuilt(id INTEGER PRIMARY KEY,createdAt INTEGER NOT NULL,title TEXT NOT NULL)")
+        sql.execSQL("INSERT INTO rebuilt SELECT id,createdAt,title FROM ask_conversations")
+        sql.execSQL("DROP TABLE ask_conversations")
+        sql.execSQL("ALTER TABLE rebuilt RENAME TO ask_conversations")
+        update(1)
+        sync()
+        compareWithFull()
+        sql.execSQL("DROP TRIGGER volume_ask_conversations_UPDATE")
+        update(1)
+        sync()
+        compareWithFull()
+    }
+
+    @Test fun trackedTablesCoverEveryExportedColumnAndOperation() {
+        sync()
+        assertEquals(CaptureDatabase.VERSION, db.testSql.version)
+        for (table in DayVolumeRows.dated.keys + DayVolumeRows.global) {
+            val exported = db.testSql.query("PRAGMA table_info(`$table`)").use { c ->
+                buildSet { while (c.moveToNext()) add(c.getString(1)) }
+            } - if (table == "segments") setOf("localAudio") else emptySet()
+            for (op in listOf("INSERT","DELETE","UPDATE")) {
+                db.testSql.query("SELECT sql FROM sqlite_master WHERE tbl_name='$table' AND type='trigger' AND name='volume_${table}_$op'").use {
+                    assertTrue("$table $op", it.moveToFirst())
+                    if (op == "UPDATE") {
+                        val columns = it.getString(0).substringAfter("BEFORE UPDATE OF ").substringBefore(" ON ")
+                            .split(",").map { name -> name.trim().trim('`') }.toSet()
+                        assertEquals(table, exported, columns)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun schema46ReaderCanInsertAllExportedFields() {
+        add(1, "2020-05-01")
+        sync()
+        val state = state()
+        assertEquals(46, state.manifest.getInt("schema"))
+        assertEquals(46, state.days.getJSONObject(0).getInt("schema"))
+        val old = JSONObject(File("../shared/schemas/app.resound.data.CaptureDatabase/46.json").readText())
+            .getJSONObject("database").getJSONArray("entities")
+        val entities = (0 until old.length()).map(old::getJSONObject).associateBy { it.getString("tableName") }
+        for (table in DayVolumeRows.dated.keys + DayVolumeRows.global) {
+            val fields = entities.getValue(table).getJSONArray("fields")
+            val expected = (0 until fields.length()).associate { i ->
+                val f = fields.getJSONObject(i)
+                f.getString("columnName") to f.getString("affinity")
+            }
+            val current = db.testSql.query("PRAGMA table_info(`$table`)").use { c ->
+                buildMap { while (c.moveToNext()) if (DayVolumeRows.exported(table,c.getString(1))) put(c.getString(1),c.getString(2)) }
+            }
+            assertEquals(table,expected,current)
+        }
+    }
+
     @Test fun stableRowsAndBeijingBoundary() {
         add(2, "2026-10-24"); add(1, "2026-10-21")
         fun hashes(): Map<String, String> {

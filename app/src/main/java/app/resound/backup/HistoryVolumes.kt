@@ -9,6 +9,7 @@ import java.util.UUID
 
 /** 不可变数据对象 + 最后发布的恢复点。旧恢复点不依赖“最新状态”文件。 */
 internal object HistoryVolumes {
+    const val GC_MARKER = "resound-gc.json"
     private const val GRACE = 24 * 60 * 60 * 1000L
     private data class Ref(val logical: String, val path: String, val bytes: Long, val hash: String)
     private data class Point(val name: String, val at: Long, val bytes: Long, val uploaded: Long,
@@ -99,7 +100,8 @@ internal object HistoryVolumes {
         return if(point!=null)load(store,point.name,work).summary() else DayVolumes.readState(store,work,passphrase)?.summary()
     }
     fun sync(context: Context, database: CaptureDatabase, store: VolumeStore, work: File,
-        passphrase: String?, keep: Int = 7, now: Long = System.currentTimeMillis()): BackupSummary {
+        passphrase: String?, keep: Int = 7, now: Long = System.currentTimeMillis(),
+        onSweep: (Long) -> Unit = {}): BackupSummary {
         require(keep in setOf(1,3,7,30));work.mkdirs()
         val previous = list(store)
         val head = previous.firstOrNull()?.let { load(store,it.name,work) }
@@ -134,16 +136,29 @@ internal object HistoryVolumes {
         // 唯一名称最后发布；失败时旧恢复点和其引用的数据始终不变。
         store.put(name,file)
         val current = RemoteBackup(name,time,bytes,summary.encrypted,false)
-        try { cleanup(store,(listOf(current)+previous).distinctBy { it.name },keep,work,now) }
+        try {
+            val marker=File(work,"gc.json")
+            val last = if(store.read(GC_MARKER,marker) && marker.length() in 1..128)
+                runCatching { JSONObject(marker.readText()).getLong("completed") }.getOrNull() else null
+            val due = last==null || last>now || now-last>=7*GRACE
+            val cleanupStart = System.nanoTime()
+            cleanup(store,(listOf(current)+previous).distinctBy { it.name },keep,work,now,due)
+            if(due) {
+                marker.writeText(JSONObject().put("completed",now).toString())
+                store.put(GC_MARKER,marker)
+                onSweep(System.nanoTime()-cleanupStart)
+            }
+        }
         catch(e: Exception) { throw BackupFailure("备份已保存，但旧备份清理未完成，下次备份时重试",true) }
         return BackupSummary(summary.days,bytes,time,uploaded+file.length(),true,summary.encrypted,firstDay(refs.map { it.logical }))
     }
-    private fun cleanup(store: VolumeStore, known: List<RemoteBackup>, keep: Int, work: File, now: Long) {
+    private fun cleanup(store: VolumeStore, known: List<RemoteBackup>, keep: Int, work: File, now: Long, sweep: Boolean) {
         val points = (known+list(store)).distinctBy { it.name }.sortedByDescending { it.at }
         val retained = points.take(keep)
         // 先读完保留点，避免清单损坏时误清理它引用的数据。
-        val live = retained.flatMap { load(store,it.name,work).refs }.map { it.path }.toSet()
+        val live = if (sweep || points.size > keep) retained.flatMap { load(store,it.name,work).refs }.map { it.path }.toSet() else emptySet()
         points.drop(keep).forEach { store.delete(it.name) }
+        if (!sweep) return
         // 给未完成上传和中断重试留一天宽限；下次备份自动清掉不再被引用的旧对象。
         store.files("objects").filter { it.path !in live && objectPath(it.path) && it.modifiedAt>0 && it.modifiedAt<=now-GRACE }
             .forEach { store.delete(it.path) }

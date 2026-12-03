@@ -55,7 +55,7 @@ interface ScreenTimeDao {
     @Query("DELETE FROM screen_app_names")
     suspend fun deleteAllNames()
 
-    @Query("DELETE FROM screen_app_names WHERE pkg NOT IN (SELECT DISTINCT pkg FROM screen_events)")
+    @Query("DELETE FROM screen_app_names WHERE NOT EXISTS(SELECT 1 FROM screen_events e WHERE e.pkg=screen_app_names.pkg)")
     suspend fun deleteUnreferencedNames()
 
     @Insert

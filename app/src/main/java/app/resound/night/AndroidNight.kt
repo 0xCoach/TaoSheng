@@ -20,16 +20,16 @@ class AndroidNight(val context: Context,val store: NightStore,val files: NightFi
         store.expire(System.currentTimeMillis())
         val power=context.getSystemService(android.os.PowerManager::class.java)
         val battery=context.getSystemService(android.os.BatteryManager::class.java)
-        for(row in store.dao.all().filter { it.state=="Ready" && System.currentTimeMillis()-it.end<3*86_400_000L }) {
+        for(row in store.dao.recentReady(System.currentTimeMillis()-3*86_400_000L)) {
             store.refreshSpeech(row.id);store.recompute(row.id)
         }
         // 卡 210：更早的夜晚只在有重复鼾声中断时重算一次（合并后就不再触发）
-        for(row in store.dao.all().filter { it.state=="Ready" && System.currentTimeMillis()-it.end>=3*86_400_000L }) {
+        for(row in store.dao.duplicateBreakNights(System.currentTimeMillis()-3*86_400_000L)) {
             val breaks=store.dao.events(row.id).filter { it.kind=="SnoreBreak" }.map { it.id to NightSpan(it.start,it.end) }
             if(SnoreBreaks.duplicates(breaks).isNotEmpty())store.recompute(row.id)
         }
         val now=System.currentTimeMillis()
-        for(row in store.dao.all().filter { it.state in setOf(NightState.Processing.name,NightState.Interrupted.name) && NightRules.readyToProcess(NightState.valueOf(it.state),store.session(it).deadline,now) }) {
+        for(row in store.dao.inStates(listOf(NightState.Processing.name,NightState.Interrupted.name)).filter { NightRules.readyToProcess(NightState.valueOf(it.state),store.session(it).deadline,now) }) {
             val candidates=store.dao.clips(row.id).filter { it.candidate && it.path!=null }
             // 模型还没下好：候选片段留着，等模型好了再补做，不在这里报错丢掉
             if(candidates.isNotEmpty() && model.model.value!=app.resound.envsound.EnvModelState.Ready) { model.downloadForNight();continue }

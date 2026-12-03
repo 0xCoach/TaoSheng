@@ -34,8 +34,8 @@ class NightInsightsAndroid(private val context: Context,private val owner: Andro
     suspend fun maintain() = gate.withLock {
         repository.initialize();share.cleanup()
         val at=System.currentTimeMillis();val zones=HistoricalZones.history()
-        for(row in dao.nightHistory()) {
-            repository.refreshDreams(row.id)
+        repository.refreshChangedDreams()
+        for(row in dao.recentReady(at - 3 * 86_400_000L).filter { it.kind == "night" }) {
             val summary=owner.store.summary(row)
             if(summary.state!=NightState.Ready)continue
             if(at-row.end<3*86_400_000L) {
@@ -49,7 +49,7 @@ class NightInsightsAndroid(private val context: Context,private val owner: Andro
                 dao.notice(NightNoticeRow("dream-${row.id}",at,false));NightNotifications.dream(context,row.id)
             }
         }
-        val rows=dao.nightHistory().map(owner.store::summary)
+        val rows=dao.latestNights(7).map(owner.store::summary)
         val previous=dao.notice("break")
         if(owner.settings.value.breakReminder && SnoreBreaks.shouldRemind(rows,at,previous?.at,previous?.muted==true)) {
             rows.firstOrNull()?.let {dao.notice(NightNoticeRow("notice-night-${it.id}",at,false));dao.notice(NightNoticeRow("break",at,false))}

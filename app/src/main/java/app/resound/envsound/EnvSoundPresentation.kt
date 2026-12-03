@@ -61,15 +61,15 @@ object EnvSoundPresentation {
     private class Prefetch(val lines: Map<Long, String>) : AbstractCoroutineContextElement(Prefetch) {
         companion object Key : CoroutineContext.Key<Prefetch>
     }
-    /**
-     * 把 [start]..[end] 内所有事件的环境声音一次查出（两条查询），再执行 [block]。
-     * 推送每次重建记忆文件夹，旧做法每件事单独查两次库，几千件事就是几千条查询、每分钟一轮。
-     */
-    suspend fun <T> prefetched(start: Long?, end: Long?, block: suspend () -> T): T {
+    /** 跨日期补发时按有事件的日期取数，避免把两个相隔数年的来源之间的声音也读进来。 */
+    internal suspend fun <T> prefetched(events: List<app.resound.data.MemoryEventEntity>, block: suspend () -> T): T {
         val repo = if (AppGraph.isEnvSoundReady) AppGraph.envSound as? LocalEnvSoundRepository else null
-        if (repo == null || start == null || end == null || !repo.settings.value.showInSummaries) return block()
-        val (events, sounds) = repo.presentationSnapshot(start, end)
-        val lines = events.associate { it.id to (sounds[it.id]?.let(::line).orEmpty()) }
+        if (repo == null || events.isEmpty() || !repo.settings.value.showInSummaries) return block()
+        val lines = mutableMapOf<Long,String>()
+        for (group in events.groupBy { Math.floorDiv(it.startAt,86_400_000L) }.values) {
+            val (metadata,sounds) = repo.presentationSnapshot(group.minOf { it.startAt },group.maxOf { it.endAt })
+            for (event in metadata) lines[event.id] = sounds[event.id]?.let(::line).orEmpty()
+        }
         return withContext(Prefetch(lines)) { block() }
     }
     private fun line(value: EventSounds): String = listOfNotNull(value.tags.takeIf { it.isNotEmpty() }?.joinToString("、", prefix="环境：") { it.title },

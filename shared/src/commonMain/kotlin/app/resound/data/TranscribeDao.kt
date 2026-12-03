@@ -3,7 +3,7 @@ package app.resound.data
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "transcript_lines", indices = [Index("segmentId"), Index("eventId"), Index("startAt")], foreignKeys = [ForeignKey(
+@Entity(tableName = "transcript_lines", indices = [Index(value = ["digestedAt", "startAt"]), Index(value = ["speakerPersonId", "startAt"]), Index("voiceInputPendingUntil"), Index("segmentId"), Index("eventId"), Index("startAt")], foreignKeys = [ForeignKey(
     entity = SegmentEntity::class, parentColumns = ["id"], childColumns = ["segmentId"], onDelete = ForeignKey.CASCADE)])
 data class TranscriptLineEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val segmentId: Long,
     val startAt: Long, val endAt: Long, val text: String, val speakerTag: String?, val speakerName: String? = null,
@@ -23,7 +23,7 @@ data class AsrUsageEntity(@PrimaryKey val day: String, val sentMillis: Long,
     @ColumnInfo(defaultValue = "0") val inputTokens: Long = 0,
     @ColumnInfo(defaultValue = "0") val outputTokens: Long = 0)
 /** 严格只存元数据；禁止异常原文、识别原文或请求头。 */
-@Entity(tableName = "asr_attempts")
+@Entity(tableName = "asr_attempts", indices = [Index("segmentId"), Index("at")])
 data class AsrAttemptEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val segmentId: Long?,
     val at: Long, val result: String, val errorType: String?, val elapsedMillis: Long, val sentMillis: Long, val logId: String?)
 data class SegmentWithLines(@Embedded val segment: SegmentEntity,
@@ -38,12 +38,12 @@ data class SegmentPlayback(val id: Long, val playbackMillis: Long, val speakerIn
 @Dao
 abstract class TranscribeDao {
     @Query("""SELECT COALESCE(SUM(MAX(0, MIN(endAt, :until) - MAX(startAt, :since))), 0)
-        FROM segments WHERE endAt > :since AND startAt < :until AND sourceId NOT IN ('import', 'voice-input') AND importRecordId IS NULL AND importChannel IS NULL""")
+        FROM segments WHERE startAt >= :since - COALESCE((SELECT duration FROM history_bounds WHERE source='segments'), 1e25) AND endAt > :since AND startAt < :until AND sourceId NOT IN ('import', 'voice-input') AND importRecordId IS NULL AND importChannel IS NULL""")
     abstract suspend fun recordedSpeechMillis(since: Long, until: Long): Long
 
     @Transaction open suspend fun <T> transaction(block: suspend () -> T): T = block()
     @Query("""SELECT EXISTS(SELECT 1 FROM segments WHERE (sourceId='mic' OR speakerIntervals IS NOT NULL) AND status='Done' AND playbackMillis>0
-        GROUP BY date(startAt/1000, 'unixepoch', 'localtime') HAVING SUM(playbackMillis)>1800000)""")
+        GROUP BY date(startAt/1000.0, 'unixepoch', 'localtime') HAVING SUM(playbackMillis)>1800000)""")
     abstract fun hasHeavyPlaybackDay(): Flow<Boolean>
 
     /** 只读时间元数据；空白句子不算首次转写。 */
@@ -64,7 +64,8 @@ abstract class TranscribeDao {
     @Query("SELECT * FROM segments WHERE id IN (:ids) ORDER BY startAt, id")
     abstract suspend fun exportSegments(ids: List<Long>): List<SegmentWithLines>
     @Query("""SELECT * FROM memory_events WHERE deleted = 0 AND
-        ((startAt < :until AND endAt > :from) OR id IN
+        ((startAt >= :from - COALESCE((SELECT duration FROM history_bounds WHERE source='memory_events'),1e25)
+        AND startAt < :until AND endAt > :from) OR id IN
         (SELECT eventId FROM transcript_lines WHERE segmentId = :segmentId))""")
     abstract suspend fun exportEvents(segmentId: Long, from: Long, until: Long): List<MemoryEventEntity>
 
@@ -74,40 +75,51 @@ abstract class TranscribeDao {
         AND category IN ('待办', '约定') ORDER BY createdAt, id""")
     abstract suspend fun exportItems(eventIds: List<Long>): List<MemoryItemEntity>
 
-    @Transaction
-    @Query("SELECT * FROM segments") abstract suspend fun allAudio(): List<SegmentEntity>
+    @Query("""SELECT * FROM segments WHERE status IN ('Pending','Running','Failed')
+        AND COALESCE(asrSource, :defaultSource) IN (:offline)""")
+    abstract suspend fun resumeCandidates(defaultSource: String?, offline: List<String>): List<SegmentEntity>
+
+    @Query("SELECT * FROM segments WHERE startAt BETWEEN :start AND :end ORDER BY startAt,id")
+    abstract suspend fun recordingRange(start: Long, end: Long): List<SegmentEntity>
+    @Query("SELECT * FROM segments WHERE localAudio = 0 LIMIT 250")
+    abstract suspend fun uncheckedFiles(): List<SegmentEntity>
+    @Query("UPDATE segments SET localAudio = :state WHERE id IN (:ids) AND localAudio = 0")
+    abstract suspend fun resolveAudioState(ids: List<Long>, state: Int)
+    @Query("UPDATE segments SET localAudio = :state WHERE id IN (:ids) AND localAudio != :state")
+    abstract suspend fun setAudioState(ids: List<Long>, state: Int)
+    @Query("SELECT EXISTS(SELECT 1 FROM segments) OR EXISTS(SELECT 1 FROM memory_events) OR EXISTS(SELECT 1 FROM marks)")
+    abstract fun audioUsageChanges(): Flow<Boolean>
+    @Query("""SELECT DISTINCT date(startAt/1000.0,'unixepoch','localtime') FROM segments
+        WHERE localAudio=1 AND substr(path,1,length(:root))=:root AND lower(substr(path,-4))='.ogg' ORDER BY 1 DESC""")
+    abstract suspend fun recordingDays(root: String): List<String>
     // 先取少量收藏事件/标记，再逐个对录音段做区间比对（CROSS JOIN 固定外层顺序）。
     // 旧写法让每段录音去扫全部事件，几万段时一次要 8 秒，且推录音每次刷新都会调用。
     @Query("""SELECT DISTINCT s.id FROM (
         SELECT startAt AS a, endAt AS b FROM memory_events WHERE starred = 1 AND deleted = 0
         UNION ALL SELECT at - beforeMillis AS a, at + afterMillis AS b FROM marks
-    ) k CROSS JOIN segments s WHERE s.startAt < k.b AND s.endAt > k.a""")
+    ) k CROSS JOIN segments s WHERE s.localAudio >= 0 AND
+        s.startAt >= k.a - COALESCE((SELECT duration FROM history_bounds WHERE source='segments'),1e25) AND s.startAt < k.b AND s.endAt > k.a""")
     abstract suspend fun starredAudio(): List<Long>
 
     @Query("SELECT EXISTS(SELECT 1 FROM segments WHERE path IN (:ogg, :m4a))")
     abstract suspend fun hasImportPath(ogg: String, m4a: String): Boolean
-    @Query("SELECT * FROM segments WHERE sourceId = 'import' AND status != 'Running'")
+    @Query("SELECT * FROM segments WHERE sourceId = 'import' AND localAudio >= 0 AND status NOT IN ('Running','Done','Empty','SkippedPlayback','SkippedEnv')")
     abstract suspend fun importedAudio(): List<SegmentEntity>
 
     @Transaction
     @Query("SELECT * FROM segments WHERE startAt >= :start AND startAt < :end ORDER BY startAt DESC, id DESC")
     abstract fun day(start: Long, end: Long): Flow<List<SegmentWithLines>>
-    @Transaction
-    @Query("SELECT * FROM segments") abstract fun observeSegments(): Flow<List<SegmentEntity>>
     // 只扫描队列状态的覆盖索引；无匹配行时三个聚合仍返回 0/false。
     @Query("""SELECT COUNT(CASE WHEN status = 'Pending' THEN 1 END) AS pending,
         COUNT(CASE WHEN status = 'Failed' THEN 1 END) AS failed,
         COUNT(CASE WHEN status = 'Running' THEN 1 END) > 0 AS running FROM segments WHERE status IN ('Pending', 'Failed', 'Running')""")
     abstract fun observeQueueCounts(): Flow<QueueCounts>
-    @Query("""SELECT COUNT(voiceprintProcessedAt) AS processed,
-        COUNT(*) - COUNT(voiceprintProcessedAt) AS pending FROM segments WHERE status = 'Done'""")
-    abstract fun observeVoiceprintCounts(): Flow<VoiceprintCounts>
     @Query("SELECT * FROM segments WHERE status = 'Failed' ORDER BY id")
     abstract fun observeFailedSegments(): Flow<List<SegmentEntity>>
     // Done占绝大多数，近期查询仍按时间范围查，不能改走状态索引。
     @Query("SELECT * FROM segments INDEXED BY index_segments_startAt WHERE status = 'Done' AND startAt >= :since")
     abstract suspend fun recentDone(since: Long): List<SegmentEntity>
-    @Query("SELECT * FROM segments WHERE startAt < :end AND endAt > :start ORDER BY startAt, id")
+    @Query("SELECT * FROM segments WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='segments'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt, id")
     abstract fun observeOverlapping(start: Long, end: Long): Flow<List<SegmentEntity>>
     @Query("""SELECT COALESCE(SUM(CASE WHEN day = :today THEN sentMillis ELSE 0 END), 0) AS todayMillis,
         COALESCE(SUM(sentMillis), 0) AS totalMillis FROM asr_usage""")
@@ -116,7 +128,7 @@ abstract class TranscribeDao {
     abstract fun usageBetween(from: String, to: String): Flow<List<AsrUsageEntity>>
     @Query("SELECT * FROM asr_usage") abstract fun observeUsage(): Flow<List<AsrUsageEntity>>
     // 超时只影响本段：到期后排在其他候选后面，避免长段反复占住队首。
-    @Query("SELECT * FROM segments WHERE status = 'Pending' OR (status = 'Failed' AND attempts < 5 AND nextRetryAt <= :now) ORDER BY CASE WHEN EXISTS (SELECT 1 FROM topic_spans ts JOIN topics t ON t.id = ts.topicId WHERE t.status IN ('Running', 'Paused', 'Ended', 'Summarizing', 'Failed') AND segments.startAt < COALESCE(ts.endAt, :now) AND segments.endAt > ts.startAt) THEN 0 ELSE 1 END, CASE WHEN error = '转写超时，等待重试' THEN 1 ELSE 0 END, startAt, id")
+    @Query("SELECT * FROM segments WHERE status = 'Pending' OR (status = 'Failed' AND attempts < 5 AND nextRetryAt <= :now) ORDER BY CASE WHEN EXISTS (SELECT 1 FROM topic_spans ts CROSS JOIN topics t ON t.id = ts.topicId WHERE ts.id IN (SELECT id FROM topic_spans WHERE startAt>=segments.startAt-COALESCE((SELECT duration FROM history_bounds WHERE source='topic_spans'),1e25) AND startAt<=segments.endAt             UNION ALL SELECT duration FROM history_bounds WHERE source GLOB 'topic_open:*') AND t.status IN ('Running', 'Paused', 'Ended', 'Summarizing', 'Failed') AND segments.startAt < COALESCE(ts.endAt, :now) AND segments.endAt > ts.startAt) THEN 0 ELSE 1 END, CASE WHEN error = '转写超时，等待重试' THEN 1 ELSE 0 END, startAt, id")
     protected abstract suspend fun candidateRows(now: Long): List<SegmentEntity>
     @Transaction
     open suspend fun candidates(now: Long): List<SegmentEntity> {
@@ -214,6 +226,8 @@ abstract class TranscribeDao {
     abstract suspend fun playbackMillis(ids: List<Long>): List<SegmentPlayback>
     @Update abstract suspend fun update(row: SegmentEntity)
     @Query("SELECT * FROM segments WHERE id = :id") abstract suspend fun findSegment(id: Long): SegmentEntity?
+    /** 只取指定的几段；不要为查几段去读全部历史录音 */
+    @Query("SELECT * FROM segments WHERE id IN (:ids)") abstract suspend fun segmentsByIds(ids: List<Long>): List<SegmentEntity>
     @Query("UPDATE segments SET status = 'Running', attempts = attempts + 1, nextRetryAt = NULL, error = NULL WHERE id = :id AND status IN ('Pending', 'Failed')")
     abstract suspend fun claim(id: Long): Int
     @Query("SELECT * FROM segments WHERE id = :id") abstract suspend fun segment(id: Long): SegmentEntity

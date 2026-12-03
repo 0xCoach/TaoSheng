@@ -38,7 +38,7 @@ internal class VoiceInputStore(private val db: CaptureDatabase) {
         val meta = record.meta.copy(before = before, after = null)
         dropHeard(record.at, record.text)
         val segment = dao.segment(SegmentEntity(startAt = record.at, endAt = record.at + 1,
-            sourceId = "voice-input", path = path, sizeBytes = 0, status = "Done",
+            sourceId = "voice-input", path = path, sizeBytes = 0, localAudio = -1, status = "Done",
             completedAt = record.at, voiceprintProcessedAt = record.at))
         dao.line(TranscriptLineEntity(segmentId = segment, startAt = record.at, endAt = record.at + 1,
             text = record.text, speakerTag = null, speakerName = "我", speakerPersonId = 0,

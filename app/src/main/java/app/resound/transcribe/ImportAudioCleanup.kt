@@ -2,6 +2,7 @@ package app.resound.transcribe
 
 import android.content.Context
 import androidx.work.*
+import app.resound.importer.ImportOrphans
 import app.resound.ResoundApp
 import app.resound.data.TranscribeDao
 import java.io.File
@@ -16,11 +17,14 @@ internal suspend fun cleanupImportedAudio(dao: TranscribeDao, now: Long, reading
         if (segment.status in setOf("Done", "Empty", "SkippedPlayback", "SkippedEnv")) continue
         if (segment.id in reading) continue
         val file = File(segment.path)
-        if (!file.exists()) continue
+        if (!file.exists()) {
+            dao.setAudioState(listOf(segment.id),-1)
+            continue
+        }
         if (now - file.lastModified() < IMPORT_RETENTION) continue
         if (file.delete()) {
             // 先收尾再刷新失败状态，避免老失败转成 Quiet 后覆盖原始原因。
-            dao.update(segment.copy(status = "Abandoned", completedAt = segment.completedAt ?: now,
+            dao.update(segment.copy(localAudio = -1, status = "Abandoned", completedAt = segment.completedAt ?: now,
                 attempts = 5, nextRetryAt = null,
                 error = segment.error ?: "导入音频已满 3 天并删除，请重新分享"))
         }
@@ -35,11 +39,8 @@ class ImportAudioCleanupWork(context: Context, params: WorkerParameters) : Corou
         app.transcribeRunner.withIdleAudio {
             app.voiceprintRepository.cleanupAudio()
             // 兜底回收进程恰好在编码完成、入库前死亡留下的孤立文件。
-            File(applicationContext.filesDir, "import-segments").listFiles()?.filter {
-                System.currentTimeMillis() - it.lastModified() >= IMPORT_RETENTION
-            }?.forEach { file ->
-                if (!app.database.transcribe().hasImportPath(file.path, file.path)) file.delete()
-            }
+            ImportOrphans(File(applicationContext.filesDir, "import-segments"))
+                .clean(app.database.transcribe(), System.currentTimeMillis())
         }
         return Result.success()
     }

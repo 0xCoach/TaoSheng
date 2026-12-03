@@ -43,11 +43,11 @@ data class SearchCategoryPage(val hits: List<ExpandedSearchHit>, val count: Int,
 }
 data class ExpandedSearchResult(val categories: Map<SearchKind, SearchCategoryPage>)
 
-internal data class SearchSql(val sql: String, val args: List<Any>)
+data class SearchSql(val sql: String, val args: List<Any>)
 internal data class SearchRow(val hit: ExpandedSearchHit, val body: String)
 
 /** SQL 只拼固定标识符；用户文字、时间、游标全部参数绑定。 */
-internal object ExpandedSearchRules {
+object ExpandedSearchRules {
     private const val TASKS = "('待办','约定','备忘')"
     const val BATCH = 256
     fun like(word: String) = "%" + word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
@@ -125,7 +125,7 @@ internal object ExpandedSearchRules {
         return SearchSql("SELECT id, $at, $title, $body, $json, $event, $segment, $speaker, $category, $status, $thing, $date, $conversation FROM $table WHERE ${conditions.joinToString(" AND ")} ORDER BY $at DESC, id DESC LIMIT $BATCH", args)
     }
 
-    fun row(source: SearchSource, s: SQLiteStatement): SearchRow {
+    internal fun row(source: SearchSource, s: SQLiteStatement): SearchRow {
         fun number(i: Int) = if (s.isNull(i)) null else s.getLong(i)
         fun text(i: Int) = if (s.isNull(i)) null else s.getText(i)
         val json = s.getText(4)

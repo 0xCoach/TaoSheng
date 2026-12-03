@@ -155,7 +155,7 @@ class RecordingArchive072Test {
         ShadowContentResolver.registerProviderInternal("media", provider)
         val rows = listOf(source(1), source(2)); val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
-            val packer = AndroidRecordingPacker(context, { rows }, scope, enqueue = {}, stop = {})
+            val packer = AndroidRecordingPacker(context, { rows }, scope, enqueue = {}, stop = {}, listDays = { rows.map { it.day }.distinct() })
             val id = packer.start(RecordingRange(today, today), RecordingPackOptions())
             try { packer.run(id) { packer.cancel(id) }; fail("应取消") } catch (_: CancellationException) { }
             assertTrue(provider.deleted); assertFalse(output.exists()); assertEquals(RecordingPackState.Cancelled, packer.current.value?.second)

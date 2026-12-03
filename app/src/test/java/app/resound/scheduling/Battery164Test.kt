@@ -40,7 +40,7 @@ class Battery164Test {
     @Test fun recordingDaysDoNotScanUntilSubscribedAndResumeImmediately() = runTest {
         var scans = 0
         val packer = AndroidRecordingPacker(context, { emptyList() }, backgroundScope,
-            enqueue = {}, metadata = { scans++; emptyList() }, refreshDispatcher = StandardTestDispatcher(testScheduler))
+            enqueue = {}, listDays = { scans++; emptyList() }, refreshDispatcher = StandardTestDispatcher(testScheduler))
         runCurrent(); advanceTimeBy(3_600_000); assertEquals(0, scans)
         val shown = backgroundScope.launch { packer.availableDays.collect() }; runCurrent(); assertEquals(1, scans)
         advanceTimeBy(30_000); runCurrent(); assertEquals(2, scans)

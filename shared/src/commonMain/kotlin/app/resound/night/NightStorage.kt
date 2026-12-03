@@ -6,28 +6,28 @@ import androidx.sqlite.execSQL
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 
-@Entity(tableName = "nights", indices = [Index(value = ["date", "kind"], unique = true)])
+@Entity(tableName = "nights", indices = [Index(value = ["kind", "date"]), Index(value = ["state", "end"]), Index("start"), Index(value = ["date", "kind"], unique = true)])
 data class NightRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val date: String,
     val start: Long, val end: Long, val state: String, val payload: String, val signals: String,
     val createdAt: Long, val updatedAt: Long,
     @ColumnInfo(defaultValue = "'night'") val kind: String = "night",
     @ColumnInfo(defaultValue = "'night'") val windowId: String = "night")
-@Entity(tableName = "night_events", indices = [Index("nightId")], foreignKeys = [ForeignKey(entity = NightRow::class, parentColumns = ["id"], childColumns = ["nightId"], onDelete = ForeignKey.CASCADE)])
+@Entity(tableName = "night_events", indices = [Index(value = ["vetoed", "nightId"]), Index(value = ["kind", "nightId", "end"]), Index("start"), Index("nightId")], foreignKeys = [ForeignKey(entity = NightRow::class, parentColumns = ["id"], childColumns = ["nightId"], onDelete = ForeignKey.CASCADE)])
 data class NightEventRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val nightId: Long, val start: Long, val end: Long,
     val kind: String, val payload: String, val certainty: Double, val vetoed: Boolean)
-@Entity(tableName = "night_clips", indices = [Index("nightId")], foreignKeys = [ForeignKey(entity = NightRow::class, parentColumns = ["id"], childColumns = ["nightId"], onDelete = ForeignKey.CASCADE)])
+@Entity(tableName = "night_clips", indices = [Index(value = ["confirmed", "expiresAt"]), Index("start"), Index("nightId")], foreignKeys = [ForeignKey(entity = NightRow::class, parentColumns = ["id"], childColumns = ["nightId"], onDelete = ForeignKey.CASCADE)])
 data class NightClipRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val nightId: Long, val start: Long, val end: Long,
     val path: String?, val scores: ByteArray, val features: String, val confirmed: Boolean, val expiresAt: Long, val candidate: Boolean)
-@Entity(tableName = "night_envelope", foreignKeys = [ForeignKey(entity = NightRow::class, parentColumns = ["id"], childColumns = ["nightId"], onDelete = ForeignKey.CASCADE)])
+@Entity(tableName = "night_envelope", indices = [Index("start")], foreignKeys = [ForeignKey(entity = NightRow::class, parentColumns = ["id"], childColumns = ["nightId"], onDelete = ForeignKey.CASCADE)])
 data class NightEnvelopeRow(@PrimaryKey val nightId: Long, val start: Long, val points: ByteArray)
-@Entity(tableName = "night_feedback", indices = [Index("nightId"), Index(value = ["eventId"], unique = true)], foreignKeys = [ForeignKey(entity = NightRow::class, parentColumns = ["id"], childColumns = ["nightId"], onDelete = ForeignKey.CASCADE)])
+@Entity(tableName = "night_feedback", indices = [Index("at"), Index("nightId"), Index(value = ["eventId"], unique = true)], foreignKeys = [ForeignKey(entity = NightRow::class, parentColumns = ["id"], childColumns = ["nightId"], onDelete = ForeignKey.CASCADE)])
 data class NightFeedbackRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val nightId: Long, val eventId: Long,
     val kind: String, val yes: Boolean, val scores: ByteArray, val features: String, val at: Long)
 // 卡 203 表预先加入同一 39→40 迁移；卡 202 不启用第二版业务。
 @Entity(tableName = "night_tags") data class NightTagRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String, val preset: Boolean)
 @Entity(tableName = "night_tag_links", primaryKeys = ["nightId", "tagId"], indices = [Index("tagId")], foreignKeys = [ForeignKey(entity = NightRow::class,parentColumns=["id"],childColumns=["nightId"],onDelete=ForeignKey.CASCADE),ForeignKey(entity=NightTagRow::class,parentColumns=["id"],childColumns=["tagId"],onDelete=ForeignKey.CASCADE)])
 data class NightTagLink(val nightId: Long, val tagId: Long, val state: String)
-@Entity(tableName = "night_dreams", indices = [Index("nightId")], foreignKeys = [ForeignKey(entity = NightRow::class,parentColumns=["id"],childColumns=["nightId"],onDelete=ForeignKey.CASCADE)])
+@Entity(tableName = "night_dreams", indices = [Index("at"), Index("nightId")], foreignKeys = [ForeignKey(entity = NightRow::class,parentColumns=["id"],childColumns=["nightId"],onDelete=ForeignKey.CASCADE)])
 data class NightDreamRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val nightId: Long, val at: Long, val until: Long, val payload: String)
 @Entity(tableName = "night_personal") data class NightPersonalRow(@PrimaryKey val kind: String, val payload: String, val trainedAt: Long, val feedbackCount: Int)
 @Entity(tableName = "night_weeks") data class NightWeekRow(@PrimaryKey val weekStart: String, val payload: String, val pushState: String)
@@ -35,11 +35,34 @@ data class NightDreamRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val 
 
 @Dao interface NightDao {
     @Query("SELECT * FROM nights WHERE kind = 'night' AND date >= :from AND date <= :to ORDER BY date DESC") fun nights(from: String, to: String): Flow<List<NightRow>>
-    @Query("SELECT * FROM nights WHERE kind = 'night' ORDER BY date DESC") fun observe(): Flow<List<NightRow>>
+    @Query("SELECT * FROM nights WHERE kind = 'night' ORDER BY date DESC LIMIT 60") fun observe(): Flow<List<NightRow>>
+    @Query("""SELECT * FROM nights WHERE start>=:from-COALESCE((SELECT duration FROM history_bounds WHERE source='nights'),1e25)
+        AND start<:until AND end>:from ORDER BY date DESC""")
+    suspend fun overlapping(from:Long,until:Long):List<NightRow>
+    @Query("""SELECT * FROM nights WHERE id IN (SELECT nightId FROM night_dreams WHERE
+        at>=:from-COALESCE((SELECT duration FROM history_bounds WHERE source='night_dreams'),1e25)
+        AND at<:until AND MAX(until,at+1)>:from) ORDER BY date DESC""")
+    suspend fun overlappingDreams(from:Long,until:Long):List<NightRow>
+    @Query("SELECT nightId FROM night_tag_links WHERE tagId=:tagId")
+    suspend fun taggedNights(tagId:Long):List<Long>
     @Query("SELECT * FROM nights ORDER BY date DESC") suspend fun all(): List<NightRow>
+    @Query("SELECT * FROM nights WHERE kind=:kind AND state='Ready' ORDER BY date DESC LIMIT 14")
+    suspend fun recentWake(kind: String): List<NightRow>
+    @Query("SELECT * FROM nights WHERE state IN (:states) ORDER BY date DESC")
+    suspend fun inStates(states: List<String>): List<NightRow>
+    @Query("""SELECT * FROM nights WHERE state='Ready' AND end <= :cutoff AND id IN
+        (SELECT nightId FROM night_events WHERE kind='SnoreBreak' GROUP BY nightId,end HAVING COUNT(*) > 1) ORDER BY date DESC""")
+    suspend fun duplicateBreakNights(cutoff: Long): List<NightRow>
+    @Query("SELECT * FROM nights WHERE state='Ready' AND end > :cutoff ORDER BY date DESC")
+    suspend fun recentReady(cutoff: Long): List<NightRow>
+    @Query("SELECT * FROM nights WHERE kind='night' AND date=:date")
+    fun observeDate(date: String): Flow<NightRow?>
+    @Query("SELECT * FROM nights WHERE kind='night' ORDER BY date DESC LIMIT :limit")
+    suspend fun latestNights(limit: Int): List<NightRow>
+    @Query("SELECT EXISTS(SELECT 1 FROM night_feedback WHERE nightId=:id)")
+    suspend fun hasFeedback(id: Long): Boolean
     @Query("SELECT * FROM nights WHERE id = :id") suspend fun get(id: Long): NightRow?
     @Query("SELECT * FROM nights WHERE date = :date AND kind = :kind") suspend fun onDate(date: String, kind: String = "night"): NightRow?
-    @Query("SELECT * FROM nights WHERE kind='night' ORDER BY date DESC") suspend fun nightHistory(): List<NightRow>
     @Query("SELECT payload FROM nights WHERE kind='night' AND state='Ready' AND date BETWEEN :from AND :to")
     fun autoSamples(from: String, to: String): Flow<List<String>>
     @Query("SELECT * FROM nights WHERE kind='nap' AND date=:date") fun naps(date: String): Flow<List<NightRow>>
@@ -85,7 +108,6 @@ data class NightDreamRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val 
     @Query("DELETE FROM night_dreams WHERE id=:id") suspend fun deleteDream(id: Long)
     @Query("DELETE FROM night_feedback WHERE eventId=:eventId") suspend fun removeFeedback(eventId: Long)
     @Query("DELETE FROM night_feedback") suspend fun clearFeedback()
-    @Query("SELECT * FROM night_feedback ORDER BY at,id") fun observeFeedback(): Flow<List<NightFeedbackRow>>
     @Query("SELECT kind, COUNT(*) AS count FROM night_events WHERE vetoed=1 GROUP BY kind")
     fun excludedCounts(): Flow<List<ExcludedCount>>
     @Query("DELETE FROM night_notice WHERE `key` GLOB 'personal-judge:*' OR `key`='personal-inactive'")
@@ -93,14 +115,19 @@ data class NightDreamRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val 
     @Query("DELETE FROM night_personal") suspend fun clearPersonal()
     @Query("SELECT * FROM night_personal") fun personal(): Flow<List<NightPersonalRow>>
     @Upsert suspend fun personal(row: NightPersonalRow)
+    @Query("SELECT * FROM night_weeks WHERE weekStart<:before ORDER BY weekStart DESC LIMIT 64")
+    suspend fun weekPage(before:String):List<NightWeekRow>
     @Query("SELECT * FROM night_weeks ORDER BY weekStart DESC") fun weeks(): Flow<List<NightWeekRow>>
+    @Query("SELECT * FROM night_weeks WHERE weekStart BETWEEN :from AND :to ORDER BY weekStart DESC")
+    suspend fun weeksBetween(from: String,to: String): List<NightWeekRow>
+    @Query("SELECT EXISTS(SELECT 1 FROM night_weeks WHERE weekStart=:start)") suspend fun weekExists(start: String): Boolean
     @Upsert suspend fun week(row: NightWeekRow)
     @Query("DELETE FROM night_weeks WHERE weekStart=:start") suspend fun deleteWeek(start: String)
     @Query("SELECT * FROM night_notice WHERE `key`=:key") suspend fun notice(key: String): NightNoticeRow?
     @Query("""SELECT id FROM nights WHERE state='Ready' AND NOT EXISTS
         (SELECT 1 FROM night_notice WHERE `key` = 'personal-judge:' || nights.id || ':' || :revision)""")
     suspend fun nightsToJudge(revision: String): List<Long>
-    @Query("DELETE FROM night_notice WHERE `key` GLOB 'personal-judge:' || :id || ':*'")
+    @Query("DELETE FROM night_notice WHERE `key` >= 'personal-judge:' || :id || ':' AND `key` < 'personal-judge:' || :id || ';'")
     suspend fun invalidateJudgment(id: Long)
     @Query("SELECT DISTINCT nightId FROM night_events WHERE vetoed=1") suspend fun vetoedNights(): List<Long>
     @Query("UPDATE night_events SET vetoed=0 WHERE nightId=:id AND vetoed=1") suspend fun clearVetoes(id: Long)

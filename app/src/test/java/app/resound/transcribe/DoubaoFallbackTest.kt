@@ -1,5 +1,6 @@
 package app.resound.transcribe
 
+import app.resound.data.observeSegments
 import android.app.Application
 import android.content.Context
 import androidx.room.Room

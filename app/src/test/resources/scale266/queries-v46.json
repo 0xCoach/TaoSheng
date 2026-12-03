@@ -1,0 +1,9 @@
+{
+  "TranscribeDao.segmentsByIds": "SELECT * FROM segments WHERE id IN (:ids)",
+  "PushDao.lineOrigins": "SELECT id, eventId FROM transcript_lines",
+  "MemoryDao.undigestedLines": "SELECT l.* FROM transcript_lines l NOT INDEXED CROSS JOIN segments s ON s.id = l.segmentId WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND NOT EXISTS (SELECT 1 FROM topic_spans ts JOIN topics t ON t.id = ts.topicId WHERE t.status != 'Cancelled' AND l.startAt >= ts.startAt AND l.startAt < COALESCE(ts.endAt, t.plannedEndAt, (SELECT MIN(initial_span.startAt) + 14400000 FROM topic_spans initial_span WHERE initial_span.topicId = t.id))) AND l.voiceInputPendingUntil IS NULL AND (s.importRecordId IS NULL OR EXISTS (SELECT 1 FROM import_records r WHERE r.id = s.importRecordId AND r.ingestComplete = 1 AND r.speakersReady = 1)) ORDER BY l.startAt, l.id",
+  "CaptureDatabase.segments": "SELECT * FROM segments WHERE startAt < :end AND endAt > :start ORDER BY startAt",
+  "CaptureDatabase.heartbeats": "SELECT * FROM heartbeats WHERE intervalStart < :end AND at > :start ORDER BY at",
+  "TranscribeDao.day": "SELECT * FROM segments WHERE startAt >= :start AND startAt < :end ORDER BY startAt DESC, id DESC",
+  "VoiceprintDao.pending": "SELECT * FROM segments WHERE sourceId != 'voice-input' AND status = 'Done' AND (separateSpeakers IS NULL OR separateSpeakers = 1) AND voiceprintProcessedAt IS NULL ORDER BY startAt, id"
+}

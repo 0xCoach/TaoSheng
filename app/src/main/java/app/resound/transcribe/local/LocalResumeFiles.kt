@@ -9,6 +9,27 @@ import java.security.MessageDigest
 /** 服务进程写进度；主进程只在轮次开始清理。状态文件仅由主进程写。 */
 internal class LocalResumeFiles(private val directory: File, private val note: (String) -> Unit) {
     private fun file(segment: String, suffix: String) = File(directory, "${hash(segment.toByteArray())}.$suffix")
+    private fun owner(segment: String) {
+        val id=segment.removePrefix("segment:").toLongOrNull() ?: return
+        val marker=file(segment,"id-$id")
+        directory.mkdirs()
+        if (!marker.exists()) marker.createNewFile()
+    }
+
+    /** 旧版不可逆哈希文件首次回落到队列核对；后续根据在途文件的段编号直接查主键。 */
+    fun segmentIds(): Set<Long>? {
+        val entries=directory.listFiles().orEmpty()
+        val active=entries.mapNotNullTo(hashSetOf()) { entry ->
+            val name=entry.name.removeSuffix(".tmp")
+            name.substringBeforeLast('.').takeIf { name.endsWith(".progress") || name.endsWith(".state") }
+        }
+        val owners=entries.mapNotNull { f ->
+            val id=f.extension.removePrefix("id-").toLongOrNull() ?: return@mapNotNull null
+            val digest=f.nameWithoutExtension
+            if (digest in active && hash("segment:$id".toByteArray())==digest) digest to id else null
+        }.toMap()
+        return if (owners.size==active.size) owners.values.toSet() else null
+    }
     fun load(segment: String): LocalResumeProgress? = read(file(segment, "progress"))?.let {
         try { LocalResumeCodec.decode(it) }
         catch (_: Exception) { note("progress-corrupt"); deleteProgress(segment); null }
@@ -23,17 +44,25 @@ internal class LocalResumeFiles(private val directory: File, private val note: (
     fun hasDeferred(): Boolean = directory.listFiles()?.filter { it.extension == "state" }?.any {
         read(it)?.let { text -> runCatching { LocalInterruptionCodec.decode(text).count >= 2 }.getOrDefault(false) } == true
     } == true
-    fun save(value: LocalResumeProgress) = write(file(value.key.segment, "progress"), LocalResumeCodec.encode(value))
+    fun save(value: LocalResumeProgress) {
+        owner(value.key.segment)
+        write(file(value.key.segment,"progress"), LocalResumeCodec.encode(value))
+    }
     fun deleteProgress(segment: String) { file(segment, "progress").delete(); File(file(segment, "progress").path + ".tmp").delete() }
     fun state(segment: String): LocalInterruptionState = read(file(segment, "state"))?.let {
         try { LocalInterruptionCodec.decode(it) } catch (_: Exception) { note("state-corrupt"); null }
     } ?: LocalInterruptionState()
-    fun state(segment: String, value: LocalInterruptionState) = write(file(segment, "state"), LocalInterruptionCodec.encode(value))
-    fun clear(segment: String) { deleteProgress(segment); file(segment, "state").delete() }
+    fun state(segment: String, value: LocalInterruptionState) {
+        owner(segment)
+        write(file(segment,"state"), LocalInterruptionCodec.encode(value))
+    }
+    fun clear(segment: String) { deleteProgress(segment); file(segment, "state").delete(); file(segment,"id-"+segment.removePrefix("segment:")).delete() }
     fun sweep(live: Set<String>, now: Long) {
-        val names = live.map { hash(it.toByteArray()) }.toSet()
+        val names = live.associateBy { hash(it.toByteArray()) }
         directory.listFiles()?.forEach { f ->
-            if (f.name.substringBefore('.') !in names || now - f.lastModified() > 3 * 86_400_000L) f.delete()
+            val segment=names[f.name.substringBefore('.')]
+            if (segment==null || !f.extension.startsWith("id-") && now-f.lastModified()>3*86_400_000L) f.delete()
+            else if (f.extension=="state" || f.extension=="progress") owner(segment)
         }
     }
     private fun read(file: File): String? {

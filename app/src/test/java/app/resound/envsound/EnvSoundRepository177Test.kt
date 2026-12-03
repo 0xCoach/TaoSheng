@@ -76,7 +76,9 @@ class EnvSoundRepository177Test {
             db.envSound().insert(EnvSoundRow(1, at + 3_590_000, at + 7_210_000, file.path, "Skippable", "合成原因", "Rain,missing", "Knock", "{}", true, false, elapsedMs = 7))
             db.memory().insertEvent(MemoryEventEntity(1, at + 3_590_000, at + 7_210_000, "其他", "合成", "摘要", "[]", "[]", null, null, null, false, false, at, "fake"))
             out += "flagged=${r.flagged(date).first()}"
-            out += "events=${r.eventSounds(date).first()}/filter=${r.eventsWith(EnvTag.Rain, SpecialSound.Knock).first()}"
+            val events=r.eventSounds(date).first()
+            val matches=events.filterValues { EnvTag.Rain in it.tags && SpecialSound.Knock in it.sounds }.keys.toList()
+            out += "events=$events/filter=$matches"
             out += "hourly=${r.hourly(date).first()}/stats=${r.stats(3650).first()}"
             out += "presentation=${r.presentationSnapshot(at, at + 90_000_000)}/one=${r.eventSound(1)}/absent=${r.eventSound(9)}"
             out += "audio=${r.audio(1) != null}/${r.audio(9)}"

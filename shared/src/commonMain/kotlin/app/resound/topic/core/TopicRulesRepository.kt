@@ -36,7 +36,7 @@ class TopicRulesRepository(
         active.value = rows.firstOrNull { it.row.status in setOf("Running", "Paused") }?.topic()
     }
     private suspend fun changed() {
-        publish(dao.all())
+        publish(dao.byStates(listOf("Running","Paused")))
         // 调度/通知失败不把已提交的数据操作误报为失败；启动和分钟巡检会重新排钟。
         try { onChanged() } catch (e: CancellationException) { throw e } catch (caught: Exception) {
             FailureNotes.record("topic/core/TopicRulesRepository.kt:39", caught)
@@ -55,10 +55,10 @@ class TopicRulesRepository(
             Result.failure(TopicException("专题保存失败，请重试")) }
     private fun requireTopic(ok: Boolean, error: String) { if (!ok) throw TopicException(error) }
     private suspend fun get(id: Long) = dao.get(id) ?: throw TopicException("专题不存在")
-    private suspend fun currentGroup() = dao.all().firstOrNull { it.row.status in setOf("Running", "Paused") }
+    private suspend fun currentGroup() = dao.byStates(listOf("Running","Paused")).firstOrNull()
         ?: throw TopicException("没有进行中的专题")
     private suspend fun checkConflict(start: Long, end: Long, except: Long? = null, repeat: Set<DayOfWeek> = emptySet()) {
-        requireTopic(!TopicPolicy.conflicts(start, end, repeat, dao.all().filter { it.row.id != except }, zone()), TopicPolicy.CONFLICT)
+        requireTopic(!TopicPolicy.conflicts(start, end, repeat, dao.conflictWindow(start,end,repeat.isNotEmpty()).filter { it.row.id != except }, zone()), TopicPolicy.CONFLICT)
     }
     /** 卡 227：没起名字的已完成专题，带上合成那件事的标题，列表和搜索都能认出是哪一场。 */
     private suspend fun titled(g: TopicGroup): Topic {
@@ -86,9 +86,9 @@ class TopicRulesRepository(
     override suspend fun start(kind: TopicKind, name: String?, durationMinutes: Int?): StartResult {
         val outcome = result { edit {
             requireTopic(durationMinutes == null || durationMinutes in 15..240, "专题时长应为 15～240 分钟")
-            requireTopic(dao.all().none { it.row.status in setOf("Running", "Paused") }, "请先结束当前专题")
+            requireTopic(dao.byStates(listOf("Running","Paused")).isEmpty(), "请先结束当前专题")
             val at = now()
-            val previous = dao.all().filter { it.row.status != "Cancelled" }.flatMap { it.spans }
+            val previous = dao.conflictWindow(at-TopicPolicy.LOOK_BACK,at,false).filter { it.row.status != "Cancelled" }.flatMap { it.spans }
                 .mapNotNull { it.endAt }.filter { it <= at }.maxOrNull() ?: Long.MIN_VALUE
             val from = maxOf(at - TopicPolicy.LOOK_BACK, previous, dao.digestedUntil(at - TopicPolicy.LOOK_BACK, at) ?: Long.MIN_VALUE)
                 .coerceAtMost(at)
@@ -189,7 +189,7 @@ class TopicRulesRepository(
     private suspend fun previewEvents(ids: List<Long>): TopicReplacePreview {
         requireTopic(ids.isNotEmpty(), "请先选择事件")
         val events = ids.distinct().map { dao.event(it) ?: throw TopicException("所选事件已不存在") }
-        requireTopic(dao.all().none { it.row.status != "Cancelled" && it.row.eventId in ids }, "所选事件已经属于专题")
+        requireTopic(!dao.hasOwnedEvents(ids.toList()), "所选事件已经属于专题")
         return preview(events.minOf { it.startAt }, events.maxOf { it.endAt })
     }
     override suspend fun previewFromRange(start: Long, end: Long) = dao.transaction { preview(start, end) }
@@ -204,7 +204,7 @@ class TopicRulesRepository(
             val expanded = a != from || b != until
             from = a; until = b
         } while (expanded)
-        val conflict = TopicPolicy.conflicts(from, until, emptySet(), dao.all(), zone())
+        val conflict = TopicPolicy.conflicts(from, until, emptySet(), dao.conflictWindow(from,until,false), zone())
         return TopicReplacePreview(from, until, events.map { TopicReplacedEvent(it.id, it.title, it.startAt, it.endAt, it.starred) },
             dao.eventItems(events.map { it.id }).count { !it.deleted && it.category in setOf("待办", "约定", "备忘") && TopicPolicy.changed(it) },
             events.count { it.starred }, conflict, if (conflict) TopicPolicy.CONFLICT else null)
@@ -327,7 +327,7 @@ class TopicRulesRepository(
         val reminders = mutableListOf<Pair<Long, TopicReminder>>()
         edit {
             val at = now()
-            for (original in dao.all()) {
+            for (original in dao.byStates(listOf("Scheduled","Running","Paused"))) {
                 var g = original
                 if (g.row.status == "Scheduled" && g.row.plannedStartAt!! <= at) {
                     val start = g.row.plannedStartAt!!; val end = g.row.plannedEndAt!!

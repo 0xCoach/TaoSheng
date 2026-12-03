@@ -34,7 +34,7 @@ class OriginalAudio062Test {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val prefs = context.getSharedPreferences("original062", 0)
         prefs.edit().clear().commit()
-        repo = LocalOriginalAudio(db.transcribe(), prefs, scope, playback = PlaybackCaptureHold(scope, {}), now = { now })
+        repo = LocalOriginalAudio(db, prefs, scope, playback = PlaybackCaptureHold(scope, {}), now = { now })
     }
     @After fun close() { scope.cancel(); db.close(); directory.deleteRecursively() }
     private suspend fun segment(id: Long, age: Int, status: String = "Done", processed: Boolean = true, source: String = "mic"): File {
@@ -50,7 +50,7 @@ class OriginalAudio062Test {
     @Test fun card214HoldsExpiredAndReleasePreservesPendingAndManualPreviewCounts() = runBlocking {
         val held = segment(1, 11); val pending = segment(2, 11, "Pending")
         val fresh = segment(3, 1)
-        repo = LocalOriginalAudio(db.transcribe(), context.getSharedPreferences("original062", 0), scope,
+        repo = LocalOriginalAudio(db, context.getSharedPreferences("original062", 0), scope,
             playback = PlaybackCaptureHold(scope, {}), now = { now }, protection = { setOf(1, 2, 3) }, keepChannels = { listOf("S3") })
         assertEquals(0, repo.cleanup().segments); assertTrue(held.exists())
         assertEquals(1, repo.heldSummary.value.segments); assertTrue(repo.heldSummary.value.remind)
@@ -58,6 +58,19 @@ class OriginalAudio062Test {
         assertEquals(1, repo.releaseHeld().segments); assertFalse(held.exists())
         assertTrue(pending.exists()); assertTrue(fresh.exists()); assertEquals(0, repo.heldSummary.value.segments)
         assertEquals(1, repo.clear(true).unpushed); assertFalse(fresh.exists())
+    }
+
+    @Test fun usageTracksMovingAndDeletingStarsAndSameDayReferences() = runBlocking {
+        segment(1,4); segment(2,4); segment(3,6)
+        assertEquals(AudioUsage(30,0,2,0),repo.usage().first())
+        event(age=4,starred=true)
+        assertEquals(20L,repo.usage().first().starredBytes)
+        db.testSql.execSQL("UPDATE memory_events SET startAt=startAt-?, endAt=endAt-? WHERE id=1",arrayOf(2*day,2*day))
+        assertEquals(10L,repo.usage().first().starredBytes)
+        db.testSql.execSQL("DELETE FROM memory_events WHERE id=1")
+        assertEquals(0L,repo.usage().first().starredBytes)
+        repo.clearRange(now-4*day,now-4*day,true)
+        assertEquals(AudioUsage(10,0,1,0),repo.usage().first())
     }
 
     @Test fun retentionProtectsRecentStarredAndPending() = runBlocking {

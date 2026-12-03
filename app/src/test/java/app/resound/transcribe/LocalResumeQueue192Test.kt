@@ -65,8 +65,12 @@ class LocalResumeQueue192Test {
             val row=SegmentEntity(id=7,startAt=0,endAt=1,sourceId="mic",path=audio.path,sizeBytes=0)
             val files=LocalResumeFiles(directory,{})
             files.state("segment:7",LocalInterruptionState(1,true))
+            // 没有编号提示的旧哈希文件必须能恢复。清理后不再回扫历史队列。
+            directory.listFiles()!!.single { it.extension=="id-7" }.delete()
+            assertNull(files.segmentIds())
             val queue=LocalResumeQueue(context)
             repeat(2) { queue.prepare(listOf(row),TranscribeSource.Local) }
+            assertEquals(setOf(7L),files.segmentIds())
             assertEquals(2,files.state("segment:7").count)
             shadowOf(context.getSystemService(PowerManager::class.java)).setIsInteractive(false)
             shadowOf(context.getSystemService(BatteryManager::class.java)).setIsCharging(true)

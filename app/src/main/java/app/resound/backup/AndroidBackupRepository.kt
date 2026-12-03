@@ -317,14 +317,17 @@ class AndroidBackupRepository internal constructor(
         }
         return (result.exceptionOrNull() as? BackupFailure)?.retryable == true
     }
-    override suspend fun exportTo(target: Uri): Result<Unit> = localOperation(folderOperation = false) {
-        withWorkspace { work ->
-            val file = File(work, "export.zip")
-            DayVolumes.export(context, database, work, file, backupPassphrase())
-            localFiles.export(file, target)
-            check(prefs.edit().putLong("localLastAt", System.currentTimeMillis()).putLong("localLastBytes", file.length()).commit())
-            LocalOnboarding.backupSucceeded(context)
-            BackupRestore.clearSnapshots(context)
+    override suspend fun exportTo(target: Uri): Result<Unit> {
+        val job=currentCoroutineContext().job
+        return localOperation(folderOperation = false) {
+            withWorkspace { work ->
+                val file = File(work, "export.zip")
+                DayVolumes.export(context, database, work, file, backupPassphrase(),job::ensureActive)
+                localFiles.export(file, target,job::ensureActive)
+                check(prefs.edit().putLong("localLastAt", System.currentTimeMillis()).putLong("localLastBytes", file.length()).commit())
+                LocalOnboarding.backupSucceeded(context)
+                BackupRestore.clearSnapshots(context)
+            }
         }
     }
     private fun <T> withWorkspace(block: (File) -> T): T {

@@ -45,12 +45,12 @@ internal object BackupEncryption {
         val header = ByteArray(magic.size)
         it.read(header) == header.size && header.contentEquals(magic)
     }
-    fun encrypt(source: File, target: File, passphrase: String) {
+    fun encrypt(source: File, target: File, passphrase: String, checkActive: () -> Unit = {}) {
         val random = SecureRandom()
         val header = magic + ByteArray(16).also(random::nextBytes) + ByteArray(12).also(random::nextBytes)
-        transform(source, target, passphrase, header)
+        transform(source, target, passphrase, header, checkActive)
     }
-    private fun transform(source: File, target: File, passphrase: String, encryptHeader: ByteArray? = null) {
+    private fun transform(source: File, target: File, passphrase: String, encryptHeader: ByteArray? = null, checkActive: () -> Unit = {}) {
         try {
             source.inputStream().buffered().use { input ->
                 val header = encryptHeader ?: ByteArray(magic.size + 28).also {
@@ -63,6 +63,7 @@ internal object BackupEncryption {
                     val buffer = ByteArray(65536)
                     var total = 0L
                     while (true) {
+                        checkActive()
                         val size = input.read(buffer)
                         if (size < 0) break
                         total += size
@@ -87,6 +88,6 @@ internal object BackupEncryption {
         }
         throw BackupFailure("口令不对")
     }
-    fun prepare(zip: File, passphrase: String?): File = if (passphrase == null) zip else
-        File(zip.path + ".enc").also { encrypt(zip, it, passphrase) }
+    fun prepare(zip: File, passphrase: String?, checkActive: () -> Unit = {}): File = if (passphrase == null) zip else
+        File(zip.path + ".enc").also { encrypt(zip, it, passphrase,checkActive) }
 }

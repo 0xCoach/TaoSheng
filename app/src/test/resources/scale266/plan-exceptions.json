@@ -1,0 +1,90 @@
+{
+  "MemoryDao.observeUsage/llm_usage_v2": {
+    "reason": "旧接口返回所选全部用量历史，每天按用途汇总。",
+    "sqlSha256": "c391d70eaf32b5b354994fa56782dd73a3418f6806642477ba394775e632bb2a"
+  },
+  "MemoryDao.observeUsageChanges/llm_usage_v2": {
+    "reason": "EXISTS 只取首个索引项，Room 用于接收写入通知。",
+    "sqlSha256": "4ff4f615836793f9baab876a594422f89f2943a9b102579a6ba0774a2111e2df"
+  },
+  "MemoryDao.latestDiaryAt/memory_events": {
+    "reason": "按时间索引倒序查到首个可展示事件即停止。",
+    "sqlSha256": "aade61fa95ec36517f037a66fd34ae11e3e4daf1ff172cec60581cf431d13fd7"
+  },
+  "MemoryDao.latestDiaryAt/transcript_lines": {
+    "reason": "按时间索引倒序查到首句可展示原话即停止。",
+    "sqlSha256": "aade61fa95ec36517f037a66fd34ae11e3e4daf1ff172cec60581cf431d13fd7"
+  },
+  "TranscribeDao.audioUsageChanges/segments": {
+    "reason": "EXISTS 至多取一行，监听用量变化。",
+    "sqlSha256": "1d1b25924ae84a8638e75136bc6c63558396c789e84c9fa04d1e995619f56fc2"
+  },
+  "TranscribeDao.audioUsageChanges/memory_events": {
+    "reason": "EXISTS 至多取一行，监听收藏变化。",
+    "sqlSha256": "1d1b25924ae84a8638e75136bc6c63558396c789e84c9fa04d1e995619f56fc2"
+  },
+  "TranscribeDao.recentAttempts/asr_attempts": {
+    "reason": "按整数主键倒序取 LIMIT 条，命中即停止。",
+    "sqlSha256": "1e0130ad692a5e9d458ad90f0a3d5e04859efc3869d9d15dc5bb857dc26ff27c"
+  },
+  "VoiceprintDao.sampleInputs/voiceprint_samples": {
+    "reason": "生成当前全部已选身份的声纹参考库。",
+    "sqlSha256": "f92eb2484ef822f31a014a0063a6ffe475dd7d465dd8de74b1826bfe77153382"
+  },
+  "VoiceprintDao.allSamples/voiceprint_samples": {
+    "reason": "匹配需要每个当前身份的参考样本；仍有逐轮读参考库的成本。",
+    "sqlSha256": "710ca1792e6d5cdd95c72c3bc8e7aa5e5fc419f8bf056b4410fa4464443ad504"
+  },
+  "VoiceprintDao.observeAllSamples/voiceprint_samples": {
+    "reason": "人员列表展示全部身份的参考样本统计与可信度。",
+    "sqlSha256": "710ca1792e6d5cdd95c72c3bc8e7aa5e5fc419f8bf056b4410fa4464443ad504"
+  },
+  "VoiceprintDao.invalidate/segments": {
+    "reason": "显式重置所有已完成录音的识别结果。",
+    "sqlSha256": "3dc571e60fc723cf114a06feefb29fd838b4e66ad3707580fe47dd42a877bcc0"
+  },
+  "VoiceprintDao.relabel/transcript_lines": {
+    "reason": "用户变更阈值后重新标注全部既有自动标签。",
+    "sqlSha256": "b0f8f5e6f9973847967fa80816f047a0f76f9fb5509ec38c903286b20d091806"
+  },
+  "VoiceprintDao.clearResults/transcript_lines": {
+    "reason": "用户明确清除既有声纹匹配结果。",
+    "sqlSha256": "c1db1fdd9627fdafb04249f637d28128bc0e350cbbce8a1857f3dad147745406"
+  },
+  "LocationData.latest/location_points": {
+    "reason": "时间索引倒序 LIMIT 1。",
+    "sqlSha256": "4662d83e6181385665f5b71df803c68dc58048e2852316b9c9ddb20a7f14e971"
+  },
+  "LocationData.latestFlow/location_points": {
+    "reason": "时间索引倒序 LIMIT 1。",
+    "sqlSha256": "4662d83e6181385665f5b71df803c68dc58048e2852316b9c9ddb20a7f14e971"
+  },
+  "NightStorage.all/nights": {
+    "reason": "旧全夜导出查询用于测试对照，实际选区清理走起始时间索引。",
+    "sqlSha256": "fe790a0aead3465bc686c5c2af5f4ac272cf9d842b8642cd45440c789fb2c995"
+  },
+  "NightStorage.feedback/night_feedback": {
+    "reason": "训练当前模型时读取它的标记样本。",
+    "sqlSha256": "6d18fce1c7ddf1b34611f2d28a57736c19de207ced4011c2985af05f03e1a3b5"
+  },
+  "NightStorage.tags/night_tags": {
+    "reason": "用户标签字典。",
+    "sqlSha256": "1b10ec7d0b9e914a57cce87fe3ddbf67c58b773546f73749a9f2f6add4c4b44b"
+  },
+  "NightStorage.tagList/night_tags": {
+    "reason": "用户标签字典。",
+    "sqlSha256": "f1e6c3c88b10723100ca6eef3dd938d9656183c7f29685733d9810f0b8107702"
+  },
+  "NightStorage.personal/night_personal": {
+    "reason": "以有限的事件枚举为主键，每类最多一条。",
+    "sqlSha256": "324e85b52f2cafedf71c970164a86496eb0743bcf0e80fb3a61ca5e75b79b3b0"
+  },
+  "NightStorage.weeks/night_weeks": {
+    "reason": "首次或全局发现、时区变化时重建已有周报；用户历史页按周主键分页。",
+    "sqlSha256": "08d44f61c08bebf7e66d7039f81ca30c852415ddcd34c11d8c207d2f53112a01"
+  },
+  "VoiceInputDao.changes/transcript_lines": {
+    "reason": "EXISTS 只取首行，以 Room 失效通知读取输入应用摘要。",
+    "sqlSha256": "5f1ff9ce89a3c4318b8596389c8d1c7705d3f39737cab198c87b08a7d7a47cdf"
+  }
+}

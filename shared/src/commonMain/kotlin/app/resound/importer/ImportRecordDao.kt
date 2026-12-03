@@ -9,7 +9,7 @@ import app.resound.data.SegmentEntity
 import app.resound.data.TranscriptLineEntity
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "import_records", indices = [Index(value = ["pendingId"], unique = true), Index("startAt")])
+@Entity(tableName = "import_records", indices = [Index(value = ["pendingId"], unique = true), Index("startAt"), Index("cardId")])
 data class ImportRecordRow(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val pendingId: String, val fileName: String, val kind: String,
@@ -29,6 +29,7 @@ data class ImportSummaryReady(val id: Long, val revision: Long, val statuses: St
 abstract class ImportRecordDao {
     @Query("UPDATE memory_items SET eventId = (SELECT eventId FROM transcript_lines WHERE id = memory_items.lineId) WHERE eventId IS NULL AND lineId IN (SELECT l.id FROM transcript_lines l JOIN segments s ON s.id = l.segmentId WHERE s.importRecordId = :id)")
     abstract suspend fun attachTodoEvents(id: Long)
+    @Query("SELECT id FROM import_records WHERE id IN (:ids) AND kind = 'Call'") abstract suspend fun callIds(ids: List<Long>): List<Long>
     @Query("SELECT id FROM import_records") abstract suspend fun ids(): List<Long>
     @Query("SELECT * FROM memory_items WHERE category = '待办' AND lineId IN (SELECT l.id FROM transcript_lines l JOIN segments s ON s.id = l.segmentId WHERE s.importRecordId = :id) ORDER BY id")
     abstract suspend fun todos(id: Long): List<MemoryItemEntity>
@@ -48,7 +49,7 @@ abstract class ImportRecordDao {
     abstract fun observe(): Flow<List<ImportRecordWithSegments>>
     @Transaction @Query("SELECT * FROM import_records WHERE id = :id")
     abstract fun observe(id: Long): Flow<ImportRecordWithSegments?>
-    @Transaction @Query("SELECT * FROM import_records WHERE startAt < :end AND endAt > :start ORDER BY startAt, id")
+    @Transaction @Query("SELECT * FROM import_records WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='import_records'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt, id")
     abstract fun day(start: Long, end: Long): Flow<List<ImportRecordWithSegments>>
     @Query("SELECT * FROM import_records WHERE ingestComplete = 1 AND summaryRequested = 1 ORDER BY id")
     abstract suspend fun pending(): List<ImportRecordRow>

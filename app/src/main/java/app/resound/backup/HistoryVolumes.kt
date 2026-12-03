@@ -9,6 +9,7 @@ import java.util.UUID
 
 /** 不可变数据对象 + 最后发布的恢复点。旧恢复点不依赖“最新状态”文件。 */
 internal object HistoryVolumes {
+    const val GC_MARKER = "resound-gc.json"
     private const val GRACE = 24 * 60 * 60 * 1000L
     private data class Ref(val logical: String, val path: String, val bytes: Long, val hash: String)
     private data class Point(val name: String, val at: Long, val bytes: Long, val uploaded: Long,
@@ -51,6 +52,8 @@ internal object HistoryVolumes {
         val entries = refs.associateBy { it.logical }.toMutableMap()
         val staged = mutableMapOf<String,File>()
         private val deleted = mutableSetOf<String>()
+        private val checked = mutableMapOf<String,Boolean>()
+        fun missing(path: String) = checked[path] == false
         override fun read(path: String, target: File): Boolean {
             require(legacyVolumePath(path))
             if(path in deleted)return false
@@ -59,18 +62,15 @@ internal object HistoryVolumes {
             if(local!=null)local.copyTo(target,true)
             else if(!store.read(ref.path,target))throw BackupFailure("历史备份数据缺失，未恢复任何内容")
             if(target.length()!=ref.bytes || BackupArchive.sha(target)!=ref.hash)throw BackupFailure("历史备份数据校验失败，未恢复任何内容")
+            checked[ref.path] = true
             if(path.endsWith(".enc") && !BackupEncryption.isEncrypted(target))throw BackupFailure("加密备份格式不正确")
             return true
         }
-        /** 卡 210：objects 目录一次列清；原先每个日分卷各问一次存储（几百天就几百次，本机慢、坚果云易限流）。
-         * 列出来是空的但恢复点有引用时不信清单，退回逐个查询，免得误判全部重传 */
-        private val listed: Set<String>? by lazy {
-            runCatching { store.files("objects").map { it.path }.toSet() }.getOrNull()?.takeIf { it.isNotEmpty() || entries.isEmpty() }
-        }
+        // 日志只会询问实际变更的日期。刚刚读取并验过哈希的对象可直接复用。
         override fun exists(path: String): Boolean {
-            if(path in deleted)return false
+            if (path in deleted) return false
             val ref = entries[path] ?: return legacyFallback && store.exists(path)
-            return ref.path in staged || listed?.contains(ref.path) ?: store.exists(ref.path)
+            return ref.path in staged || checked.getOrPut(ref.path) { store.exists(ref.path) }
         }
         override fun put(path: String, source: File) {
             require(legacyVolumePath(path))
@@ -100,7 +100,8 @@ internal object HistoryVolumes {
         return if(point!=null)load(store,point.name,work).summary() else DayVolumes.readState(store,work,passphrase)?.summary()
     }
     fun sync(context: Context, database: CaptureDatabase, store: VolumeStore, work: File,
-        passphrase: String?, keep: Int = 7, now: Long = System.currentTimeMillis()): BackupSummary {
+        passphrase: String?, keep: Int = 7, now: Long = System.currentTimeMillis(),
+        onSweep: (Long) -> Unit = {}): BackupSummary {
         require(keep in setOf(1,3,7,30));work.mkdirs()
         val previous = list(store)
         val head = previous.firstOrNull()?.let { load(store,it.name,work) }
@@ -115,12 +116,14 @@ internal object HistoryVolumes {
         }
         val refs = names.distinct().map(view::freeze)
         var uploaded = 0L
-        // 先列一次 objects 目录，不再对每个数据块单独问“在不在”（云端请求次数少一大截，减少被限流）
-        val present = runCatching { store.files("objects").map { it.path }.toSet() }.getOrNull()
-        for(ref in refs.distinctBy { it.path }) {
-            val source = view.staged[ref.path]
-            val there = present?.let { ref.path in it } ?: store.exists(ref.path)
-            if(source!=null && !there) { store.put(ref.path,source);uploaded+=source.length() }
+        // 已发布的引用可以复用。新对象按内容寻址，重试写同一哈希仍得到同一内容。
+        val published = head?.refs.orEmpty().mapTo(mutableSetOf()) { it.path }
+        val referenced = refs.mapTo(mutableSetOf()) { it.path }
+        for ((path, source) in view.staged) {
+            if ((path !in published || view.missing(path)) && path in referenced) {
+                store.put(path, source)
+                uploaded += source.length()
+            }
         }
         val bytes = refs.distinctBy { it.path }.sumOf { it.bytes }
         val id = UUID.randomUUID().toString().replace("-","").take(12)
@@ -133,16 +136,29 @@ internal object HistoryVolumes {
         // 唯一名称最后发布；失败时旧恢复点和其引用的数据始终不变。
         store.put(name,file)
         val current = RemoteBackup(name,time,bytes,summary.encrypted,false)
-        try { cleanup(store,(listOf(current)+previous).distinctBy { it.name },keep,work,now) }
+        try {
+            val marker=File(work,"gc.json")
+            val last = if(store.read(GC_MARKER,marker) && marker.length() in 1..128)
+                runCatching { JSONObject(marker.readText()).getLong("completed") }.getOrNull() else null
+            val due = last==null || last>now || now-last>=7*GRACE
+            val cleanupStart = System.nanoTime()
+            cleanup(store,(listOf(current)+previous).distinctBy { it.name },keep,work,now,due)
+            if(due) {
+                marker.writeText(JSONObject().put("completed",now).toString())
+                store.put(GC_MARKER,marker)
+                onSweep(System.nanoTime()-cleanupStart)
+            }
+        }
         catch(e: Exception) { throw BackupFailure("备份已保存，但旧备份清理未完成，下次备份时重试",true) }
         return BackupSummary(summary.days,bytes,time,uploaded+file.length(),true,summary.encrypted,firstDay(refs.map { it.logical }))
     }
-    private fun cleanup(store: VolumeStore, known: List<RemoteBackup>, keep: Int, work: File, now: Long) {
+    private fun cleanup(store: VolumeStore, known: List<RemoteBackup>, keep: Int, work: File, now: Long, sweep: Boolean) {
         val points = (known+list(store)).distinctBy { it.name }.sortedByDescending { it.at }
         val retained = points.take(keep)
         // 先读完保留点，避免清单损坏时误清理它引用的数据。
-        val live = retained.flatMap { load(store,it.name,work).refs }.map { it.path }.toSet()
+        val live = if (sweep || points.size > keep) retained.flatMap { load(store,it.name,work).refs }.map { it.path }.toSet() else emptySet()
         points.drop(keep).forEach { store.delete(it.name) }
+        if (!sweep) return
         // 给未完成上传和中断重试留一天宽限；下次备份自动清掉不再被引用的旧对象。
         store.files("objects").filter { it.path !in live && objectPath(it.path) && it.modifiedAt>0 && it.modifiedAt<=now-GRACE }
             .forEach { store.delete(it.path) }

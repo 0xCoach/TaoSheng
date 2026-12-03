@@ -50,6 +50,9 @@ internal class VoiceprintFeatureCache(private val directory: File?) {
 
     fun write(key: String, feature: Feature) {
         if (directory == null) { memory[key] = feature; return }
+        FeatureChanges.change(directory, key) { writeFile(directory, key, feature) }
+    }
+    private fun writeFile(directory: File, key: String, feature: Feature) {
         check(directory.isDirectory || directory.mkdirs())
         val file = AtomicFile(File(directory, key))
         val stream = file.startWrite()
@@ -65,17 +68,19 @@ internal class VoiceprintFeatureCache(private val directory: File?) {
 
     fun remove(key: String) {
         memory.remove(key)
-        directory?.let { dir ->
+        directory?.let { dir -> FeatureChanges.change(dir, key) {
             // AtomicFile 的正常文件与中断写入残留一起清掉。
             for (suffix in listOf("", ".bak", ".new")) {
                 val file = File(dir, key + suffix)
                 check(file.delete() || !file.exists())
             }
-        }
+        } }
     }
 
     fun clear() {
         memory.clear()
-        directory?.listFiles()?.forEach { check(it.delete() || !it.exists()) }
+        directory?.let { dir -> FeatureChanges.change(dir, "clear") {
+            dir.listFiles()?.forEach { check(it.delete() || !it.exists()) }
+        } }
     }
 }

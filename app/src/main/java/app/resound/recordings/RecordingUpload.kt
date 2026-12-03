@@ -15,15 +15,28 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 
 /** 独立于文字同步；不保存账号、密码、原话或响应体。确认成功的 OGG 永不探测/删除/重传。 */
-internal class RecordingUploadState(private val file: File) {
-    val json = if (file.exists()) JSONObject(file.readText()) else JSONObject()
-    val records = json.optJSONObject("records") ?: JSONObject().also { json.put("records", it) }
-    fun save() {
-        file.parentFile!!.mkdirs()
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.outputStream().use { it.write(json.toString().toByteArray()); it.fd.sync() }
-        check(tmp.renameTo(file)) { "无法保存录音上传状态" }
+internal class RecordingUploadState(private val file: File, scoped: Boolean = false) {
+    private val index = PublicationStateFile(file,listOf("records","dailyHash","dirtyDays","daily","history","tombstones"))
+    init { if(!scoped) index.all() }
+    fun loadAll() = index.all()
+    fun archive(old: String, new: String) = index.archive(old,new)
+    fun hasArchive() = index.hasArchive()
+    fun archived(ids: List<Long>) = index.archived(ids).values
+    fun loadKeys(section: String,keys: Collection<String>) = index.keys(section,keys)
+    fun loadDates(days: Set<String>) = index.dates(days)
+    fun loadIds(ids: List<Long>) = index.ids(ids)
+    fun loadTombstones(ids: List<Long>) = index.keys("tombstones",ids.map(Long::toString))
+    fun loadDeleteList() = index.deletionList()
+    fun loadDeletePath(path: String) = index.deletionPath(path)
+    fun pendingDeleteRecords(): JSONObject { index.pendingDeletes();return records }
+    fun loadRows(rows: List<RecordingSource>) {
+        loadDates(rows.mapTo(mutableSetOf()) { it.day.toString() })
+        loadIds(rows.map { it.id })
     }
+    fun outstandingDays() = index.dirty()
+    val json = index.json
+    val records: JSONObject = json.getJSONObject("records")
+    fun save() = index.save()
     fun since(s: PushSubscription, today: LocalDate): LocalDate? {
         if (!json.has("since")) {
             json.put("since", s.backfillDays?.let { today.minusDays((it - 1L).coerceAtLeast(0)).toString() } ?: JSONObject.NULL); save()
@@ -54,22 +67,25 @@ internal class RecordingUploadState(private val file: File) {
         if (s.audio == AudioPush.Off) return AudioPushStatus(0, 0, 0, null, null, null)
         val today = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate()
         val daily = json.optJSONObject("daily") ?: JSONObject()
+        index.month(today.toString().take(7))
+        index.month(today.minusDays(6).toString().take(7))
         val monthBytes = daily.keys().asSequence().filter { it.startsWith(today.toString().take(7)) }.sumOf { daily.getLong(it) }
         val weekBytes = (0L..6L).sumOf { daily.optLong(today.minusDays(it).toString()) }
-        return AudioPushStatus(successful().size,
+        return AudioPushStatus(index.verified(),
             candidates(rows, s, today).count { pending(it, s) }, monthBytes, (weekBytes * 30.0 / 7).toLong(),
             json.optLong("lastAt").takeIf { it > 0 }, json.optString("error").takeIf { it.isNotBlank() })
     }
     fun account(bytes: Long, now: Long) {
         val day = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate().toString()
+        index.month(day.take(7))
         val daily = json.optJSONObject("daily") ?: JSONObject().also { json.put("daily", it) }
         daily.put(day, daily.optLong(day) + bytes); json.put("lastAt", now); json.remove("error")
     }
     fun path(row: RecordingSource): JSONObject {
         records.optJSONObject(row.id.toString())?.let { return it }
-        val used = records.keys().asSequence().map { records.getJSONObject(it).getString("path") }.toSet()
+
         val base = "录音/${row.day}/${row.stem}"; val ext = row.file.extension.lowercase(); var path = "$base.$ext"; var n = 2
-        while (path in used) path = "$base ${n++}.$ext"
+        while (index.pathUsed(path)) path = "$base ${n++}.$ext"
         return JSONObject().put("path", path).put("day", row.day.toString()).also { records.put(row.id.toString(), it); save() }
     }
 }
@@ -194,7 +210,7 @@ internal class RecordingUploader(private val state: RecordingUploadState, privat
                     DailyRecording(it.keep(), state.records.optJSONObject(it.id.toString())?.optString("path")?.substringAfterLast('/') ?: "${it.stem}.${it.file.extension}", it.completed, it.dailyLines)
                 }, s, today.toString(), state.candidates(rows, s, today).mapTo(mutableSetOf()) { it.id }, state.successful(),
                     state.records.keys().asSequence().mapNotNull { it.toLongOrNull() }.toSet(),
-                    state.dailyHash.keys().asSequence().toSet(), state.dirtyDays.keys().asSequence().toSet())
+                    state.dailyHash.keys().asSequence().toSet(), state.dirtyDays.keys().asSequence().toSet() + state.dailyHash.keys().asSequence().toSet())
                 for ((day, content) in documents) {
                     currentCoroutineContext().ensureActive()
                     if (!allowed()) break

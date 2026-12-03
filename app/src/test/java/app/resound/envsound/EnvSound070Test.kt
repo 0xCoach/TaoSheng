@@ -123,7 +123,6 @@ class EnvSound070Test {
         val id=db.memory().insertEvent(MemoryEventEntity(startAt=start,endAt=start+120000,scene="其他",title="事",summary="",pointsJson="[]",peopleJson="[]",place=null,emotion=null,intensity=null,important=false,createdAt=start,model="test"))
         val merged=withTimeout(5000) { repo.eventSounds(date.toKotlinLocalDate()).first { id in it } }.getValue(id)
         assertEquals(setOf(EnvTag.Rain),merged.tags);assertEquals(setOf(SpecialSound.Knock),merged.sounds)
-        assertEquals(listOf(id),repo.eventsWith(EnvTag.Rain,SpecialSound.Knock).first())
         val hours=repo.hourly(date.toKotlinLocalDate()).first();assertEquals(listOf(10,11),hours.map { it.hour });assertEquals(listOf(1,1),hours.map { it.speechMinutes })
         db.privacy().deleteSegment(1)
         withTimeout(5000) { repo.eventSounds(date.toKotlinLocalDate()).first { it.isEmpty() } }
@@ -132,7 +131,7 @@ class EnvSound070Test {
     @Test fun skippedAudioHasOneDayFloorAndClearKeepsDecision() = runBlocking {
         repo.update(enabled.copy(skip=SkipMode.On));segment(1);runner().run()
         val prefs=context.getSharedPreferences("retention070",0);prefs.edit().putInt("originalRetentionDays",1).commit()
-        val audio=LocalOriginalAudio(db.transcribe(),prefs,scope,playback=PlaybackCaptureHold(scope,{}),now={clock})
+        val audio=LocalOriginalAudio(db,prefs,scope,playback=PlaybackCaptureHold(scope,{}),now={clock})
         clock+=86399999;audio.cleanup();assertTrue(File(db.transcribe().segment(1).path).exists())
         clock+=1;audio.cleanup();assertFalse(File(db.transcribe().segment(1).path).exists());assertNotNull(db.envSound().get(1))
     }

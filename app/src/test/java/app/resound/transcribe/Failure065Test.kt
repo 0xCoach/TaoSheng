@@ -116,7 +116,7 @@ class Failure065Test {
         try {
             val prefs = context.getSharedPreferences("failure065", 0)
             prefs.edit().clear().commit()
-            val repo = LocalOriginalAudio(dao, prefs, scope, playback = PlaybackCaptureHold(scope, {}), now = { clock })
+            val repo = LocalOriginalAudio(db, prefs, scope, playback = PlaybackCaptureHold(scope, {}), now = { clock })
             assertEquals(2, repo.cleanup().segments)
             assertFalse(File(abandoned.path).exists()); assertFalse(File(quiet.path).exists())
             assertTrue(File(recent.path).exists()); assertTrue(File(micWaiting.path).exists())

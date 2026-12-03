@@ -28,7 +28,7 @@ class BackupAudit087Test {
             .getJSONObject("database").getJSONArray("entities")
         val actual = (0 until entities.length()).map { entities.getJSONObject(it).getString("tableName") }.toSet()
         val rebuildableOrLocalOnly = setOf("lines_fts", "events_fts", "items_fts", "embeddings",
-            "redo_snapshot", "privacy_file_cleanup", "digest_pending")
+            "history_bounds", "redo_snapshot", "privacy_file_cleanup", "digest_pending")
         assertEquals(actual, DayVolumeRows.dated.keys + DayVolumeRows.global + rebuildableOrLocalOnly)
     }
     @Test fun dayVolumeRoundTripPreservesEnvironmentCorrections() = runBlocking {

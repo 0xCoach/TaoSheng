@@ -25,13 +25,20 @@ internal class PhoneReminders(
     private val strongNotifier: Notifier = notifier,
     /** 每次重算时把最新数据交出去：强提醒据此停掉已完成、已删、关了铃铛的那几条 */
     private val onRefresh: (PushSnapshot) -> Unit = {},
+    private val ledger: ReminderLedger? = null,
 ) {
     private val gate = Mutex()
     suspend fun refresh(send: Boolean = false): Boolean = gate.withLock {
-        val sent = JSONObject(prefs.getString("sent", "{}")!!)
+        val legacy=prefs.getString("sent",null)?.let(::JSONObject)
+        val sent=if (ledger==null) legacy ?: JSONObject() else JSONObject()
         val snapshot = source()
         onRefresh(snapshot)
-        val candidates = SubscriptionReminders.candidates(snapshot, PushSubscription.PhoneNotice, sent, settings(), ZoneId.systemDefault(), now())
+        val config=settings()
+        val zone=ZoneId.systemDefault()
+        val at=now()
+        fun candidates(receipts:JSONObject)=SubscriptionReminders.candidates(snapshot,PushSubscription.PhoneNotice,receipts,config,zone,at)
+        val candidates=ledger?.candidates(legacy,::candidates) ?: candidates(sent)
+        if (ledger!=null && legacy!=null) check(prefs.edit().remove("sent").commit())
         var failed = false
         if (send) for (reminder in candidates.filter { it.at <= now() }) {
             try {
@@ -39,7 +46,7 @@ internal class PhoneReminders(
                 (if (reminder.strong) strongNotifier else notifier).send("待办提醒", reminder.text.replace(Regex("""(?<=· )[IE]\d+ """), ""),
                     "resound://today?open=todos&reminder=${reminder.key}", PushTopic.TodoReminder)
                 reminder.keys.forEach { sent.put(it, now()) }
-                check(prefs.edit().putString("sent", sent.toString()).commit())
+                if (ledger!=null) ledger.remember(reminder.keys,now()) else check(prefs.edit().putString("sent", sent.toString()).commit())
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (caught: Exception) {
                 FailureNotes.record("push/PhoneReminders.kt:42", caught)

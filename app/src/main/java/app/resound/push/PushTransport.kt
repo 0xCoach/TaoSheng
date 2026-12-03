@@ -63,12 +63,12 @@ internal class PushTransport(private val client: OkHttpClient = OkHttpClient(), 
     private val notion = NotionPush(http)
     private val ima = ImaPush(http)
     private val folder = MarkdownFolderPush(http)
-    internal fun syncFolder(values: Map<String, String>, state: PushSyncState, files: Map<String, String>, category: Boolean, now: Long, limit: Int = 20): SyncBatch {
+    internal fun syncFolder(values: Map<String, String>, state: PushSyncState, files: Map<String, String>, category: Boolean, now: Long, limit: Int = 20,partial:Boolean=false): SyncBatch {
         return classified(values) {
             val local = values["treeUri"] != null
             PushFields.validate(if (local) PushKind.LocalFolder else PushKind.MarkdownFolder, values)
             val remote = if (local) localFolder(values) else linkedS3(values, client)?.let { S3FolderRemote(it, values.getValue("folder")) } ?: FolderRemote(values, http)
-            FolderSync(remote, state).run(files, category, now, limit)
+            FolderSync(remote, state).run(files, category, now, limit,partial)
         }
     }
     internal fun deleteNotionDay(values: Map<String, String>, date: String) {

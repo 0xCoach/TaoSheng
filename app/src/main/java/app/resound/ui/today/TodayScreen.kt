@@ -1194,7 +1194,7 @@ private fun SourceAudioButton(source: app.resound.transcribe.TranscriptLine, lin
     // 一件事常跨几段录音，各段按转写完成时间分别到期：这句那段清掉了，同一件事后面的段可能还在
     val avail by androidx.compose.runtime.produceState<Set<Long>?>(null, source.segmentId, lines) {
         val ids = (lines.map { it.segmentId } + source.segmentId).filter { it > 0 }.toSet()
-        value = if (app.resound.AppGraph.isOriginalAudioReady) runCatching { app.resound.AppGraph.originalAudio.available(ids) }.getOrDefault(emptySet()) else emptySet()
+        value = app.resound.ui.transcript.AudioAvailability.of(ids)
     }
     val play: (Int, Long) -> Unit = { from, lead0 -> app.resound.ui.transcript.LinePlayer.play(context, lines, from, event?.let { app.resound.ui.transcript.PlaySource.Event(it) }, leadMillis = lead0) }
     val a = avail
@@ -1207,7 +1207,7 @@ private fun SourceAudioButton(source: app.resound.transcribe.TranscriptLine, lin
             PlayChip("▶ 听这件事") { play(firstAvailable, 0L) }
             Text("这句的录音已清理", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 2.dp))
         }
-        else -> Text("原声已过保留期", style = RsType.caption, color = c.textTertiary)
+        else -> Text(app.resound.ui.transcript.AudioAvailability.goneReason(source.startAt), style = RsType.caption, color = c.textTertiary)
     }
 }
 

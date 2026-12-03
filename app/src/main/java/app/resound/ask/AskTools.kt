@@ -15,6 +15,7 @@ import app.resound.transcribe.VoiceInputMetadata
 import app.resound.data.*
 import app.resound.context.PlaceAt
 import org.json.JSONObject
+import kotlinx.coroutines.ensureActive
 import java.time.ZoneId
 
 /** 保留原有 SQL 投影和过滤约定；所有模型参数只作为 SQL 绑定值。 */
@@ -65,17 +66,28 @@ class AskTools(
         val from = table + " WHERE " + base.sql.substringAfterLast(" FROM $table WHERE ").substringBeforeLast(" ORDER BY ")
         // 使用与关键词完全相同的时间/类别/状态/删除过滤；向量不进入云端。
         val sql = "SELECT v.refId,v.dim,v.vector FROM embeddings v JOIN $from AND v.kind=? AND v.refId=$prefix.id AND v.model=?"
-        return db.readSql(sql, (base.args + listOf(kind, model)).toTypedArray()) { c ->
-            buildList {
-                while (c.step()) {
-                    val values = runCatching { Vectors.decode(c.getBlob(2), c.getLong(1).toInt()) }.onFailure {
-                        FailureNotes.record("ask/AskTools.kt:69", it)
+        val best = mutableListOf<Pair<Long,Double>>()
+        var after: Long? = null
+        do {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val page = if(after==null) sql else "$sql AND v.refId>?"
+            val argsForPage = base.args + listOf(kind,model) + listOfNotNull(after)
+            var count=0
+            db.readSql("$page ORDER BY v.refId LIMIT 256",argsForPage.toTypedArray()) { c ->
+                while(c.step()) {
+                    count++
+                    after=c.getLong(0)
+                    val values=runCatching { Vectors.decode(c.getBlob(2),c.getLong(1).toInt()) }.onFailure {
+                        FailureNotes.record("ask/AskTools.kt:69",it)
                     }.getOrNull() ?: continue
-                    val score = Vectors.cosine(vector, values)
-                    if (score.isFinite()) add(c.getLong(0) to score)
+                    val score=Vectors.cosine(vector,values)
+                    if(score.isFinite())best+=c.getLong(0) to score
                 }
-            }.sortedByDescending { it.second }.take(20)
-        }
+            }
+            best.sortByDescending { it.second }
+            if(best.size>20)best.subList(20,best.size).clear()
+        } while(count==256)
+        return best
     }
 
     private suspend fun semantic(names: List<String>, args: JSONObject, text: String, stays: List<PlaceAt>? = null): Map<String, List<Pair<Long, Double>>> {
@@ -93,8 +105,8 @@ class AskTools(
     }
 
     suspend fun execute(name: String, args: JSONObject, sources: MutableList<AskSource>): JSONObject = execute(name, args, sources, null)
-    internal suspend fun execute(name: String, args: JSONObject, sources: MutableList<AskSource>, stays: List<PlaceAt>?): JSONObject = dateResult {
-        JSONObject(core.execute(name, args.toString(), sources, stays))
+    internal suspend fun execute(name: String, args: JSONObject, sources: MutableList<AskSource>, stays: List<PlaceAt>?): JSONObject = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        dateResult { JSONObject(core.execute(name, args.toString(), sources, stays)) }
     }
     companion object {
         fun timestamp(value: String, end: Boolean, zone: ZoneId): Long = dateResult {

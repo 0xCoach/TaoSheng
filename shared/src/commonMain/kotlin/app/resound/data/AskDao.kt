@@ -11,14 +11,14 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Transaction
 
-@Entity(tableName = "ask_conversations")
+@Entity(tableName = "ask_conversations", indices = [Index("createdAt")])
 data class AskConversationEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val createdAt: Long,
     val title: String,
 )
 
-@Entity(tableName = "ask_messages", indices = [Index("conversationId")], foreignKeys = [
+@Entity(tableName = "ask_messages", indices = [Index("at"), Index("conversationId")], foreignKeys = [
     ForeignKey(entity = AskConversationEntity::class, parentColumns = ["id"], childColumns = ["conversationId"], onDelete = ForeignKey.CASCADE),
 ])
 data class AskMessageEntity(

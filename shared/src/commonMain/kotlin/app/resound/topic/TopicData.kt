@@ -21,7 +21,7 @@ data class TopicRow(
     ForeignKey(entity = TopicRow::class, parentColumns = ["id"], childColumns = ["topicId"], onDelete = ForeignKey.CASCADE)])
 data class TopicSpanRow(@PrimaryKey(autoGenerate = true) val id: Long = 0,
     val topicId: Long, val startAt: Long, val endAt: Long? = null)
-@Entity(tableName = "topic_marks", indices = [Index("topicId")], foreignKeys = [
+@Entity(tableName = "topic_marks", indices = [Index("at"), Index("topicId")], foreignKeys = [
     ForeignKey(entity = TopicRow::class, parentColumns = ["id"], childColumns = ["topicId"], onDelete = ForeignKey.CASCADE)])
 data class TopicMarkRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val topicId: Long, val at: Long)
 data class TopicGroup(@Embedded val row: TopicRow,
@@ -35,8 +35,9 @@ data class TopicGroup(@Embedded val row: TopicRow,
 }
 
 /** 所有归属查询按原话的开始时刻；相邻专题共享边界时一句只归一个专题。 */
-internal const val OUTSIDE_TOPICS = """NOT EXISTS (SELECT 1 FROM topic_spans ts JOIN topics t ON t.id = ts.topicId
-    WHERE t.status != 'Cancelled' AND l.startAt >= ts.startAt AND l.startAt < COALESCE(ts.endAt, t.plannedEndAt,
+internal const val OUTSIDE_TOPICS = """NOT EXISTS (SELECT 1 FROM topic_spans ts CROSS JOIN topics t ON t.id = ts.topicId
+    WHERE ts.id IN (SELECT id FROM topic_spans WHERE startAt>=l.startAt-COALESCE((SELECT duration FROM history_bounds WHERE source='topic_spans'),1e25) AND startAt<=l.startAt
+            UNION ALL SELECT duration FROM history_bounds WHERE source GLOB 'topic_open:*') AND t.status != 'Cancelled' AND l.startAt >= ts.startAt AND l.startAt < COALESCE(ts.endAt, t.plannedEndAt,
         (SELECT MIN(initial_span.startAt) + 14400000 FROM topic_spans initial_span WHERE initial_span.topicId = t.id)))"""
 
 data class TopicSegmentProgress(val id: Long, val status: String, val voiceprintProcessedAt: Long?)
@@ -50,7 +51,7 @@ interface TopicDao {
     // 先取相关时段，再走已有时间索引，避免 ORDER BY id 诱导扫描全部 segments。
     @Query("""SELECT DISTINCT s.id, s.status, s.voiceprintProcessedAt FROM topic_spans ts
         CROSS JOIN segments s INDEXED BY index_segments_startAt
-        WHERE ts.topicId IN (:ids) AND s.startAt < COALESCE(ts.endAt, 9223372036854775807) AND s.endAt > ts.startAt ORDER BY s.id""")
+        WHERE ts.topicId IN (:ids) AND s.startAt>=ts.startAt-COALESCE((SELECT duration FROM history_bounds WHERE source='segments'),1e25) AND s.startAt < COALESCE(ts.endAt, 9223372036854775807) AND s.endAt > ts.startAt ORDER BY s.id""")
     fun observeProgress(ids: List<Long>): Flow<List<TopicSegmentProgress>>
     /** 与 TopicEngine 的 Done 补整理判断一致；保留补落盘、恢复转写和新原话的唤醒。 */
     @Query("""SELECT t.id FROM topics t WHERE t.status = 'Done' AND EXISTS (
@@ -58,7 +59,17 @@ interface TopicDao {
         CROSS JOIN segments s ON s.id = l.segmentId WHERE ts.topicId = t.id AND s.status = 'Done'
         AND l.voiceInputPendingUntil IS NULL AND (l.eventId IS NOT t.eventId OR l.digestedAt IS NULL)) ORDER BY t.id""")
     fun observeLateTranscriptIds(): Flow<List<Long>>
+    @Transaction @Query("SELECT * FROM topics ORDER BY createdAt,id LIMIT 256")
+    suspend fun firstHistoryPage():List<TopicGroup>
+    @Transaction @Query("SELECT * FROM topics WHERE (createdAt,id)>(:at,:id) ORDER BY createdAt,id LIMIT 256")
+    suspend fun nextHistoryPage(at:Long,id:Long):List<TopicGroup>
     @Transaction @Query("SELECT * FROM topics ORDER BY createdAt, id") fun observeAll(): Flow<List<TopicGroup>>
+    @Transaction @Query("SELECT * FROM topics WHERE status IN (:states) ORDER BY createdAt,id")
+    suspend fun byStates(states:List<String>):List<TopicGroup>
+    @Transaction @Query("SELECT * FROM topics WHERE id IN (:ids) ORDER BY createdAt,id")
+    suspend fun byIds(ids:List<Long>):List<TopicGroup>
+    @Query("SELECT EXISTS(SELECT 1 FROM topics WHERE status IN (:states))")
+    suspend fun hasStates(states:List<String>):Boolean
     @Transaction @Query("SELECT * FROM topics ORDER BY createdAt, id") suspend fun all(): List<TopicGroup>
     @Transaction @Query("SELECT * FROM topics WHERE id = :id") suspend fun get(id: Long): TopicGroup?
     @Insert suspend fun insert(row: TopicRow): Long
@@ -70,12 +81,13 @@ interface TopicDao {
     @Query("DELETE FROM topic_spans WHERE topicId = :id") suspend fun deleteSpans(id: Long)
     /** 时段和重点靠外键级联一起删 */
     @Query("DELETE FROM topics WHERE id = :id") suspend fun deleteTopic(id: Long)
-    @Query("""SELECT EXISTS(SELECT 1 FROM topic_spans ts JOIN topics t ON t.id = ts.topicId
-        WHERE t.kind = 'Training' AND t.status NOT IN ('Cancelled', 'Scheduled') AND :at >= ts.startAt
+    @Query("""SELECT EXISTS(SELECT 1 FROM topic_spans ts CROSS JOIN topics t ON t.id = ts.topicId
+        WHERE ts.id IN (SELECT id FROM topic_spans WHERE startAt>=:at-COALESCE((SELECT duration FROM history_bounds WHERE source='topic_spans'),1e25) AND startAt<=:at
+            UNION ALL SELECT duration FROM history_bounds WHERE source GLOB 'topic_open:*') AND t.kind = 'Training' AND t.status NOT IN ('Cancelled', 'Scheduled') AND :at >= ts.startAt
         AND :at < COALESCE(ts.endAt, t.plannedEndAt, (SELECT MIN(s.startAt) + 14400000 FROM topic_spans s WHERE s.topicId = t.id)))""")
     suspend fun trainingAt(at: Long): Boolean
     // 只有起点上界，不能补起点下界漏掉跨区间原话；表扫描比大范围索引回表更省。
-    @Query("SELECT MAX(endAt) FROM transcript_lines NOT INDEXED WHERE digestedAt IS NOT NULL AND startAt < :end AND endAt > :start")
+    @Query("SELECT MAX(endAt) FROM transcript_lines WHERE digestedAt IS NOT NULL AND startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='transcript_lines'), 1e25) AND startAt < :end AND endAt > :start")
     suspend fun digestedUntil(start: Long, end: Long): Long?
     // 重叠时段仍只返回一份原话（原EXISTS语义），先按小区间定位时间索引。
     @Query("""SELECT DISTINCT l.* FROM topic_spans ts
@@ -83,10 +95,11 @@ interface TopicDao {
         CROSS JOIN segments s ON s.id = l.segmentId
         WHERE ts.topicId = :id AND l.startAt >= ts.startAt AND l.startAt < COALESCE(ts.endAt, 9223372036854775807)
         AND s.status = 'Done' AND l.voiceInputPendingUntil IS NULL ORDER BY l.startAt, l.id""") suspend fun lines(id: Long): List<TranscriptLineEntity>
-    @Query("""SELECT s.* FROM segments s WHERE EXISTS (SELECT 1 FROM topic_spans ts
-        WHERE ts.topicId = :id AND s.startAt < COALESCE(ts.endAt, :now) AND s.endAt > ts.startAt) ORDER BY s.startAt, s.id""")
+    @Query("""SELECT DISTINCT s.* FROM topic_spans ts CROSS JOIN segments s
+        WHERE ts.topicId = :id AND s.startAt >= ts.startAt - COALESCE((SELECT duration FROM history_bounds WHERE source='segments'),1e25)
+        AND s.startAt < COALESCE(ts.endAt, :now) AND s.endAt > ts.startAt ORDER BY s.startAt, s.id""")
     suspend fun segments(id: Long, now: Long): List<SegmentEntity>
-    @Query("""SELECT * FROM memory_events WHERE deleted = 0 AND startAt < :end AND endAt > :start
+    @Query("""SELECT * FROM memory_events WHERE deleted = 0 AND startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='memory_events'), 1e25) AND startAt < :end AND endAt > :start
         AND id NOT IN (SELECT eventId FROM topics WHERE eventId IS NOT NULL AND status != 'Cancelled') ORDER BY startAt, id""")
     suspend fun ordinaryEvents(start: Long, end: Long): List<MemoryEventEntity>
     @Query("SELECT * FROM memory_items WHERE eventId IN (:ids)") suspend fun eventItems(ids: List<Long>): List<MemoryItemEntity>
@@ -103,8 +116,9 @@ interface TopicDao {
     @Query("UPDATE segments SET nextRetryAt = 0 WHERE id IN (:ids) AND status = 'Failed' AND attempts < 5")
     suspend fun prioritize(ids: List<Long>)
     @Query("""SELECT COUNT(*) FROM segments s WHERE s.status = 'Pending' AND EXISTS
-        (SELECT 1 FROM topic_spans ts JOIN topics t ON t.id = ts.topicId
-        WHERE t.status IN ('Running', 'Paused', 'Ended', 'Summarizing', 'Done') AND s.startAt < COALESCE(ts.endAt, 9223372036854775807) AND s.endAt > ts.startAt)""")
+        (SELECT 1 FROM topic_spans ts CROSS JOIN topics t ON t.id = ts.topicId
+        WHERE ts.id IN (SELECT id FROM topic_spans WHERE startAt>=s.startAt-COALESCE((SELECT duration FROM history_bounds WHERE source='topic_spans'),1e25) AND startAt<=s.endAt
+            UNION ALL SELECT duration FROM history_bounds WHERE source GLOB 'topic_open:*') AND t.status IN ('Running', 'Paused', 'Ended', 'Summarizing', 'Done') AND s.startAt < COALESCE(ts.endAt, 9223372036854775807) AND s.endAt > ts.startAt)""")
     suspend fun pendingAudio(): Int
 }
 

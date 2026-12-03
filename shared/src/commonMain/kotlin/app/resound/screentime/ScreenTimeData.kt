@@ -5,7 +5,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 
 /** 系统使用情况事件的原始行；type 存 Android UsageEvents.Event 原始整数，其余类型在拉取时丢弃。 */
-@Entity(tableName = "screen_events", indices = [Index(value = ["at", "pkg", "type", "cls"], unique = true)])
+@Entity(tableName = "screen_events", indices = [Index(value = ["pkg"]), Index(value = ["at", "pkg", "type", "cls"], unique = true)])
 data class ScreenEventRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val at: Long, val pkg: String,
     /** 界面组件类名；亮熄屏、开关机等系统事件没有类名，存空串。 */
     val cls: String, val type: Int)
@@ -24,7 +24,7 @@ data class ScreenCoverageGapRow(@PrimaryKey(autoGenerate = true) val id: Long = 
     val fromAt: Long, val untilAt: Long, val code: String)
 
 /** 设备播放记录一行；untilAt 在播放中为 null。name 是写入时的 App 名快照，查不到时等于 pkg。不存「是否外放」。 */
-@Entity(tableName = "playback_rows", indices = [Index("fromAt"), Index("sessionKey")])
+@Entity(tableName = "playback_rows", indices = [Index("untilAt"), Index("fromAt"), Index("sessionKey")])
 data class PlaybackRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val sessionKey: String, val pkg: String,
     val name: String, val title: String?, val subtitle: String?, val fromAt: Long, val untilAt: Long?, val lastSeenAt: Long)
 

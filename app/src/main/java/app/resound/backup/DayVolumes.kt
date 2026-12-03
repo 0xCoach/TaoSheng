@@ -6,7 +6,10 @@ import app.resound.prompts.LocalPromptTemplates
 import app.resound.skills.SkillFiles
 
 import android.content.Context
-import app.resound.data.CaptureDatabase
+import androidx.room.deferredTransaction
+import androidx.room.useReaderConnection
+import app.resound.data.*
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -29,12 +32,21 @@ internal object DayVolumes {
     }
     private fun entries(array: JSONArray) = (0 until array.length()).map { array.getJSONObject(it) }
     private fun stateName(encrypted: Boolean) = "resound-state.zip" + if (encrypted) ".enc" else ""
-    fun zip(root: File, target: File) {
+    fun zip(root: File, target: File, checkActive: ()->Unit = {}) {
         ZipOutputStream(target.outputStream().buffered()).use { output ->
             root.walkTopDown().filter { it.isFile }.sortedBy { it.relativeTo(root).path }.forEach { file ->
                 output.putNextEntry(ZipEntry(file.relativeTo(root).invariantSeparatorsPath).apply { time = 0 })
-                file.inputStream().use { it.copyTo(output) }; output.closeEntry()
+                file.inputStream().use { input -> copyChecked(input,output,checkActive) }; output.closeEntry()
             }
+        }
+    }
+    fun copyChecked(input: java.io.InputStream, output: java.io.OutputStream, checkActive: ()->Unit) {
+        val buffer=ByteArray(65536)
+        while(true) {
+            checkActive()
+            val n=input.read(buffer)
+            if(n<0)return
+            output.write(buffer,0,n)
         }
     }
     fun unzip(source: File, target: File, allowed: (String) -> Boolean) {
@@ -87,6 +99,14 @@ internal object DayVolumes {
     private fun verifyFile(file: File, item: JSONObject) {
         require(file.isFile && file.length() == item.getLong("size") && BackupArchive.sha(file) == item.getString("sha256"))
     }
+    private fun referencedRecoveries(paths: Collection<String>, objects: List<JSONObject>): Set<String> {
+        if (paths.isEmpty()) return emptySet()
+        val hashes = paths.asSequence().filter { "/.previous-" in it }
+            .map { it.substringAfter("/.previous-").substringBefore('.') }.toSet()
+        if (hashes.isEmpty()) return emptySet()
+        return objects.asSequence().filter { it.getString("sha256") in hashes }
+            .map { previousPath(it.getString("path"),it.getString("sha256")) }.toSet()
+    }
     private fun fileInfo(file: File, path: String) = JSONObject().put("path", path).put("size", file.length()).put("sha256", BackupArchive.sha(file))
     private fun fileAssets(context: Context, target: File) {
         for ((prefix, lock) in listOf(BackupArchive.SKILLS to SkillFiles.fileLock,
@@ -100,29 +120,46 @@ internal object DayVolumes {
         }
     }
     fun sync(context: Context, database: CaptureDatabase, store: VolumeStore, work: File, passphrase: String?,
-        at: Long = System.currentTimeMillis()): BackupSummary {
+        at: Long = System.currentTimeMillis(), rememberTarget: Boolean = true, checkActive: ()->Unit = {}): BackupSummary {
         work.mkdirs()
         val old = try { readState(store, work, passphrase) } catch (e: BackupFailure) {
             // 改口令后无法解开旧状态：重新生成全部本机日分卷；不依赖本机缓存。
             if (e.human in setOf("口令不对", "这份备份加了密，请输入口令")) null else throw e
         }
-        old?.manifest?.optJSONArray("pendingDeletes")?.let { pending ->
+        old?.manifest?.optJSONArray("pendingDeletes")?.takeIf { it.length()>0 }?.let { pending ->
             val objects = entries(old.days) + entries(old.manifest.getJSONArray("features"))
             val live = objects.map { it.getString("path") }.toSet() + stateName(old.encrypted)
-            val recoveries = objects.map { previousPath(it.getString("path"), it.getString("sha256")) }.toSet()
+            val pendingPaths = (0 until pending.length()).map(pending::getString)
+            val recoveries = referencedRecoveries(pendingPaths,objects)
             repeat(pending.length()) {
                 val path = pending.getString(it); require(path !in live)
                 // 同一个内容指纹可能仍被当前清单引用；其恢复副本不能在提交下一清单前删除。
                 if (path !in recoveries) store.delete(path)
             }
         }
-        val snapshot = File(work, "capture.db")
-        BackupArchive.snapshot(database, snapshot)
-        val (version, rows) = DayVolumeRows.write(snapshot, File(work, "rows"))
         val encrypted = passphrase != null
+        val target = old?.manifest?.optString("target")?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
+        val token = UUID.randomUUID().toString()
+        // 47 只增加本地派生数据，导出行仍可直接插入 46 版库。后续版本默认使用自己的版本号。
+        val version = if (CaptureDatabase.VERSION == 47) 46 else CaptureDatabase.VERSION
+        val compatible = old?.takeIf { it.encrypted == encrypted && it.manifest.getInt("schema") == version }
+        val featureRoot = File(context.applicationInfo.dataDir, BackupArchive.FEATURES)
+        val sealed = app.resound.voiceprint.FeatureChanges.drain(featureRoot) { names ->
+            runBlocking { DayVolumeJournal.seal(database, names) }
+        }
+        val (window, rows) = runBlocking {
+            database.useReaderConnection { connection ->
+                connection.deferredTransaction {
+                    val window = DayVolumeJournal.window(this, target, compatible?.manifest?.optString("checkpoint").orEmpty(), sealed)
+                    window to DayVolumeRows.write(File(work, "rows"), window.dates, window.stateChanged, checkActive) { sql, args, read ->
+                        usePrepared(sql) { it.bindArguments(args); read(it) }
+                    }
+                }
+            }
+        }
         val suffix = if (encrypted) ".enc" else ""
         val stateDir = File(work, "new-state").apply { mkdirs() }
-        rows.getValue("state").copyTo(File(stateDir, "rows.jsonl"))
+        (rows["state"] ?: File(requireNotNull(compatible).directory, "rows.jsonl")).copyTo(File(stateDir, "rows.jsonl"))
         BackupSettings.capture(context, stateDir)
         fileAssets(context, stateDir)
         val oldDays = old?.let { entries(it.days).associateBy { d -> d.getString("date") } }.orEmpty()
@@ -142,43 +179,81 @@ internal object DayVolumes {
             }
             store.put(path, source); uploaded += source.length()
         }
+        window.dates?.let { changed -> oldDays.filterKeys { it !in changed }.toSortedMap().values.forEach(days::put) }
         rows.filterKeys { it != "state" }.forEach { (date, file) ->
+            checkActive()
             val fingerprint = BackupArchive.sha(file)
             val path = "days/resound-day-$date.zip$suffix"
             val prior = oldDays[date]
             if (prior != null && old!!.encrypted == encrypted && prior.getString("fingerprint") == fingerprint &&
-                prior.getInt("schema") == version && store.exists(path)) {
+                prior.getInt("schema") <= CaptureDatabase.VERSION && store.exists(path)) {
                 // 通常只发 HEAD；只有上次中断留下恢复副本时，才回读核对同名内容。
-                if (!store.exists(previousPath(path, prior.getString("sha256")))) { days.put(prior); return@forEach }
+                if (!store.exists(previousPath(path, prior.getString("sha256")))) { days.put(prior.put("schema", minOf(prior.getInt("schema"), version))); return@forEach }
                 val existing = File(work, "check-$date")
                 check(store.read(path, existing))
-                if (BackupArchive.sha(existing) == prior.getString("sha256")) { days.put(prior); return@forEach }
+                if (BackupArchive.sha(existing) == prior.getString("sha256")) { days.put(prior.put("schema", minOf(prior.getInt("schema"), version))); return@forEach }
             }
             val dir = File(work, "day-$date").apply { mkdirs() }; file.copyTo(File(dir, "rows.jsonl"))
-            val zip = File(work, "$date.zip"); zip(dir, zip)
-            val archive = BackupEncryption.prepare(zip, passphrase)
+            val zip = File(work, "$date.zip"); zip(dir, zip, checkActive)
+            val archive = BackupEncryption.prepare(zip, passphrase,checkActive)
             publish(path, archive, prior)
             days.put(fileInfo(archive, path).put("date", date).put("fingerprint", fingerprint).put("schema", version))
         }
         // 声纹特征文件按“生成那天”打成每天一个包：坚果云对请求次数有限制，几百个小文件逐个传会被限流（503）
-        val featureRoot = File(context.applicationInfo.dataDir, BackupArchive.FEATURES)
         val oldFeatures = old?.let { entries(it.manifest.getJSONArray("features")).associateBy { f -> f.optString("date") } }.orEmpty()
-        featureRoot.listFiles().orEmpty().filter { it.isFile && BackupArchive.allowed(BackupArchive.FEATURES + it.name) }
-            .groupBy { java.time.Instant.ofEpochMilli(it.lastModified()).atZone(DayVolumeRows.zone).toLocalDate().toString() }
-            .toSortedMap().forEach { (date, files) ->
-                val list = files.sortedBy { it.name }.map { it.name to BackupArchive.sha(it) }
+        val touched = window.featureNames
+        val groups = sortedMapOf<String, MutableList<File>>()
+        fun add(file: File) {
+            if (file.isFile && BackupArchive.allowed(BackupArchive.FEATURES + file.name))
+                groups.getOrPut(DayVolumeRows.day(file.lastModified())) { mutableListOf() }.add(file)
+        }
+        if (touched == null) {
+            if (featureRoot.exists()) checkNotNull(featureRoot.listFiles()).forEach(::add)
+        } else {
+            touched.forEach { name -> require(BackupArchive.allowed(BackupArchive.FEATURES + name)); add(File(featureRoot, name)) }
+            for ((date, prior) in oldFeatures) {
+                if (touched.isEmpty()) { features.put(prior); continue }
+                val listing = entries(prior.getJSONArray("files"))
+                if (date !in groups && listing.none { it.getString("name") in touched }) {
+                    features.put(prior)
+                } else for (item in listing) {
+                    val name = item.getString("name")
+                    require(BackupArchive.allowed(BackupArchive.FEATURES + name))
+                    if (name !in touched) {
+                        groups.getOrPut(date) { mutableListOf() }.add(File(featureRoot, name))
+                    }
+                }
+            }
+        }
+        groups.forEach { (date, files) ->
+                val dir = File(work, "features-$date").apply { mkdirs() }
+                val listing = JSONArray()
+                val known = oldFeatures[date]?.let { entries(it.getJSONArray("files")).associateBy { item -> item.getString("name") } }.orEmpty()
+                val list = files.sortedBy { it.name }.map { file ->
+                    val staged = File(dir, file.name)
+                    val (modified, previousHash) = app.resound.voiceprint.FeatureChanges.snapshot(featureRoot, file.name) { pending ->
+                        val time = file.lastModified()
+                        file.copyTo(staged)
+                        val entry = known[file.name]?.takeIf {
+                            touched != null && file.name !in touched && !pending &&
+                                it.optLong("modified") == time && it.optLong("bytes") == staged.length()
+                        }
+                        time to entry?.getString("sha256")
+                    }
+                    val sha = previousHash ?: BackupArchive.sha(staged)
+                    listing.put(JSONObject().put("name", file.name).put("sha256", sha)
+                        .put("modified", modified).put("bytes", staged.length()))
+                    file.name to sha
+                }
                 val fingerprint = BackupArchive.sha(File(work, "features-$date.txt").apply {
                     writeText(list.joinToString("\n") { (n, h) -> "$n $h" }) })
                 val path = "features/resound-features-$date.zip$suffix"
                 val prior = oldFeatures[date]
-                val listing = JSONArray(list.map { (n, h) -> JSONObject().put("name", n).put("sha256", h) })
                 if (prior != null && old!!.encrypted == encrypted && prior.getString("fingerprint") == fingerprint && store.exists(path)) {
-                    features.put(prior); return@forEach
+                    features.put(prior.put("files", listing)); return@forEach
                 }
-                val dir = File(work, "features-$date").apply { mkdirs() }
-                files.forEach { it.copyTo(File(dir, it.name), true) }
-                val zip = File(work, "features-$date.zip"); zip(dir, zip)
-                val archive = BackupEncryption.prepare(zip, passphrase)
+                val zip = File(work, "features-$date.zip"); zip(dir, zip, checkActive)
+                val archive = BackupEncryption.prepare(zip, passphrase,checkActive)
                 publish(path, archive, prior)
                 features.put(fileInfo(archive, path).put("date", date).put("fingerprint", fingerprint).put("files", listing))
             }
@@ -187,23 +262,24 @@ internal object DayVolumes {
         val featurePaths = entries(features).map { it.getString("path") }.toSet()
         val removed = oldDays.values.filter { it.getString("path") !in currentPaths } +
             oldFeatures.values.filter { it.getString("path") !in featurePaths }
-        val liveRecoveries = (entries(days) + entries(features)).map {
-            previousPath(it.getString("path"), it.getString("sha256"))
-        }.toSet()
+        val removedRecoveries = removed.map { previousPath(it.getString("path"), it.getString("sha256")) }
+        val liveRecoveries = referencedRecoveries(previous + removedRecoveries,entries(days) + entries(features))
         val cleanup = (removed.map { it.getString("path") } + previous +
-            removed.map { previousPath(it.getString("path"), it.getString("sha256")) } +
+            removedRecoveries +
             stateName(!encrypted) + if (at - startedAt >= WEEK)
                 store.legacy().filter { it.startsWith("resound-") && BackupNames.metadata(it) != null } else emptyList()).toSet() - liveRecoveries
         val manifest = JSONObject().put("format", FORMAT).put("schema", version).put("at", at)
-            .put("startedAt", startedAt).put("encrypted", encrypted)
-            .put("includesSecrets", true).put("uploadedPayloadBytes", uploaded).put("days", days).put("features", features)
+            .put("target", target).put("checkpoint", token).put("startedAt", startedAt).put("encrypted", encrypted)
+            .put("includesSecrets", true).put("uploadedPayloadBytes", uploaded).put("days", JSONArray(entries(days).sortedBy { it.getString("date") })).put("features", features)
             .put("pendingDeletes", JSONArray(cleanup.sorted()))
         manifest.put("files", JSONArray(stateDir.walkTopDown().filter { it.isFile }.map { fileInfo(it, it.relativeTo(stateDir).invariantSeparatorsPath) }.toList()))
         File(stateDir, "manifest.json").writeText(DayVolumeRows.canonical(manifest))
-        val stateZip = File(work, "state.zip"); zip(stateDir, stateZip)
-        val stateFile = BackupEncryption.prepare(stateZip, passphrase)
+        val stateZip = File(work, "state.zip"); zip(stateDir, stateZip,checkActive)
+        val stateFile = BackupEncryption.prepare(stateZip, passphrase,checkActive)
         store.put(stateName(encrypted), stateFile) // 最后提交清单，之后才允许删除。
         // 清理意图随状态提交。断网/进程中断后，下次先重试，不能遗留隐私删除的日分卷。
+        if (rememberTarget) runBlocking { database.writeSql("INSERT OR REPLACE INTO volume_checkpoints(target,token,revision) SELECT ?,?,? FROM volume_structure WHERE since<=?",
+            arrayOf(target, token, window.revision, window.revision)) }
         cleanup.forEach(store::delete)
         return State(manifest, stateDir, stateFile.length()).summary()
     }
@@ -248,10 +324,10 @@ internal object DayVolumes {
         }
         File(verified, "day-volumes").writeText("37")
     }
-    fun export(context: Context, database: CaptureDatabase, work: File, target: File, passphrase: String?) {
+    fun export(context: Context, database: CaptureDatabase, work: File, target: File, passphrase: String?, checkActive: ()->Unit = {}) {
         val bundle = File(work, "bundle").apply { mkdirs() }
-        sync(context, database, DirectoryVolumeStore(bundle), File(work, "generate"), passphrase)
-        zip(bundle, target)
+        sync(context, database, DirectoryVolumeStore(bundle), File(work, "generate"), passphrase, rememberTarget = false, checkActive=checkActive)
+        zip(bundle, target,checkActive)
     }
     fun isBundle(file: File): Boolean = ZipInputStream(file.inputStream().buffered()).use { input ->
         var found = false

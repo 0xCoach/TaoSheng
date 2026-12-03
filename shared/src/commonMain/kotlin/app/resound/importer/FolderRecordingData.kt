@@ -5,7 +5,7 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName="folder_recordings", indices=[Index("startAt"), Index("number"), Index(value=["folderId","documentUri"], unique=true)])
+@Entity(tableName="folder_recordings", indices=[Index("importRecordId"), Index("pendingId"), Index(value = ["backfill", "notified"]), Index("startAt"), Index("number"), Index(value=["folderId","documentUri"], unique=true)])
 data class FolderRecordingRow(
     @PrimaryKey(autoGenerate=true) val id: Long = 0,
     val folderId: String, val documentUri: String, val fingerprint: String? = null,
@@ -39,10 +39,14 @@ interface FolderRecordingDao {
     @Query("DELETE FROM folder_recordings WHERE folderId = :id AND state != 'Imported'") suspend fun removeFolder(id: String)
     @Query("UPDATE folder_recordings SET importRecordId = :record, state = 'Imported' WHERE pendingId = :pending") suspend fun attached(pending: String, record: Long)
     @Query("UPDATE folder_recordings SET notified = 1 WHERE folderId = :folder AND backfill = 1") suspend fun notified(folder: String)
-    @Query("SELECT l.id FROM transcript_lines l JOIN segments s ON s.id = l.segmentId JOIN folder_recordings f ON f.importRecordId = s.importRecordId WHERE f.backfill = 1 AND f.startAt < :today")
-    suspend fun quietLines(today: Long): List<Long>
-    @Query("SELECT r.cardId FROM import_records r JOIN folder_recordings f ON f.importRecordId = r.id WHERE f.backfill = 1 AND f.startAt < :today AND r.cardId IS NOT NULL")
-    suspend fun quietCards(today: Long): List<Long>
+    @Query("SELECT l.id FROM transcript_lines l JOIN segments s ON s.id = l.segmentId JOIN folder_recordings f ON f.importRecordId = s.importRecordId WHERE l.id IN (:ids) AND f.backfill = 1 AND f.startAt < :today")
+    suspend fun quietLines(today: Long, ids:List<Long>): List<Long>
+    @Query("""SELECT DISTINCT l.eventId FROM transcript_lines l CROSS JOIN segments s ON s.id=l.segmentId
+        CROSS JOIN folder_recordings f ON f.importRecordId=s.importRecordId
+        WHERE l.eventId IN (:ids) AND f.backfill=1 AND f.startAt<:today""")
+    suspend fun quietEvents(today:Long,ids:List<Long>):List<Long>
+    @Query("SELECT r.cardId FROM import_records r CROSS JOIN folder_recordings f ON f.importRecordId = r.id WHERE f.backfill = 1 AND f.startAt < :today AND r.cardId IN (:ids)")
+    suspend fun quietCards(today: Long,ids:List<Long>): List<Long>
 }
 
 object FolderRecordingSchema {

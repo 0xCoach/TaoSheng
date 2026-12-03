@@ -461,7 +461,7 @@ class VoiceprintRepositoryTest {
     private fun installCleanup() {
         val prefs = context.getSharedPreferences("sample-cleanup-test", Context.MODE_PRIVATE)
         prefs.edit().putInt("originalRetentionDays", 1).commit()
-        val cleaner = app.resound.transcribe.LocalOriginalAudio(db.transcribe(), prefs, scope,
+        val cleaner = app.resound.transcribe.LocalOriginalAudio(db, prefs, scope,
             guard = { block -> repository.withAudioCleanup(block) },
             playback = app.resound.transcribe.PlaybackCaptureHold(scope, {}), now = { clock })
         repository.cleanupOriginalAudio = { cleaner.cleanup(); Unit }

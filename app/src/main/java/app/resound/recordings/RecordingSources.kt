@@ -10,7 +10,7 @@ import java.util.zip.*
 import kotlinx.coroutines.*
 
 internal data class RecordingSource(override val row: SegmentWithLines, override val excluded: Boolean = false, override val eventTitle: String? = null, val call: Boolean = false) : RecordingSourceFields {
-    fun keep(expiresAt: Long = Long.MAX_VALUE) = KeepRecording(id, day.toString(), file.length(), expiresAt, excluded, speech, call, row.segment.sourceId == "import")
+    fun keep(expiresAt: Long = Long.MAX_VALUE) = KeepRecording(id, day.toString(), row.segment.sizeBytes, expiresAt, excluded, speech, call, row.segment.sourceId == "import")
     val dailyLines get() = row.lines.filter { it.text.isNotBlank() }.sortedWith(compareBy({ it.startAt }, { it.id })).joinToString("\n") {
         val clock = Instant.ofEpochMilli(it.startAt).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm:ss"))
         "[$clock] ${RecordingTextRules.speakerLabel(it.speakerName, it.speakerTag)}：${it.text}"
@@ -27,16 +27,29 @@ internal data class RecordingSource(override val row: SegmentWithLines, override
     val speech get() = RecordingTextRules.speech(this)
 }
 
-internal class RecordingSources(private val database: CaptureDatabase, root: File, includeImports: Boolean = false) {
+internal class RecordingSources(private val database: CaptureDatabase, private val root: File, includeImports: Boolean = false) {
     private val queries = RecordingSourceQueries(database) {
         val bases = listOfNotNull(root, if (includeImports) File(root.parentFile, "import-segments") else null).map { it.canonicalPath + File.separator }
         val accept: (String) -> Boolean = { path -> File(path).extension.lowercase() in (if (includeImports) setOf("ogg", "m4a") else setOf("ogg")) && bases.any { File(path).canonicalPath.startsWith(it) } }
         accept
     }
-    suspend fun load() = queries.load().map {
-        RecordingSource(it.row, it.excluded, it.eventTitle, it.row.segment.importRecordId?.let { id -> database.imports().get(id)?.kind == "Call" } == true)
+    suspend fun load(range: RecordingRange? = null): List<RecordingSource> {
+        return loadSince(range?.startMillis() ?: Long.MIN_VALUE, range?.endMillis() ?: Long.MAX_VALUE)
     }
-    suspend fun metadata(exclusions: Boolean) = queries.metadata(exclusions).map { RecordingSource(it.row, it.excluded, it.eventTitle) }
+    suspend fun loadSince(start: Long, end: Long = Long.MAX_VALUE, extraIds: Set<Long> = emptySet()): List<RecordingSource> {
+        val rows = queries.load(start, end, extraIds)
+        val calls = rows.mapNotNull { it.row.segment.importRecordId }.distinct().chunked(500)
+            .flatMap { database.imports().callIds(it) }.toSet()
+        return rows.map { RecordingSource(it.row, it.excluded, it.eventTitle, it.row.segment.importRecordId in calls) }
+    }
+    suspend fun metadata(exclusions: Boolean, range: RecordingRange? = null) =
+        queries.metadata(range?.startMillis() ?: Long.MIN_VALUE, range?.endMillis() ?: Long.MAX_VALUE, exclusions)
+            .map { RecordingSource(it.row, it.excluded, it.eventTitle) }
+    suspend fun days(): List<LocalDate> {
+        val dao = database.transcribe()
+        app.resound.transcribe.checkOriginalFiles(dao)
+        return dao.recordingDays(root.canonicalPath + File.separator).map(LocalDate::parse)
+    }
 }
 
 internal object RecordingZip {

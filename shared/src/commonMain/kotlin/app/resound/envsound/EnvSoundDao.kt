@@ -16,23 +16,19 @@ data class EnvSoundRow(@PrimaryKey val segmentId: Long, val startAt: Long, val e
 interface EnvSoundDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insert(row: EnvSoundRow)
     @Query("SELECT * FROM env_sounds WHERE segmentId = :id") suspend fun get(id: Long): EnvSoundRow?
-    @Query("SELECT * FROM env_sounds WHERE startAt < :end AND endAt > :start AND reportedWrong = 0 ORDER BY startAt")
+    @Query("SELECT * FROM env_sounds WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='env_sounds'), 1e25) AND startAt < :end AND endAt > :start AND reportedWrong = 0 ORDER BY startAt")
     suspend fun between(start: Long, end: Long): List<EnvSoundRow>
-    @Transaction
-    @Query("SELECT * FROM env_sounds ORDER BY startAt") fun observe(): Flow<List<EnvSoundRow>>
-    @Transaction
-    @Query("SELECT * FROM memory_events WHERE deleted = 0 ORDER BY startAt DESC") fun events(): Flow<List<MemoryEventEntity>>
-    @Query("SELECT * FROM env_sounds WHERE startAt < :end AND endAt > :start ORDER BY startAt")
+    @Query("SELECT * FROM env_sounds WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='env_sounds'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt")
     fun observeBetween(start: Long, end: Long): Flow<List<EnvSoundRow>>
-    @Query("SELECT * FROM env_sounds WHERE startAt < :end AND endAt > :start ORDER BY startAt")
+    @Query("SELECT * FROM env_sounds WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='env_sounds'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt")
     suspend fun presentationRows(start: Long, end: Long): List<EnvSoundRow>
     @Query("SELECT * FROM env_sounds WHERE startAt >= :start ORDER BY startAt")
     fun observeSince(start: Long): Flow<List<EnvSoundRow>>
     @Query("SELECT * FROM env_sounds WHERE startAt >= :start ORDER BY startAt")
     suspend fun since(start: Long): List<EnvSoundRow>
-    @Query("SELECT * FROM memory_events WHERE deleted = 0 AND startAt < :end AND endAt > :start ORDER BY startAt DESC")
+    @Query("SELECT * FROM memory_events WHERE deleted = 0 AND startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='memory_events'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt DESC")
     fun eventsBetween(start: Long, end: Long): Flow<List<MemoryEventEntity>>
-    @Query("SELECT * FROM memory_events WHERE deleted = 0 AND startAt < :end AND endAt > :start ORDER BY startAt DESC")
+    @Query("SELECT * FROM memory_events WHERE deleted = 0 AND startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='memory_events'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt DESC")
     suspend fun presentationEvents(start: Long, end: Long): List<MemoryEventEntity>
     @Query("SELECT * FROM memory_events WHERE deleted = 0 AND id = :id")
     suspend fun presentationEvent(id: Long): MemoryEventEntity?
@@ -40,5 +36,5 @@ interface EnvSoundDao {
     @Query("UPDATE env_sounds SET reportedWrong = 1, reason = CASE WHEN verdict IN ('Skipped','Skippable') THEN NULL ELSE reason END, verdict = CASE WHEN verdict IN ('Skipped','Skippable') THEN 'Keep' ELSE verdict END WHERE segmentId = :id") suspend fun wrong(id: Long)
     @Query("UPDATE segments SET status = 'Pending', attempts = 0, completedAt = NULL, error = NULL, nextRetryAt = NULL, firstFailedAt = NULL WHERE id = :id AND status = 'SkippedEnv'") suspend fun requeue(id: Long): Int
     @Query("UPDATE segments SET status = 'Pending', attempts = 0, completedAt = NULL, error = NULL, nextRetryAt = NULL, firstFailedAt = NULL WHERE id = :id AND status IN ('SkippedEnv', 'Failed', 'Quiet', 'Abandoned')") suspend fun requeueCorrection(id: Long): Int
-    @Query("SELECT EXISTS(SELECT 1 FROM env_sounds WHERE startAt < :end AND endAt > :start AND markMedia = 1 AND reportedWrong = 0)") suspend fun media(start: Long, end: Long): Boolean
+    @Query("SELECT EXISTS(SELECT 1 FROM env_sounds WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='env_sounds'), 1e25) AND startAt < :end AND endAt > :start AND markMedia = 1 AND reportedWrong = 0)") suspend fun media(start: Long, end: Long): Boolean
 }

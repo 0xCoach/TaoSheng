@@ -108,18 +108,18 @@ class TableObservers182Benchmark {
                 watch("queue", db.transcribe().observeSegments()) { rows -> rows.count { it.status == "Pending" }; rows.size }
                 watch("failure", db.transcribe().observeSegments()) { rows -> rows.filter { it.status == "Failed" }; rows.size }
                 watch("topic-progress", db.transcribe().observeSegments()) { rows -> rows.map { Triple(it.id,it.status,it.voiceprintProcessedAt) }; rows.size }
-                watch("env-rows", db.envSound().observe()) { it.size }
-                watch("env-events", db.envSound().events()) { it.size }
+                watch("env-rows", db.envSound().observeSince(Long.MIN_VALUE)) { it.size }
+                watch("env-events", db.envSound().eventsBetween(Long.MIN_VALUE, Long.MAX_VALUE)) { it.size }
                 watch("asr-usage", db.transcribe().observeUsage()) { it.size }
                 watch("llm-usage", db.memory().observeUsage()) { it.size }
                 watch("imports", db.imports().observe()) { rows -> rows.size + rows.sumOf { it.segments.size } }
                 watch("topic-current", db.topics().observeAll()) { rows -> rows.size + rows.sumOf { it.spans.size + it.marks.size } }
                 watch("topic-checkpoints", db.topics().observeAll()) { rows -> rows.size + rows.sumOf { it.spans.size + it.marks.size } }
-                watch("voice-input", db.voiceInput().observed()) { it.size }
+                watch("voice-input", db.voiceInput().changes().map { app.resound.capture.VoiceInputApps(db).read() }) { it.size }
                 watch("health-log", db.capture().events(0, Long.MAX_VALUE)) { it.size }
                 watch("skills", db.skills().runs()) { it.size }
             } else {
-                watch("voiceprint", db.transcribe().observeVoiceprintCounts()) { 1 }
+                watch("voiceprint", db.observeVoiceprintCounts()) { 1 }
                 watch("queue", db.transcribe().observeQueueCounts()) { 1 }
                 watch("failure", db.transcribe().observeFailedSegments()) { it.size }
                 watch("topic-gate", db.topics().observePendingIds()) { it.size }

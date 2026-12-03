@@ -15,18 +15,27 @@ internal interface VolumeStore {
 
 internal data class VolumeFile(val path: String, val bytes: Long, val modifiedAt: Long)
 
-internal fun volumePath(path: String): Boolean = historyPath(path) || objectPath(path) || legacyVolumePath(path) ||
-    path.matches(Regex("device-archives/[a-f0-9]{64}[.](bin|json)"))
-internal fun objectPath(path: String) = path.matches(Regex("objects/[a-f0-9]{64}[.]bin"))
-internal fun historyPath(path: String) = path.matches(Regex("history/resound-point-[0-9]{13,16}-[0-9]{1,16}-[a-f0-9]{12}-[ep][.]json"))
+private val deviceArchive = Regex("device-archives/[a-f0-9]{64}[.](bin|json)")
+private val contentObject = Regex("objects/[a-f0-9]{64}[.]bin")
+private val historyPoint = Regex("history/resound-point-[0-9]{13,16}-[0-9]{1,16}-[a-f0-9]{12}-[ep][.]json")
+private val dayVolume = Regex("days/resound-day-\\d{4}-\\d{2}-\\d{2}[.]zip([.]enc)?")
+private val featureFile = Regex("features/[a-f0-9]{64}[.]bin([.]enc)?")
+private val featureVolume = Regex("features/resound-features-\\d{4}-\\d{2}-\\d{2}[.]zip([.]enc)?")
+private val previousVolume = Regex("(days|features)/[.]previous-[a-f0-9]{64}[.](zip|bin)([.]enc)?")
+private val sha256Pattern = Regex("[a-f0-9]{64}")
+
+internal fun volumePath(path: String): Boolean = path == HistoryVolumes.GC_MARKER || historyPath(path) || objectPath(path) || legacyVolumePath(path) ||
+    path.matches(deviceArchive)
+internal fun objectPath(path: String) = path.matches(contentObject)
+internal fun historyPath(path: String) = path.matches(historyPoint)
 internal fun legacyVolumePath(path: String): Boolean = path in setOf("resound-state.zip", "resound-state.zip.enc") ||
-    path.matches(Regex("days/resound-day-\\d{4}-\\d{2}-\\d{2}[.]zip([.]enc)?")) ||
-    path.matches(Regex("features/[a-f0-9]{64}[.]bin([.]enc)?")) ||
-    path.matches(Regex("features/resound-features-\\d{4}-\\d{2}-\\d{2}[.]zip([.]enc)?")) ||
-    path.matches(Regex("(days|features)/[.]previous-[a-f0-9]{64}[.](zip|bin)([.]enc)?"))
+    path.matches(dayVolume) ||
+    path.matches(featureFile) ||
+    path.matches(featureVolume) ||
+    path.matches(previousVolume)
 
 internal fun previousPath(path: String, hash: String): String {
-    require(hash.matches(Regex("[a-f0-9]{64}")))
+    require(hash.matches(sha256Pattern))
     return path.substringBefore('/') + "/.previous-$hash." + path.substringAfterLast('/').substringAfter('.')
 }
 

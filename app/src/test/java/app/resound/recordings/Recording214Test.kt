@@ -182,6 +182,9 @@ class Recording214Test {
         assertTrue(runtime.pendingDeletes.first().isEmpty())
         assertFalse(File(context.filesDir,"recording-uploads/pending-deletes.json").exists())
         assertEquals(before, File(context.filesDir,"recording-uploads/$id.json").readText())
+        val reopened=RecordingUploadState(File(context.filesDir,"recording-uploads/$id.json"))
+        assertTrue(reopened.uploaded(1))
+        assertEquals(0,reopened.dirtyDays.length())
     }
     @Test fun legacyAutoDeleteEntriesBecomeManual() = runBlocking {
         // 旧版本留下的“正在删”条目：不再去删远端，转成“需要你自己删”。

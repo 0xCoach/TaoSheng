@@ -58,7 +58,16 @@ internal object BackupRestore {
             try {
                 val migrated = CaptureDatabase.open(context, File(verified, BackupArchive.DATABASE).absolutePath)
                 try {
-                    runBlocking { migrated.checkpoint("TRUNCATE") }
+                    runBlocking {
+                        // 整库 ZIP 可能携带来源手机的本地文件状态和远端备份水位。
+                        migrated.writeTransaction {
+                            migrated.writeSql("UPDATE segments SET localAudio=0 WHERE localAudio!=0")
+                            if (migrated.readSql("SELECT 1 FROM sqlite_master WHERE name='volume_checkpoints'") { it.step() }) {
+                                migrated.writeSql("DELETE FROM volume_checkpoints")
+                            }
+                        }
+                        migrated.checkpoint("TRUNCATE")
+                    }
                 } finally { migrated.close() }
                 listOf("-wal", "-shm", "-journal", ".lck").forEach { File(File(verified, BackupArchive.DATABASE).path + it).delete() }
             } catch (caught: Exception) {

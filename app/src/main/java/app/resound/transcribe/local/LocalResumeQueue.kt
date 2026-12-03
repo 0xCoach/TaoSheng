@@ -16,6 +16,12 @@ internal class LocalResumeQueue(private val context: Context) {
         PipelineTimes.record(context, "192续转 原因=$it")
     }
     private fun key(id: Long) = "segment:$id"
+    suspend fun prepare(dao: app.resound.data.TranscribeDao, default: TranscribeSource?) {
+        val ids=files.segmentIds()
+        val rows=if (ids==null) dao.resumeCandidates(default?.name,TranscribeSource.entries.filter { it.canRunOffline }.map { it.name })
+            else ids.chunked(400).flatMap { dao.segmentsByIds(it) }
+        prepare(rows,default)
+    }
     fun prepare(rows: List<SegmentEntity>, default: TranscribeSource?) {
         val local = rows.filter { (it.asrSource?.let(TranscribeSource::valueOf) ?: default)?.canRunOffline == true &&
             it.status in setOf("Pending", "Running", "Failed") && File(it.path).isFile }

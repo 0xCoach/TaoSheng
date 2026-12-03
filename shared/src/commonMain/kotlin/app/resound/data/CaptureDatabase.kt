@@ -49,7 +49,7 @@ import androidx.room.*
 import androidx.room.migration.Migration
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "segments", indices = [Index("startAt"), Index(value = ["path"], unique = true), Index("importRecordId"), Index(value = ["status",
+@Entity(tableName = "segments", indices = [Index(value = ["localAudio", "startAt"]), Index(value = ["sourceId", "status"]), Index("startAt"), Index(value = ["path"], unique = true), Index("importRecordId"), Index(value = ["status",
     "voiceprintProcessedAt"])], foreignKeys = [ForeignKey(entity = ImportRecordRow::class, parentColumns = ["id"], childColumns = ["importRecordId"], onDelete = ForeignKey.SET_NULL)])
 data class SegmentEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val startAt: Long, val endAt: Long,
     val sourceId: String, val path: String, val sizeBytes: Long, val status: String = "Pending",
@@ -60,7 +60,9 @@ data class SegmentEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val 
     /** null 为升级前尚未确定；首次转写按录音开始时刻固化。 */
     val separateSpeakers: Boolean? = null, val importRecordId: Long? = null, val importChannel: Int? = null, val speakerCount: Int? = null,
     /** 外放「仍要转写」片段的整理闸：0 正常；1 暂不参与整理；2 用户已放行。 */
-    @ColumnInfo(defaultValue = "0") val playbackDigest: Int = 0, val speakerIntervals: String? = null)
+    @ColumnInfo(defaultValue = "0") val playbackDigest: Int = 0, val speakerIntervals: String? = null,
+    /** 本机原声核验状态。0 待核验，1 存在，-1 已清理。日卷恢复后重新核验。 */
+    @ColumnInfo(defaultValue = "0") val localAudio: Int = 0)
 @Entity(tableName = "watchdog", indices = [Index("at")])
 data class EventEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val at: Long, val type: String,
     val detail: String?, val batteryPercent: Int?, val charging: Boolean?, val gapStart: Long? = null, val gapEnd: Long? = null)
@@ -89,11 +91,11 @@ interface CaptureDao {
     @Query("SELECT * FROM app_power WHERE at >= :start - 1200000 AND at <= :end + 1200000 ORDER BY at, id")
     fun appPowerSamples(start: Long, end: Long): Flow<List<AppPowerEntity>>
     @Transaction
-    @Query("SELECT * FROM segments WHERE startAt < :end AND endAt > :start ORDER BY startAt")
+    @Query("SELECT * FROM segments WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='segments'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt")
     fun segments(start: Long, end: Long): Flow<List<SegmentEntity>>
     @Query("SELECT * FROM watchdog WHERE (at >= :start AND at < :end) OR (gapStart < :end AND gapEnd > :start) ORDER BY at")
     fun events(start: Long, end: Long): Flow<List<EventEntity>>
-    @Query("SELECT * FROM heartbeats WHERE intervalStart < :end AND at > :start ORDER BY at")
+    @Query("SELECT * FROM heartbeats WHERE at <= :end + COALESCE((SELECT duration FROM history_bounds WHERE source='heartbeats'), 1e25) AND intervalStart < :end AND at > :start ORDER BY at")
     fun heartbeats(start: Long, end: Long): Flow<List<HeartbeatEntity>>
     @Query("SELECT * FROM battery WHERE at >= :start AND at < :end ORDER BY at")
     fun batteries(start: Long, end: Long): Flow<List<BatteryEntity>>
@@ -101,7 +103,7 @@ interface CaptureDao {
 
 @Database(entities = [app.resound.night.NightRow::class, app.resound.night.NightEventRow::class, app.resound.night.NightClipRow::class, app.resound.night.NightEnvelopeRow::class, app.resound.night.NightFeedbackRow::class, app.resound.night.NightTagRow::class, app.resound.night.NightTagLink::class, app.resound.night.NightDreamRow::class, app.resound.night.NightPersonalRow::class, app.resound.night.NightWeekRow::class, app.resound.night.NightNoticeRow::class, app.resound.importer.FolderRecordingRow::class, app.resound.marks.MarkRow::class, TopicRow::class, TopicSpanRow::class, TopicMarkRow::class, DeviceTransfer::class, ImportFingerprint::class, FolderObservation::class,
     PrivacyFileCleanup::class, ThingRow::class, ThingRecordRow::class, ThingWatchState::class, ImportRecordRow::class, RedoSnapshotRow::class, SegmentEntity::class,
-    EventEntity::class, HeartbeatEntity::class, BatteryEntity::class,
+    HistoryBound::class, EventEntity::class, HeartbeatEntity::class, BatteryEntity::class,
     TranscriptLineEntity::class, AsrUsageEntity::class, AsrAttemptEntity::class,
     MemoryEventEntity::class, MemoryItemEntity::class, LlmUsageV2Entity::class, AppPowerEntity::class,
     VoiceprintSampleEntity::class, VoiceprintExclusionEntity::class, VoiceprintPersonEntity::class,
@@ -140,7 +142,7 @@ abstract class CaptureDatabase : RoomDatabase() {
     abstract fun screenTime(): ScreenTimeDao
     companion object {
         /** 当前数据库版本；加迁移时同步改这里 */
-        const val VERSION = 46
+        const val VERSION = 47
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: androidx.sqlite.SQLiteConnection) {
@@ -494,12 +496,71 @@ abstract class CaptureDatabase : RoomDatabase() {
                 }
             }
         }
+        val MIGRATION_46_47 = object : Migration(46, 47) {
+            override fun migrate(db: androidx.sqlite.SQLiteConnection) {
+                db.execSQL("CREATE TABLE IF NOT EXISTS `history_bounds` (`source` TEXT NOT NULL, `duration` INTEGER NOT NULL, PRIMARY KEY(`source`))")
+                HistoryBounds.install(db::execSQL)
+                val hasLocalAudio = db.prepare("PRAGMA table_info(segments)").use { c ->
+                    var found = false
+                    while (c.step()) if (c.getText(1) == "localAudio") found = true
+                    found
+                }
+                if (!hasLocalAudio) db.execSQL("ALTER TABLE segments ADD COLUMN localAudio INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_deleted` ON `memory_items` (`deleted`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_editedAt` ON `memory_items` (`editedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_events_createdAt` ON `memory_events` (`createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_screen_events_pkg` ON `screen_events` (`pkg`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_nights_kind_date` ON `nights` (`kind`, `date`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_nights_state_end` ON `nights` (`state`, `end`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_night_events_vetoed_nightId` ON `night_events` (`vetoed`, `nightId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_night_events_kind_nightId_end` ON `night_events` (`kind`, `nightId`, `end`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_night_clips_confirmed_expiresAt` ON `night_clips` (`confirmed`, `expiresAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reviews_endDate` ON `reviews` (`endDate`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_segments_localAudio_startAt` ON `segments` (`localAudio`, `startAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_segments_sourceId_status` ON `segments` (`sourceId`, `status`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transcript_lines_digestedAt_startAt` ON `transcript_lines` (`digestedAt`, `startAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transcript_lines_speakerPersonId_startAt` ON `transcript_lines` (`speakerPersonId`, `startAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_transcript_lines_voiceInputPendingUntil` ON `transcript_lines` (`voiceInputPendingUntil`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_createdAt` ON `memory_items` (`createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_mergedInto` ON `memory_items` (`mergedInto`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_doneAt` ON `memory_items` (`doneAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_lineId` ON `memory_items` (`lineId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_import_records_cardId` ON `import_records` (`cardId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_doneHintLineId` ON `memory_items` (`doneHintLineId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_category_createdAt` ON `memory_items` (`category`, `createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_items_origin_createdAt` ON `memory_items` (`origin`, `createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_events_starred_starredAt` ON `memory_events` (`starred`, `starredAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_memory_events_important_startAt` ON `memory_events` (`important`, `startAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_asr_attempts_segmentId` ON `asr_attempts` (`segmentId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_asr_attempts_at` ON `asr_attempts` (`at`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_voiceprint_samples_personId_createdAt` ON `voiceprint_samples` (`personId`, `createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_voiceprint_samples_sourceLineId` ON `voiceprint_samples` (`sourceLineId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_voiceprint_samples_source_createdAt` ON `voiceprint_samples` (`source`, `createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_folder_recordings_importRecordId` ON `folder_recordings` (`importRecordId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_folder_recordings_pendingId` ON `folder_recordings` (`pendingId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_folder_recordings_backfill_notified` ON `folder_recordings` (`backfill`, `notified`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_skill_cards_at` ON `skill_cards` (`at`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_skill_runs_at` ON `skill_runs` (`at`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ask_conversations_createdAt` ON `ask_conversations` (`createdAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ask_messages_at` ON `ask_messages` (`at`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_reviews_generatedAt` ON `reviews` (`generatedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_topic_marks_at` ON `topic_marks` (`at`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_nights_start` ON `nights` (`start`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_night_events_start` ON `night_events` (`start`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_night_clips_start` ON `night_clips` (`start`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_night_envelope_start` ON `night_envelope` (`start`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_night_feedback_at` ON `night_feedback` (`at`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_night_dreams_at` ON `night_dreams` (`at`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_playback_rows_untilAt` ON `playback_rows` (`untilAt`)")
+            }
+        }
+
         val MIGRATIONS get() = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
             MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17, MIGRATION_17_18,
             MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21, MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27,
             MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31, MIGRATION_31_32, MIGRATION_32_33, MIGRATION_33_34, MIGRATION_34_35, MIGRATION_35_36,
             MIGRATION_36_37, MIGRATION_37_38, MIGRATION_38_39, MIGRATION_39_40, MIGRATION_40_41, MIGRATION_41_42, MIGRATION_42_43, MIGRATION_43_44,
-            MIGRATION_44_45, MIGRATION_45_46)
+            MIGRATION_44_45, MIGRATION_45_46, MIGRATION_46_47)
     }
 }
 

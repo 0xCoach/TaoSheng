@@ -56,8 +56,8 @@ class DayThreadPush200Test {
     }
     @Test fun dawnOnlyPastDaysAndIdenticalContentNotAcknowledgedAgain()= runBlocking {
         val state=state();state.json.put("dayThreadInitialized",true)
-        assertTrue(prepareDayThreads(mutableMapOf(),state,channel,PushSnapshot(),today,3,zones,source).isEmpty())
-        val out=prepareDayThreads(mutableMapOf(),state,channel,PushSnapshot(),today,4,zones,source)
+        assertTrue(prepareDayThreads(mutableMapOf(),state,channel,PushSnapshot(),today,3,zones,source=source).isEmpty())
+        val out=prepareDayThreads(mutableMapOf(),state,channel,PushSnapshot(),today,4,zones,source=source)
         assertEquals(listOf(today.minusDays(1),today.minusDays(2),today.minusDays(3)),out.map { it.date })
         acknowledgeDay(state,out.first(),100);acknowledgeDay(state,out.first(),200)
         assertEquals(100,state.json.getJSONObject("dayThreads").getJSONObject(out.first().date.toString()).getLong("writtenAt"))
@@ -99,7 +99,7 @@ class DayThreadPush200Test {
     }
     @Test fun failedUploadDoesNotAdvanceFingerprint()= runBlocking {
         val state=state()
-        val result=prepareDayThreads(mutableMapOf(),state,channel,PushSnapshot(),today,4,zones,source)
+        val result=prepareDayThreads(mutableMapOf(),state,channel,PushSnapshot(),today,4,zones,source=source)
         assertEquals(7,result.size)
         assertFalse(state.json.has("dayThreads"))
         acknowledgeDay(state,result.first(),123)

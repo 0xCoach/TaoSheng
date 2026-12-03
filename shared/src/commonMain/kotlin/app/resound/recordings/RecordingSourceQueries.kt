@@ -29,12 +29,17 @@ object RecordingTextRules {
 }
 
 class RecordingSourceQueries(private val database: CaptureDatabase, private val acceptPaths: () -> (String) -> Boolean) {
-    suspend fun load(): List<RecordingSourceData> = loadRows(true, true)
-    suspend fun metadata(exclusions: Boolean): List<RecordingSourceData> = loadRows(false, exclusions)
-    private suspend fun loadRows(text: Boolean, exclusions: Boolean): List<RecordingSourceData> {
+    suspend fun load(start: Long, end: Long, extraIds: Set<Long> = emptySet()): List<RecordingSourceData> = loadRows(start, end, true, true, extraIds)
+    suspend fun metadata(start: Long, end: Long, exclusions: Boolean): List<RecordingSourceData> = loadRows(start, end, false, exclusions)
+    private suspend fun loadRows(start: Long, end: Long, text: Boolean, exclusions: Boolean, extraIds: Set<Long> = emptySet()): List<RecordingSourceData> {
         val dao = database.transcribe()
         val accept = acceptPaths()
-        val segments = dao.allAudio().filter { accept(it.path) }
+        val current = dao.recordingRange(start, end)
+        val older = if (extraIds.isEmpty() || start == Long.MIN_VALUE) emptyList() else {
+            val inRange = current.mapTo(mutableSetOf()) { it.id }
+            (extraIds - inRange).chunked(500).flatMap { dao.segmentsByIds(it) }
+        }
+        val segments = (current + older).filter { accept(it.path) }
         val rows = if (text) segments.map { it.id }.chunked(400).flatMap { dao.exportSegments(it) }
             else segments.map { SegmentWithLines(it, emptyList()) }
         return rows.map { row ->

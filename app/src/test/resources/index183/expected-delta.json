@@ -39,18 +39,18 @@
   ],
   "version": {
     "oldLine": "user_version=33",
-    "newLine": "user_version=46",
+    "newLine": "user_version=47",
     "occurrences": 1
   },
   "identity": {
     "table": "room_master_table",
     "columns": "columns=[\"id\",\"identity_hash\"]",
     "oldRow": "[{\"integer\":42},{\"text\":\"c8e25a89cb4bb9cf5903037158d9d8d3\"}]",
-    "newRow": "[{\"integer\":42},{\"text\":\"ba68b46d6e5fcb7d8ec3a2a8e5763e81\"}]",
+    "newRow": "[{\"integer\":42},{\"text\":\"ceff2aa558c53c5106aebc405f08cf99\"}]",
     "occurrences": 1
   },
   "oldIdentityHash": "c8e25a89cb4bb9cf5903037158d9d8d3",
-  "newIdentityHash": "ba68b46d6e5fcb7d8ec3a2a8e5763e81",
+  "newIdentityHash": "ceff2aa558c53c5106aebc405f08cf99",
   "oldSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
     "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c8e25a89cb4bb9cf5903037158d9d8d3')"
@@ -213,6 +213,288 @@
       "name": "sqlite_autoindex_night_weeks_1",
       "table": "night_weeks",
       "row": "[\"index\",\"sqlite_autoindex_night_weeks_1\",\"night_weeks\",null]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_ask_conversations_createdAt",
+      "table": "ask_conversations",
+      "row": "[\"index\",\"index_ask_conversations_createdAt\",\"ask_conversations\",\"CREATE INDEX `index_ask_conversations_createdAt` ON `ask_conversations` (`createdAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_ask_messages_at",
+      "table": "ask_messages",
+      "row": "[\"index\",\"index_ask_messages_at\",\"ask_messages\",\"CREATE INDEX `index_ask_messages_at` ON `ask_messages` (`at`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_asr_attempts_at",
+      "table": "asr_attempts",
+      "row": "[\"index\",\"index_asr_attempts_at\",\"asr_attempts\",\"CREATE INDEX `index_asr_attempts_at` ON `asr_attempts` (`at`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_asr_attempts_segmentId",
+      "table": "asr_attempts",
+      "row": "[\"index\",\"index_asr_attempts_segmentId\",\"asr_attempts\",\"CREATE INDEX `index_asr_attempts_segmentId` ON `asr_attempts` (`segmentId`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_folder_recordings_backfill_notified",
+      "table": "folder_recordings",
+      "row": "[\"index\",\"index_folder_recordings_backfill_notified\",\"folder_recordings\",\"CREATE INDEX `index_folder_recordings_backfill_notified` ON `folder_recordings` (`backfill`, `notified`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_folder_recordings_importRecordId",
+      "table": "folder_recordings",
+      "row": "[\"index\",\"index_folder_recordings_importRecordId\",\"folder_recordings\",\"CREATE INDEX `index_folder_recordings_importRecordId` ON `folder_recordings` (`importRecordId`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_folder_recordings_pendingId",
+      "table": "folder_recordings",
+      "row": "[\"index\",\"index_folder_recordings_pendingId\",\"folder_recordings\",\"CREATE INDEX `index_folder_recordings_pendingId` ON `folder_recordings` (`pendingId`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_memory_events_important_startAt",
+      "table": "memory_events",
+      "row": "[\"index\",\"index_memory_events_important_startAt\",\"memory_events\",\"CREATE INDEX `index_memory_events_important_startAt` ON `memory_events` (`important`, `startAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_memory_events_starred_starredAt",
+      "table": "memory_events",
+      "row": "[\"index\",\"index_memory_events_starred_starredAt\",\"memory_events\",\"CREATE INDEX `index_memory_events_starred_starredAt` ON `memory_events` (`starred`, `starredAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_memory_items_category_createdAt",
+      "table": "memory_items",
+      "row": "[\"index\",\"index_memory_items_category_createdAt\",\"memory_items\",\"CREATE INDEX `index_memory_items_category_createdAt` ON `memory_items` (`category`, `createdAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_memory_items_createdAt",
+      "table": "memory_items",
+      "row": "[\"index\",\"index_memory_items_createdAt\",\"memory_items\",\"CREATE INDEX `index_memory_items_createdAt` ON `memory_items` (`createdAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_import_records_cardId",
+      "table": "import_records",
+      "row": "[\"index\",\"index_import_records_cardId\",\"import_records\",\"CREATE INDEX `index_import_records_cardId` ON `import_records` (`cardId`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_memory_items_doneAt",
+      "table": "memory_items",
+      "row": "[\"index\",\"index_memory_items_doneAt\",\"memory_items\",\"CREATE INDEX `index_memory_items_doneAt` ON `memory_items` (`doneAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_memory_items_doneHintLineId",
+      "table": "memory_items",
+      "row": "[\"index\",\"index_memory_items_doneHintLineId\",\"memory_items\",\"CREATE INDEX `index_memory_items_doneHintLineId` ON `memory_items` (`doneHintLineId`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_memory_items_lineId",
+      "table": "memory_items",
+      "row": "[\"index\",\"index_memory_items_lineId\",\"memory_items\",\"CREATE INDEX `index_memory_items_lineId` ON `memory_items` (`lineId`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_memory_items_mergedInto",
+      "table": "memory_items",
+      "row": "[\"index\",\"index_memory_items_mergedInto\",\"memory_items\",\"CREATE INDEX `index_memory_items_mergedInto` ON `memory_items` (`mergedInto`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_memory_items_origin_createdAt",
+      "table": "memory_items",
+      "row": "[\"index\",\"index_memory_items_origin_createdAt\",\"memory_items\",\"CREATE INDEX `index_memory_items_origin_createdAt` ON `memory_items` (`origin`, `createdAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_night_clips_start",
+      "table": "night_clips",
+      "row": "[\"index\",\"index_night_clips_start\",\"night_clips\",\"CREATE INDEX `index_night_clips_start` ON `night_clips` (`start`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_night_dreams_at",
+      "table": "night_dreams",
+      "row": "[\"index\",\"index_night_dreams_at\",\"night_dreams\",\"CREATE INDEX `index_night_dreams_at` ON `night_dreams` (`at`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_night_envelope_start",
+      "table": "night_envelope",
+      "row": "[\"index\",\"index_night_envelope_start\",\"night_envelope\",\"CREATE INDEX `index_night_envelope_start` ON `night_envelope` (`start`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_night_events_start",
+      "table": "night_events",
+      "row": "[\"index\",\"index_night_events_start\",\"night_events\",\"CREATE INDEX `index_night_events_start` ON `night_events` (`start`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_night_feedback_at",
+      "table": "night_feedback",
+      "row": "[\"index\",\"index_night_feedback_at\",\"night_feedback\",\"CREATE INDEX `index_night_feedback_at` ON `night_feedback` (`at`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_nights_start",
+      "table": "nights",
+      "row": "[\"index\",\"index_nights_start\",\"nights\",\"CREATE INDEX `index_nights_start` ON `nights` (`start`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_playback_rows_untilAt",
+      "table": "playback_rows",
+      "row": "[\"index\",\"index_playback_rows_untilAt\",\"playback_rows\",\"CREATE INDEX `index_playback_rows_untilAt` ON `playback_rows` (`untilAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_reviews_generatedAt",
+      "table": "reviews",
+      "row": "[\"index\",\"index_reviews_generatedAt\",\"reviews\",\"CREATE INDEX `index_reviews_generatedAt` ON `reviews` (`generatedAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_segments_localAudio_startAt",
+      "table": "segments",
+      "row": "[\"index\",\"index_segments_localAudio_startAt\",\"segments\",\"CREATE INDEX `index_segments_localAudio_startAt` ON `segments` (`localAudio`, `startAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_segments_sourceId_status",
+      "table": "segments",
+      "row": "[\"index\",\"index_segments_sourceId_status\",\"segments\",\"CREATE INDEX `index_segments_sourceId_status` ON `segments` (`sourceId`, `status`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_skill_cards_at",
+      "table": "skill_cards",
+      "row": "[\"index\",\"index_skill_cards_at\",\"skill_cards\",\"CREATE INDEX `index_skill_cards_at` ON `skill_cards` (`at`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_skill_runs_at",
+      "table": "skill_runs",
+      "row": "[\"index\",\"index_skill_runs_at\",\"skill_runs\",\"CREATE INDEX `index_skill_runs_at` ON `skill_runs` (`at`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_topic_marks_at",
+      "table": "topic_marks",
+      "row": "[\"index\",\"index_topic_marks_at\",\"topic_marks\",\"CREATE INDEX `index_topic_marks_at` ON `topic_marks` (`at`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_transcript_lines_digestedAt_startAt",
+      "table": "transcript_lines",
+      "row": "[\"index\",\"index_transcript_lines_digestedAt_startAt\",\"transcript_lines\",\"CREATE INDEX `index_transcript_lines_digestedAt_startAt` ON `transcript_lines` (`digestedAt`, `startAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_transcript_lines_speakerPersonId_startAt",
+      "table": "transcript_lines",
+      "row": "[\"index\",\"index_transcript_lines_speakerPersonId_startAt\",\"transcript_lines\",\"CREATE INDEX `index_transcript_lines_speakerPersonId_startAt` ON `transcript_lines` (`speakerPersonId`, `startAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_transcript_lines_voiceInputPendingUntil",
+      "table": "transcript_lines",
+      "row": "[\"index\",\"index_transcript_lines_voiceInputPendingUntil\",\"transcript_lines\",\"CREATE INDEX `index_transcript_lines_voiceInputPendingUntil` ON `transcript_lines` (`voiceInputPendingUntil`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_voiceprint_samples_personId_createdAt",
+      "table": "voiceprint_samples",
+      "row": "[\"index\",\"index_voiceprint_samples_personId_createdAt\",\"voiceprint_samples\",\"CREATE INDEX `index_voiceprint_samples_personId_createdAt` ON `voiceprint_samples` (`personId`, `createdAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_voiceprint_samples_sourceLineId",
+      "table": "voiceprint_samples",
+      "row": "[\"index\",\"index_voiceprint_samples_sourceLineId\",\"voiceprint_samples\",\"CREATE INDEX `index_voiceprint_samples_sourceLineId` ON `voiceprint_samples` (`sourceLineId`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_voiceprint_samples_source_createdAt",
+      "table": "voiceprint_samples",
+      "row": "[\"index\",\"index_voiceprint_samples_source_createdAt\",\"voiceprint_samples\",\"CREATE INDEX `index_voiceprint_samples_source_createdAt` ON `voiceprint_samples` (`source`, `createdAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "sqlite_autoindex_history_bounds_1",
+      "table": "history_bounds",
+      "row": "[\"index\",\"sqlite_autoindex_history_bounds_1\",\"history_bounds\",null]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_nights_kind_date",
+      "table": "nights",
+      "row": "[\"index\",\"index_nights_kind_date\",\"nights\",\"CREATE INDEX `index_nights_kind_date` ON `nights` (`kind`, `date`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_nights_state_end",
+      "table": "nights",
+      "row": "[\"index\",\"index_nights_state_end\",\"nights\",\"CREATE INDEX `index_nights_state_end` ON `nights` (`state`, `end`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_night_events_vetoed_nightId",
+      "table": "night_events",
+      "row": "[\"index\",\"index_night_events_vetoed_nightId\",\"night_events\",\"CREATE INDEX `index_night_events_vetoed_nightId` ON `night_events` (`vetoed`, `nightId`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_night_events_kind_nightId_end",
+      "table": "night_events",
+      "row": "[\"index\",\"index_night_events_kind_nightId_end\",\"night_events\",\"CREATE INDEX `index_night_events_kind_nightId_end` ON `night_events` (`kind`, `nightId`, `end`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_night_clips_confirmed_expiresAt",
+      "table": "night_clips",
+      "row": "[\"index\",\"index_night_clips_confirmed_expiresAt\",\"night_clips\",\"CREATE INDEX `index_night_clips_confirmed_expiresAt` ON `night_clips` (`confirmed`, `expiresAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_memory_events_createdAt",
+      "table": "memory_events",
+      "row": "[\"index\",\"index_memory_events_createdAt\",\"memory_events\",\"CREATE INDEX `index_memory_events_createdAt` ON `memory_events` (`createdAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_memory_items_deleted",
+      "table": "memory_items",
+      "row": "[\"index\",\"index_memory_items_deleted\",\"memory_items\",\"CREATE INDEX `index_memory_items_deleted` ON `memory_items` (`deleted`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_memory_items_editedAt",
+      "table": "memory_items",
+      "row": "[\"index\",\"index_memory_items_editedAt\",\"memory_items\",\"CREATE INDEX `index_memory_items_editedAt` ON `memory_items` (`editedAt`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_reviews_endDate",
+      "table": "reviews",
+      "row": "[\"index\",\"index_reviews_endDate\",\"reviews\",\"CREATE INDEX `index_reviews_endDate` ON `reviews` (`endDate`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "index_screen_events_pkg",
+      "table": "screen_events",
+      "row": "[\"index\",\"index_screen_events_pkg\",\"screen_events\",\"CREATE INDEX `index_screen_events_pkg` ON `screen_events` (`pkg`)\"]",
       "occurrences": 1
     }
   ],
@@ -444,6 +726,18 @@
         ""
       ],
       "occurrences": 1
+    },
+    {
+      "name": "history_bounds",
+      "masterRows": [
+        "[\"table\",\"history_bounds\",\"history_bounds\",\"CREATE TABLE `history_bounds` (`source` TEXT NOT NULL, `duration` INTEGER NOT NULL, PRIMARY KEY(`source`))\"]"
+      ],
+      "block": [
+        "TABLE history_bounds",
+        "columns=[\"source\",\"duration\"]",
+        ""
+      ],
+      "occurrences": 1
     }
   ],
   "querySql": [
@@ -474,18 +768,44 @@
       "oldLine": "SQL SELECT l.id, l.startAt AS at, COALESCE(l.speakerName,l.speakerTag,'某人') AS title, l.text AS quote, l.voiceInputJson FROM transcript_lines l WHERE (l.eventId IS NULL OR EXISTS (SELECT 1 FROM memory_events e WHERE e.id=l.eventId AND e.deleted=0)) AND (l.id IN (SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?)) ORDER BY l.startAt DESC, l.id DESC LIMIT 41",
       "newLine": "SQL SELECT l.id, l.startAt AS at, COALESCE(l.speakerName,l.speakerTag,'某人') AS title, l.text AS quote, l.voiceInputJson FROM transcript_lines l NOT INDEXED WHERE (l.eventId IS NULL OR EXISTS (SELECT 1 FROM memory_events e WHERE e.id=l.eventId AND e.deleted=0)) AND (l.id IN (SELECT rowid FROM lines_fts WHERE lines_fts MATCH ?)) ORDER BY l.startAt DESC, l.id DESC LIMIT 41",
       "occurrences": 1
+    },
+    {
+      "snapshot": "queries.txt",
+      "case": "tools.semanticIds",
+      "oldLine": "SQL SELECT v.refId,v.dim,v.vector FROM embeddings v JOIN memory_events e WHERE e.deleted=0 AND v.kind=? AND v.refId=e.id AND v.model=?",
+      "newLine": "SQL SELECT v.refId,v.dim,v.vector FROM embeddings v JOIN memory_events e WHERE e.deleted=0 AND v.kind=? AND v.refId=e.id AND v.model=? ORDER BY v.refId LIMIT 256",
+      "occurrences": 1
+    },
+    {
+      "snapshot": "queries.txt",
+      "case": "tools.semanticIds",
+      "oldLine": "SQL SELECT v.refId,v.dim,v.vector FROM embeddings v JOIN memory_items i LEFT JOIN memory_events e ON e.id=i.eventId WHERE (e.id IS NULL OR e.deleted=0) AND i.deleted = 0 AND i.mergedInto IS NULL AND v.kind=? AND v.refId=i.id AND v.model=?",
+      "newLine": "SQL SELECT v.refId,v.dim,v.vector FROM embeddings v JOIN memory_items i LEFT JOIN memory_events e ON e.id=i.eventId WHERE (e.id IS NULL OR e.deleted=0) AND i.deleted = 0 AND i.mergedInto IS NULL AND v.kind=? AND v.refId=i.id AND v.model=? ORDER BY v.refId LIMIT 256",
+      "occurrences": 1
     }
   ],
   "columnAdds": {
     "table": "segments",
     "columnsOldLine": "columns=[\"id\",\"startAt\",\"endAt\",\"sourceId\",\"path\",\"sizeBytes\",\"status\",\"attempts\",\"nextRetryAt\",\"error\",\"completedAt\",\"logId\",\"sentMillis\",\"voiceprintProcessedAt\",\"playbackMillis\",\"firstFailedAt\",\"asrSource\",\"redoPending\",\"separateSpeakers\",\"importRecordId\",\"importChannel\",\"speakerCount\"]",
-    "columnsNewLine": "columns=[\"id\",\"startAt\",\"endAt\",\"sourceId\",\"path\",\"sizeBytes\",\"status\",\"attempts\",\"nextRetryAt\",\"error\",\"completedAt\",\"logId\",\"sentMillis\",\"voiceprintProcessedAt\",\"playbackMillis\",\"firstFailedAt\",\"asrSource\",\"redoPending\",\"separateSpeakers\",\"importRecordId\",\"importChannel\",\"speakerCount\",\"playbackDigest\",\"speakerIntervals\"]",
-    "dataSuffix": ",{\"integer\":0},null]",
-    "insertSql": "ALTER TABLE segments ADD COLUMN playbackDigest INTEGER NOT NULL DEFAULT 0, speakerIntervals TEXT",
-    "masterFreshLine": "[\"table\",\"segments\",\"segments\",\"CREATE TABLE `segments` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `startAt` INTEGER NOT NULL, `endAt` INTEGER NOT NULL, `sourceId` TEXT NOT NULL, `path` TEXT NOT NULL, `sizeBytes` INTEGER NOT NULL, `status` TEXT NOT NULL, `attempts` INTEGER NOT NULL DEFAULT 0, `nextRetryAt` INTEGER, `error` TEXT, `completedAt` INTEGER, `logId` TEXT, `sentMillis` INTEGER NOT NULL DEFAULT 0, `voiceprintProcessedAt` INTEGER, `playbackMillis` INTEGER NOT NULL DEFAULT 0, `firstFailedAt` INTEGER, `asrSource` TEXT, `redoPending` INTEGER NOT NULL DEFAULT 0, `separateSpeakers` INTEGER, `importRecordId` INTEGER, `importChannel` INTEGER, `speakerCount` INTEGER, `playbackDigest` INTEGER NOT NULL DEFAULT 0, `speakerIntervals` TEXT, FOREIGN KEY(`importRecordId`) REFERENCES `import_records`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL )\"]"
+    "columnsNewLine": "columns=[\"id\",\"startAt\",\"endAt\",\"sourceId\",\"path\",\"sizeBytes\",\"status\",\"attempts\",\"nextRetryAt\",\"error\",\"completedAt\",\"logId\",\"sentMillis\",\"voiceprintProcessedAt\",\"playbackMillis\",\"firstFailedAt\",\"asrSource\",\"redoPending\",\"separateSpeakers\",\"importRecordId\",\"importChannel\",\"speakerCount\",\"playbackDigest\",\"speakerIntervals\",\"localAudio\"]",
+    "dataSuffix": ",{\"integer\":0},null,{\"integer\":0}]",
+    "insertSql": "ALTER TABLE segments ADD COLUMN playbackDigest INTEGER NOT NULL DEFAULT 0, speakerIntervals TEXT, localAudio INTEGER NOT NULL DEFAULT 0",
+    "masterFreshLine": "[\"table\",\"segments\",\"segments\",\"CREATE TABLE `segments` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `startAt` INTEGER NOT NULL, `endAt` INTEGER NOT NULL, `sourceId` TEXT NOT NULL, `path` TEXT NOT NULL, `sizeBytes` INTEGER NOT NULL, `status` TEXT NOT NULL, `attempts` INTEGER NOT NULL DEFAULT 0, `nextRetryAt` INTEGER, `error` TEXT, `completedAt` INTEGER, `logId` TEXT, `sentMillis` INTEGER NOT NULL DEFAULT 0, `voiceprintProcessedAt` INTEGER, `playbackMillis` INTEGER NOT NULL DEFAULT 0, `firstFailedAt` INTEGER, `asrSource` TEXT, `redoPending` INTEGER NOT NULL DEFAULT 0, `separateSpeakers` INTEGER, `importRecordId` INTEGER, `importChannel` INTEGER, `speakerCount` INTEGER, `playbackDigest` INTEGER NOT NULL DEFAULT 0, `speakerIntervals` TEXT, `localAudio` INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(`importRecordId`) REFERENCES `import_records`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL )\"]"
   },
   "triggers": [
-    "[\"trigger\",\"folder_import_deleted\",\"import_records\",\"CREATE TRIGGER folder_import_deleted AFTER DELETE ON import_records BEGIN UPDATE folder_recordings SET importRecordId = NULL, state = 'Listed', pendingId = NULL, backfill = 0, notified = 1 WHERE importRecordId = OLD.id; END\"]"
+    "[\"trigger\",\"folder_import_deleted\",\"import_records\",\"CREATE TRIGGER folder_import_deleted AFTER DELETE ON import_records BEGIN UPDATE folder_recordings SET importRecordId = NULL, state = 'Listed', pendingId = NULL, backfill = 0, notified = 1 WHERE importRecordId = OLD.id; END\"]",
+    "[\"trigger\",\"bounds_env_sounds_insert\",\"env_sounds\",\"CREATE TRIGGER bounds_env_sounds_insert AFTER INSERT ON env_sounds WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='env_sounds') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='env_sounds'; END\"]",
+    "[\"trigger\",\"bounds_env_sounds_update\",\"env_sounds\",\"CREATE TRIGGER bounds_env_sounds_update AFTER UPDATE OF startAt,endAt ON env_sounds WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='env_sounds') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='env_sounds'; END\"]",
+    "[\"trigger\",\"bounds_heartbeats_insert\",\"heartbeats\",\"CREATE TRIGGER bounds_heartbeats_insert AFTER INSERT ON heartbeats WHEN NEW.at - NEW.intervalStart > (SELECT duration FROM history_bounds WHERE source='heartbeats') BEGIN UPDATE history_bounds SET duration=NEW.at-NEW.intervalStart WHERE source='heartbeats'; END\"]",
+    "[\"trigger\",\"bounds_heartbeats_update\",\"heartbeats\",\"CREATE TRIGGER bounds_heartbeats_update AFTER UPDATE OF intervalStart,at ON heartbeats WHEN NEW.at - NEW.intervalStart > (SELECT duration FROM history_bounds WHERE source='heartbeats') BEGIN UPDATE history_bounds SET duration=NEW.at-NEW.intervalStart WHERE source='heartbeats'; END\"]",
+    "[\"trigger\",\"bounds_import_records_insert\",\"import_records\",\"CREATE TRIGGER bounds_import_records_insert AFTER INSERT ON import_records WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='import_records') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='import_records'; END\"]",
+    "[\"trigger\",\"bounds_import_records_update\",\"import_records\",\"CREATE TRIGGER bounds_import_records_update AFTER UPDATE OF startAt,endAt ON import_records WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='import_records') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='import_records'; END\"]",
+    "[\"trigger\",\"bounds_memory_events_insert\",\"memory_events\",\"CREATE TRIGGER bounds_memory_events_insert AFTER INSERT ON memory_events WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='memory_events') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='memory_events'; END\"]",
+    "[\"trigger\",\"bounds_memory_events_update\",\"memory_events\",\"CREATE TRIGGER bounds_memory_events_update AFTER UPDATE OF startAt,endAt ON memory_events WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='memory_events') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='memory_events'; END\"]",
+    "[\"trigger\",\"bounds_segments_insert\",\"segments\",\"CREATE TRIGGER bounds_segments_insert AFTER INSERT ON segments WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='segments') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='segments'; END\"]",
+    "[\"trigger\",\"bounds_segments_update\",\"segments\",\"CREATE TRIGGER bounds_segments_update AFTER UPDATE OF startAt,endAt ON segments WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='segments') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='segments'; END\"]",
+    "[\"trigger\",\"bounds_transcript_lines_insert\",\"transcript_lines\",\"CREATE TRIGGER bounds_transcript_lines_insert AFTER INSERT ON transcript_lines WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='transcript_lines') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='transcript_lines'; END\"]",
+    "[\"trigger\",\"bounds_transcript_lines_update\",\"transcript_lines\",\"CREATE TRIGGER bounds_transcript_lines_update AFTER UPDATE OF startAt,endAt ON transcript_lines WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='transcript_lines') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='transcript_lines'; END\"]"
   ],
   "columnAddsMore": [
     {

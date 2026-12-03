@@ -116,7 +116,7 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
         val decision = snapshot?.let {
             decidePlayback(start, end, it.spans, if (it.spans.isEmpty()) emptyList() else rows(start, end), it.preferences)
         } ?: LegacyPlaybackFile.recover(text, end - start)
-        dao.segment(SegmentEntity(startAt = start, endAt = end, sourceId = readSourceId(pcm), path = file.absolutePath, sizeBytes = file.length(),
+        dao.segment(SegmentEntity(startAt = start, endAt = end, sourceId = readSourceId(pcm), path = file.absolutePath, sizeBytes = file.length(), localAudio = 1,
             speakerIntervals = snapshot?.let { Json.encodeToString(decision.intervals) },
             playbackMillis = decision.millis, status = if (decision.skip) "SkippedPlayback" else "Pending",
             completedAt = if (decision.skip) end else null, playbackDigest = decision.digest,

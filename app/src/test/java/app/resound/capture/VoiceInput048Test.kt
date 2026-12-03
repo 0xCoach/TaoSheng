@@ -1,5 +1,7 @@
 package app.resound.capture
 
+import app.resound.data.observedInputRows
+
 import app.resound.data.testSql
 import android.app.Application
 import android.content.Context
@@ -143,7 +145,7 @@ class VoiceInput048Test {
         val store = VoiceInputStore(db)
         val original = record()
         val id = store.save(original)!!; assertEquals(id, store.save(original))
-        assertEquals(1, db.voiceInput().observed().first().size)
+        assertEquals(1, db.observedInputRows().first().size)
         db.capture().segment(SegmentEntity(id = 100, startAt = start, endAt = start + 2000, sourceId = "mic", path = "test.ogg", sizeBytes = 1, status = "Done"))
         db.transcribe().insertLines(listOf(TranscriptLineEntity(segmentId = 100, startAt = start, endAt = start + 1000, text = "请明天下午把合成报告交给我。", speakerTag = null)))
         // 回响自己也录到了这句：语音输入这条照样存，录音里那句不再单独记

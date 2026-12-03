@@ -73,6 +73,7 @@ internal fun validateBody(module: String, meta: Metadata, bytes: ByteArray): Str
         value.jsonPrimitive.also {
             require(when (module to key) {
                 "ask" to "strategy" -> it.isString && it.content in setOf("plan", "prefetch", "tools")
+                "digest" to "sampling" -> it.isString && it.content == "deterministic"
                 "digest" to "includeContext" -> !it.isString && it.booleanOrNull != null
                 else -> false
             })

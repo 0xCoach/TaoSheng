@@ -9,8 +9,26 @@ import kotlinx.coroutines.flow.StateFlow
  * 金额一律用整数 millicredit：1000 millicredit = 1 点。客户端显示的余额只是展示，以服务端回执为准。
  */
 
-/** 官方服务的用途。客户端只传用途，模型由服务端选。 */
-enum class OfficialFeature(val wire: String) { Digest("digest"), Ask("ask"), Asr("asr") }
+/** 请求和明细使用细分用途，七天用量仍按既有三个功能汇总。 */
+sealed interface OfficialPurpose {
+    val wire: String
+    val group: OfficialFeature
+
+    companion object {
+        val all: List<OfficialPurpose> = OfficialFeature.entries + OfficialFeature.DigestPurpose.entries
+        fun fromWire(value: String?) = all.firstOrNull { it.wire == value }
+    }
+}
+
+enum class OfficialFeature(override val wire: String) : OfficialPurpose {
+    Digest("digest"), Ask("ask"), Asr("asr");
+    override val group get() = this
+
+    enum class DigestPurpose(override val wire: String) : OfficialPurpose {
+        Review("review"), Skill("skill"), Draft("draft"), Topic("topic"), Todo("todo"), Things("things");
+        override val group get() = Digest
+    }
+}
 
 /** 支付方式。哪些可用由渠道包（AppChannel）和服务端目录共同决定，两者都开才显示。 */
 enum class PaymentKind(val wire: String) { Redeem("redeem"), Wechat("wechat"), Alipay("alipay") }

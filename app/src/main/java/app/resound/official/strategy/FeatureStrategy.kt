@@ -42,6 +42,8 @@ internal class FeatureAttempt(
     fun prompt(local: () -> String, today: String = "", decorate: (String) -> String = { it }): String =
         strategy?.overrides?.prompts?.get(module)?.replace("{{TODAY}}", today)?.let(decorate) ?: local()
 
+    val deterministicDigest get() = module == "digest" && strategy?.overrides?.switches?.get("sampling")?.content == "deterministic"
+
     fun param(key: String): Int? = strategy?.overrides?.params?.get(key)
     fun param(key: String, default: Int): Int = strategy?.params?.get(key) ?: default
     fun includeContext(allowed: Boolean): Boolean =

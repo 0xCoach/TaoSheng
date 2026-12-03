@@ -25,16 +25,17 @@ internal suspend fun coalesceWithStrategy(
     parsed: Pair<List<DigestPrompt.ParsedEvent>, List<DigestPrompt.ParsedItem>>,
     settings: AndroidDigestSettings, preset: LlmPreset, key: String, memory: MemoryDao,
     template: () -> String, appName: String, networkAllowed: () -> Boolean = { true },
+    requireEvidence: Boolean = false,
     request: suspend (Int, LlmPreset, String, String, String) -> LlmReply,
 ): Pair<List<DigestPrompt.ParsedEvent>, List<DigestPrompt.ParsedItem>> {
     val task = FeatureStrategy()
     var limits = task.resolve("merge", settings.failover.expected(preset)).mergeLimits()
     val (events, items) = DigestCoalesce.coalesceResolved(parsed.first.map { it.core() }, parsed.second.map { it.core() }, { limits }) { index, calls, group ->
-        if (!networkAllowed()) return@coalesceResolved null
+        if (requireEvidence || !networkAllowed()) return@coalesceResolved null
         lateinit var attempt: FeatureAttempt
         var parts: List<CorePrompt.ParsedEvent> = group(limits)
         val reply = try {
-            settings.failover.featureChat("合并事件", preset, key, memory, UsagePurpose.Digest, prepare = { actual ->
+            settings.failover.featureChat(LlmUse.Merge, preset, key, memory, prepare = { actual ->
                 attempt = task.resolve("merge", actual)
                 limits = attempt.mergeLimits()
                 parts = group(limits)

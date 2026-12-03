@@ -29,7 +29,7 @@ internal fun createThings(context: Context, db: CaptureDatabase, scope: Coroutin
         streamSupport = settings.jsonStreamSupport, officialLlm = settings.providers.officialLlm)
     suspend fun detect(lines: List<TranscriptLineEntity>, known: List<Thing>): List<ThingProposal> {
         val preset = settings.preset; val key = settings.readKey()
-        if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset)) throw LlmException(LlmError.Auth)
+        if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset, LlmUse.Things.official)) throw LlmException(LlmError.Auth)
         val nearby = emptyList<TranscriptLineEntity>()
         val selected = ThingPrompt.known(lines, nearby, known)
         var system = ""
@@ -40,7 +40,7 @@ internal fun createThings(context: Context, db: CaptureDatabase, scope: Coroutin
         var resultCount = 0
         var outcome = "failed"
         try {
-            val result = settings.failover.featureChat("寻物", preset, key, db.memory(), UsagePurpose.Things, prepare = { actual ->
+            val result = settings.failover.featureChat(LlmUse.Things, preset, key, db.memory(), prepare = { actual ->
                 attempt = task.resolve("things", actual)
                 system = ThingPrompt.system(attempt.prompt(template))
                 system to input

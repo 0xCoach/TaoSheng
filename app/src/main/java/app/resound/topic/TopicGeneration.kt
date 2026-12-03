@@ -147,7 +147,7 @@ internal class TopicEngine(
                             (item.lineId != null && old.lineId == item.lineId || ImportTodoMerge.same(old.content, item.content))
                     } }.map { item -> MemoryItemEntity(eventId = eventId, category = item.category, kind = item.kind, content = item.content,
                         dueText = item.dueText, dueAt = item.dueAt, who = corrections[item.who] ?: item.who, lineId = item.lineId, status = "Pending", createdAt = now()) }
-                    db.memory().insertItems(items)
+                    db.memory().insertItems(items.filterNot { it.hasOtherTodoOwner() })
                     db.memory().assignLines(acceptedIds, eventId)
                     db.memory().markDigested(acceptedIds, now())
                     val cardId = result.card?.let { db.skills().save(it) }

@@ -51,6 +51,17 @@ class OfficialClientTest {
         assertNull(charge.wallet.subscriptionMillicredits)
     }
 
+    @Test fun splitUsageCombinesInOriginalGroupsAndLedgerKeepsDetailedNote() {
+        val usage = parseUsage(listOf(Json.parseToJsonElement("""{"date":"2026-01-01","byFeature":{
+            "digest":1,"review":2,"skill":3,"draft":4,"topic":5,"todo":6,"things":7,"ask":8,"asr":9}}""").jsonObject)).single()
+        assertEquals(mapOf(OfficialFeature.Digest to 28L, OfficialFeature.Ask to 8L, OfficialFeature.Asr to 9L), usage.byFeature)
+        val entries = parseLedger(Json.parseToJsonElement("""{"entries":[
+            {"id":"1","at":1,"kind":"chat","deltaMillicredits":-1,"feature":"skill","note":"技能扣点"},
+            {"id":"2","at":2,"kind":"chat","deltaMillicredits":-1,"feature":"digest","note":"整理扣点"}]}""").jsonObject)
+        assertEquals(listOf("技能扣点", "整理扣点"), entries.map { it.note })
+        assertTrue(entries.all { it.feature == OfficialFeature.Digest })
+    }
+
     @Test fun sseReceiptBeforeDone() {
         val frames = listOf("data: {\"choices\":[]}", "data: $receipt", "data: [DONE]")
         val charge = frames.mapNotNull { parseOfficialCharge(it, OfficialFeature.Ask, 42) }.single()
@@ -178,6 +189,9 @@ class OfficialClientTest {
             if (bodies.size == 1) return@MockEngine respond("""{"error":{"code":"CLOCK_SKEW","serverTime":5000}}""", HttpStatusCode.Unauthorized)
             val requestBody = Json.parseToJsonElement(bodies.last()).jsonObject
             assertEquals("digest", requestBody.text("purpose"))
+            assertTrue(requestBody.getValue("splitPurposes").jsonPrimitive.boolean)
+            assertEquals(0, requestBody.getValue("temperature").jsonPrimitive.int)
+            assertEquals(1, requestBody.getValue("top_k").jsonPrimitive.int)
             assertEquals("batch-v2:abc", requestBody.text("requestId"))
             assertFalse("model" in requestBody)
             assertFalse(requestBody.getValue("stream").jsonPrimitive.boolean)
@@ -189,7 +203,7 @@ class OfficialClientTest {
         val requests = OfficialRequests(OfficialHttpTransport { http }, device, { 1000L }, { "p1" })
         val client = service(requests)
         try {
-            val reply = withContext(OfficialLlmRequest(OfficialFeature.Digest, "batch-v2:abc")) {
+            val reply = withContext(OfficialLlmRequest(OfficialFeature.Digest, "batch-v2:abc", deterministic = true)) {
                 chat(client, requests).json("只输出 JSON", "中文原话", null)
             }
             assertEquals("""{"events":[]}""", reply.content)
@@ -208,7 +222,7 @@ class OfficialClientTest {
             val body = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
             assertEquals("ask", body.text("purpose"))
             assertEquals("request-ask", body.text("requestId"))
-            assertFalse("model" in body || "tools" in body)
+            assertFalse("model" in body || "tools" in body || "top_k" in body)
             assertTrue(body.getValue("stream").jsonPrimitive.boolean)
             respond(listOf(
                 """{"choices":[{"delta":{"content":"你好"}}]}""",

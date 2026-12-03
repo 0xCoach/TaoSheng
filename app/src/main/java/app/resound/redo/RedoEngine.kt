@@ -227,7 +227,7 @@ internal class RedoEngine(
         suspend fun digestWithRetry(batch: List<TranscriptLineEntity>): List<RedoDigest> {
             checkpoint(); currentCoroutineContext().ensureActive()
             return try {
-                listOf(digest(batch, request.llmPresetId))
+                listOf(withContext(LlmSplitsOnSlow) { digest(batch, request.llmPresetId) })
             } catch (e: LlmException) {
                 if (e.type != LlmError.Format) throw e
                 val (first, second) = splitForRetry(batch) ?: throw e
@@ -358,7 +358,7 @@ internal class RedoEngine(
                     db.memory().assignLines(refs, id)
                 }
             }
-            val incoming = itemsFor(ids).map { it.correctWho(corrections[it.eventId]) }
+            val incoming = itemsFor(ids).map { it.correctWho(corrections[it.eventId]) }.filterNot { it.hasOtherTodoOwner() }
             // 沿用 saveDigest 的保护规则：同类别、同原话/同旧事件或相同文本不重复生成。
             val sourceEvents = participatingLines.associate { it.id to it.eventId }
             val kept = incoming.filterNot { fresh -> preserved.any { old ->

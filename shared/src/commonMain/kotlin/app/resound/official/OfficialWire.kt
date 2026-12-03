@@ -116,12 +116,17 @@ internal fun parseLedger(o: JsonObject) = o.rows("entries").map {
         if (it.text("kind") == "chat") LedgerKind.Charge else LedgerKind.entries.firstOrNull { kind -> kind.name.equals(it.text("kind"), true) } ?: LedgerKind.Adjust,
         it["deltaMillicredits"]?.jsonPrimitive?.long ?: (it.number("trialDelta") + it.number("paidDelta") +
             (it["subscriptionDelta"]?.jsonPrimitive?.longOrNull ?: 0L)),
-        feature(it.optional("feature")), it.optional("note").orEmpty(),
+        OfficialPurpose.fromWire(it.optional("feature"))?.group, it.optional("note").orEmpty(),
         CreditSource.entries.find { s -> s.wire == it.optional("source") },
         it.optional("tier")?.takeIf { t -> t.isNotBlank() }?.let(::MemberTier), it["periods"]?.jsonPrimitive?.intOrNull ?: 0)
 }
 internal fun parseUsage(rows: List<JsonObject>) = rows.map {
-    DailyUsage(it.text("date"), it.getValue("byFeature").jsonObject.features { value -> value.long })
+    val totals = mutableMapOf<OfficialFeature, Long>()
+    for ((wire, amount) in it.getValue("byFeature").jsonObject) {
+        val group = OfficialPurpose.fromWire(wire)?.group ?: continue
+        totals[group] = totals.getOrElse(group) { 0L } + amount.jsonPrimitive.long
+    }
+    DailyUsage(it.text("date"), totals)
 }
 internal fun parseProcessors(o: JsonObject) = Processors(o.text("revision"), o.rows("processors").map {
     // 服务端对外不再公开名称和链接，缺省为空

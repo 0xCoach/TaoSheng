@@ -9,7 +9,7 @@ import kotlinx.serialization.json.*
 data class OfficialConfig(val api: String, val minVersionCode: Int, val switches: Map<String, Boolean>, val notices: List<Notice>) {
     companion object {
         fun direct(api: String) = OfficialConfig(api.trimEnd('/'), 0,
-            listOf("digest", "ask", "asr", "purchase").associateWith { true }, emptyList())
+            (OfficialPurpose.all.map { it.wire } + "purchase").associateWith { true }, emptyList())
     }
 }
 
@@ -34,7 +34,9 @@ class OfficialDiscovery(
             url.password == null && url.parameters.isEmpty() && url.fragment.isEmpty())
         val switches = root.getValue("switches").jsonObject
         return OfficialConfig(url.toString().trimEnd('/'), root.getValue("minVersionCode").jsonPrimitive.int,
-            listOf("digest", "ask", "asr", "purchase").associateWith { switches.getValue(it).jsonPrimitive.boolean }, root.notices())
+            OfficialPurpose.all.associate { purpose ->
+                purpose.wire to (switches[purpose.wire] ?: switches.getValue(purpose.group.wire)).jsonPrimitive.boolean
+            } + ("purchase" to switches.getValue("purchase").jsonPrimitive.boolean), root.notices())
     }
 
     suspend fun resolve(refresh: Boolean = false): OfficialConfig = lock.withLock {

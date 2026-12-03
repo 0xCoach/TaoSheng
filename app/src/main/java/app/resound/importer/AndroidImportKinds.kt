@@ -95,8 +95,8 @@ class AndroidImportKinds internal constructor(
                     context.assets.open("skills/$id/prompt.md").bufferedReader().use { it.readText() }
             }, callName = { id -> callPromptName(db,id) }, request = { system, user ->
                 val (preset, key) = settings.skillCredentials(null)
-                if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset)) throw LlmException(LlmError.Auth)
-                val reply = settings.failover.request("导入纪要", db.memory(), UsagePurpose.Skill, llm::chatJson)(preset, key, system, user)
+                if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset, LlmUse.Skill.official)) throw LlmException(LlmError.Auth)
+                val reply = settings.failover.request(LlmUse.ImportMinutes, db.memory(), llm::chatJson)(preset, key, system, user)
                 withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Skill, reply.cachedTokens) }
                 reply
             })

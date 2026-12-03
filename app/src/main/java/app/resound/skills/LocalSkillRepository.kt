@@ -32,6 +32,7 @@ class LocalSkillRepository(
     private val generation: SkillGeneration? = null,
     private val beforeWeeklyReview: suspend () -> Unit = {},
     private val hasBackup: (LlmPreset) -> Boolean = { false },
+    private val draftHasBackup: (LlmPreset) -> Boolean = hasBackup,
     private val draftRequest: suspend (LlmPreset, String, String, String) -> LlmReply = request,
     io: CoroutineDispatcher,
     localNotifier: Notifier = notifier,
@@ -39,7 +40,7 @@ class LocalSkillRepository(
 ) : SkillRepository {
     private val phoneQueue = SkillPhoneNotifications(dao, files, localNotifier, now)
     private val store = SkillStoreRepository(files, dao, memory, scope,
-        { model(it, request) }, { model(null, draftRequest) }, RoomSkillRunStore(dao, memory, phoneQueue::defer), hotwords, { appDisplayName },
+        { model(it, request) }, { model(null, draftRequest, draftHasBackup) }, RoomSkillRunStore(dao, memory, phoneQueue::defer), hotwords, { appDisplayName },
         { title, body, link -> notifier.send(title, body, link, PushTopic.SkillCard) }, SkillCardPush::body, schedule, now,
         generation?.let { g -> { id, date -> g.generate(id, date.toJavaLocalDate()) } },
         generation?.generating ?: MutableStateFlow(emptySet<Pair<String, kotlinx.datetime.LocalDate>>()).asStateFlow(),
@@ -120,10 +121,10 @@ class LocalSkillRepository(
         try { wakePhoneQueue() }
         catch (e: Exception) { FailureNotes.record("skills/LocalSkillRepository.requestPhoneDispatch", e) }
     }
-    private fun model(presetId: String?, call: suspend (LlmPreset,String,String,String) -> LlmReply): SkillModel {
+    private fun model(presetId: String?, call: suspend (LlmPreset,String,String,String) -> LlmReply, backup: (LlmPreset) -> Boolean = hasBackup): SkillModel {
         val (preset, key) = credentials(presetId)
         return object : SkillModel {
-            override val ready = !(key.isBlank() && !preset.allowsEmptyKey() && !hasBackup(preset))
+            override val ready = !(key.isBlank() && !preset.allowsEmptyKey() && !backup(preset))
             override suspend fun request(system: String,user: String): SkillReply {
                 val reply = try { call(preset,key,system,user) }
                 catch (e: LlmException) { throw SkillCallException(e.type.name,e.type.human,e.detail) }

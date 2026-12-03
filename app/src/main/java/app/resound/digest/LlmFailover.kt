@@ -11,6 +11,7 @@ import android.content.Context
 import app.resound.data.MemoryDao
 import app.resound.official.OfficialError
 import app.resound.official.OfficialFeature
+import app.resound.official.OfficialPurpose
 import app.resound.official.OfficialLlmRequest
 import app.resound.usage.UsagePurpose
 import kotlinx.coroutines.CancellationException
@@ -23,6 +24,20 @@ import java.time.LocalDate
 
 /** 仅保存安全的展示信息，不含密钥、原话、提示词或服务端错误正文。 */
 data class LlmSwitch(val at: Long, val feature: String, val originalModel: String, val actualModel: String, val reason: String)
+
+internal enum class LlmUse(val label: String, val usage: UsagePurpose, val official: OfficialPurpose) {
+    Merge("合并事件", UsagePurpose.Digest, OfficialFeature.Digest),
+    Review("回顾", UsagePurpose.Review, OfficialFeature.DigestPurpose.Review),
+    NightWeek("夜里周报", UsagePurpose.Review, OfficialFeature.DigestPurpose.Review),
+    Skill("技能", UsagePurpose.Skill, OfficialFeature.DigestPurpose.Skill),
+    RedoSkill("重做技能", UsagePurpose.Skill, OfficialFeature.DigestPurpose.Skill),
+    ImportMinutes("导入纪要", UsagePurpose.Skill, OfficialFeature.DigestPurpose.Skill),
+    Draft("技能生成", UsagePurpose.Draft, OfficialFeature.DigestPurpose.Draft),
+    Topic("专题整理", UsagePurpose.Digest, OfficialFeature.DigestPurpose.Topic),
+    Todo("手动待办", UsagePurpose.Digest, OfficialFeature.DigestPurpose.Todo),
+    Things("寻物", UsagePurpose.Things, OfficialFeature.DigestPurpose.Things),
+    AskSuggestion("问答推荐", UsagePurpose.Ask, OfficialFeature.Ask),
+}
 
 class LlmFailover(
     context: Context, private val providers: AndroidLlmProviders,
@@ -58,14 +73,14 @@ class LlmFailover(
         mutableEnabled.value = value
     }
     @Synchronized fun clear(id: String) { cooling.remove(id); generations[id] = (generations[id] ?: 0) + 1 }
-    private fun officialBlocker(feature: OfficialFeature) = providers.officialLlm?.featureBlockers?.value?.get(feature)
-    private fun eligible(id: String, selected: LlmPreset, feature: OfficialFeature) =
+    private fun officialBlocker(feature: OfficialPurpose) = providers.officialLlm?.featureBlockers?.value?.get(feature)
+    private fun eligible(id: String, selected: LlmPreset, feature: OfficialPurpose) =
         OfficialLlmProvider.eligible(id, selected.id, providers.officialLlm?.allowCreditFallback?.value == true, officialBlocker(feature))
 
     private fun backups(primary: LlmPreset) = providers.saved.value.filter {
         it.id != primary.id && (it.hasKey || it.preset().allowsEmptyKey() || providers.hasHeaderAuth(it.id))
     }
-    fun hasBackup(primary: LlmPreset, feature: OfficialFeature = OfficialFeature.Digest): Boolean = enabled.value && synchronized(providers.guard) {
+    fun hasBackup(primary: LlmPreset, feature: OfficialPurpose = OfficialFeature.Digest): Boolean = enabled.value && synchronized(providers.guard) {
         backups(primary).any { eligible(it.id, primary, feature) }
     }
     private fun candidates(primary: LlmPreset, key: String, enabled: Boolean): List<FailoverCandidate> {
@@ -110,11 +125,11 @@ class LlmFailover(
     private fun classify(e: Exception, splits: Boolean): FailoverFailure? = when (e) {
         is LlmInputLimitException -> FailoverFailure(reason(e), capacity = true)
         is LlmException if e.officialError != null -> FailoverFailure(reason(e),
-            cool = e.officialError.retryable, needsUser = e.type == LlmError.OfficialNeedsUser,
+            cool = e.officialError.retryable && e.officialError != OfficialError.FeatureDisabled, needsUser = e.type == LlmError.OfficialNeedsUser,
             continueAfterNeedsUser = e.officialError == OfficialError.InsufficientCredits)
         // 会自己切小的调用：先让业务切小同一批，不冷却或切换模型掩盖自适应错误；其余功能照常切备用模型。
         // 卡 226：超时前一个字都没输出（silent）是服务卡住，切小没用，任何调用都直接换备用模型。
-        is LlmException -> if (splits && e.type in setOf(LlmError.TooSlow, LlmError.Truncated) && !e.silent) null else FailoverFailure(reason(e), format = e.type == LlmError.Format,
+        is LlmException -> if (splits && (e.truncated || e.type in setOf(LlmError.TooSlow, LlmError.Truncated)) && !e.silent) null else FailoverFailure(reason(e), format = e.type == LlmError.Format,
             rejected = e.rejected, longCooling = e.type in setOf(LlmError.Auth, LlmError.Quota))
         else -> null
     }
@@ -128,7 +143,7 @@ class LlmFailover(
         return synchronized(this) { backups.take(if (available) 2 else 3).firstOrNull { (cooling[it.id]?.until ?: 0) <= now() } } ?: primary
     }
     private suspend fun <T> execute(feature: String, primary: LlmPreset, key: String,
-        selected: LlmPreset = primary, officialFeature: OfficialFeature = OfficialFeature.Digest,
+        selected: LlmPreset = primary, officialFeature: OfficialPurpose = OfficialFeature.Digest,
         canSwitch: () -> Boolean = { true }, previousServices: Set<String> = emptySet(), preferred: LlmPreset? = null,
         call: suspend (LlmPreset, String) -> T): Pair<T, LlmPreset> {
         val on = enabled.value && canSwitch()
@@ -188,22 +203,29 @@ class LlmFailover(
         return reply.copy(actualModel = actual.model)
     }
 
-    fun request(feature: String, dao: MemoryDao, purpose: UsagePurpose,
-        call: suspend (LlmPreset, String, String, String) -> LlmReply,
-    ): suspend (LlmPreset, String, String, String) -> LlmReply = { p, key, system, user ->
-        suspend fun run() = chat(feature, p, key, system, user, call) {
-            dao.addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, purpose, it.cachedTokens)
-        }
-        if (purpose == UsagePurpose.Ask) withContext(OfficialLlmRequest(OfficialFeature.Ask)) { run() } else run()
+    private suspend fun <T> withFeature(feature: OfficialPurpose, call: suspend () -> T): T {
+        if (kotlin.coroutines.coroutineContext[OfficialLlmRequest]?.feature == feature) return call()
+        return withContext(OfficialLlmRequest(feature)) { call() }
     }
 
-    internal suspend fun featureChat(feature: String, primary: LlmPreset, key: String,
-        dao: MemoryDao, purpose: UsagePurpose,
+    internal fun request(use: LlmUse, dao: MemoryDao,
+        call: suspend (LlmPreset, String, String, String) -> LlmReply,
+    ): suspend (LlmPreset, String, String, String) -> LlmReply = { p, key, system, user ->
+        suspend fun run() = chat(use.label, p, key, system, user, call) {
+            dao.addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, use.usage, it.cachedTokens)
+        }
+        withFeature(use.official) { run() }
+    }
+
+    internal suspend fun featureChat(use: LlmUse, primary: LlmPreset, key: String,
+        dao: MemoryDao,
         prepare: suspend (LlmPreset) -> Pair<String, String>,
         request: suspend (LlmPreset, String, String, String) -> LlmReply,
-    ) = chatPrepared(feature, primary, key, failedUsage = {
-        dao.addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, purpose, it.cachedTokens)
-    }, prepare = prepare, request = request)
+    ) = withFeature(use.official) {
+        chatPrepared(use.label, primary, key, failedUsage = {
+            dao.addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, use.usage, it.cachedTokens)
+        }, prepare = prepare, request = request)
+    }
 
     /** 一轮问答共用 Session；跨工具轮次或出处修复也不能在已输出后切换。 */
     class StreamSession(var primary: LlmPreset, var key: String) {

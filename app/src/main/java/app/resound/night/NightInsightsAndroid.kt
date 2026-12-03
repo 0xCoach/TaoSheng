@@ -1,6 +1,7 @@
 @file:OptIn(kotlin.time.ExperimentalTime::class)
 package app.resound.night
 
+import app.resound.digest.LlmUse
 import android.content.Context
 import android.os.BatteryManager
 import app.resound.AppGraph
@@ -75,7 +76,7 @@ class NightInsightsAndroid(private val context: Context,private val owner: Andro
             val task = FeatureStrategy()
             lateinit var attempt: FeatureAttempt
             val request = settings.digestRequest(client)
-            val response = settings.failover.chatPrepared("夜里周报", settings.preset, settings.readKey(), prepare = { actual ->
+            val response = settings.failover.featureChat(LlmUse.NightWeek, settings.preset, settings.readKey(), owner.store.db.memory(), prepare = { actual ->
                 attempt = task.resolve("night_week", actual)
                 attempt.prompt({ AppGraph.prompts.text("night_week") }, java.time.LocalDate.now().toString()) to report.markdown
             }) { actual, key, system, input -> attempt.request { request(actual, key, system, input) } }

@@ -1,5 +1,6 @@
 package app.resound.digest
 
+import app.resound.appName
 import android.app.Application
 import androidx.room.Room
 import androidx.sqlite.driver.AndroidSQLiteDriver
@@ -8,10 +9,12 @@ import app.resound.data.CaptureDatabase
 import app.resound.data.SegmentEntity
 import app.resound.data.TranscriptLineEntity
 import app.resound.digest.core.DigestOutcome
+import app.resound.official.OfficialLlmRequest
 import app.resound.official.StrategyProvider
 import app.resound.official.StrategyValues
 import app.resound.official.StrategyVersion
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -120,6 +123,39 @@ class OfficialDigestTiming237Test {
             assertTrue(prompts[1].contains(SituationPrompt.RULE))
             assertEquals(listOf("timeout"), outcomes)
         } finally { AppGraph.strategyProvider = previous }
+    }
+
+    @Test fun builtinEvidenceFilterAndSamplingFollowActualProvider() = runBlocking {
+        val old = AppGraph.strategyProvider
+        val template = java.io.File("src/main/assets/prompts/digest.md").readText()
+        val fingerprint = java.security.MessageDigest.getInstance("SHA-256").digest(template.toByteArray()).toHexString()
+        assertEquals("afcd3a5b0654aa636d316524f205cb3d11db56e7221bab64f15292089104650a", fingerprint)
+        val values = StrategyValues(switches = mapOf("sampling" to kotlinx.serialization.json.JsonPrimitive("deterministic")))
+        val policy = StrategyProvider({ StrategyValues() }, {
+            mapOf("digest" to StrategyVersion("sampling-test", "rollout", values))
+        }) { _, _, _, _ -> }
+        try {
+            settings.saveCustomAll("http://localhost:8000/v1", "fixture", "")
+            for ((index, id) in listOf(OfficialLlmProvider.ID, "custom", OfficialLlmProvider.ID).withIndex()) {
+                AppGraph.strategyProvider = if (index < 2) policy else null
+                settings.setPreset(id)
+                val lineId = index + 1L
+                line(lineId, index * 2000L, index * 2000L + 500)
+                val outcome = DigestRunner(context, db.memory(), client, settings, { template }, { true },
+                    now = { base + now }, readKey = { "synthetic" }, request = { preset, _, system, _ ->
+                        assertEquals(id, preset.id)
+                        assertEquals(index == 0, kotlin.coroutines.coroutineContext[OfficialLlmRequest]?.deterministic)
+                        val expected = DigestPrompt.system(template, LocalDate.now(), context.appName)
+                        assertTrue(system.contains(expected))
+                        LlmReply("""{"events":[{"from":1,"to":1}],"items":[
+                            {"category":"待办","who":"另一人","line":1,"content":"他人事项"},
+                            {"category":"待办","who":"我","line":1,"content":"${listOf("整理书桌", "预约场地", "寄出信件")[index]}"}]}""", 0, 0)
+                    }).runOutcome(force = true)
+                assertEquals(DigestOutcome.Done, outcome)
+                assertEquals(listOf("我"), db.memory().itemsBetween(0, Long.MAX_VALUE).first()
+                    .filter { it.lineId == lineId }.map { it.who })
+            }
+        } finally { AppGraph.strategyProvider = old }
     }
 
     @Test fun shortIntervalWaitsOnlyOnceAcrossRestartAndIncludesNewLines() = runBlocking {

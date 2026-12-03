@@ -69,8 +69,9 @@ class TopicBlockGenerator(
                     "topic.digest_user", "HEADER" to header, "LINE_MAPPING" to mapping, "TODO_CONTEXT" to todoContext,
                 ) + DigestPrompt.withHotwords(plain, words(g))
                 val system = DigestPrompt.system(digestTemplate(), date(part.first().startAt), appName) + TopicGenerationRules.DIGEST_SUFFIX
-                val text = session.request(system, user, request, { DigestPrompt.parse(it, part, zone(), unseparated) })
-                DigestPrompt.parse(text, part, zone(), unseparated)
+                val requireEvidence = app.resound.digest.core.DigestEvidence.required(system)
+                val text = session.request(system, user, request, { DigestPrompt.parse(it, part, zone(), unseparated, requireEvidence) })
+                DigestPrompt.parse(text, part, zone(), unseparated, requireEvidence)
             }
             results.forEach { events += it.first; items += it.second }; session.advance()
         }

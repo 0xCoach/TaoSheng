@@ -70,6 +70,8 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
         val items = mutableListOf<DigestPrompt.ParsedItem>()
         val models = mutableListOf<String>()
         suspend fun generate(batch: List<TranscriptLineEntity>, preferred: LlmPreset? = null) {
+            var requireEvidence = false
+            var hiddenSpeakers = emptySet<Long>()
             lateinit var attempt: FeatureAttempt
             val reply = try {
                 digestSettings.failover.chatPrepared("重新整理", preset, key, preferred, failedUsage = {
@@ -87,15 +89,26 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
                     val recordings = db.transcribe().playbackMillis(segments)
                     val contextPrompt = SituationPrompt(attempt.includeContext(includeSituation), situation,
                         recordings.associate { it.id to it.playbackMillis }, db.marks()::overlapping, recordings)
-                    val (text, _) = contextPrompt.transcript(batch, unseparated = db.transcribe().unseparated(segments).toSet())
+                    hiddenSpeakers = db.transcribe().unseparated(segments).toSet()
+                    val (text, _) = contextPrompt.transcript(batch, unseparated = hiddenSpeakers)
                     val input = DigestPrompt.withTodoContext(DigestPrompt.withHotwords(text, hotwords()), memory.unfinishedForDigest(),
                         memory.ignoredForDigest(System.currentTimeMillis() - 60L * 86_400_000))
                     val today = LocalDate.now()
                     val prompt = attempt.prompt(template, today.toString()) {
                         app.resound.digest.core.DigestPrompt.withUserRules(it, digestSettings.userRules.value)
                     }
+                    requireEvidence = app.resound.digest.core.DigestEvidence.required(prompt)
                     contextPrompt.system(DigestPrompt.system(prompt, today, context.appName)) to input
-                }) { actual, secret, system, input -> attempt.request { request(actual, secret, system, input) } }
+                }) { actual, secret, system, input -> attempt.request {
+                    withContext(app.resound.official.OfficialLlmRequest(app.resound.official.OfficialFeature.Digest,
+                        deterministic = attempt.deterministicDigest)) { request(actual, secret, system, input) }
+                } }
+            } catch (e: LlmException) {
+                if (!e.truncated && e.type != LlmError.Truncated) throw e
+                val (left, right) = splitForRetry(batch, 2) ?: throw e
+                generate(left, preferred)
+                generate(right, preferred)
+                return
             } catch (e: ResizeRedo) {
                 for (part in e.batches) generate(part, e.actual)
                 return
@@ -104,9 +117,9 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
                 memory.addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Digest, reply.cachedTokens)
             }
             val parsed = attempt.parse(reply.content, { it.first.isEmpty() && it.second.isEmpty() }) {
-                DigestPrompt.parse(reply.content, batch, diagnostics = reply.diagnostics)
+                DigestPrompt.parse(reply.content, batch, unseparated = hiddenSpeakers, diagnostics = reply.diagnostics, requireEvidence = requireEvidence)
             }
-            val (merged, extracted) = coalesceWithStrategy(parsed, digestSettings, preset, key, memory, mergeTemplate, context.appName) { _, actual, secret, system, input ->
+            val (merged, extracted) = coalesceWithStrategy(parsed, digestSettings, preset, key, memory, mergeTemplate, context.appName, requireEvidence = requireEvidence) { _, actual, secret, system, input ->
                 request(actual, secret, system, input)
             }
             items += extracted.map { it.copy(eventIndex = it.eventIndex + events.size) }
@@ -132,7 +145,7 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
         val task = FeatureStrategy()
         val input = contextPrompt.merge(events)
         lateinit var attempt: FeatureAttempt
-        val reply = digestSettings.failover.featureChat("合并事件", preset, key, memory, UsagePurpose.Digest, prepare = { actual ->
+        val reply = digestSettings.failover.featureChat(LlmUse.Merge, preset, key, memory, prepare = { actual ->
             attempt = task.resolve("merge", actual)
             contextPrompt.system(MergePrompt.system(attempt.prompt(mergeTemplate), LocalDate.now(), context.appName)) to input
         }) { actual, secret, system, user -> attempt.request { request(actual, secret, system, user) } }
@@ -185,7 +198,7 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
                 indexed.forEach { (id, l) -> appendLine("[$id] ${SkillInputs.time(l.startAt)} ${SkillInputs.speaker(l)}：${l.text}") }
             }, indexed)
             val (preset, key) = digestSettings.skillCredentials(skill.presetId)
-            val reply = digestSettings.failover.request("重做技能", db.memory(), UsagePurpose.Skill, llm::chatJson)(preset, key, SkillPrompt.system(skill, files.prompt(skill
+            val reply = digestSettings.failover.request(LlmUse.RedoSkill, db.memory(), llm::chatJson)(preset, key, SkillPrompt.system(skill, files.prompt(skill
                 .id), date), SkillInputs.user(input, hotwords()))
             withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Skill, reply.cachedTokens) }
             val rows = SkillOutput.parse(reply.content, skill, date, input, System.currentTimeMillis(), false).rows

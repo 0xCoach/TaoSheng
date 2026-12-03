@@ -37,13 +37,13 @@ class StrategyCacheTest {
         put("sha256", files.getValue(version).sha256().toHexString())
     }
 
-    private fun publish(number: Int, version: String, percent: Int = 100, fallback: String? = null, killed: Boolean = false) {
+    private fun publish(number: Int, version: String, percent: Int = 100, fallback: String? = null, killed: Boolean = false, module: String = "ask") {
         val raw = buildJsonObject {
             put("manifestVersion", number)
             put("issuedAt", "2026-01-01T00:00:00Z")
             put("killSwitch", killed)
             putJsonObject("modules") {
-                putJsonObject("ask") {
+                putJsonObject(module) {
                     metadata(version).forEach { (k, v) -> put(k, v) }
                     putJsonObject("rollout") {
                         put("salt", "ask-v1")
@@ -56,6 +56,21 @@ class StrategyCacheTest {
         }.toString().encodeToByteArray()
         val signed = Signature.getInstance("Ed25519").run { initSign(keys.private); update(raw); sign() }
         manifest = StrategyResponse(200, raw, "\"$number\"", Base64.getEncoder().encodeToString(signed))
+    }
+
+    @Test fun ownerRollbackUsesVerifiedManifestOrModuleAcrossRestart() = runBlocking {
+        assertTrue(cache.ownerRecognitionEnabled())
+        files["v1"] = """{"schema":1,"version":"v1","prompts":{},"params":{},"switches":{"improveOwner":false}}""".encodeToByteArray()
+        publish(1, "v1", module = "voiceprint")
+        cache.refresh()
+        assertFalse(restart().ownerRecognitionEnabled())
+        files["v2"] = body("v2")
+        publish(2, "v2", killed = true)
+        cache.refresh()
+        assertFalse(restart().ownerRecognitionEnabled())
+        publish(3, "v2")
+        cache.refresh()
+        assertTrue(cache.ownerRecognitionEnabled())
     }
 
     @Test fun signedRawManifestAnd304ReuseVerifiedDiskCache() = runBlocking {

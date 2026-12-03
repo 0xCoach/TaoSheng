@@ -24,6 +24,7 @@ class LocalVoiceprintRepository(
     private val schedule: () -> Unit,
     private val now: () -> Long = System::currentTimeMillis,
     internal val sampleAudioStore: SampleAudioStore = SampleAudioStore(null),
+    private val improveOwner: () -> Boolean = { true },
 ) : VoiceprintRepository {
     private val dao = db.voiceprint()
     private val gate = Mutex()
@@ -437,6 +438,7 @@ class LocalVoiceprintRepository(
         // 导入音频转写后就删除；即使还没有注册声纹，也先缓存特征供日后从原话补样本。
         val pending = candidates.filter { canIdentify || it.sourceId == "import" }
         if (pending.isEmpty()) return false
+        val ownerPolicy = improveOwner()
         var retry = false
         var lastError: String? = null
         var model: SpeakerEmbedding? = null
@@ -518,10 +520,15 @@ class LocalVoiceprintRepository(
                                 }
                                 for ((group, observations) in features) {
                                     val allowed = candidates.filter { it.id != 0L || group.key !in input.excluded }
+                                    // 两项组合只在有足够他人参照时验证过；单人注册沿用整句投票。
+                                    val improved = ownerPolicy && allowed.any { it.id == 0L } &&
+                                        allowed.sumOf { if (it.id == 0L) 0 else it.templates.size } >= 5
+                                    val uncertain = group.lines.first().speakerTag?.startsWith("uncertain:") == true
+                                    val scored = if (uncertain) emptyList() else WindowedVoiceprint.prepare(observations, allowed, improved)
                                     for (line in group.lines) {
-                                        val match = if (line.speakerTag?.startsWith("uncertain:") == true)
+                                        val match = if (uncertain)
                                             SpeakerIdentity.Match(null, null, null)
-                                        else WindowedVoiceprint.vote(line, observations, allowed)
+                                        else WindowedVoiceprint.votePrepared(line, scored, allowed, improved)
                                         dao.identity(listOf(line.id), match.personId, match.name, match.score)
                                     }
                                     val auto = if (round.people.isEmpty() && segment.playbackMillis == 0L &&

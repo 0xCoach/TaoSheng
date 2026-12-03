@@ -84,8 +84,15 @@ internal class StrategyCache(
         }
     }
 
-    fun active(): Map<String, StrategyVersion> {
+    fun ownerRecognitionEnabled(): Boolean {
         val snapshot = cache
+        if (snapshot.manifest?.kill == true) return false
+        return active(snapshot)["voiceprint"]?.overrides?.switches?.get("improveOwner")?.booleanOrNull ?: true
+    }
+
+    fun active(): Map<String, StrategyVersion> = active(cache)
+
+    private fun active(snapshot: Cache): Map<String, StrategyVersion> {
         val current = snapshot.manifest ?: return emptyMap()
         return selections(current).mapValues { (module, choice) ->
             val usable = snapshot.bodies[module].orEmpty().filter { compatible(it.meta) }

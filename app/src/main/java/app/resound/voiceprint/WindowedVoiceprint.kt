@@ -34,30 +34,59 @@ internal object WindowedVoiceprint {
         }
     }
 
-    /** 保留未知/短窗在分母中，不能用一小段高分覆盖整句。 */
-    fun vote(line: TranscriptLineEntity, observations: List<Observation>, candidates: List<SpeakerIdentity.Candidate>): SpeakerIdentity.Match {
+    internal data class ScoredWindow(val window: Window, val match: SpeakerIdentity.Match, val clear: Boolean)
+
+    /** 同一组只准备一次。所有候选共用已提取的窗向量，归一化只复用已有的模板余弦。 */
+    fun prepare(observations: List<Observation>, candidates: List<SpeakerIdentity.Candidate>,
+                improveOwner: Boolean): List<ScoredWindow> {
+        val vectors = observations.mapNotNull { it.feature?.vector }
+        val center = if (improveOwner && vectors.size >= 2) {
+            // 相反方向的向量可能抵消，中心不可定义时保留有效窗。
+            try { VoiceprintMath.representative(vectors) } catch (_: IllegalArgumentException) { null }
+        } else null
+        return observations.mapNotNull { obs ->
+            obs.feature?.vector?.let { vector ->
+                val clear = center == null || VoiceprintMath.cosine(vector, center) >= 0.60f
+                ScoredWindow(obs.window, SpeakerIdentity.match(vector, candidates, improveOwner), clear)
+            }
+        }
+    }
+
+    fun vote(line: TranscriptLineEntity, observations: List<Observation>, candidates: List<SpeakerIdentity.Candidate>): SpeakerIdentity.Match =
+        votePrepared(line, prepare(observations, candidates, false), candidates, false)
+
+    fun votePrepared(line: TranscriptLineEntity, windows: List<ScoredWindow>,
+                     candidates: List<SpeakerIdentity.Candidate>, improveOwner: Boolean): SpeakerIdentity.Match {
         val total = (line.endAt - line.startAt).coerceAtLeast(1).toDouble()
         val votes = mutableMapOf<Long, Double>()
         val scores = mutableMapOf<Long, Double>()
         val names = mutableMapOf<Long, String>()
         var meScore = 0.0
         var measured = 0.0
-        for ((window, feature) in observations) {
+        var clearMillis = 0.0
+        for ((window, match, clear) in windows) {
             val overlap = (minOf(line.endAt, window.end) - maxOf(line.startAt, window.start)).coerceAtLeast(0).toDouble()
-            if (overlap == 0.0 || feature?.vector == null) continue
-            val match = SpeakerIdentity.match(feature.vector, candidates)
+            if (overlap == 0.0) continue
             measured += overlap
+            if (clear) clearMillis += overlap
             if (candidates.size == 1 && candidates.single().id == 0L) meScore += (match.score ?: 0f) * overlap
             match.personId?.let { id ->
-                votes[id] = (votes[id] ?: 0.0) + overlap
-                scores[id] = (scores[id] ?: 0.0) + (match.score ?: 0f) * overlap
-                names[id] = requireNotNull(match.name)
+                if (id != 0L || clear) {
+                    votes[id] = (votes[id] ?: 0.0) + overlap
+                    scores[id] = (scores[id] ?: 0.0) + (match.score ?: 0f) * overlap
+                    names[id] = requireNotNull(match.name)
+                }
             }
         }
-        val best = votes.maxByOrNull { it.value }
-        if (best != null && best.value / total >= VOTE)
-            return SpeakerIdentity.Match(best.key, names[best.key], (scores.getValue(best.key) / best.value).toFloat())
-        // UI 仍按约定阈值显示问号；投票失败不得显示确定的“我”。
+        val best = votes.filter { (id, duration) ->
+            if (improveOwner && id == 0L) clearMillis >= MIN_MILLIS && duration / clearMillis >= VOTE
+            else duration / total >= VOTE
+        }.let { accepted ->
+            // 负责人与他人同时达标（嘈杂窗多数投给他人时可能发生）：按实际投票时长取多者，不偏向负责人，避免把别人的话记成我的。
+            accepted.maxByOrNull { it.value }?.key
+        }
+        if (best != null)
+            return SpeakerIdentity.Match(best, names[best], (scores.getValue(best) / votes.getValue(best)).toFloat())
         return SpeakerIdentity.Match(null, null, if (measured > 0 && candidates.size == 1 && candidates.single().id == 0L)
             (meScore / total).toFloat().coerceAtMost(SURE - 0.001f) else null)
     }

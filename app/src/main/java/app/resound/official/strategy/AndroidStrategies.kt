@@ -45,6 +45,8 @@ internal class AndroidStrategies(
     private val signals = Channel<Unit>(Channel.CONFLATED)
     private val advertised = AtomicLong()
 
+    fun ownerRecognitionEnabled() = !signature.configured || cache.ownerRecognitionEnabled()
+
     fun officialResponse(version: Long?) {
         if (!signature.configured) return
         version?.let { advertised.accumulateAndGet(it, ::maxOf) }
@@ -107,6 +109,7 @@ internal class AndroidStrategies(
 
     private fun builtin(module: String): StrategyValues {
         require(module in strategyModules)
+        if (module == "voiceprint") return StrategyValues(switches = mapOf("improveOwner" to JsonPrimitive(true)))
         val prompt = AppGraph.prompts.defaultText(module)
         val prompts = mapOf((if (module == "ask") "answer" else module) to prompt)
         return when (module) {

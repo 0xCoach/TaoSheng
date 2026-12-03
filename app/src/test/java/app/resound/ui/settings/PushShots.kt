@@ -27,7 +27,7 @@ import java.io.File
 class PushShots {
     @get:Rule val compose = createAndroidComposeRule<androidx.activity.ComponentActivity>()
 
-    private fun shot(name: String, kind: String, dark: Boolean, expand: Boolean = false) {
+    private fun shot(name: String, kind: String, dark: Boolean) {
         val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
         val context = compose.activity
         val repo = AndroidPushChannels(context.getSharedPreferences("p", Context.MODE_PRIVATE), context.getSharedPreferences("o", Context.MODE_PRIVATE),
@@ -39,7 +39,6 @@ class PushShots {
         compose.setContent { ResoundTheme(if (dark) ThemeMode.Dark else ThemeMode.Light) { PushPage(repo, 0.dp) } }
         compose.onNodeWithText("添加通道").performClick(); compose.waitForIdle()
         compose.onNodeWithText(kind).performClick(); compose.waitForIdle()
-        if (expand) { compose.onNodeWithText("更多设置").performClick(); compose.waitForIdle() }
         val bmp = compose.runOnUiThread {
             val v = ShadowDialog.getLatestDialog().window!!.decorView
             Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888).also { v.draw(android.graphics.Canvas(it)) }
@@ -47,6 +46,6 @@ class PushShots {
         File(dir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
     @Test fun localFolder() = shot("push-local", "手机文件夹", false)
-    @Test fun localFolderMore() = shot("push-local-more", "手机文件夹", true, expand = true)
+    @Test fun localFolderDark() = shot("push-local-dark", "手机文件夹", true)
     @Test fun notion() = shot("push-notion", "Notion", false)
 }

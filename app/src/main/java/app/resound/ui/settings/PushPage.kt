@@ -189,7 +189,6 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
     var result by remember { mutableStateOf<Result<String>?>(null) }
     // 新建时已存下但测试没过：再点保存是改这一个，不重复新建
     var savedId by remember { mutableStateOf(ch?.id) }
-    var more by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmRebuild by remember { mutableStateOf(false) }
     val fields = remember(kind) { repo.fields(kind) }
@@ -242,20 +241,7 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
         if (kind == PushKind.Ima) Text("每天一篇笔记，同一天后来整理出的内容追加在后面。涛声里删掉的记录不会从 ima 笔记里消失，需要自己在 ima 里删。",
             style = RsType.caption, color = c.warning)
         val allowed = remember(kind) { repo.topics(kind) }
-        // 能推资料的通道选项很多：先给一句话概括，细调收进“更多设置”
-        if (caps.audio) KeepWhat(sub, kind, isNew = ch == null) { sub = it }
-        else if (caps.records) {
-            Label("推什么")
-            Text(subscriptionLine(sub), style = RsType.body, color = c.text)
-        }
-        if (caps.records) Row(Modifier.fillMaxWidth().springClick { more = !more }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("更多设置", style = RsType.body, color = c.text)
-                Text("推哪几类、什么时候推、范围等，不改也能用", style = RsType.caption, color = c.textSecondary)
-            }
-            Text(if (more) "收起" else "展开", style = RsType.subhead, color = c.accent, modifier = Modifier.padding(start = 8.dp))
-        }
-        if (!caps.records || more) SubscriptionEditor(sub, caps, format, kind, isNew = ch == null) { sub = it }
+        SubscriptionEditor(sub, caps, format, kind, isNew = ch == null) { sub = it }
         if (caps.formats.size > 1) {
             Label("格式")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -352,22 +338,6 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
 /** 没算出会失去保护的录音有几段 */
 private const val UNKNOWN_LOSS = Int.MAX_VALUE
 private val IN_BACKGROUND = Result.success("还在后台进行，可以先关掉这里，结果在通道列表里看")
-
-/** 文件夹类通道最常用的选择：存文字、录音，还是都要 */
-@Composable
-private fun KeepWhat(sub: PushSubscription, kind: PushKind, isNew: Boolean, onChange: (PushSubscription) -> Unit) {
-    val c = Rs.colors
-    val audio = sub.audio != app.resound.push.AudioPush.Off
-    Label("存什么")
-    app.resound.ui.skills.Segments(listOf("文字", "录音", "都要"), if (!audio) 0 else if (sub.keepsText) 2 else 1) {
-        onChange(sub.keeping(text = it != 1, audio = it != 0))
-    }
-    val what = when { !audio -> "每天的整理结果存成文档"; sub.keepsText -> "整理结果存成文档，录音也存一份"; else -> "只存录音，附逐字稿".takeIf { sub.audioText != app.resound.push.AudioText.None } ?: "只存录音" }
-    val past = when (val d = sub.backfillDays) { null -> "，以前的也会补上"; 0 -> "，从今天开始"; else -> "，最近 $d 天的也会补上" }
-    Text(what + if (isNew) past else "", style = RsType.caption, color = c.textSecondary)
-    if (audio) Text("录音没存过去之前，手机上到期也不会删。" + if (kind == PushKind.MarkdownFolder) "坚果云免费版每月只能上传约 1 GB。" else "",
-        style = RsType.caption, color = c.textTertiary)
-}
 
 /** 同步文件夹：复制一段话给 Claude Code、Codex 等智能体，让它只读这个文件夹。S3 不是 WebDAV，不显示。 */
 @Composable

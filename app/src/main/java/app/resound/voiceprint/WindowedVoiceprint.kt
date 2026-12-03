@@ -82,7 +82,8 @@ internal object WindowedVoiceprint {
             if (improveOwner && id == 0L) clearMillis >= MIN_MILLIS && duration / clearMillis >= VOTE
             else duration / total >= VOTE
         }.let { accepted ->
-            if (improveOwner && 0L in accepted) 0L else accepted.maxByOrNull { it.value }?.key
+            // 负责人与他人同时达标（嘈杂窗多数投给他人时可能发生）：按实际投票时长取多者，不偏向负责人，避免把别人的话记成我的。
+            accepted.maxByOrNull { it.value }?.key
         }
         if (best != null)
             return SpeakerIdentity.Match(best, names[best], (scores.getValue(best) / votes.getValue(best)).toFloat())

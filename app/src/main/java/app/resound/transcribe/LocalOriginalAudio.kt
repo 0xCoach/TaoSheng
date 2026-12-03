@@ -115,9 +115,15 @@ class LocalOriginalAudio(
         val file = File(it.path)
         if (file.isFile) SegmentAudio(it.id, file, it.startAt, it.endAt) else null
     }
-    override suspend fun available(segmentIds: Set<Long>): Set<Long> = dao.allAudio().filter { it.id in segmentIds && File(it.path).isFile }.mapTo(mutableSetOf()) { it.id }
+    override suspend fun available(segmentIds: Set<Long>): Set<Long> = availableIn(dao, segmentIds)
     override fun beginPlayback() = playback.begin()
     override fun endPlayback() = playback.end()
+
+    companion object {
+        /** 只读要查的这几段（每批 500，低于 SQLite 参数上限），不为几段去读全部历史录音 */
+        internal suspend fun availableIn(dao: TranscribeDao, segmentIds: Set<Long>): Set<Long> =
+            segmentIds.chunked(500).flatMap { dao.segmentsByIds(it) }.filter { File(it.path).isFile }.mapTo(mutableSetOf()) { it.id }
+    }
 }
 
 /** 只在进程内持有，进程重建不会遗留暂停。重复 begin 不延长最长让麦时间。 */

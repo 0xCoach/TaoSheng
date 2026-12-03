@@ -158,7 +158,11 @@ object LinePlayer {
         if (audio == null || !audio.file.exists()) {
             // 这一段没有原声（过期或语音输入）：跳到下一段；一段能播的都没有才提示
             val next = queue.dropWhile { it.segmentId == line.segmentId }.firstOrNull()
-            if (next == null) { notice = "这段录音已过保留期，只剩文字"; stop(); return }
+            if (next == null) {
+                notice = if (!app.resound.AppGraph.isOriginalAudioReady) "原声还没准备好，请稍后再试"
+                    else AudioAvailability.goneReason(line.startAt) + "，只剩文字"
+                stop(); return
+            }
             queue = queue.dropWhile { it.segmentId == line.segmentId }; startAt(next, request = request); return
         }
         ticker?.cancel(); playing = false

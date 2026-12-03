@@ -214,6 +214,8 @@ abstract class TranscribeDao {
     abstract suspend fun playbackMillis(ids: List<Long>): List<SegmentPlayback>
     @Update abstract suspend fun update(row: SegmentEntity)
     @Query("SELECT * FROM segments WHERE id = :id") abstract suspend fun findSegment(id: Long): SegmentEntity?
+    /** 只取指定的几段；不要为查几段去读全部历史录音 */
+    @Query("SELECT * FROM segments WHERE id IN (:ids)") abstract suspend fun segmentsByIds(ids: List<Long>): List<SegmentEntity>
     @Query("UPDATE segments SET status = 'Running', attempts = attempts + 1, nextRetryAt = NULL, error = NULL WHERE id = :id AND status IN ('Pending', 'Failed')")
     abstract suspend fun claim(id: Long): Int
     @Query("SELECT * FROM segments WHERE id = :id") abstract suspend fun segment(id: Long): SegmentEntity

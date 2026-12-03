@@ -51,6 +51,8 @@ internal object HistoryVolumes {
         val entries = refs.associateBy { it.logical }.toMutableMap()
         val staged = mutableMapOf<String,File>()
         private val deleted = mutableSetOf<String>()
+        private val checked = mutableMapOf<String,Boolean>()
+        fun missing(path: String) = checked[path] == false
         override fun read(path: String, target: File): Boolean {
             require(legacyVolumePath(path))
             if(path in deleted)return false
@@ -59,18 +61,15 @@ internal object HistoryVolumes {
             if(local!=null)local.copyTo(target,true)
             else if(!store.read(ref.path,target))throw BackupFailure("历史备份数据缺失，未恢复任何内容")
             if(target.length()!=ref.bytes || BackupArchive.sha(target)!=ref.hash)throw BackupFailure("历史备份数据校验失败，未恢复任何内容")
+            checked[ref.path] = true
             if(path.endsWith(".enc") && !BackupEncryption.isEncrypted(target))throw BackupFailure("加密备份格式不正确")
             return true
         }
-        /** 卡 210：objects 目录一次列清；原先每个日分卷各问一次存储（几百天就几百次，本机慢、坚果云易限流）。
-         * 列出来是空的但恢复点有引用时不信清单，退回逐个查询，免得误判全部重传 */
-        private val listed: Set<String>? by lazy {
-            runCatching { store.files("objects").map { it.path }.toSet() }.getOrNull()?.takeIf { it.isNotEmpty() || entries.isEmpty() }
-        }
+        // 日志只会询问实际变更的日期。刚刚读取并验过哈希的对象可直接复用。
         override fun exists(path: String): Boolean {
-            if(path in deleted)return false
+            if (path in deleted) return false
             val ref = entries[path] ?: return legacyFallback && store.exists(path)
-            return ref.path in staged || listed?.contains(ref.path) ?: store.exists(ref.path)
+            return ref.path in staged || checked.getOrPut(ref.path) { store.exists(ref.path) }
         }
         override fun put(path: String, source: File) {
             require(legacyVolumePath(path))
@@ -115,12 +114,14 @@ internal object HistoryVolumes {
         }
         val refs = names.distinct().map(view::freeze)
         var uploaded = 0L
-        // 先列一次 objects 目录，不再对每个数据块单独问“在不在”（云端请求次数少一大截，减少被限流）
-        val present = runCatching { store.files("objects").map { it.path }.toSet() }.getOrNull()
-        for(ref in refs.distinctBy { it.path }) {
-            val source = view.staged[ref.path]
-            val there = present?.let { ref.path in it } ?: store.exists(ref.path)
-            if(source!=null && !there) { store.put(ref.path,source);uploaded+=source.length() }
+        // 已发布的引用可以复用。新对象按内容寻址，重试写同一哈希仍得到同一内容。
+        val published = head?.refs.orEmpty().mapTo(mutableSetOf()) { it.path }
+        val referenced = refs.mapTo(mutableSetOf()) { it.path }
+        for ((path, source) in view.staged) {
+            if ((path !in published || view.missing(path)) && path in referenced) {
+                store.put(path, source)
+                uploaded += source.length()
+            }
         }
         val bytes = refs.distinctBy { it.path }.sumOf { it.bytes }
         val id = UUID.randomUUID().toString().replace("-","").take(12)

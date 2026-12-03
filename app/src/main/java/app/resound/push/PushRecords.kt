@@ -49,10 +49,35 @@ internal data class PushSnapshot(
 }
 internal fun day(at: Long, zone: ZoneId) = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
 
-internal suspend fun PushDao.snapshot(start: Long, withLines: Boolean): PushSnapshot = transaction {
-        val rows = items()
+internal suspend fun PushDao.snapshot(start: Long, withLines: Boolean, extraOrigins: Set<Long> = emptySet()): PushSnapshot = transaction {
+        val current = if (start == Long.MAX_VALUE) emptyList() else items(start)
+        val reminders = if (start == Long.MIN_VALUE) emptyList() else reminderItems()
+        val roots = (current + reminders).map { it.mergedInto ?: it.id }.distinct()
+        val children = if (start == Long.MIN_VALUE || start == Long.MAX_VALUE) emptyList()
+            else roots.chunked(500).flatMap { repeatChildren(it) }
+        val rows = (current + reminders + children).distinctBy { it.id }
+            .sortedWith(compareBy({ it.createdAt }, { it.id }))
         val repeats = rows.groupingBy { it.mergedInto ?: it.id }.eachCount()
-        PushSnapshot(events(), rows, cards(), reviews(), if (withLines) lines(start) else emptyList(), repeats, lineOrigins = lineOrigins().associate { it.id to it.eventId })
+        val cards = if (start == Long.MAX_VALUE) emptyList() else cards(start)
+        val evidence = extraOrigins.toMutableSet()
+        cards.forEach { card ->
+            localRecord("card", card.id) {
+                org.json.JSONArray(card.evidenceJson).strings().mapNotNullTo(evidence, String::toLongOrNull)
+            }
+        }
+        val origins = evidence.chunked(500).flatMap { lineOrigins(it) }.associate { it.id to it.eventId }
+        val lines = if (withLines) lines(start) else emptyList()
+        val events = if (start == Long.MAX_VALUE) emptyList() else events(start)
+        val known = events.mapTo(hashSetOf()) { it.id }
+        val linked = (rows.mapNotNull { it.eventId } + origins.values.filterNotNull() + lines.mapNotNull { it.eventId })
+            .distinct().filterNot { it in known }.chunked(500).flatMap { references(it) }
+        val reviews = when (start) {
+            Long.MAX_VALUE -> emptyList()
+            Long.MIN_VALUE -> reviews("")
+            else -> reviews(day(start, ZoneId.systemDefault()).toString())
+        }
+        PushSnapshot((events + linked).sortedWith(compareBy({ it.startAt }, { it.id })), rows, cards, reviews,
+            lines, repeats, lineOrigins = origins)
     }
 
 /** 非订阅调用也逐条验证；重复生成文档时由 trace 的记录键去重计数。 */

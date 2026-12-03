@@ -12,10 +12,10 @@ abstract class VoiceInputDao {
     @Query("DELETE FROM transcript_lines WHERE id IN (:ids) AND voiceInputJson IS NULL") abstract suspend fun deleteLines(ids: List<Long>)
     @Query("SELECT * FROM transcript_lines WHERE voiceInputJson IS NOT NULL AND startAt BETWEEN :at - 1800000 AND :at ORDER BY startAt DESC, id DESC")
     abstract suspend fun recent(at: Long): List<TranscriptLineEntity>
-    // 语音输入在原话中很稀疏；保留先过滤再排序，避免为了排序全表回查时间索引。
-    @Transaction
-    @Query("SELECT * FROM transcript_lines NOT INDEXED WHERE voiceInputJson IS NOT NULL ORDER BY startAt DESC, id DESC")
-    abstract fun observed(): Flow<List<TranscriptLineEntity>>
+    @Query("SELECT COUNT(*) FROM transcript_lines WHERE startAt >= :from AND startAt < :until AND voiceInputJson IS NOT NULL")
+    abstract fun todayCount(from: Long, until: Long): Flow<Int>
+    @Query("SELECT EXISTS(SELECT 1 FROM transcript_lines)")
+    abstract fun changes(): Flow<Boolean>
     @Query("SELECT l.* FROM transcript_lines l JOIN segments s ON s.id=l.segmentId WHERE s.path=:token")
     abstract suspend fun byToken(token: String): TranscriptLineEntity?
     @Query("UPDATE transcript_lines SET voiceInputJson=:json, voiceInputPendingUntil=NULL WHERE id=:id AND voiceInputPendingUntil IS NOT NULL")
@@ -25,6 +25,6 @@ abstract class VoiceInputDao {
     /** 接着说的那一段：把上一条更新成完整的一句（只改还没整理过的） */
     @Query("UPDATE transcript_lines SET text=:text WHERE id=:id AND digestedAt IS NULL")
     abstract suspend fun extend(id: Long, text: String): Int
-    @Query("UPDATE transcript_lines SET voiceInputPendingUntil=NULL WHERE voiceInputPendingUntil IS NOT NULL")
+    @Query("UPDATE transcript_lines SET voiceInputPendingUntil=NULL WHERE voiceInputPendingUntil >= -9223372036854775808")
     abstract suspend fun recover()
 }

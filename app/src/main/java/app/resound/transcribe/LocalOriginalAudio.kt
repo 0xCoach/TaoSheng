@@ -9,9 +9,20 @@ import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 
+/** 新段与旧库恢复的段只核验一次；逐批提交，进程中断后从未核验项继续。 */
+internal suspend fun checkOriginalFiles(dao: TranscribeDao) {
+    while (true) {
+        val batch = dao.uncheckedFiles()
+        if (batch.isEmpty()) return
+        val (present, missing) = batch.partition { File(it.path).isFile }
+        if (present.isNotEmpty()) dao.resolveAudioState(present.map { it.id }, 1)
+        if (missing.isNotEmpty()) dao.resolveAudioState(missing.map { it.id }, -1)
+    }
+}
+
 /** 清理与声纹取快照共用锁；只删文件，不改段、原话和事件。 */
 class LocalOriginalAudio(
-    private val dao: TranscribeDao,
+    database: app.resound.data.CaptureDatabase,
     private val prefs: SharedPreferences,
     private val scope: CoroutineScope,
     private val guard: suspend (suspend (Set<Long>) -> Unit) -> Unit = { it(emptySet()) },
@@ -20,6 +31,8 @@ class LocalOriginalAudio(
     private val protection: suspend () -> Set<Long> = { emptySet() },
     private val keepChannels: () -> List<String> = { emptyList() },
 ) : OriginalAudio {
+    private val dao = database.transcribe()
+    private val index = OriginalAudioIndex(database, ::pending)
     internal var heldIds: Set<Long> = emptySet()
         private set
     override val heldSummary = MutableStateFlow(app.resound.recordings.HeldSummary())
@@ -49,7 +62,6 @@ class LocalOriginalAudio(
         keepStarred.value = keep
         if (!keep) scope.launch { cleanup() }
     }
-    private suspend fun existing() = dao.allAudio().filter { File(it.path).isFile }
     private fun pending(s: SegmentEntity) = when (s.status) {
         "Failed" -> s.nextRetryAt != null && s.attempts < 5
         "Done" -> s.completedAt == null || s.voiceprintProcessedAt == null
@@ -64,22 +76,17 @@ class LocalOriginalAudio(
             (start..end).toList()
         }.distinct().size
     }
-    override fun usage(): Flow<AudioUsage> = flow {
-        while (currentCoroutineContext().isActive) {
-            val rows = existing(); val stars = dao.starredAudio().toSet()
-            emit(AudioUsage(rows.sumOf { File(it.path).length() }, rows.filter { it.id in stars }.sumOf { File(it.path).length() },
-                days(rows), rows.count(::pending)))
-            delay(5_000)
-        }
+    override fun usage(): Flow<AudioUsage> = dao.audioUsageChanges().map {
+        index.usage()
     }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     private suspend fun trim(retention: Int?, includeStarred: Boolean, delete: Boolean, range: LongRange? = null, release: Boolean = false): AudioTrim {
         var result = AudioTrim(0, 0, 0, 0)
         val action: suspend (Set<Long>) -> Unit = { reading ->
             val timestamp = now(); dao.refreshFailures(timestamp)
-            val rows = existing(); val stars = dao.starredAudio().toSet()
+            val (rows, pendingCount) = index.candidates(retention, includeStarred, range, reading, timestamp)
             val candidates = rows.filter { s ->
-                !pending(s) && s.id !in reading && (includeStarred || s.id !in stars) && (range == null || s.startAt in range) &&
+                s.id !in reading &&
                     (retention == null || originalAudioRemainingDays(s.completedAt ?: s.firstFailedAt ?: timestamp, s.status, retention, false, timestamp) == 0)
             }
             val protected = protection()
@@ -91,11 +98,20 @@ class LocalOriginalAudio(
                 else -> candidates
             }
             var bytes = 0L
+            val missing = mutableListOf<Long>()
             val removed = selected.filter { s ->
-                val file = File(s.path); val size = file.length()
-                (!delete || file.delete()).also { if (it) bytes += size }
+                val file = File(s.path)
+                if (!file.isFile) {
+                    missing += s.id
+                    false
+                } else {
+                    val size = file.length()
+                    (!delete || file.delete()).also { if (it) bytes += size }
+                }
             }
-            result = AudioTrim(bytes, days(removed), removed.size, rows.count { pending(it) || it.id in reading }, unpushed)
+            if (delete) missing += removed.map { it.id }
+            missing.chunked(500).forEach { dao.setAudioState(it,-1) }
+            result = AudioTrim(bytes, days(removed), removed.size, pendingCount, unpushed)
             if (delete && retention == retentionDays.value) publishHeld(candidates.filterNot { it in removed }, protected, timestamp, retention)
         }
         guard(action)

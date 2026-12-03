@@ -114,7 +114,7 @@ class NightCapture(private val owner: AndroidNight,parent: CoroutineScope): Auto
         scope.launch {
             // 上次进程中断：保留已落盘数据，补未知缺口，交给整理；不伪造连续录音。
             // #59：恢复出错只记下，不能拖死后面的主循环
-            try { for(r in owner.store.dao.all().filter { it.state in setOf("Active","Provisional") }) {
+            try { for(r in owner.store.dao.inStates(listOf("Active", "Provisional"))) {
                 if(r.state=="Provisional")owner.store.deleteNight(r.id,"重启时清掉未确认的暂定记录")
                 else if (r.kind == "nap") {
                     // 重启期间的解锁无法回放，只保留上一个检查点前确认的午睡。

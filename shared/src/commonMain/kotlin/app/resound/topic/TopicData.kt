@@ -21,7 +21,7 @@ data class TopicRow(
     ForeignKey(entity = TopicRow::class, parentColumns = ["id"], childColumns = ["topicId"], onDelete = ForeignKey.CASCADE)])
 data class TopicSpanRow(@PrimaryKey(autoGenerate = true) val id: Long = 0,
     val topicId: Long, val startAt: Long, val endAt: Long? = null)
-@Entity(tableName = "topic_marks", indices = [Index("topicId")], foreignKeys = [
+@Entity(tableName = "topic_marks", indices = [Index("at"), Index("topicId")], foreignKeys = [
     ForeignKey(entity = TopicRow::class, parentColumns = ["id"], childColumns = ["topicId"], onDelete = ForeignKey.CASCADE)])
 data class TopicMarkRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val topicId: Long, val at: Long)
 data class TopicGroup(@Embedded val row: TopicRow,
@@ -75,7 +75,7 @@ interface TopicDao {
         AND :at < COALESCE(ts.endAt, t.plannedEndAt, (SELECT MIN(s.startAt) + 14400000 FROM topic_spans s WHERE s.topicId = t.id)))""")
     suspend fun trainingAt(at: Long): Boolean
     // 只有起点上界，不能补起点下界漏掉跨区间原话；表扫描比大范围索引回表更省。
-    @Query("SELECT MAX(endAt) FROM transcript_lines NOT INDEXED WHERE digestedAt IS NOT NULL AND startAt < :end AND endAt > :start")
+    @Query("SELECT MAX(endAt) FROM transcript_lines WHERE digestedAt IS NOT NULL AND startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='transcript_lines'), 1e25) AND startAt < :end AND endAt > :start")
     suspend fun digestedUntil(start: Long, end: Long): Long?
     // 重叠时段仍只返回一份原话（原EXISTS语义），先按小区间定位时间索引。
     @Query("""SELECT DISTINCT l.* FROM topic_spans ts
@@ -83,10 +83,11 @@ interface TopicDao {
         CROSS JOIN segments s ON s.id = l.segmentId
         WHERE ts.topicId = :id AND l.startAt >= ts.startAt AND l.startAt < COALESCE(ts.endAt, 9223372036854775807)
         AND s.status = 'Done' AND l.voiceInputPendingUntil IS NULL ORDER BY l.startAt, l.id""") suspend fun lines(id: Long): List<TranscriptLineEntity>
-    @Query("""SELECT s.* FROM segments s WHERE EXISTS (SELECT 1 FROM topic_spans ts
-        WHERE ts.topicId = :id AND s.startAt < COALESCE(ts.endAt, :now) AND s.endAt > ts.startAt) ORDER BY s.startAt, s.id""")
+    @Query("""SELECT DISTINCT s.* FROM topic_spans ts CROSS JOIN segments s
+        WHERE ts.topicId = :id AND s.startAt >= ts.startAt - COALESCE((SELECT duration FROM history_bounds WHERE source='segments'),1e25)
+        AND s.startAt < COALESCE(ts.endAt, :now) AND s.endAt > ts.startAt ORDER BY s.startAt, s.id""")
     suspend fun segments(id: Long, now: Long): List<SegmentEntity>
-    @Query("""SELECT * FROM memory_events WHERE deleted = 0 AND startAt < :end AND endAt > :start
+    @Query("""SELECT * FROM memory_events WHERE deleted = 0 AND startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='memory_events'), 1e25) AND startAt < :end AND endAt > :start
         AND id NOT IN (SELECT eventId FROM topics WHERE eventId IS NOT NULL AND status != 'Cancelled') ORDER BY startAt, id""")
     suspend fun ordinaryEvents(start: Long, end: Long): List<MemoryEventEntity>
     @Query("SELECT * FROM memory_items WHERE eventId IN (:ids)") suspend fun eventItems(ids: List<Long>): List<MemoryItemEntity>

@@ -132,7 +132,7 @@ class EnvSound070Test {
     @Test fun skippedAudioHasOneDayFloorAndClearKeepsDecision() = runBlocking {
         repo.update(enabled.copy(skip=SkipMode.On));segment(1);runner().run()
         val prefs=context.getSharedPreferences("retention070",0);prefs.edit().putInt("originalRetentionDays",1).commit()
-        val audio=LocalOriginalAudio(db.transcribe(),prefs,scope,playback=PlaybackCaptureHold(scope,{}),now={clock})
+        val audio=LocalOriginalAudio(db,prefs,scope,playback=PlaybackCaptureHold(scope,{}),now={clock})
         clock+=86399999;audio.cleanup();assertTrue(File(db.transcribe().segment(1).path).exists())
         clock+=1;audio.cleanup();assertFalse(File(db.transcribe().segment(1).path).exists());assertNotNull(db.envSound().get(1))
     }

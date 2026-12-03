@@ -83,7 +83,7 @@ class LocalAsrFailure063Test {
         db.capture().segment(SegmentEntity(1, 0, 100, "mic", file.path, 4, "Failed", attempts = 1, nextRetryAt = 1))
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         try {
-            val repo = LocalOriginalAudio(db.transcribe(), context.getSharedPreferences("failure063", 0), scope,
+            val repo = LocalOriginalAudio(db, context.getSharedPreferences("failure063", 0), scope,
                 playback = PlaybackCaptureHold(scope, {}))
             assertEquals(0, repo.clear(true).segments); assertTrue(file.exists())
         } finally { scope.cancel() }

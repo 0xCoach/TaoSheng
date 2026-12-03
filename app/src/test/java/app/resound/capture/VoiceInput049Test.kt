@@ -1,5 +1,7 @@
 package app.resound.capture
 
+import app.resound.data.observedInputRows
+
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
@@ -237,7 +239,7 @@ class VoiceInput049Test {
             store.save(record(300, "我的第三句", "旧上下文\n新增甲\n我的第一句\n我的第二句\n新增乙"))
             store.save(record(400, "我的第四句", "旧上下文\n新增甲\n新增乙"))
             assertNull(store.save(record(500, "  我的第四句  ", "别的上下文")))
-            val rows = db.voiceInput().observed().first().reversed()
+            val rows = db.observedInputRows().first().reversed()
             // 第四句的上下文全都记过：留最后三行，单看也知道在接什么话
             assertEquals(listOf("旧上下文", "我的第一句\n新增甲", "我的第二句\n新增乙", "旧上下文\n新增甲\n新增乙"), rows.map { VoiceInputMetadata.read(it.voiceInputJson)!!.before })
             assertTrue(rows.all { VoiceInputMetadata.read(it.voiceInputJson)!!.after == null && it.voiceInputPendingUntil == null })
@@ -249,11 +251,11 @@ class VoiceInput049Test {
             val store = VoiceInputStore(db)
             store.save(record(100, "我说甲", "上下文", null))
             store.save(record(200, "我说乙", "上下文\n新的一行", null))
-            assertEquals("新的一行", VoiceInputMetadata.read(db.voiceInput().observed().first().first().voiceInputJson)!!.before)
+            assertEquals("新的一行", VoiceInputMetadata.read(db.observedInputRows().first().first().voiceInputJson)!!.before)
             store.save(record(300, "我说丙", "上下文", "另一个聊天"))
             store.save(record(400, "我说丁", "上下文", null, "other"))
             store.save(record(1800500, "我说甲", "上下文", null))
-            assertTrue(db.voiceInput().observed().first().take(3).all { VoiceInputMetadata.read(it.voiceInputJson)!!.before == "上下文" })
+            assertTrue(db.observedInputRows().first().take(3).all { VoiceInputMetadata.read(it.voiceInputJson)!!.before == "上下文" })
             assertNotEquals(VoiceInputDedup.key("a+b"), VoiceInputDedup.key("a-b"))
             assertNotEquals(VoiceInputDedup.key("明天交"), VoiceInputDedup.key("明天再交"))
         } finally { db.close() }
@@ -296,11 +298,11 @@ class VoiceInput049Test {
             val first = store.save(record(1000, "合成的前半句话我在", "上下文"))!!
             // 识字把前半句个别字认得不一样，后面接着说
             assertEquals(first, store.save(record(5000, "合成的前半句活我在测试后半句", "上下文")))
-            val rows = db.voiceInput().observed().first()
+            val rows = db.observedInputRows().first()
             assertEquals(1, rows.size); assertEquals("合成的前半句活我在测试后半句", rows.single().text)
             // 超过 2 分钟就是新的一条
             assertNotNull(store.save(record(200000, "合成的前半句活我在测试后半句再加一点", "上下文")))
-            assertEquals(2, db.voiceInput().observed().first().size)
+            assertEquals(2, db.observedInputRows().first().size)
         } finally { db.close() }
     }
     @Test fun titleNeedsRealText() {
@@ -326,7 +328,7 @@ class VoiceInput049Test {
             // 已存为原话不代表已存为上下文：第一次出现必须保留，以后重复才去掉。
             store.save(record(9000, "我发的第二段合成话", "对方：你好呀合成\n我：我发的第一段合成活\n对方：新的回复合成"))
             store.save(record(20000, "下一句完全不同的内容", "对方：你好呀合成\n我：我发的第一段合成话\n对方：新的回复合成\n我：我发的第二段合成话\n对方：接下来的回复"))
-            val rows = db.voiceInput().observed().first().reversed()
+            val rows = db.observedInputRows().first().reversed()
             assertEquals(listOf("对方：你好呀合成", "我：我发的第一段合成活\n对方：新的回复合成",
                 "我：我发的第二段合成话\n对方：接下来的回复"),
                 rows.map { VoiceInputMetadata.read(it.voiceInputJson)!!.before })
@@ -376,7 +378,7 @@ class VoiceInput049Test {
             store.save(record(1000, "第一句合成输入", "对方：明天见"))
             store.save(record(9000, "第二段新的内容", "对方：明天见\n我：明天见"))
             store.save(record(20000, "最后一段测试", "对方：明天见\n我：明天见\n对方：到时联系"))
-            val contexts = db.voiceInput().observed().first().reversed()
+            val contexts = db.observedInputRows().first().reversed()
                 .map { VoiceInputMetadata.read(it.voiceInputJson)!!.before }
             assertEquals(listOf("对方：明天见", "我：明天见", "对方：到时联系"), contexts)
         } finally { db.close() }

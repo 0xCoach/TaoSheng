@@ -32,6 +32,7 @@ internal class SubscriptionRuntime(
     var dayThreadSource: (suspend (LocalDate, PushSnapshot, PushSubscription, app.resound.platform.ZoneHistory, Boolean) -> DayThreadSource)? = null
     var nightWeekSource: suspend () -> List<app.resound.night.WeeklyReport> = ::currentNightWeeks
     var reminderSettings: () -> AppointmentReminders = { AppointmentReminders() }
+    var reminderSource: (suspend () -> PushSnapshot)? = null
     var automaticSource: (suspend (LocalDate?, Boolean) -> PushSnapshot)? = null
     var source: suspend (LocalDate?, Boolean) -> PushSnapshot = { _, _ -> throw PushFailure("记忆数据尚未就绪") }
     var screenTimeMarkdown: suspend (LocalDate) -> String? = { null }
@@ -155,7 +156,11 @@ internal class SubscriptionRuntime(
                 val summaryOnly = !dayFinal && !manual && !state.json.optBoolean("rebuilding") && (due.optBoolean("summaryBatch") || !due.has("batchAt") && due.optLong("summaryAt")
                     .let { it > 0 && it <= started } &&
                     listOf("scheduleAt", "fullAt", "changeAt", "batchAt").none { due.optLong(it).let { at -> at > 0 && at <= started } })
-                val raw = (if (manual) source else automaticSource ?: source)(since, s.lines != LinesMode.Off)
+                val archived = state.json.optJSONObject("dayThreads")?.length()?.let { it > 0 } == true ||
+                    dayThreadSource != null && DayThreadPolicy.eligible(channel.kind, s)
+                val lower = if (archived) null else listOfNotNull(since, s.rangeDays?.let { today.minusDays(it-1L) }).maxOrNull()
+                val loaded = (if (manual) source else automaticSource ?: source)(lower, s.lines != LinesMode.Off)
+                val raw = if (archived && since != null) loaded.copy(lines=loaded.lines.filter { day(it.startAt, zone()) >= since }) else loaded
                 val reminderDue = !dayFinal && !manual && due.optLong("reminderAt").let { it > 0 && it <= started }
                 val reminders = if (reminderDue) SubscriptionReminders.candidates(raw, s, due.optJSONObject("reminded") ?: JSONObject(), reminderSettings(), zone(),
                     started).filter { it.at <= started } else emptyList()

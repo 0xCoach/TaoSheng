@@ -10,7 +10,7 @@ import app.resound.data.ReviewEntity
 import app.resound.data.TranscriptLineEntity
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "skill_cards", indices = [Index("date"), Index(value = ["skillId", "date"])])
+@Entity(tableName = "skill_cards", indices = [Index("at"), Index("date"), Index(value = ["skillId", "date"])])
 data class SkillCardRow(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val skillId: String, val skillVersion: Int, val skillName: String, val icon: String,
@@ -24,7 +24,7 @@ data class SkillCardRow(
     @ColumnInfo(defaultValue = "0") val phoneNotificationPending: Boolean = false,
 )
 
-@Entity(tableName = "skill_runs", indices = [Index(value = ["skillId", "date"])])
+@Entity(tableName = "skill_runs", indices = [Index("at"), Index(value = ["skillId", "date"])])
 data class SkillRunRow(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val skillId: String, val date: Long, val at: Long, val ok: Boolean, val result: String, val tokens: Long,

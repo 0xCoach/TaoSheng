@@ -34,6 +34,23 @@ class ImportAudioCleanup078Test {
         db.capture().segment(row)
         return row
     }
+    @Test fun orphanCleanupRecoversOldAndInterruptedFilesAndKeepsRegisteredAudio() = runBlocking {
+        val audio=File(root,"import-segments").apply { mkdirs() }
+        val old=File(audio,"old.ogg").apply { writeText("old");check(setLastModified(now-IMPORT_RETENTION)) }
+        val registered=File(audio,"registered.ogg").apply { writeText("keep");check(setLastModified(now-IMPORT_RETENTION)) }
+        db.capture().segment(SegmentEntity(startAt=0,endAt=1,sourceId="import",path=registered.path,sizeBytes=4))
+        val ledger=app.resound.importer.ImportOrphans(audio)
+        ledger.clean(db.transcribe(),now)
+        assertFalse(old.exists());assertTrue(registered.exists())
+        ledger.begin(File(audio,"next"))
+        val partial=File(audio,"next.ogg").apply { writeText("partial") }
+        ledger.clean(db.transcribe(),now)
+        assertTrue(partial.exists())
+        check(partial.setLastModified(now-IMPORT_RETENTION))
+        ledger.clean(db.transcribe(),now)
+        assertFalse(partial.exists());assertTrue(registered.exists())
+    }
+
     @Test fun startupAbandonsExpiredFailuresWithOrWithoutRetryAndKeepsTheirReasons() = runBlocking {
         val rows = listOf(row(1, "Failed"), row(2, "Failed"), row(3, "Failed", first = now - IMPORT_RETENTION - 1),
             row(4, "Quiet"), row(5, "Abandoned"), row(6, "Pending"))

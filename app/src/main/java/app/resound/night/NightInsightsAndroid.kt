@@ -49,7 +49,7 @@ class NightInsightsAndroid(private val context: Context,private val owner: Andro
                 dao.notice(NightNoticeRow("dream-${row.id}",at,false));NightNotifications.dream(context,row.id)
             }
         }
-        val rows=dao.nightHistory().map(owner.store::summary)
+        val rows=dao.latestNights(7).map(owner.store::summary)
         val previous=dao.notice("break")
         if(owner.settings.value.breakReminder && SnoreBreaks.shouldRemind(rows,at,previous?.at,previous?.muted==true)) {
             rows.firstOrNull()?.let {dao.notice(NightNoticeRow("notice-night-${it.id}",at,false));dao.notice(NightNoticeRow("break",at,false))}

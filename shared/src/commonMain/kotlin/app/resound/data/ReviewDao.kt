@@ -8,7 +8,7 @@ import app.resound.search.Vectors
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "reviews", indices = [Index(value = ["type", "startDate", "endDate"], unique = true)])
+@Entity(tableName = "reviews", indices = [Index(value = ["endDate"]), Index("generatedAt"), Index(value = ["type", "startDate", "endDate"], unique = true)])
 data class ReviewEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val type: String = "daily",

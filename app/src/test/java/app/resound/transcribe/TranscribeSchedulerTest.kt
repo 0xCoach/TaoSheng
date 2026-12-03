@@ -1,5 +1,6 @@
 package app.resound.transcribe
 
+import app.resound.data.observeSegments
 import kotlinx.datetime.toKotlinLocalDate
 import app.resound.data.complete
 import android.app.Application

@@ -56,7 +56,7 @@ class Index183QueriesTest {
             // Failed的声纹时间刻意与id顺序相反，新增索引不能改变旧失败列表的扫描顺序。
             assertEquals(listOf(3L,4L),db.transcribe().observeFailedSegments().first().map { it.id })
             ids(db,"data/VoiceprintDao.kt#doneSegments",db.voiceprint().doneSegments().map { it.id })
-            ids(db,"data/VoiceInputDao.kt#observed",db.voiceInput().observed().first().map { it.id })
+            ids(db,"data/VoiceInputDao.kt#observed",db.observedInputRows().first().map { it.id })
             ids(db,"data/VoiceprintDao.kt#observePersonLines",db.voiceprint().observePersonLines(1).first().map { it.id },mapOf("id" to 1L))
             ids(db,"data/MemoryDao.kt#undigestedLines",db.memory().undigestedLines().map { it.id })
             assertEquals(values(db,"data/MemoryDao.kt#undigestedCount").single(),db.memory().undigestedCount().toLong())

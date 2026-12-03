@@ -37,19 +37,21 @@ internal fun AndroidPushChannels.attachSubscriptions(context: Context, database:
     linkedCredentials = backup::pushCredentials
     linkedAccount = backup.state.map { if (it.hasPassword) it.account else null }.distinctUntilChanged()
     subscriptions.source = { since, lines -> database.push().snapshot(since?.atStartOfDay(ZoneId.systemDefault())?.toInstant()?.toEpochMilli() ?: Long.MIN_VALUE, lines) }
-    subscriptions.automaticSource = { since, lines ->
+    suspend fun automatic(start: Long, lines: Boolean): PushSnapshot {
         val today = java.time.LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val hidden = database.folderRecordings().quietLines(today).toSet()
         val cards = database.folderRecordings().quietCards(today).toSet()
-        val raw = subscriptions.source(since,lines)
+        val raw = database.push().snapshot(start, lines, hidden)
         val events = hidden.mapNotNull { raw.lineOrigins[it] }.toSet()
-        raw.copy(events=raw.events.filter { it.id !in events }, items=raw.items.filter { it.lineId !in hidden && it.eventId !in events },
+        return raw.copy(events=raw.events.filter { it.id !in events }, items=raw.items.filter { it.lineId !in hidden && it.eventId !in events },
             cards=raw.cards.filter { it.id !in cards }, lines=raw.lines.filter { it.id !in hidden },
             lineOrigins=raw.lineOrigins.filterKeys { it !in hidden }, repeats=raw.items.filter { it.lineId !in hidden && it.eventId !in events }.groupingBy { it.mergedInto ?: it.id }.eachCount())
     }
+    subscriptions.automaticSource = { since, lines -> automatic(since?.atStartOfDay(ZoneId.systemDefault())?.toInstant()?.toEpochMilli() ?: Long.MIN_VALUE, lines) }
+    subscriptions.reminderSource = { automatic(Long.MAX_VALUE, false) }
     subscriptions.reminderSettings = { AppGraph.memory.appointmentReminders.value }
     phoneReminders = PhoneReminders(context.getSharedPreferences("phone-reminders", Context.MODE_PRIVATE),
-        { requireNotNull(subscriptions.automaticSource)(null, false) }, subscriptions.reminderSettings, LocalNotifier(context), { at, continuation -> schedulePhoneReminder(context, at, continuation) },
+        { automatic(Long.MAX_VALUE, false) }, subscriptions.reminderSettings, LocalNotifier(context), { at, continuation -> schedulePhoneReminder(context, at, continuation) },
         strongNotifier = StrongReminderNotifier(context),
         onRefresh = { snapshot -> StrongReminders.sweep(context, snapshot) })
     scope.launch(Dispatchers.IO) {

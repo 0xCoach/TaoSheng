@@ -59,7 +59,7 @@ class Driver175FixturesTest {
             File(replay.path + ".triggers.txt").writeText(
                 "expected=${expected.size}\nactual=${observed.size}\ncurrent=${current.size}\n" +
                     "missing=" + (current - observed).sorted().joinToString(",") + "\n")
-            assertEquals("$name 手写触发器集合（卡199增加删除关联回退）", expected + "folder_import_deleted", observed)
+            assertEquals("$name 手写触发器集合（卡199增加删除关联回退）", expected + "folder_import_deleted" + HistoryBounds.intervals.keys.flatMap { listOf("bounds_${it}_insert", "bounds_${it}_update") }, observed)
         }
         assertTrue("缺少旧夹具 $name；第二段禁止重录标准答案", file.isFile)
         Index183FixtureDelta.assertSame(name, file.readText(), actual)
@@ -111,6 +111,17 @@ class Driver175FixturesTest {
         for ((table, sql) in tables.sortedBy { it.first }) {
             append("TABLE ").append(table).append('\n')
             val columns = if (sql?.startsWith("CREATE VIRTUAL TABLE", true) == true) "rowid,*" else "*"
+            if (table == "history_bounds") {
+                for ((source, fields) in HistoryBounds.intervals) {
+                    db.usePrepared("SELECT duration, (SELECT MAX(${fields.second}-${fields.first}) FROM `$source`) FROM history_bounds WHERE source=?") {
+                        it.bindText(1, source)
+                        assertTrue(it.step())
+                        assertTrue(it.isNull(1) || it.getLong(0) >= it.getLong(1))
+                    }
+                }
+                append("columns=[\"source\",\"duration\"]\n\n")
+                continue
+            }
             append(db.usePrepared("SELECT $columns FROM ${quote(table)}") { rows(it, sort = true) })
         }
     }
@@ -296,9 +307,7 @@ class Driver175FixturesTest {
         lateinit var db: CaptureDatabase
         val name = "driver175-queries.db"; context.deleteDatabase(name)
         db = Room.databaseBuilder(context, CaptureDatabase::class.java, name)
-            .addMigrations(*CaptureDatabase.MIGRATIONS)
-            .addCallback(SearchIndex.callback).addCallback(app.resound.importer.ImportRecordSchema.callback)
-            .addCallback(app.resound.things.ThingSchema.callback).addCallback(PendingDigestSchema.callback)
+            .configureCapture()
             .setDriver(object : SQLiteDriver {
                 private val driver = androidx.sqlite.driver.AndroidSQLiteDriver()
                 override val hasConnectionPool = driver.hasConnectionPool

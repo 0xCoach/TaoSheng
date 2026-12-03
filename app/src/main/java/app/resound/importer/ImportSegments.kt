@@ -49,11 +49,13 @@ internal class ImportSegments(private val folder: File, private val id: String, 
             try {
                 // 重启重放时按导入 ID + 段号幂等，已转写且删除的音频也不会重新生成。
                 if (!db.transcribe().hasImportPath(base.path + ".ogg", base.path + ".m4a")) {
+                    val pending = ImportOrphans(destination).begin(base)
                     val audio = SegmentEncoder.encode(piece.pcm, base)
                     db.capture().segment(SegmentEntity(startAt = piece.start, endAt = piece.end, sourceId = "import", importRecordId = record?.id, importChannel = channel,
                         speakerCount = record?.let { ImportKindPolicy.speakers(ImportKind.valueOf(it.kind), it.byChannel) },
-                        path = audio.path, sizeBytes = audio.length(), playbackMillis = 0, asrSource = asr?.name, separateSpeakers = if (record != null) ImportKindPolicy
+                        path = audio.path, sizeBytes = audio.length(), localAudio = 1, playbackMillis = 0, asrSource = asr?.name, separateSpeakers = if (record != null) ImportKindPolicy
                             .separate(ImportKind.valueOf(record.kind), record.byChannel) else if (AppGraph.isAsrSpeedReady) AppGraph.asrSpeed.effectiveSeparateSpeakers(piece.start) else null))
+                    pending.forEach { it.delete() }
                 }
                 saved++
             } catch (e: Exception) {

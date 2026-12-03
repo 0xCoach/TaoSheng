@@ -17,12 +17,13 @@ import org.json.JSONObject
 
 internal class AndroidRecordingPacker(
     private val context: Context,
-    private val load: suspend () -> List<RecordingSource>,
+    private val load: suspend (RecordingRange) -> List<RecordingSource>,
     scope: CoroutineScope,
     private val enqueue: (String) -> Unit = { id -> WorkManager.getInstance(context).enqueueUniqueWork("recording-pack-$id", ExistingWorkPolicy.KEEP,
         OneTimeWorkRequestBuilder<RecordingPackWorker>().setInputData(workDataOf("id" to id)).build()); Unit },
     private val stop: (String) -> Unit = { WorkManager.getInstance(context).cancelUniqueWork("recording-pack-$it"); Unit },
-    private val metadata: suspend (Boolean) -> List<RecordingSource> = { load() },
+    private val metadata: suspend (Boolean, RecordingRange) -> List<RecordingSource> = { _, range -> load(range) },
+    private val listDays: suspend () -> List<LocalDate>,
     private val refreshDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : RecordingPacker {
     private val prefs = context.getSharedPreferences("recording-pack", Context.MODE_PRIVATE)
@@ -37,9 +38,9 @@ internal class AndroidRecordingPacker(
         entry?.takeIf { it.optString("state") == "running" }?.let { enqueue(it.getString("id")) }
         scope.launch(refreshDispatcher) { days.subscriptionCount.map { it > 0 }.refreshWhileNeeded(30_000) { refreshDays() } }
     }
-    private suspend fun refreshDays() { days.value = metadata(false).filter { it.file.isFile }.map { it.day }.distinct().sortedDescending() }
+    private suspend fun refreshDays() { days.value = listDays() }
     override suspend fun estimate(range: RecordingRange, options: RecordingPackOptions) = withContext(Dispatchers.IO) {
-        RecordingZip.estimate(RecordingZip.select(metadata(options.skipMedia), range, options))
+        RecordingZip.estimate(RecordingZip.select(metadata(options.skipMedia, range), range, options))
     }
     @Synchronized override fun start(range: RecordingRange, options: RecordingPackOptions): String {
         require(range.startMillis() <= range.endMillis()) { "开始时间不能晚于结束时间" }
@@ -94,7 +95,7 @@ internal class AndroidRecordingPacker(
                 request.optString("fromTime").ifBlank { null }?.let(java.time.LocalTime::parse) ?: java.time.LocalTime.MIN,
                 request.optString("toTime").ifBlank { null }?.let(java.time.LocalTime::parse) ?: java.time.LocalTime.MAX)
             val options = RecordingPackOptions(request.getBoolean("text"), request.getBoolean("skip"))
-            val rows = RecordingZip.select(load(), range, options)
+            val rows = RecordingZip.select(load(range), range, options)
             check(rows.isNotEmpty()) { "所选时间没有可导出的原声" }
             val resolver = context.contentResolver
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
@@ -111,9 +112,13 @@ internal class AndroidRecordingPacker(
                 }) ?: error("无法创建下载文件")
                 entry!!.put("uri", uri.toString()).put("name", name).put("total", rows.size); publish()
             }
+            var lastProgress = android.os.SystemClock.elapsedRealtime()
             resolver.openOutputStream(uri!!, "w")!!.use { output -> RecordingZip.write(output, rows, options.withText) { count ->
+                val now = android.os.SystemClock.elapsedRealtime()
                 synchronized(this@AndroidRecordingPacker) {
                     if (!running(id)) throw CancellationException()
+                    if (count < rows.size && now - lastProgress < 1000) return@write
+                    lastProgress = now
                     entry!!.put("done", count).put("fraction", count.toDouble() / rows.size); publish()
                 }
                 progress()

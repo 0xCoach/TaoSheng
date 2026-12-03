@@ -67,15 +67,15 @@ class TableObservers182Test {
 
     @Test fun segmentCountsMatchFullTableIncludingEmptyAndAllStatuses() = runBlocking {
         assertEquals(QueueCounts(0,0,false),db.transcribe().observeQueueCounts().first())
-        assertEquals(VoiceprintCounts(0,0),db.transcribe().observeVoiceprintCounts().first())
+        assertEquals(VoiceprintCounts(0,0),db.observeVoiceprintCounts().first())
         listOf("Pending","Failed","Running","Done","Done","Quiet","SkippedEnv","Empty").forEachIndexed { i,s -> segment(i+1L,s,processed=if(i==4) 1 else null) }
         val old=db.transcribe().observeSegments().first()
         assertEquals(QueueCounts(old.count { it.status=="Pending" },old.count { it.status=="Failed" },old.any { it.status=="Running" }),db.transcribe().observeQueueCounts().first())
-        assertEquals(VoiceprintCounts(old.count { it.status=="Done" && it.voiceprintProcessedAt!=null },old.count { it.status=="Done" && it.voiceprintProcessedAt==null }),db.transcribe().observeVoiceprintCounts().first())
+        assertEquals(VoiceprintCounts(old.count { it.status=="Done" && it.voiceprintProcessedAt!=null },old.count { it.status=="Done" && it.voiceprintProcessedAt==null }),db.observeVoiceprintCounts().first())
     }
     @Test fun unrelatedSegmentEditsDoNotRecomputeQueueVoiceprintOrFailureConsumers() = runBlocking {
         val done=segment(1,processed=1)
-        val queue=Probe(db.transcribe().observeQueueCounts());val voice=Probe(db.transcribe().observeVoiceprintCounts());val failures=Probe(db.transcribe().observeFailedSegments())
+        val queue=Probe(db.transcribe().observeQueueCounts());val voice=Probe(db.observeVoiceprintCounts());val failures=Probe(db.transcribe().observeFailedSegments())
         queue.next();voice.next();failures.next()
         db.transcribe().update(done.copy(sentMillis=900,error="仅元数据"))
         queue.unchanged();voice.unchanged();failures.unchanged()

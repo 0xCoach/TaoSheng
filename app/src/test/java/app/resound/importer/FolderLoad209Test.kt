@@ -1,5 +1,7 @@
 package app.resound.importer
 
+import app.resound.data.observeVoiceprintCounts
+
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
@@ -54,7 +56,7 @@ class FolderLoad209Test {
             recordings.start()
             owner.launch { db.imports().observeSummaryReady().collect() }
             owner.launch { db.transcribe().observeQueueCounts().collect() }
-            owner.launch { db.transcribe().observeVoiceprintCounts().collect() }
+            owner.launch { db.observeVoiceprintCounts().collect() }
             runCurrent()
             val initial = stats.current().queries
             val initialScans = scans

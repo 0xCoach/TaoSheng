@@ -9,11 +9,9 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import app.resound.data.CaptureDatabase
-import app.resound.transcribe.VoiceInputMetadata
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -39,14 +37,14 @@ class AndroidVoiceInputCapture(private val context: Context, db: CaptureDatabase
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) { service.value = enabled() }
     }
-    private val rows = db.voiceInput().observed().shareIn(scope, SharingStarted.WhileSubscribed(0, replayExpirationMillis = 0), 1)
-    private val clock = flow { while (true) { emit(today()); delay(60000) } }
-    override val todayCount = combine(rows, clock) { lines, today ->
-        lines.count { Instant.ofEpochMilli(it.startAt).atZone(ZoneId.systemDefault()).toLocalDate() == today }
+    private val apps = VoiceInputApps(db)
+    private val clock = flow { while (true) { emit(today() to ZoneId.systemDefault()); delay(60000) } }
+    override val todayCount = clock.distinctUntilChanged().flatMapLatest { (date, zone) ->
+        db.voiceInput().todayCount(date.atStartOfDay(zone).toInstant().toEpochMilli(),
+            date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
     }.stateIn(scope, SharingStarted.WhileSubscribed(0), 0)
-    override val seenApps = rows.map { lines -> lines.mapNotNull { VoiceInputMetadata.read(it.voiceInputJson) }
-        .distinctBy { it.packageName }.map { InputApp(it.packageName, it.app) }
-    }.stateIn(scope, SharingStarted.WhileSubscribed(0, replayExpirationMillis = 0), emptyList())
+    override val seenApps = db.voiceInput().changes().map { apps.read() }
+        .stateIn(scope, SharingStarted.WhileSubscribed(0, replayExpirationMillis = 0), emptyList())
     private val changes = Channel<InputChange>(Channel.UNLIMITED)
     internal fun accept(change: InputChange) { changes.trySend(change) }
     init {

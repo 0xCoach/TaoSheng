@@ -49,7 +49,7 @@ class DemandWork174Test {
             .addCallback(SearchIndex.callback).build()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         files = File(context.cacheDir, "demand174").apply { mkdirs() }
-        original = LocalOriginalAudio(db.transcribe(), context.getSharedPreferences("demand174", 0), scope,
+        original = LocalOriginalAudio(db, context.getSharedPreferences("demand174", 0), scope,
             playback = PlaybackCaptureHold(scope, {}))
     }
     @After fun close() = runBlocking {

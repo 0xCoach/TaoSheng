@@ -19,7 +19,7 @@ import kotlinx.coroutines.sync.withLock
 internal class RecordingAudioPush(
     private val context: Context,
     private val channels: AndroidPushChannels,
-    private val source: suspend () -> List<RecordingSource>,
+    private val source: suspend (Pair<Long, Set<Long>>) -> List<RecordingSource>,
     private val remoteFactory: ((PushChannel, Map<String, String>) -> RecordingRemote)? = null,
     private val enqueueDeletes: (() -> Unit)? = null,
 ) {
@@ -36,9 +36,22 @@ internal class RecordingAudioPush(
     private val directory = File(context.filesDir, "recording-uploads")
     private fun state(id: Long) = RecordingUploadState(File(directory, "$id.json"))
     private fun journal() = RecordingUploadState(File(directory, "pending-deletes.json"))
-    private suspend fun load(): List<RecordingSource> {
+    private suspend fun load(forChannel: PushChannel? = null, includeDailyHistory: Boolean = false): List<RecordingSource> {
+        val today = java.time.LocalDate.now()
+        val targets = forChannel?.let(::listOf) ?: channels.channels.value.filter(::active)
+        if (targets.isEmpty()) return emptyList()
+        val extra = mutableSetOf<Long>()
+        val lower = targets.minOf { channel ->
+            val receipts = state(channel.id)
+            destination(channel)?.let { prepare(channel, receipts, it) }
+            if (includeDailyHistory && RecordingKeepRules.daily(channel.subscription)) {
+                receipts.records.keys().asSequence().mapNotNull(String::toLongOrNull).forEach(extra::add)
+            }
+            receipts.since(channel.subscription, today)?.atStartOfDay(java.time.ZoneId.systemDefault())
+                ?.toInstant()?.toEpochMilli() ?: Long.MIN_VALUE
+        }
         val removed = journal().tombstones
-        return source().filterNot { removed.has(it.id.toString()) }
+        return source(lower to extra).filterNot { removed.has(it.id.toString()) }
     }
     private fun active(c: PushChannel) = c.enabled && channels.capabilities(c.kind).audio && c.subscription.audio != AudioPush.Off
     fun channelNames() = channels.channels.value.filter(::active).map { it.name }
@@ -57,7 +70,10 @@ internal class RecordingAudioPush(
             state.dailyHash.keys().asSequence().toList().forEach { state.dailyHash.remove(it) }
             state.json.remove("since")
         }
-        state.json.put("destination", identity).put("channelName", c.name); state.save()
+        if (legacyS3 || previous != identity || state.json.optString("channelName") != c.name) {
+            state.json.put("destination", identity).put("channelName", c.name)
+            state.save()
+        }
     }
     private suspend fun protection(rows: List<RecordingSource>, without: Long? = null): Set<Long> {
         val today = java.time.LocalDate.now()
@@ -215,7 +231,7 @@ internal class RecordingAudioPush(
             // 清单处理完成前不重建日文件，避免先重建再被迟到的删除任务删掉。
             val pending = journal().records
             if (pending.keys().asSequence().any { pending.getJSONObject(it).let { row -> !row.optBoolean("manual") && row.getLong("channelId") == id && row.optString("destination") == folderIdentity(values) } }) { scheduleDeletes(); return@withLock true }
-            val rows = load()
+            val rows = load(channel, includeDailyHistory = true)
             val count = RecordingUploader(state, remote(channel, values)).run(rows, channel.subscription, System.currentTimeMillis()) {
                 channels.channels.value.find { it.id == id } == channel && waiting.get() == 0
             }
@@ -268,9 +284,9 @@ class RecordingAudioPushWorker(context: Context, params: WorkerParameters) : Cor
 private const val DATA_REFRESH_GAP_MILLIS = 60_000L
 internal fun attachRecordingArchive(context: Context, database: CaptureDatabase, channels: AndroidPushChannels, scope: CoroutineScope) {
     val sources = RecordingSources(database, File(context.filesDir, "segments"))
-    AppGraph.recordingPacker = AndroidRecordingPacker(context, sources::load, scope, metadata = sources::metadata)
+    AppGraph.recordingPacker = AndroidRecordingPacker(context, sources::load, scope, metadata = sources::metadata, listDays = sources::days)
     val pushSources = RecordingSources(database, File(context.filesDir, "segments"), includeImports = true)
-    val audio = RecordingAudioPush(context, channels, pushSources::load)
+    val audio = RecordingAudioPush(context, channels, { (start, ids) -> pushSources.loadSince(start, extraIds = ids) })
     channels.audioPush = audio
     // 设置变化立即生效；录音、转写带来的数据变动很频繁，合并成最多每分钟一次。
     scope.launch(Dispatchers.IO) { channels.channels.debounce(1000).collect { audio.refresh() } }

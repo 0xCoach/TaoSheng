@@ -5,7 +5,7 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.execSQL
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName="folder_recordings", indices=[Index("startAt"), Index("number"), Index(value=["folderId","documentUri"], unique=true)])
+@Entity(tableName="folder_recordings", indices=[Index("importRecordId"), Index("pendingId"), Index(value = ["backfill", "notified"]), Index("startAt"), Index("number"), Index(value=["folderId","documentUri"], unique=true)])
 data class FolderRecordingRow(
     @PrimaryKey(autoGenerate=true) val id: Long = 0,
     val folderId: String, val documentUri: String, val fingerprint: String? = null,

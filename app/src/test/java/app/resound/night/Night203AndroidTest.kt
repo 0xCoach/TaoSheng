@@ -75,6 +75,41 @@ class Night203AndroidTest {
             assertTrue(db.night().weeks().first().isEmpty());assertTrue(db.night().personal().first().isEmpty())
         } finally {scope.cancel();db.close();context.deleteDatabase("night203-privacy.db")}
     }
+    @Test fun nightlyRecomputeRetainsMedianAfterEditAndDeletion()=runBlocking(Dispatchers.IO) {
+        val context=RuntimeEnvironment.getApplication()
+        val db=CaptureDatabase.open(context,"night266-baseline.db")
+        val scope=CoroutineScope(SupervisorJob()+Dispatchers.Default)
+        val zones=ZoneHistory(emptyList(),"UTC")
+        val store=NightStore(db,scope,NightSettings(),{}, {},{100L},{zones},{true},{FileRef(it)},{error("unused")},{},{},MutableStateFlow(emptyList()))
+        try {
+            val original=NightTimes(0,0,28_800_000,true)
+            val ids=listOf(110L,870L,210L,330L,420L).mapIndexed { i,correction ->
+                val session=NightSession(0,0,0,28_800_000).copy(originalTimes=original)
+                val id=store.create(session,LocalDate(2026,11,i+1))
+                val row=requireNotNull(db.night().get(id))
+                val summary=store.summary(row).copy(times=original.copy(onset=correction,editedOnset=true))
+                db.night().update(row.copy(payload=store.json.encodeToString(summary)))
+                id
+            }
+            val current=store.create(NightSession(0,0,0,28_800_000),LocalDate(2026,11,6))
+            suspend fun measured(): Long {
+                store.recompute(current)
+                return db.readSql("""SELECT (max(lo.corr)+coalesce(
+                    CASE WHEN s.lo=s.hi THEN (SELECT min(corr) FROM night_base WHERE half=1 AND kind='night') END,max(lo.corr)))/2
+                    FROM night_base lo JOIN night_base_sizes s ON s.kind=lo.kind WHERE lo.half=0 AND lo.kind='night'""") { c ->
+                    check(c.step());c.getLong(0)
+                }
+            }
+            assertEquals(330L,measured())
+            db.night().delete(ids[3])
+            assertEquals(315L,measured())
+            val row=requireNotNull(db.night().get(ids[0]))
+            val changed=store.summary(row).copy(times=original.copy(onset=900L,editedOnset=true))
+            db.night().update(row.copy(payload=store.json.encodeToString(changed)))
+            assertEquals(645L,measured())
+        } finally {scope.cancel();db.close();context.deleteDatabase("night266-baseline.db")}
+    }
+
     @Test fun weekFolderPathAndWebhookContainOnlyText() {
         val week=WeeklyReport(LocalDate(2026,12,28),3,"规则文字",null,"可以试试侧睡",false,0)
         assertEquals("周报/2026-W53.md",NightWeeks.path(week.weekStart))

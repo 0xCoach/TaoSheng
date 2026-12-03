@@ -75,10 +75,10 @@ class NightStore(val db: CaptureDatabase,private val scope: CoroutineScope,initi
     fun session(row: NightRow)=json.decodeFromString<NightSession>(row.signals)
     /** 卡 225：最近 14 晚（已整理）的起床时刻中位数，当地分钟 */
     suspend fun usualWakeMinute(kind: String, zones: app.resound.platform.ZoneHistory): Int? =
-        WakeRules.usualWake(dao.all().filter { it.kind == kind && it.state == NightState.Ready.name }.take(14)
+        WakeRules.usualWake(dao.recentWake(kind)
             .mapNotNull { summary(it).times?.wake }.map { NightRules.minute(it, zones) })
     override fun nights(from: LocalDate,to: LocalDate)=dao.nights(from.toString(),to.toString()).map { it.map(::summary) }
-    override fun night(date: LocalDate): Flow<NightDetail?> = dao.observe().map { list->list.firstOrNull { it.date==date.toString() }?.let { detail(it.id) } }
+    override fun night(date: LocalDate): Flow<NightDetail?> = dao.observeDate(date.toString()).map { row -> row?.let { detail(it.id) } }
     override fun naps(date: LocalDate) = dao.naps(date.toString()).map { rows -> rows.map(::summary) }
     override fun nightById(id: Long) = dao.observeId(id).map { it?.let { detail(id) } }
     suspend fun detail(id: Long): NightDetail? {
@@ -142,7 +142,7 @@ class NightStore(val db: CaptureDatabase,private val scope: CoroutineScope,initi
     /** 调用方已有事务；删除整夜避免残留梦话或从信号重新生成隐私内容。 */
     suspend fun erase(id: Long) {
         dao.invalidateJudgment(id)
-        val learned=dao.feedback().any {it.nightId==id}
+        val learned=dao.hasFeedback(id)
         if(dao.get(id)?.state in setOf("Active","Provisional"))dao.notice(NightNoticeRow("privacy-floor",now(),false))
         dao.clips(id).mapNotNull { it.path }.forEach { db.privacy().queueCleanup(PrivacyFileCleanup(fileRef(it).id)) };dao.delete(id);if(learned)dao.clearPersonal();NightWeekPrivacy.refresh(this,zones()) }
     suspend fun eraseRange(from: Long,until: Long) {
@@ -184,10 +184,9 @@ class NightStore(val db: CaptureDatabase,private val scope: CoroutineScope,initi
             addEvent(id,NightEvent(0,when(signal.kind) { "playback"->NightEventKind.Playback;"gap"->NightEventKind.Gap;else->NightEventKind.Turn },signal.start,signal.end,text=signal.text))
         }
         val rows=dao.events(id);val events=rows.filter { !it.vetoed }.map { json.decodeFromString<NightEvent>(it.payload).copy(id=it.id) }.filter { it.feedback!=Feedback.No }
-        val comparable = dao.all().filter { it.kind == row.kind }
-        val history=comparable.map(::summary)
-        val corrections=comparable.mapNotNull { r->val s=summary(r);val original=session(r).originalTimes;s.times?.takeIf { it.editedOnset && original!=null }?.let { it.onset-original!!.onset } }
-        val sleep=SleepEstimate.calculate(session,events,row.end,NightRules.latency(corrections),old.times)
+        val baseline = NightBaseline(this).get(row)
+        val history = baseline.history
+        val sleep=SleepEstimate.calculate(session,events,row.end,baseline.latency,old.times)
         sleep.awake.forEach { addEvent(id,NightEvent(0,NightEventKind.Awake,it.start,it.end,text=SleepEstimate.awakeText(it,session.signals))) }
         val (confidence,reasons)=NightPresentation.confidence(session,session.signals.filter { it.kind=="background" }.map { it.value.toInt() })
         val sound=events.filter { it.kind in setOf(NightEventKind.Snore,NightEventKind.Cough,NightEventKind.SleepTalk) }

@@ -198,7 +198,7 @@ class ResoundApp : Application() {
         val situation = LocalSituationLookup.create(database, footprint, scope, core.platform.zone, core.platform.dispatchers.io)
         AppGraph.situation = situation
         installActivityHistory(situation)
-        val originalAudio = LocalOriginalAudio(database.transcribe(), getSharedPreferences("transcribe", MODE_PRIVATE), scope,
+        val originalAudio = LocalOriginalAudio(database, getSharedPreferences("transcribe", MODE_PRIVATE), scope,
             guard = { block -> voiceprintRepository.withAudioCleanup(block) },
             playback = PlaybackCaptureHold(scope, CaptureService::playbackHold),
             protection = {

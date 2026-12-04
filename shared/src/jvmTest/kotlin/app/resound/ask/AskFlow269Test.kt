@@ -375,7 +375,7 @@ class AskFlow269Test {
     }
 
     @Test fun tableMatchingAndOldStrategyOverrideOnlyNamedFields() {
-        val table=Obj("""{"default":{"maxSupplementRounds":1},"models":[{"provider":"sample","model":"fixture","profile":{"understand":false}}]}""")
+        val table=Obj("""{"default":{"maxSupplementRounds":3},"models":[{"provider":"sample","model":"fixture","profile":{"understand":false}}]}""")
         val profile=AskModelProfile.match(table,"sample","fixture")
         assertFalse(profile.understand)
         assertEquals(AskModelProfile(),AskModelProfile.match(table,"other","fixture"))

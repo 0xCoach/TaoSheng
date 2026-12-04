@@ -10,7 +10,7 @@ enum class AskDelivery { structured, tools }
 data class AskModelProfile(
     val delivery: AskDelivery = AskDelivery.structured,
     val understand: Boolean = true,
-    val maxSupplementRounds: Int = 1,
+    val maxSupplementRounds: Int = 3,
     val maxQueriesPerRound: Int = 3,
     val evidenceChars: Int = AskPrefetchCore.MATERIAL_BUDGET,
     val historyTurns: Int = 12,

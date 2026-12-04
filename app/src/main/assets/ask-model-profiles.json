@@ -2,7 +2,7 @@
   "default": {
     "delivery": "structured",
     "understand": true,
-    "maxSupplementRounds": 1,
+    "maxSupplementRounds": 3,
     "maxQueriesPerRound": 3,
     "evidenceChars": 12000,
     "historyTurns": 12,

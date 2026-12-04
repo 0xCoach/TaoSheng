@@ -73,22 +73,34 @@ internal fun fitQuotes(rows: List<Obj>, available: Int) {
 }
 
 /** 清单覆盖整个时间范围，篇幅预算包含转义与分隔符。 */
-private fun Obj.listTime(refTime: (Int) -> String?): Long? {
-    val value = (opt("time") ?: opt("start") ?: opt("night") ?: optJSONArray("dates")?.optString(0) ?: opt("lastSeen")
-        ?: refTime(optInt("ref"))) as? String ?: return null
+private fun Obj.listTime(refTime: (Int) -> Long?): Long? {
+    val value = opt("time") ?: opt("start") ?: opt("night") ?: optJSONArray("dates")?.optString(0) ?: opt("lastSeen")
+        ?: return if (has("ref")) refTime(optInt("ref")) else null
+    if (value !is String) return null
     return value.takeIf(String::isNotBlank)?.let { AskTime.timestamp(it,false,TimeZone.UTC) }
 }
 
 internal fun fitSourceList(block: Obj, budget: Int, refTime: (Int) -> String? = { null }) {
     val list = block.getJSONArray("list")
     if (list.length() == 0) return
+    if (budget <= 0) {
+        block.put("list", Arr()).put("listComplete", false)
+        return
+    }
     val sizes = LongArray(list.length()) { list.get(it).toString().length.toLong() + 1 }
     val total = 1 + sizes.sum()
     if (total <= budget) return
     val available = budget - if (block.optBoolean("listComplete")) 1 else 0
     block.put("listComplete", false)
     val indices = sizes.indices.filter { sizes[it] + 1 <= available }
-    val times = indices.map { list.getJSONObject(it).listTime(refTime) }
+    val timesByRef = mutableMapOf<Int, Long?>()
+    fun lookupTime(ref: Int): Long? {
+        if (ref !in timesByRef) {
+            timesByRef[ref] = refTime(ref)?.takeIf(String::isNotBlank)?.let { AskTime.timestamp(it, false, TimeZone.UTC) }
+        }
+        return timesByRef[ref]
+    }
+    val times = indices.map { list.getJSONObject(it).listTime(::lookupTime) }
     val slots = indices.indices.toList()
     val weight = indices.sumOf { sizes[it] }
     var count = if (weight == 0L) 0 else ((available - 1L) * indices.size / weight)

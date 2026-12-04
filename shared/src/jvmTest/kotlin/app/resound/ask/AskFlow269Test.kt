@@ -51,6 +51,32 @@ class AskFlow269Test {
         return last
     }
 
+    @Test fun repairedMissNeedsNoCitationRegardlessOfWording() = runTest {
+        alphaSize = 0
+        for (answer in listOf("没有记录。", "在这段时间的资料里，你没提到过这件事。")) {
+            records.clear()
+            var calls = 0
+            val result = run(AskModelProfile(), AskModel { messages, tools, _, _ ->
+                val text = when (++calls) {
+                    1 -> """{"needsLookup":true,"followUp":false,"queries":[{"source":"alpha"}]}"""
+                    2 -> { assertTrue("not_found" in messages); "$answer[^9]" }
+                    3 -> {
+                        assertTrue("没有可引用记录" in messages)
+                        assertEquals("[]", tools)
+                        answer
+                    }
+                    else -> error("只修复一次")
+                }
+                reply(text, emptyList())
+            })
+            assertEquals(listOf("alpha"), records)
+            assertEquals(3, calls)
+            assertNull(result.error)
+            assertEquals(answer, result.text)
+            assertTrue(result.sources.isEmpty())
+        }
+    }
+
     @Test fun deliveryPreservesOrderReferencesSignalsAndParallelReads() = runTest {
         requireParallel = true
         val snapshots = AskDelivery.entries.map { delivery ->

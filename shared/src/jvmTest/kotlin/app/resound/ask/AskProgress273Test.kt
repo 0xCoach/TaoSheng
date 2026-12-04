@@ -156,7 +156,7 @@ class AskProgress273Test {
 
     @Test fun escapedOversizeRowDoesNotCrowdOutSmallEntries() {
         val long = "\"\\".repeat(40_000)
-        for (budget in listOf(-1, 0, 80)) {
+        for (budget in listOf(Int.MIN_VALUE, -1, 0, 80)) {
             val page = Obj().put("list", Arr(listOf("甲", long, "乙").map { Obj().put("title", it) }))
                 .put("listComplete", true)
             fitSourceList(page, budget)

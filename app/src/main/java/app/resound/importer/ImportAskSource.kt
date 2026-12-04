@@ -30,7 +30,7 @@ internal fun SourceDatabase.imports(): AskSourceProvider {
                 row.fields.optString("number").let { number ->
                     number.isNotEmpty() && number.contains(CallFileNames.normalizeNumber(term) ?: term.trim())
                 }
-        }, orderByTime = "coalesce(r.importedAt,r.startAt) DESC,r.id DESC") { c, range ->
+        }, orderByTime = "coalesce(r.importedAt,r.startAt) DESC,r.id DESC") { c, bounds ->
         val start = c.getLong(1)
         val end = c.getLong(2)
         val imported = if (c.isNull(3)) null else c.getLong(3)
@@ -58,7 +58,7 @@ internal fun SourceDatabase.imports(): AskSourceProvider {
                 append("，关联原话：").append(c.text(10))
             }
         }
-        val at = imported?.takeIf { it >= range.start(zone) && it < range.end(zone) } ?: start
+        val at = imported?.takeIf { it in bounds } ?: start
         Observation(AskSource("import_record", c.getLong(0), at, c.text(4), quote), origin, duration, counts = mapOf("missingImportTime" to if (imported == null) 1L else 0L), fields = fields)
     }
     return object : AskSourceProvider by records {

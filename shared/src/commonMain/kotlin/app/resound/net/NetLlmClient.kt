@@ -97,9 +97,10 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
         applyNetOptions(preset, body, adaptiveJson = false)
         currentCoroutineContext()[app.resound.ask.core.AskResponseFormat]?.let { body.put("response_format",it.format) }
         val selectedHeaders = networkHeaders(key, headers)
+        val requestBytes = body.toString().encodeToByteArray()
         try {
             for ((index, base) in bases.withIndex()) {
-                val result = client.consume("$base/chat/completions", selectedHeaders, body.toString().encodeToByteArray()) { response ->
+                val result = client.consume("$base/chat/completions", selectedHeaders, requestBytes) { response ->
                     val status = response.status.value
                     if (status in setOf(404, 405) && index < bases.lastIndex) return@consume null
                     trace?.http(status)
@@ -116,8 +117,8 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
                     try {
                         while (!parser.done) {
                             context.ensureActive()
-                            val line = source.readUTF8Line(256_000) ?: throw NetLlmException(NetLlmError.Network, detail = networkError(UnexpectedEnd()))
-                            if(line.encodeToByteArray().size > 256_000) throw NetLlmException(NetLlmError.Network,detail=networkError(UnexpectedEnd()))
+                            val line = source.readUTF8Line(SSE_LINE_BYTES) ?: throw NetLlmException(NetLlmError.Network, detail = networkError(UnexpectedEnd()))
+                            if (!line.fitsSseLine()) throw NetLlmException(NetLlmError.Network,detail=networkError(UnexpectedEnd()))
                             parser.line(line)
                         }
                         parser.finish()

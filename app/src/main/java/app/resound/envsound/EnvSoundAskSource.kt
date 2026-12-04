@@ -7,7 +7,7 @@ import app.resound.ask.sources.*
 internal fun SourceDatabase.environment(access: () -> MissingReason?) = rows("environment", "环境声音",
     "识别出的环境声音类别、次数和时段", "env_sounds", "startAt",
     """SELECT segmentId,startAt,endAt,tags,sounds,reason FROM env_sounds
-        WHERE ${overlap("env_sounds", "startAt", "endAt")} AND reportedWrong=0 ORDER BY startAt DESC""", CollectionMode.Continuous, kinds = setOf("sound"), access = access) { c, range ->
+        WHERE ${overlap("env_sounds", "startAt", "endAt")} AND reportedWrong=0 ORDER BY startAt DESC""", CollectionMode.Continuous, kinds = setOf("sound"), access = access) { c, bounds ->
     val labels = names<EnvTag>(c.text(3)).map { it.title } + names<SpecialSound>(c.text(4)).map { it.title }
     val kinds = labels.ifEmpty { listOf(c.text(5)).filter(String::isNotBlank) }
     if (kinds.isEmpty()) null else {
@@ -15,6 +15,6 @@ internal fun SourceDatabase.environment(access: () -> MissingReason?) = rows("en
         val end = c.getLong(2)
         val title = kinds.joinToString("、")
         Observation(AskSource("sound", c.getLong(0), start, title, "${time(start)} 至 ${time(end)}，$title"),
-            title, minOf(end, range.end(zone)) - maxOf(start, range.start(zone)), groups = kinds.distinct(), counts = kinds.associateWith { 1L }, fields = interval(start,end))
+            title, minOf(end, bounds.endExclusive) - maxOf(start, bounds.first), groups = kinds.distinct(), counts = kinds.associateWith { 1L }, fields = interval(start,end))
     }
 }

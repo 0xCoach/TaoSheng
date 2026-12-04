@@ -2,6 +2,12 @@ package app.resound.net
 
 import app.resound.diagnostics.FailureNotes
 
+internal const val SSE_LINE_BYTES = 256_000
+
+/** 一个 UTF-16 单元最多占三个 UTF-8 字节；只有临界长行需要实际编码。 */
+internal fun String.fitsSseLine() = length <= SSE_LINE_BYTES / 3 ||
+    (length <= SSE_LINE_BYTES && encodeToByteArray().size <= SSE_LINE_BYTES)
+
 /** readLine 由 Okio 提供，UTF-8 / 网络分片不影响行边界；也支持 SSE 多行 data、注释和 CRLF。 */
 class NetSseParser(
     private val onText: (String) -> Unit,
@@ -20,8 +26,16 @@ class NetSseParser(
     private var finished = false
     private var chars = 0
 
+    // 计入注释、空行及分隔符，响应一直没有正文或 DONE 也会耗尽预算。
+    private var remainingWireChars = 32 * 1024 * 1024
+
     fun line(line: String) {
         if (done) return
+        if (line.length >= remainingWireChars) {
+            done = true
+            throw NetLlmException(NetLlmError.Format)
+        }
+        remainingWireChars -= line.length + 1
         if (line.isEmpty()) { dispatch(); return }
         if (line.startsWith("data:")) {
             data.append(line.substring(5).removePrefix(" ")).append('\n')

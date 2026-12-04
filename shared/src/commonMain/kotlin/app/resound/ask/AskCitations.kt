@@ -23,16 +23,25 @@ object AskCitations {
 
     data class Parsed(val text: String, val sources: List<AskSource>, val invalid: Boolean)
     /** 合约没有 ref 字段：按正文首次引用顺序重编号，正文 [^n] 始终对应 sources[n-1]。 */
-    fun parse(text: String, available: List<AskSource>): Parsed {
+    fun parse(text: String, available: List<AskSource>): Parsed = parse(text, available, streaming = false)
+
+    internal fun parse(text: String, available: List<AskSource>, streaming: Boolean): Parsed {
         val selected = mutableListOf<AskSource>(); var invalid = false
-        val normalized = marker.replace(body(text)) { m ->
-            val source = m.groupValues[1].toIntOrNull()?.let { available.getOrNull(it - 1) }
-            if (source == null) { invalid = true; "" }
-            else {
-                var index = selected.indexOf(source)
-                if (index < 0) { selected += source; index = selected.lastIndex }
-                "[^${index + 1}]"
+        val numbers = mutableMapOf<AskSource, Int>()
+        // 同一 ref 可能在长回答中重复很多次；长清单的正文只在首次出现时参与去重。
+        val byRef = mutableMapOf<Int, Int>()
+        val normalized = marker.replace(body(text, streaming)) { m ->
+            val ref = m.groupValues[1].toIntOrNull()
+            val number = ref?.takeIf { it in 1..available.size }?.let { valid ->
+                byRef.getOrPut(valid) {
+                    val source = available[valid - 1]
+                    numbers.getOrPut(source) {
+                        selected += source
+                        selected.size
+                    }
+                }
             }
+            if (number == null) { invalid = true; "" } else "[^$number]"
         }
         // 畸形嵌套文本在删除内层标记后可能拼出另一个编号。留空格避免再拼接。
         val visible = if (!invalid) normalized else marker.replace(normalized) { match ->

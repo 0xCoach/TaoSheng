@@ -106,6 +106,16 @@ android {
     testOptions.unitTests.all { test ->
         val run = System.getenv("TS_ASK_SMOKE_RUN").orEmpty()
         test.inputs.property("askSmokeRun", run)
+        if (run.isNotBlank()) {
+            val root = (System.getenv("TS_ASK_SMOKE_ROOT")?.let(::File)
+                ?: File(System.getProperty("user.home"), "Developer/taosheng-testdata/ask-smoke")).canonicalFile
+            val dir = File(root, run).canonicalFile
+            require(dir.parentFile == root && dir.isDirectory)
+            // 只在评测 worker 内连续录制。即使无法 attach，磁盘 chunk 仍留在私有运行目录。
+            test.jvmArgs("-XX:+StartAttachListener", "-XX:+UnlockDiagnosticVMOptions", "-XX:+DebugNonSafepoints",
+                "-XX:FlightRecorderOptions=stackdepth=128,maxchunksize=2m,repository=${dir.path}",
+                "-XX:StartFlightRecording=name=ask-smoke,settings=profile,disk=true,maxage=10m,maxsize=64m")
+        }
     }
 
     if (storeBuild) {

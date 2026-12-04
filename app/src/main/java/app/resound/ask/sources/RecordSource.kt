@@ -174,7 +174,7 @@ internal fun SourceDatabase.rows(
     listRows: (() -> DetailList)? = null,
     // SQL 已按出处时间倒序排列，且每一行都产生一条明细时可用。
     orderByTime: String? = null,
-    decode: (SQLiteStatement, AskRange) -> Observation?,
+    decode: (SQLiteStatement, LongRange) -> Observation?,
 ): RecordSource = RecordSource(
     AskSourceInfo(id, name, description, setOf(table) + extra, field, "index_${table}_$field", collectionMode, kinds, filters), zone,
     access, coverage, matches = matches, listRows = listRows,
@@ -186,5 +186,6 @@ internal fun SourceDatabase.rows(
     },
 ) { range, accept ->
     val ordered = if (orderByTime == null) sql else "$sql ORDER BY $orderByTime"
-    scan(ordered, arrayOf(range.start(zone), range.end(zone))) { row -> decode(row, range)?.let(accept) ?: true }
+    val bounds = range.start(zone)..<range.end(zone)
+    scan(ordered, arrayOf(bounds.first, bounds.endExclusive)) { row -> decode(row, bounds)?.let(accept) ?: true }
 }

@@ -72,14 +72,19 @@ class AskEngine(
     internal suspend fun answerWithContext(system: String, history: List<AskMessage>, question: String,
         loadContext: suspend (Boolean?) -> AskContext?, update: (Update) -> Unit) {
         try {
-            while (true) try {
-                core.answerWithContext(system, history, question, loadContext) { value ->
-                    update(Update(value.text, value.sources, value.progress, value.error, value.proposal?.let {
-                        ProposedChange(it.action, it.operation, JSONObject(it.args), it.expected)
-                    }, value.mode))
+            // 与候选服务数量一致：初次作答加最多两次换服务重启。
+            repeat(3) { attempt ->
+                try {
+                    core.answerWithContext(system, history, question, loadContext) { value ->
+                        update(Update(value.text, value.sources, value.progress, value.error, value.proposal?.let {
+                            ProposedChange(it.action, it.operation, JSONObject(it.args), it.expected)
+                        }, value.mode))
+                    }
+                    return
+                } catch (_: app.resound.ask.core.AskServiceChanged) {
+                    if (attempt == 2) throw LlmException(LlmError.Server, detail = "问答服务连续切换，请重试")
                 }
-                return
-            } catch (_: app.resound.ask.core.AskServiceChanged) { continue }
+            }
         } catch (e: NetLlmException) {
             val type = LlmError.valueOf(e.type.name)
             throw LlmException(type, e.status, e.detail ?: type.human,

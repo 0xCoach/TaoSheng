@@ -12,6 +12,8 @@ import app.resound.net.ServiceErrorKind
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.utils.io.ByteReadChannel
+import app.resound.net.SSE_LINE_BYTES
+import app.resound.net.fitsSseLine
 import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -103,8 +105,8 @@ class OfficialLlm(
             }, onUsage, trace, inspectFrame = { inspect(it) })
             try {
                 while (!parser.done) {
-                    val line = source.readUTF8Line(256_000) ?: throw OfficialException(OfficialError.Network)
-                    if (line.encodeToByteArray().size > 256_000) throw NetLlmException(NetLlmError.Format)
+                    val line = source.readUTF8Line(SSE_LINE_BYTES) ?: throw OfficialException(OfficialError.Network)
+                    if (!line.fitsSseLine()) throw NetLlmException(NetLlmError.Format)
                     try {
                         parser.line(line)
                     } catch (e: NetLlmException) {

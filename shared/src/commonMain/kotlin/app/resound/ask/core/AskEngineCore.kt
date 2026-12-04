@@ -245,7 +245,8 @@ class AskEngineCore(
             } else messages
             val waitForCurrentCitation = !evidence?.previousText.isNullOrEmpty() &&
                 (context?.followUp != true || (mode == AskMode.Tools && count == 0))
-            var text = ""
+            val text = StringBuilder()
+            var nextPreview = 1L
             var prompt = 0L; var completion = 0L
             val raw = try {
                 val offered = when {
@@ -254,11 +255,15 @@ class AskEngineCore(
                     allowQuery -> if (propose != null) definitions else batch.catalog.queryDefinitions()
                     else -> "[]"
                 }
-                val call = suspend { model.call(requestMessages.toString(), offered, { delta ->
-                    text += delta
-                    val visible = if (adaptive == null) text else AskEvidenceRequest.visibleText(text)
+                val call = suspend { model.call(requestMessages.toString(), offered, preview@{ delta ->
+                    text.append(delta)
+                    if (text.length < nextPreview) return@preview
+                    // 短回答逐字显示。长回答只在长度增长约 1/32 时再解析全文，最终答复仍立即完整核验。
+                    nextPreview = text.length.toLong() + maxOf(1, (text.length + 31L) / 32)
+                    val snapshot = text.toString()
+                    val visible = if (adaptive == null) snapshot else AskEvidenceRequest.visibleText(snapshot)
                     if (!(batch != null && AskTurn.envelope(visible)) && visible.isNotBlank() && !visible.contains("DSML")) {
-                        val parsed = AskCitations.parse(displayText(visible,streaming = true), sources)
+                        val parsed = AskCitations.parse(displayText(visible, streaming = true), sources, streaming = true)
                         if (!waitForCurrentCitation || parsed.sources.any { it in currentSources }) {
                             emit(Update(parsed.text, parsed.sources, null))
                         }
@@ -513,7 +518,7 @@ class AskEngineCore(
         // 流式响应可能在标记的任意两个字之间断开。
         val tail = (1 until NO_RECORDS.length).lastOrNull { visible.endsWith(NO_RECORDS.take(it)) }
         val toolTail = if (!streaming) null else (1 until "DSML".length).lastOrNull { visible.endsWith("DSML".take(it)) }
-        return AskCitations.body(visible.dropLast(maxOf(tail ?: 0,toolTail ?: 0)), streaming)
+        return visible.dropLast(maxOf(tail ?: 0,toolTail ?: 0))
     }
     private companion object {
         const val NO_RECORDS = "[无需记录]"

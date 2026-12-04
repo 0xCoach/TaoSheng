@@ -5,6 +5,8 @@ import androidx.room.Room
 import androidx.sqlite.*
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import app.resound.ask.core.*
+import app.resound.ask.sources.Observation
+import app.resound.ask.sources.rows
 import app.resound.ask.sources.SourceDatabase
 import app.resound.capture.battery
 import app.resound.capture.recordingCoverage
@@ -129,6 +131,22 @@ class AskCatalog267Test {
             seed(db,0,2)
             SourceDatabase(db,zone).block()
         } finally { db.close() }
+    }
+
+    @Test fun rowDecoderReusesOneHalfOpenWindowForTheEntireScan() = withSecondBatch {
+        var first: LongRange? = null
+        var decoded = 0
+        val source = rows("marks", "合成", "", "marks", "at",
+            "SELECT id,at FROM marks WHERE at >= ?1 AND at < ?2", CollectionMode.OnDemand) { row, bounds ->
+            check(++decoded <= 2)
+            if (first == null) first = bounds else assertSame(first, bounds)
+            assertTrue(row.getLong(1) in bounds)
+            Observation(AskSource("mark", row.getLong(0), row.getLong(1), "标题", ""))
+        }
+        val result = source.query(AskRange("2024-01-01", "2024-01-03"), emptyList(), 2)
+        assertEquals(epoch..<epoch + 3 * day, first)
+        assertEquals(2, decoded)
+        assertEquals(2, result.records.size)
     }
 
     @Test fun chargingAndRecordingIntervalsAreClippedAndCountedOnce() = withSecondBatch {

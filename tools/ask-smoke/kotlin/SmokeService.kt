@@ -79,7 +79,7 @@ internal class SmokeService(config: JSONObject) {
             } else {
                 val parser = NetSseParser(onText, { _, _ -> })
                 val reader = source.source()
-                while (!parser.done) parser.line(reader.readUtf8Line() ?: throw NetLlmException(NetLlmError.Network))
+                while (!parser.done) parser.line(reader.readUtf8LineStrict(256_000))
                 parser.finish()
             }
         }

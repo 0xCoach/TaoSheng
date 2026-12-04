@@ -111,12 +111,13 @@ class TranscribeScheduler(private val context: Context, private val settings: Tr
     }
     /** 设置/系统时钟改变后重新调度；进程启动和闹钟接续不取消已触发的任务。 */
     fun timingChanged() { manager.cancelAllWorkByTag(TIMED_TAG); scheduleDigest() }
-    /** 每存好一段录音调用；锁屏未充电攒批，低电/偏热仍交给原周期兜底。 */
+    /** 每存好一段录音调用。可能在本机推理的队列锁屏未充电时攒批，低电或偏热时交给周期兜底。 */
     suspend fun segmentSaved(pendingMillis: Long) = earlyMutex.withLock {
         if (!queueReady || !EarlyTranscribe.deviceAllows(context, realtime, pendingMillis)) return@withLock
         enqueueEarly(EarlyTranscribe.shouldBatch(
             context.getSystemService(PowerManager::class.java).isInteractive,
-            context.getSystemService(BatteryManager::class.java).isCharging))
+            context.getSystemService(BatteryManager::class.java).isCharging,
+            mayRunLocally = advanced?.queueCanRunOffline == true))
     }
 
     private fun enqueueEarly(batch: Boolean) {

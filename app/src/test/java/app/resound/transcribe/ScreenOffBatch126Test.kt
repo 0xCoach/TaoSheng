@@ -11,6 +11,7 @@ import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import app.resound.capture.CaptureTuning
 import app.resound.transcribe.local.InferenceWakeLock
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
@@ -47,14 +48,22 @@ class ScreenOffBatch126Test {
         context.noBackupFilesDir.resolve("transcribe-power").deleteRecursively()
         context.getSharedPreferences("pipeline-times", 0).edit().clear().commit()
         context.getSharedPreferences("transcribe", 0).edit().clear().commit()
+        // 官方队列可离线执行。测试用挂起的 Worker 检查 WorkManager 的入队参数和依赖关系。
+        val workerFactory = object : WorkerFactory() {
+            override fun createWorker(
+                appContext: Context, workerClassName: String, workerParameters: WorkerParameters,
+            ): ListenableWorker = object : CoroutineWorker(appContext, workerParameters) {
+                override suspend fun getForegroundInfo(): ForegroundInfo = awaitCancellation()
+                override suspend fun doWork(): Result = awaitCancellation()
+            }
+        }
         WorkManagerTestInitHelper.initializeTestWorkManager(context,
-            Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+            Configuration.Builder().setExecutor(SynchronousExecutor()).setWorkerFactory(workerFactory).build())
         manager = WorkManager.getInstance(context) as WorkManagerImpl
         settings = AndroidTranscribeSettings(context).apply {
-            setSource(TranscribeSource.Custom)
-            saveCustom("https://example.com/v1", "test-model")
+            setSource(TranscribeSource.OfficialCloud)
             setRealtime(true)
-            setWifiOnly(true) // 测试不满足网络约束，检查真实 WorkManager 队列而不运行推理。
+            setWifiOnly(true)
         }
         scheduler = TranscribeScheduler(context, settings)
         power(false, false)
@@ -65,9 +74,9 @@ class ScreenOffBatch126Test {
     }
 
     @Test fun screenOffUnpluggedKeepsFirstBatchAndItsTimer() = runBlocking {
-        assertTrue(EarlyTranscribe.shouldBatch(false, false))
-        assertFalse(EarlyTranscribe.shouldBatch(true, false))
-        assertFalse(EarlyTranscribe.shouldBatch(false, true))
+        assertTrue(EarlyTranscribe.shouldBatch(false, false, mayRunLocally = true))
+        assertFalse(EarlyTranscribe.shouldBatch(true, false, mayRunLocally = true))
+        assertFalse(EarlyTranscribe.shouldBatch(false, true, mayRunLocally = true))
         scheduler.segmentSaved(1000)
         val first = infos().single()
         val enqueued = spec(first.id).lastEnqueueTime
@@ -81,6 +90,16 @@ class ScreenOffBatch126Test {
         assertEquals(CaptureTuning.BATCH_DELAY_MS, work.initialDelay)
         assertEquals(enqueued, work.lastEnqueueTime)
         assertEquals("", TranscribePowerDiagnostics.dump(context)) // 入队不计为执行，也不持锁。
+    }
+
+    @Test fun customCloudEnqueuesImmediatelyWithScreenOffUnplugged() = runBlocking {
+        settings.setSource(TranscribeSource.Custom)
+        settings.saveCustom("https://example.com/v1", "test-model")
+        scheduler.segmentSaved(1000)
+        val work = spec(infos().single().id)
+        assertTrue("自定义云端录完应排加急任务", work.expedited)
+        assertEquals(0L, work.initialDelay)
+        assertFalse(work.input.getBoolean(TranscribeWork.BATCHED, true))
     }
 
     @Test fun screenOnEnqueuesImmediately() = runBlocking {

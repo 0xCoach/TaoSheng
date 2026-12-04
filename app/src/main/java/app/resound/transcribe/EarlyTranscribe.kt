@@ -5,13 +5,14 @@ import android.os.BatteryManager
 import android.os.PowerManager
 
 /**
- * 实时转写：亮屏或充电时录完就转，锁屏未充电时攒批。
+ * 实时转写仅在锁屏、未充电且队列可能在本机推理时攒批。
  * 只转写和认人，整理按整理设置另外排。电量低且没充电、或手机已偏热时先攒着，交给定时转写兜底。
  */
 object EarlyTranscribe {
     const val LOW_BATTERY = 20
 
-    fun shouldBatch(interactive: Boolean, charging: Boolean): Boolean = !interactive && !charging
+    fun shouldBatch(interactive: Boolean, charging: Boolean, mayRunLocally: Boolean): Boolean =
+        mayRunLocally && !interactive && !charging
 
     fun shouldRun(realtime: Boolean, pendingMillis: Long, battery: Int, charging: Boolean, hot: Boolean): Boolean = when {
         !realtime || pendingMillis <= 0 -> false

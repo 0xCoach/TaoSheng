@@ -114,7 +114,7 @@ fun BackupPage(repo: BackupRepository, bottomPadding: Dp) {
                 style = RsType.subhead,
                 color = c.textSecondary,
             )
-            if (!s.running) s.lastError?.let { Spacer(Modifier.height(6.dp)); Text("最近一次操作未完成：$it", style = RsType.caption, color = c.warning) }
+            if (!s.running) s.lastError?.takeUnless { it.startsWith("网盘限制了请求次数") }?.let { Spacer(Modifier.height(6.dp)); Text("最近一次操作未完成：$it", style = RsType.caption, color = c.warning) }
             cloudReadError?.let { Spacer(Modifier.height(6.dp)); Text("备份信息暂未刷新：$it", style = RsType.caption, color = c.warning) }
             if (configured) {
                 Spacer(Modifier.height(14.dp))

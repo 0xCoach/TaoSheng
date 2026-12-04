@@ -14,6 +14,7 @@ internal fun latestBackupSuccess(summary: BackupSummary?, at: Long?, bytes: Long
     else BackupSuccess(at, bytes)
 
 internal fun backupHeadline(local: Boolean, configured: Boolean, running: Boolean, successAt: Long?, error: String?): String = when {
+    !local && error?.startsWith("网盘限制了请求次数") == true -> error
     running -> "正在备份…"
     successAt != null -> "最近成功备份"
     error != null -> "尚无成功备份"

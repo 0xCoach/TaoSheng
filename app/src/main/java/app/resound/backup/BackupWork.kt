@@ -11,7 +11,7 @@ class BackupWork(context: Context, params: WorkerParameters) : CoroutineWorker(c
         val repository = AppGraph.backup as AndroidBackupRepository
         val periodic = inputData.getBoolean("periodic", false)
         val retry = if (inputData.getBoolean("local", false)) repository.runLocalBackup(periodic)
-            else repository.runBackup(periodic)
+            else repository.runBackup(periodic, respectCooldown = true)
         return if (retry) Result.retry() else Result.success()
     }
 }
@@ -21,6 +21,8 @@ internal class BackupScheduler(private val context: Context) {
         scheduleOne(enabled, false)
         scheduleOne(local, true)
     }
+    private fun cloudBackoff(default: Long): Long =
+        if (context.getSharedPreferences("backup", 0).getString("cloud", null) == CloudKind.S3.name) default else 30L
     private fun scheduleOne(enabled: Boolean, local: Boolean) {
         val name = if (local) LOCAL_PERIODIC else PERIODIC
         if (!enabled) { manager.cancelUniqueWork(name); return }
@@ -37,7 +39,7 @@ internal class BackupScheduler(private val context: Context) {
                 .setInputData(workDataOf("periodic" to true, "local" to local))
                 .setConstraints(Constraints.Builder()
                     .setRequiredNetworkType(if (local) NetworkType.NOT_REQUIRED else NetworkType.CONNECTED).build())
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, if (local) 15 else cloudBackoff(15), TimeUnit.MINUTES)
                 .build())
     }
     /**
@@ -52,7 +54,7 @@ internal class BackupScheduler(private val context: Context) {
         manager.enqueueUniqueWork(IMMEDIATE, policy(IMMEDIATE),
             OneTimeWorkRequestBuilder<BackupWork>().setConstraints(Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED).build())
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES).build())
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, cloudBackoff(1), TimeUnit.MINUTES).build())
     }
     fun runLocalNow() {
         manager.enqueueUniqueWork(LOCAL_IMMEDIATE, policy(LOCAL_IMMEDIATE),

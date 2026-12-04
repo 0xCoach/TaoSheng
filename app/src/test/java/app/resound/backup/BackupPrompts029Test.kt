@@ -181,20 +181,27 @@ class BackupPrompts029Test {
         repository.setEncryption("test-only"); repository.setEnabled(true)
         assertTrue(repository.state.value.encrypted)
         assertTrue(repository.runBackup(true)); assertTrue(snapshot.exists())
-        assertEquals("坚果云服务器暂时出错，稍后自动重试", repository.state.value.lastError)
+        assertEquals("网盘限制了请求次数，已传 0%，稍后自动继续", repository.state.value.lastError)
         assertTrue(repository.remoteBackups().getOrThrow().isEmpty())
         assertFalse(requests.any { it.method == "PUT" && WebDavClient.DIARY_FOLDER in it.requestUrl!!.pathSegments })
+        val beforeCooldown = requests.size
+        assertTrue(repository.runBackup(true, respectCooldown = true))
+        assertEquals(beforeCooldown, requests.size)
+        context.getSharedPreferences("backup", 0).edit()
+            .putLong("limitedSince", System.currentTimeMillis() - 7 * 3600000L).commit()
+        assertFalse(repository.runBackup(true))
+        assertEquals("网盘持续限流，请改用其他网盘或稍后手动备份", repository.state.value.lastError)
         remote.failBackupUploads = false
         assertFalse(repository.runBackup(true)); assertNull(repository.state.value.lastError)
         assertFalse(snapshot.exists())
-        val encryptedPoint = repository.remoteBackups().getOrThrow().single()
+        val encryptedPoint = repository.remoteBackups().getOrThrow().first()
         assertTrue(encryptedPoint.encrypted)
         repository.setEncryption(null)
         assertFalse(repository.state.value.encrypted)
         assertFalse(repository.runBackup(true)); assertNull(repository.state.value.lastError)
         val points = repository.remoteBackups().getOrThrow()
-        assertEquals(2, points.size)
-        val plainPoint = points.single { it.name != encryptedPoint.name }
+        assertEquals(3, points.size)
+        val plainPoint = points.single { !it.encrypted }
         assertFalse(plainPoint.encrypted)
         // 卡 039 后扩展名属于逻辑分卷；远端 .bin 对象须由恢复点的引用定位。
         fun stateObject(point: RemoteBackup, logical: String): File {

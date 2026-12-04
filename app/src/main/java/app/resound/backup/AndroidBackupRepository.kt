@@ -96,7 +96,13 @@ class AndroidBackupRepository internal constructor(
         saveCloud(CloudKind.Nutstore, account, appPassword)
     @Synchronized override fun saveCloud(kind: CloudKind, account: String, secret: String?, webDavUrl: String?, s3: S3Settings?) {
         if (state.value.running) { error("云端备份正在运行，请完成后再修改存储设置"); return }
-        try { cloud.save(kind, account, secret, webDavUrl, s3); refresh(); schedule() }
+        try {
+            val before = deviceArchiveDestination()
+            cloud.save(kind, account, secret, webDavUrl, s3)
+            refresh()
+            if (before != deviceArchiveDestination()) discardPending()
+            schedule()
+        }
         catch (e: IllegalArgumentException) { error(e.message ?: "云端设置不正确") }
         catch (caught: Exception) {
             FailureNotes.record("backup/AndroidBackupRepository.kt:85", caught)
@@ -104,7 +110,7 @@ class AndroidBackupRepository internal constructor(
     }
     @Synchronized override fun clearCredentials() {
         if (state.value.running) { error("云端备份正在运行，请完成后再清除账号"); return }
-        try { cloud.clear(); scheduler.cancelCloud(); refresh(); schedule() }
+        try { discardPending(); cloud.clear(); scheduler.cancelCloud(); refresh(); schedule() }
         catch (caught: Exception) {
             FailureNotes.record("backup/AndroidBackupRepository.kt:90", caught)
             error("账号清除失败，请重试") }
@@ -115,7 +121,9 @@ class AndroidBackupRepository internal constructor(
     }
     @Synchronized override fun setEncryption(passphrase: String?) {
         require(passphrase == null || passphrase.isNotBlank()) { "备份口令不能为空" }
+        if (state.value.running) { error("云端备份正在运行，请完成后再修改口令"); return }
         try {
+            discardPending()
             passphrases.write(passphrase)
             // 新口令不能依赖旧口令加密的完整包；下一次两端各自开新套。
             check(prefs.edit().remove("base-cloud").remove("base-local").commit())
@@ -183,27 +191,58 @@ class AndroidBackupRepository internal constructor(
             finally { refresh(false) }
         }
     }
+    private val pendingFolder get() = File(context.noBackupFilesDir, "webdav-upload")
+    private fun discardPending() {
+        check(pendingFolder.deleteRecursively())
+        check(prefs.edit().remove("limitedSince").remove("limitedUntil").remove("limitedPercent").commit())
+    }
+
     /** 返回是否需要 WorkManager 退避重试。 */
-    internal suspend fun runBackup(periodic: Boolean): Boolean = withContext(Dispatchers.IO) {
+    internal suspend fun runBackup(periodic: Boolean, respectCooldown: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         gate.withLock {
             if (periodic && !state.value.enabled) return@withLock false
+            if (respectCooldown && System.currentTimeMillis() < prefs.getLong("limitedUntil", 0)) return@withLock true
             refresh(true)
+            var pending: PendingWebDavBackup? = null
             val workspace = File(context.cacheDir, "backup-${UUID.randomUUID()}")
             try {
                 check(workspace.mkdirs())
                 val client = client()
+                val passphrase = backupPassphrase()
+                if (client is WebDavClient) {
+                    pending = PendingWebDavBackup(pendingFolder, requireNotNull(deviceArchiveDestination()), passphrase)
+                }
                 client.ensureDirectory()
                 ensureActive()
                 val started = System.nanoTime()
-                val summary = HistoryVolumes.sync(context, database, client.volumes(), workspace, backupPassphrase(), state.value.keep)
+                val summary = HistoryVolumes.sync(context, database, client.volumes(), workspace, passphrase, state.value.keep, pending = pending)
                 BackupDiagnostics.success(context, "cloud", started, summary)
                 check(prefs.edit().putLong("lastAt", summary.lastAt!!).putLong("lastBytes", summary.lastUploadBytes!!)
-                    .putInt("count", summary.days).remove("error").commit())
+                    .putInt("count", summary.days).remove("limitedSince").remove("limitedUntil").remove("limitedPercent").remove("error").commit())
                 LocalOnboarding.backupSucceeded(context)
                 BackupRestore.clearSnapshots(context)
                 if (periodic) syncDiary(client)
                 false
             } catch (e: CancellationException) { throw e }
+            catch (e: WebDavRateLimit) {
+                val now = System.currentTimeMillis()
+                val since = prefs.getLong("limitedSince", now)
+                val retry = now - since < 6 * 3600000L
+                val progress = (pending?.percent ?: 0).takeIf { it > 0 } ?: prefs.getInt("limitedPercent", 0)
+                val message = if (retry) "网盘限制了请求次数，已传 ${progress}%，稍后自动继续"
+                    else "网盘持续限流，请改用其他网盘或稍后手动备份"
+                check(prefs.edit().apply {
+                    if (retry) {
+                        putLong("limitedSince", since)
+                        putLong("limitedUntil", now + 30 * 60000L)
+                        putInt("limitedPercent", progress)
+                    } else {
+                        remove("limitedSince").remove("limitedUntil").remove("limitedPercent")
+                    }
+                    putString("error", message)
+                }.commit())
+                retry
+            }
             catch (e: Exception) { val failure = backupError(e); error(failure.human); failure.retryable }
             finally { workspace.deleteRecursively(); refresh(false) }
         }
@@ -235,17 +274,32 @@ class AndroidBackupRepository internal constructor(
         }
     }
 
+    private fun restoreClient(): RemoteStore {
+        val remote = client()
+        return if (remote is WebDavClient) remote.forRestore {
+            for (minutes in 30 downTo 1) {
+                error("网盘限制了请求次数，${minutes} 分钟后继续")
+                Thread.sleep(60000)
+            }
+            error(null)
+        } else remote
+    }
+
     override suspend fun restore(name: String, passphrase: String?): Result<Unit> = withContext(Dispatchers.IO) {
         gate.withLock {
             refresh(true)
             try {
                 ensureActive()
-                if (historyPath(name)) restoreVolumes(client().volumes(), passphrase, name)
-                else BackupRestore.restore(context, client(), name, database,
-                    storedPassphrase = runCatching { passphrases.read() }.onFailure {
-                        FailureNotes.record("backup/AndroidBackupRepository.kt:184", it)
-                    }.getOrNull(), suppliedPassphrase = passphrase,
-                    closeDatabase = database::close, restartProcess = restartProcess)
+                val remote = restoreClient()
+                runInterruptible {
+                    if (historyPath(name)) restoreVolumes(remote.volumes(), passphrase, name)
+                    else BackupRestore.restore(context, remote, name, database,
+                        storedPassphrase = runCatching { passphrases.read() }.onFailure {
+                            FailureNotes.record("backup/AndroidBackupRepository.kt:184", it)
+                        }.getOrNull(), suppliedPassphrase = passphrase,
+                        closeDatabase = database::close, restartProcess = restartProcess)
+                }
+                error(null)
                 Result.success(Unit)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { val failure = backupError(e); error(failure.human); Result.failure(failure) }
@@ -345,7 +399,7 @@ class AndroidBackupRepository internal constructor(
         }.getOrNull()) }
     }
     override suspend fun restoreAllFromCloud(passphrase: String?): Result<Unit> = cloudOperation {
-        restoreVolumes(client().volumes(), passphrase)
+        runInterruptible { restoreVolumes(restoreClient().volumes(), passphrase) }
     }
     override suspend fun restoreAllFromLocal(passphrase: String?): Result<Unit> = localOperation {
         restoreVolumes(localVolumes(), passphrase)
@@ -356,7 +410,7 @@ class AndroidBackupRepository internal constructor(
         }.getOrNull(),
             passphrase, database::close, restartProcess, checkpoint)
     }
-    private suspend fun <T> cloudOperation(readOnly: Boolean = false, block: () -> T): Result<T> = withContext(Dispatchers.IO) {
+    private suspend fun <T> cloudOperation(readOnly: Boolean = false, block: suspend () -> T): Result<T> = withContext(Dispatchers.IO) {
         gate.withLock {
             if (!readOnly) refresh(true)
             try { ensureActive(); Result.success(block()).also { if (!readOnly) error(null) } }

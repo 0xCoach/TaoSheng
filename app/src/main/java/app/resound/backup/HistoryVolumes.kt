@@ -48,20 +48,32 @@ internal object HistoryVolumes {
 
     /** 复用现有分卷生成/恢复逻辑，把逻辑文件名映射到不可变对象；所有写入先在私有临时目录。 */
     private class View(private val store: VolumeStore, refs: List<Ref>, private val work: File,
-        private val legacyFallback: Boolean = false) : VolumeStore {
+        private val legacyFallback: Boolean = false, private val inventory: Map<String, Long>? = null) : VolumeStore {
         val entries = refs.associateBy { it.logical }.toMutableMap()
+        private val sharedPaths = refs.groupingBy { it.path }.eachCount().filterValues { it > 1 }.keys
+        private val cachedReads = mutableMapOf<String, File>()
         val staged = mutableMapOf<String,File>()
+        private var legacyStateFound = false
         private val deleted = mutableSetOf<String>()
         private val checked = mutableMapOf<String,Boolean>()
         fun missing(path: String) = checked[path] == false
         override fun read(path: String, target: File): Boolean {
             require(legacyVolumePath(path))
             if(path in deleted)return false
-            val ref = entries[path] ?: return legacyFallback && store.read(path,target)
-            val local = staged[ref.path]
+            val ref = entries[path] ?: run {
+                val state = path == stateName(true) || path == stateName(false)
+                if (!legacyFallback || (!state && !legacyStateFound)) return false
+                val found = store.read(path, target)
+                if (state && found) legacyStateFound = true
+                return found
+            }
+            val local = staged[ref.path] ?: cachedReads[ref.path]
             if(local!=null)local.copyTo(target,true)
             else if(!store.read(ref.path,target))throw BackupFailure("历史备份数据缺失，未恢复任何内容")
             if(target.length()!=ref.bytes || BackupArchive.sha(target)!=ref.hash)throw BackupFailure("历史备份数据校验失败，未恢复任何内容")
+            if (local == null && ref.path in sharedPaths) {
+                cachedReads[ref.path] = target.copyTo(File(work, "verified-${ref.hash}"), overwrite = true)
+            }
             checked[ref.path] = true
             if(path.endsWith(".enc") && !BackupEncryption.isEncrypted(target))throw BackupFailure("加密备份格式不正确")
             return true
@@ -69,8 +81,10 @@ internal object HistoryVolumes {
         // 日志只会询问实际变更的日期。刚刚读取并验过哈希的对象可直接复用。
         override fun exists(path: String): Boolean {
             if (path in deleted) return false
-            val ref = entries[path] ?: return legacyFallback && store.exists(path)
-            return ref.path in staged || checked.getOrPut(ref.path) { store.exists(ref.path) }
+            val ref = entries[path] ?: return legacyFallback && legacyStateFound && store.exists(path)
+            return ref.path in staged || checked.getOrPut(ref.path) {
+                if (inventory == null) store.exists(ref.path) else inventory[ref.path] == ref.bytes
+            }
         }
         override fun put(path: String, source: File) {
             require(legacyVolumePath(path))
@@ -101,12 +115,19 @@ internal object HistoryVolumes {
     }
     fun sync(context: Context, database: CaptureDatabase, store: VolumeStore, work: File,
         passphrase: String?, keep: Int = 7, now: Long = System.currentTimeMillis(),
-        onSweep: (Long) -> Unit = {}): BackupSummary {
+        pending: PendingWebDavBackup? = null, onSweep: (Long) -> Unit = {}): BackupSummary {
         require(keep in setOf(1,3,7,30));work.mkdirs()
-        val previous = list(store)
+        var previous = list(store)
+        if (pending?.publish(store, previous.firstOrNull()?.name, now, work) == true) {
+            previous = list(store)
+        }
         val head = previous.firstOrNull()?.let { load(store,it.name,work) }
         val time = maxOf(now,(head?.at ?: 0L)+1)
-        val view = View(store,head?.refs.orEmpty(),File(work,"objects").apply { mkdirs() },head==null)
+        val files = pending?.let { store.files("objects") }
+        val inventory = files?.associate { it.path to it.bytes }
+        val intact = head?.takeIf { point -> inventory == null || (point.refs.all { inventory[it.path] == it.bytes } &&
+            pending.reusableHead(store, point.name, files, work)) }
+        val view = View(store,intact?.refs.orEmpty(),File(work,"objects").apply { mkdirs() },head==null, inventory)
         val summary = DayVolumes.sync(context,database,view,File(work,"generate"),passphrase,time)
         val state = requireNotNull(DayVolumes.readState(view,work,passphrase))
         val names = mutableListOf(stateName(summary.encrypted))
@@ -115,16 +136,10 @@ internal object HistoryVolumes {
             repeat(array.length()) { names += array.getJSONObject(it).getString("path") }
         }
         val refs = names.distinct().map(view::freeze)
-        var uploaded = 0L
-        // 已发布的引用可以复用。新对象按内容寻址，重试写同一哈希仍得到同一内容。
-        val published = head?.refs.orEmpty().mapTo(mutableSetOf()) { it.path }
+        val published = intact?.refs.orEmpty().mapTo(mutableSetOf()) { it.path }
         val referenced = refs.mapTo(mutableSetOf()) { it.path }
-        for ((path, source) in view.staged) {
-            if ((path !in published || view.missing(path)) && path in referenced) {
-                store.put(path, source)
-                uploaded += source.length()
-            }
-        }
+        val uploads = view.staged.filterKeys { it in referenced && (it !in published || view.missing(it)) }
+        val uploaded = uploads.values.sumOf { it.length() }
         val bytes = refs.distinctBy { it.path }.sumOf { it.bytes }
         val id = UUID.randomUUID().toString().replace("-","").take(12)
         val name = "history/resound-point-$time-$bytes-$id-${if(summary.encrypted) "e" else "p"}.json"
@@ -134,29 +149,44 @@ internal object HistoryVolumes {
             })
         val file = File(work,"point.json").apply { writeText(obj.toString()) }
         // 唯一名称最后发布；失败时旧恢复点和其引用的数据始终不变。
-        store.put(name,file)
+        if (pending == null) {
+            uploads.forEach { (path, source) -> store.put(path, source) }
+            store.put(name, file)
+        } else {
+            pending.prepare(name, file, uploads, head?.name, now)
+            check(pending.publish(store, head?.name, now, work, files))
+        }
         val current = RemoteBackup(name,time,bytes,summary.encrypted,false)
         try {
             val marker=File(work,"gc.json")
-            val last = if(store.read(GC_MARKER,marker) && marker.length() in 1..128)
+            val remoteSweep = if(store.read(GC_MARKER,marker) && marker.length() in 1..128)
                 runCatching { JSONObject(marker.readText()).getLong("completed") }.getOrNull() else null
-            val due = last==null || last>now || now-last>=7*GRACE
+            val last = listOfNotNull(remoteSweep, pending?.lastSweep()).filter { it <= now }.maxOrNull()
+            val due = last == null || now-last >= 7*GRACE
             val cleanupStart = System.nanoTime()
-            cleanup(store,(listOf(current)+previous).distinctBy { it.name },keep,work,now,due)
+            cleanup(store,(listOf(current)+previous).distinctBy { it.name },keep,work,now,due,pending != null)
             if(due) {
+                pending?.completedSweep(now)
                 marker.writeText(JSONObject().put("completed",now).toString())
                 store.put(GC_MARKER,marker)
                 onSweep(System.nanoTime()-cleanupStart)
             }
         }
-        catch(e: Exception) { throw BackupFailure("备份已保存，但旧备份清理未完成，下次备份时重试",true) }
+        catch (_: WebDavRateLimit) {
+            // 发布已经完成。保留上一次清理水位，下次重新计算引用集合。
+        }
+        catch(e: Exception) {
+            if (pending == null) throw BackupFailure("备份已保存，但旧备份清理未完成，下次备份时重试",true)
+            app.resound.diagnostics.FailureNotes.record("backup/webdav-cleanup", e)
+        }
         return BackupSummary(summary.days,bytes,time,uploaded+file.length(),true,summary.encrypted,firstDay(refs.map { it.logical }))
     }
-    private fun cleanup(store: VolumeStore, known: List<RemoteBackup>, keep: Int, work: File, now: Long, sweep: Boolean) {
-        val points = (known+list(store)).distinctBy { it.name }.sortedByDescending { it.at }
+    private fun cleanup(store: VolumeStore, known: List<RemoteBackup>, keep: Int, work: File, now: Long, sweep: Boolean, webDav: Boolean) {
+        if (webDav && !sweep && known.size <= keep) return
+        val points = (known + list(store)).distinctBy { it.name }.sortedByDescending { it.at }
         val retained = points.take(keep)
         // 先读完保留点，避免清单损坏时误清理它引用的数据。
-        val live = if (sweep || points.size > keep) retained.flatMap { load(store,it.name,work).refs }.map { it.path }.toSet() else emptySet()
+        val live = if (sweep || !webDav && points.size > keep) retained.flatMap { load(store,it.name,work).refs }.map { it.path }.toSet() else emptySet()
         points.drop(keep).forEach { store.delete(it.name) }
         if (!sweep) return
         // 给未完成上传和中断重试留一天宽限；下次备份自动清掉不再被引用的旧对象。

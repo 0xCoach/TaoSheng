@@ -133,8 +133,12 @@ class AskSmoke247Test {
                     var observation = JSONObject()
                     var outcome = ""
                     var firstText: Long? = null
+                    val sent = JSONArray()
                     val engine = AskEngineCore(AskModel { messages, tools, delta, usage ->
                         modelCalls++
+                        // 私有运行目录逐次保留实际请求，便于核对提示词和资料的拼装。
+                        sent.put(JSONObject().put("planning", planning).put("messages", JSONArray(messages))
+                            .put("tools", JSONArray(tools).length()))
                         val reply = if (scripted) {
                             val frame = case.getJSONArray("replies").getJSONObject(modelCalls-1)
                             val text = frame.optString("content")
@@ -205,7 +209,7 @@ class AskSmoke247Test {
                     if (direct) metrics.put("inputTokens", input).put("outputTokens", generated)
                     val ids = service?.requestIds?.drop(idsBefore).orEmpty()
                     val row = JSONObject().put("id", id).put("question", question).put("plans", plans).put("droppedFilters",droppedFilters)
-                        .put("flow", observation).put("modelReplies", replies)
+                        .put("flow", observation).put("modelReplies", replies).put("requests", sent)
                         .put("queries", JSONArray(queries)).put("answer", answer.text).put("sources", JSONArray(sources))
                         .put("toolEvidence", JSONArray(AskCitations.encode(toolEvidence)))
                         .put("mode", answer.mode.name).put("initialSources", JSONArray(AskCitations.encode(initial)))

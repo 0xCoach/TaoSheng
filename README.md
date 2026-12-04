@@ -462,7 +462,8 @@ $env:JAVA_HOME = 'C:\Users\你的用户名\.jdks\你的JDK21目录'
 - [ ] 完善新手引导和使用文档
 - [ ] 探索开箱即用、按量付费的 AI 服务
 - [ ] 逐步适配 ESP32 等录音设备，探索开放接入协议
-- [ ] 推进 Google Play 上架，探索 iOS 版本
+- [x] iPhone 版开放 TestFlight 测试
+- [ ] 推进 Google Play 上架
 
 *具体进度和支持范围以实际开发和测试结果为准。*
 

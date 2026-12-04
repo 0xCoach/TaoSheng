@@ -465,7 +465,8 @@ More than two hundred task cards and their delivery notes are public in [`docs/ä
 - [ ] Improve onboarding and documentation
 - [ ] Explore ready-to-use, pay-as-you-go AI services
 - [ ] Gradually support ESP32-based and other recorders, and explore an open integration protocol
-- [ ] Work toward a Google Play release and explore an iOS version
+- [x] iPhone version in open beta on TestFlight
+- [ ] Work toward a Google Play release
 
 *Progress and supported features depend on actual development and testing.*
 

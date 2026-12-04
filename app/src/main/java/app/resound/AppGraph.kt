@@ -88,6 +88,7 @@ object AppGraph {
     }
     val isLlmBalanceReady: Boolean get() = ::llmBalance.isInitialized
     val isAsrSpeedReady: Boolean get() = ::asrSpeed.isInitialized
+    val isLiveDraftReady: Boolean get() = ::liveDraftStore.isInitialized
 
     var officialCloudAsr: app.resound.official.OfficialCloudAsr? = null
         internal set

@@ -589,6 +589,7 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
             realtime == true -> "录完一段就上传转写，更及时，也更耗电和流量。电量低或手机发热时改为每 30 分钟一次。"
             else -> "每 $interval 分钟把攒下的录音转写一次。整理成事件另在「整理模型」里设置。"
         }, style = RsType.caption, color = c.textTertiary)
+        if (advanced != null) LiveDraftOption(advanced)
         if (!local) {
             Divider()
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -611,6 +612,24 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
     if (app.resound.AppGraph.isAsrSpeedReady) RsCard(Modifier.animateContentSize(), padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
         SpeakerOptions(leadingDivider = false)
     }
+    }
+}
+
+/** #92 实时草稿：本机模型可用才显示；开着时说完一句先出草稿，正式原话到了再替换。模型不可用时留着开关好关掉。 */
+@Composable
+private fun LiveDraftOption(settings: AndroidTranscribeSettings) {
+    val c = Rs.colors
+    val on by settings.liveDraft.collectAsStateWithLifecycle()
+    val available by settings.canEnableLiveDraft.collectAsStateWithLifecycle()
+    if (!on && !available) return
+    Divider()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("实时草稿", style = RsType.body, color = c.text)
+            Text(if (available) "说完一句就用本机模型先出一版草稿，首页灰色显示，正式原话到了就替换。草稿只在手机上留 30 分钟，开着会多用一些电。"
+                else "本机模型现在用不了，草稿先暂停；模型恢复后自动继续。", style = RsType.caption, color = c.textSecondary)
+        }
+        Toggle(on) { runCatching { settings.setLiveDraft(it) } }
     }
 }
 

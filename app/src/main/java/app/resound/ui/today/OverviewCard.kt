@@ -288,6 +288,14 @@ private fun ColumnScope.LiveCard(
         else -> null
     }
     subLine?.let { Text(it, style = RsType.caption, color = ink.soft, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 16.dp, top = 1.dp)) }
+    // #92 实时草稿：最近一句还没被正式原话替换的草稿，灰色一行；两分钟没新草稿就收起
+    if (active && AppGraph.isLiveDraftReady) {
+        val drafts by AppGraph.liveDraftStore.drafts.collectAsStateWithLifecycle()
+        drafts.lastOrNull { !it.replaced && now - it.at < 2 * 60_000 }?.let { draft ->
+            Text((draft.speaker?.let { "$it：" } ?: "") + draft.text, style = RsType.caption, color = ink.faint, maxLines = 2,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 16.dp, top = 1.dp))
+        }
+    }
     // 旧版开启的课堂模式（升级前开的）仍提醒一句，点开聆听面板
     if (AppGraph.isAsrSpeedReady) {
         val classMode by AppGraph.asrSpeed.classMode.collectAsStateWithLifecycle()

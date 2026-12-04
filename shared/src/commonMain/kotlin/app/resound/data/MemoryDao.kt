@@ -31,6 +31,7 @@ data class MemoryEventEntity(
     val originalPointsJson: String? = null,
     val peopleEditsJson: String? = null,
     val transcriptEditedAt: Long? = null,
+    val strategy: String? = null,
 )
 
 /** 提取项：待办、约定、备忘、灵感、关键信息、决定、知识。 */

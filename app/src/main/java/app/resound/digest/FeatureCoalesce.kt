@@ -25,10 +25,11 @@ internal suspend fun coalesceWithStrategy(
     parsed: Pair<List<DigestPrompt.ParsedEvent>, List<DigestPrompt.ParsedItem>>,
     settings: AndroidDigestSettings, preset: LlmPreset, key: String, memory: MemoryDao,
     template: () -> String, appName: String, networkAllowed: () -> Boolean = { true },
-    requireEvidence: Boolean = false,
+    requireEvidence: Boolean = false, digestStrategy: String?,
     request: suspend (Int, LlmPreset, String, String, String) -> LlmReply,
 ): Pair<List<DigestPrompt.ParsedEvent>, List<DigestPrompt.ParsedItem>> {
     val task = FeatureStrategy()
+    val rewriteStrategies = mutableMapOf<Int, String>()
     var limits = task.resolve("merge", settings.failover.expected(preset)).mergeLimits(settings.pauseMinutes.value)
     val (events, items) = DigestCoalesce.coalesceResolved(parsed.first.map { it.core() }, parsed.second.map { it.core() }, { limits }) { index, calls, group ->
         if (requireEvidence || !networkAllowed()) return@coalesceResolved null
@@ -63,7 +64,10 @@ internal suspend fun coalesceWithStrategy(
                 null
             }
         }
+        if (rewritten != null) rewriteStrategies[index] = attempt.strategyLabel
         DigestCoalesce.MergeResult(parts.size, rewritten)
     }
-    return events.map { it.android() } to items.map { it.android() }
+    return events.mapIndexed { index, event ->
+        event.android().copy(strategy = rewriteStrategies[index] ?: digestStrategy)
+    } to items.map { it.android() }
 }

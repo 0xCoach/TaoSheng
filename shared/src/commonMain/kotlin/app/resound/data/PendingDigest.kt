@@ -16,6 +16,7 @@ data class PendingDigest(
     val promptTokens: Long,
     val completionTokens: Long,
     val thingRevision: Long?,
+    val strategy: String? = null,
 ) {
     fun ids(): List<Long> = lineIds.split(',').map(String::toLong)
 }

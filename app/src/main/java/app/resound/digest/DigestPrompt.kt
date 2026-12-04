@@ -45,6 +45,7 @@ object DigestPrompt {
         val emotion: String?,
         val intensity: Int?,
         val important: Boolean,
+        val strategy: String? = null,
     )
 
     data class ParsedItem(

@@ -358,6 +358,7 @@ class DigestRunner(
                 val contextInputs = mutableMapOf<Boolean, Pair<SituationPrompt, String>>()
                 val received = try {
                     val adaptiveRequest: suspend (LlmPreset, String, String, String) -> LlmReply = { p, secret, a, b ->
+                        val attempt = checkNotNull(digestAttempt)
                         stage = "写请求凭据"
                         val ids = lines.joinToString(",") { it.id.toString() }
                         journal.start(batchId, ids, consent)
@@ -370,19 +371,20 @@ class DigestRunner(
                                 thinkingChars = reasoning
                                 _progress.value = _progress.value.copy(reasoningChars = reasoning, contentChars = content)
                             }) {
-                                digestAttempt!!.request {
+                                attempt.request {
                                     val thing = thingAttempt
-                                    kotlinx.coroutines.withContext(OfficialLlmRequest(OfficialFeature.Digest, batchId, digestAttempt!!.deterministicDigest)) {
+                                    kotlinx.coroutines.withContext(OfficialLlmRequest(OfficialFeature.Digest, batchId, attempt.deterministicDigest)) {
                                         suspend fun persist(raw: LlmReply) {
                                             stage = "暂存回复"
                                             val row = PendingDigest(batchId, ids, (if (requireEvidence) EVIDENCE_PREFIX else "") + raw.content,
-                                                LocalDate.now().toString(), raw.promptTokens, raw.completionTokens, thingBatch?.revision)
+                                                LocalDate.now().toString(), raw.promptTokens, raw.completionTokens, thingBatch?.revision,
+                                                attempt.strategyLabel)
                                             receivedRow = row
                                             sourcePresent = withContext(NonCancellable) { journal.receive(row, raw.cachedTokens) }
                                         }
                                         suspend fun receive(): LlmReply = customRequest?.invoke(p, secret, a, b)?.also { persist(it) }
                                             ?: client.chatJson(p, secret, a, b, settings.deepThinking.value, ::persist)
-                                        if (thing == null) receive() else thing.request { receive() }
+                                        if (thing == null) receive() else thing.request(attachStrategy = false) { receive() }
                                     }
                                 }
                             }
@@ -461,7 +463,8 @@ class DigestRunner(
                 return content to DigestPrompt.parse(content, indexed, unseparated = hiddenSpeakers, diagnostics = trace, requireEvidence = requireEvidence)
             }
             val (content, parsed) = digestAttempt?.parse(reply.content, { it.second.first.isEmpty() && it.second.second.isEmpty() }, ::parse) ?: parse()
-            val (events, items) = coalesceWithStrategy(parsed, settings, preset, key, dao, mergeTemplate, appName, { cached == null && networkAllowed() }, requireEvidence) { index, actual, secret, system, user ->
+            val (events, items) = coalesceWithStrategy(parsed, settings, preset, key, dao, mergeTemplate, appName,
+                { cached == null && networkAllowed() }, requireEvidence, stored.strategy) { index, actual, secret, system, user ->
                 kotlinx.coroutines.withContext(OfficialLlmRequest(OfficialFeature.Digest, "$storedId-merge-$index")) {
                     request(actual, secret, system, user)
                 }
@@ -480,7 +483,7 @@ class DigestRunner(
                             startAt = e.startAt, endAt = e.endAt, scene = if (items.none { it.eventIndex == eventIndex && it.category in setOf("待办", "约定") } && isMedia(e.startAt, e.endAt)) "媒体" else e.scene, title = e.title, summary = e.summary,
                             pointsJson = JSONArray(e.points).toString(), peopleJson = JSONArray(e.people).toString(),
                             place = e.place, emotion = e.emotion, intensity = e.intensity, important = e.important,
-                            createdAt = at, model = actualModels[stored.id] ?: preset.model,
+                            createdAt = at, model = actualModels[stored.id] ?: preset.model, strategy = e.strategy,
                         ) to e.lineIds
                     },
                     items = { ids ->

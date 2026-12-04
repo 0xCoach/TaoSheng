@@ -5,6 +5,7 @@ import app.resound.diagnostics.FailureNotes
 import app.resound.ask.*
 import app.resound.net.*
 import app.resound.official.OfficialAskPlan
+import app.resound.official.OfficialStrategyTrace
 import app.resound.net.Arr as JSONArray
 import app.resound.net.Obj as JSONObject
 import kotlin.time.TimeSource
@@ -32,6 +33,7 @@ class AskEngineCore(
     private val observeEvidence: (List<AskSource>) -> Unit = {},
     private val observeQuestion: (JSONObject) -> Unit = {},
     private val observeDroppedFilter: (String, String) -> Unit = { _, _ -> },
+    private val strategyCustomized: Boolean = false,
 ) {
     data class Update(val text: String, val sources: List<AskSource>, val progress: String?, val error: String? = null, val proposal: ChangeProposal? = null, val mode: AskMode = AskMode.Tools)
 
@@ -45,6 +47,7 @@ class AskEngineCore(
     suspend fun answerWithContext(system: String, history: List<AskMessage>, question: String,
         loadContext: suspend (Boolean?) -> AskContext?, update: (Update) -> Unit) {
         val strategy = resolveStrategy()
+        val strategyTrace = OfficialStrategyTrace("ask", strategy?.version, strategyCustomized)
         var formatError = false
         fun report(outcome: String) {
             if (outcome == "format_error") formatError = true
@@ -68,9 +71,8 @@ class AskEngineCore(
         var requests = 0
         val measured = AskModel { messages, tools, delta, tokens ->
             requests++
-            if (profile.understand && !native && !formatError)
-                withContext(OfficialAskPlan) { stream.call(messages,tools,delta,tokens) }
-            else stream.call(messages,tools,delta,tokens)
+            val context = if (profile.understand && !native && !formatError) strategyTrace + OfficialAskPlan else strategyTrace
+            withContext(context) { stream.call(messages,tools,delta,tokens) }
         }
         fun drop(source: String, field: String) {
             discarded.put(JSONObject().put("source",source).put("field",field))

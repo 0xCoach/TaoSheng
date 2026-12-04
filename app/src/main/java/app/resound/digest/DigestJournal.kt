@@ -70,7 +70,7 @@ internal class DigestJournal(private val prefs: SharedPreferences, private val d
             batchNote("暂存回复", row.id, e)
             val encoded = JSONObject().put("lines", row.lineIds).put("content", row.content).put("day", row.day)
                 .put("prompt", row.promptTokens).put("completion", row.completionTokens)
-                .put("revision", row.thingRevision).put("cached", cachedTokens)
+                .put("revision", row.thingRevision).put("cached", cachedTokens).put("strategy", row.strategy)
             check(prefs.edit().putString("reply/${row.id}", encoded.toString()).commit())
             throw e
         }
@@ -87,7 +87,8 @@ internal class DigestJournal(private val prefs: SharedPreferences, private val d
             try {
                 val data = JSONObject(value as String)
                 row = PendingDigest(batch, data.getString("lines"), data.getString("content"), data.getString("day"),
-                    data.getLong("prompt"), data.getLong("completion"), if (data.isNull("revision")) null else data.getLong("revision"))
+                    data.getLong("prompt"), data.getLong("completion"), if (data.isNull("revision")) null else data.getLong("revision"),
+                    if (data.isNull("strategy")) null else data.getString("strategy"))
                 cachedTokens = data.getLong("cached")
             } catch (e: JSONException) {
                 // 在途凭据独立保存。损坏的副本按未知结果处理，不能拖住其余副本。

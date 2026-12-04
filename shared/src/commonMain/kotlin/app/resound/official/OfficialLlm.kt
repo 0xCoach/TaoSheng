@@ -189,7 +189,7 @@ class OfficialLlm(
             submittedRevision = revision
             val operation = OfficialOperation.valueOf(feature.wire.replaceFirstChar(Char::uppercaseChar))
             requests.observe(operation) { responseTrace ->
-                requests.chat(config.api, body, revision, responseTrace) { status, contentType, source ->
+                requests.chat(config.api, body, revision, feature, responseTrace) { status, contentType, source ->
                     trace?.http(status)
                     fun inspect(data: String): JsonObject? = parseObject(data)?.also {
                         responseTrace.inspect(it)

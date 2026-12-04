@@ -136,6 +136,7 @@ class OfficialClientTest {
     @Test fun experienceTrialIsUsedRightAwayWithoutConfirmation() = runBlocking {
         var processorCalls = 0
         val sent = mutableListOf<String>()
+        val strategies = mutableListOf<String>()
         val engine = MockEngine { request ->
             when (val path = request.url.fullPath) {
                 "/v1/processors" -> { processorCalls++; respond("""{"revision":"trial-v1","processors":[],"trainingUse":"unverified"}""") }
@@ -145,6 +146,7 @@ class OfficialClientTest {
                     val body = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
                     assertEquals("v1", body.text("experienceConsent"))
                     sent += body.text("purpose")
+                    strategies += request.headers.getAll("X-TS-Strategy")!!.single()
                     respond("""{"choices":[{"message":{"content":"完成"}}]}""",
                         headers = headersOf(HttpHeaders.ContentType, "application/json"))
                 }
@@ -157,9 +159,14 @@ class OfficialClientTest {
         try {
             // 不弹确认、不等人：整理和问问直接用体验点
             assertEquals("完成", withTimeout(2_000) { llm.json("整理", "原话", null) }.content)
-            withTimeout(2_000) { llm.stream("""[{"role":"user","content":"问答"}]""", {}, { _, _ -> }, null) }
-            assertEquals("完成", withTimeout(2_000) { llm.json("整理", "原话", null) }.content)
+            withContext(OfficialStrategyTrace("ask", "7")) {
+                withTimeout(2_000) { llm.stream("""[{"role":"user","content":"问答"}]""", {}, { _, _ -> }, null) }
+            }
+            withContext(OfficialStrategyTrace("merge", customized = true)) {
+                assertEquals("完成", withTimeout(2_000) { llm.json("合并", "事件", null) }.content)
+            }
             assertEquals(listOf("digest", "ask", "digest"), sent)
+            assertEquals(listOf("digest:builtin", "ask:7", "merge:custom"), strategies)
             assertEquals("处理方名单缓存，不必每次请求都拉", 1, processorCalls)
         } finally { http.close() }
     }
@@ -176,6 +183,7 @@ class OfficialClientTest {
             assertEquals("/v1/chat/completions", path)
             assertEquals("phone", request.headers["X-TS-Device"])
             assertEquals("p1", request.headers["X-TaoEcho-Processors-Revision"])
+            assertEquals(listOf("digest:7"), request.headers.getAll("X-TS-Strategy"))
             val nonce = request.headers["X-TS-Nonce"]!!
             assertTrue(nonces.add(nonce))
             val body = request.body.toByteArray()
@@ -203,7 +211,8 @@ class OfficialClientTest {
         val requests = OfficialRequests(OfficialHttpTransport { http }, device, { 1000L }, { "p1" })
         val client = service(requests)
         try {
-            val reply = withContext(OfficialLlmRequest(OfficialFeature.Digest, "batch-v2:abc", deterministic = true)) {
+            val reply = withContext(OfficialLlmRequest(OfficialFeature.Digest, "batch-v2:abc", deterministic = true) +
+                OfficialStrategyTrace("digest", "7")) {
                 chat(client, requests).json("只输出 JSON", "中文原话", null)
             }
             assertEquals("""{"events":[]}""", reply.content)

@@ -68,10 +68,11 @@ class DigestRecovery276Test {
             runner { currentCoroutineContext().cancel(); reply }.run(force = true)
         }.join()
         restart()
-        assertEquals(1, db.memory().pendingDigests().size)
+        assertEquals("digest:builtin", db.memory().pendingDigests().single().strategy)
         assertEquals(DigestOutcome.Done, runner(key = "").runOutcome(force = true))
         assertEquals(1, calls)
         assertEquals(0, db.memory().undigestedCount())
+        assertEquals("digest:builtin", db.redoData().events(0, now).single().strategy)
     }
 
     @Test fun failureClearingReplyRollsBackEventAndSourceTogether() = runBlocking {

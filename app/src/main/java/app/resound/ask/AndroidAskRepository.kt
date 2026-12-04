@@ -161,6 +161,7 @@ fun createAskRepository(
                 AskModelProfile.match(profileTable, provider, active.model)
             },
             observeQuestion = AskObservations::record,
+            strategyCustomized = custom,
             recordFailure = { compatibility.failed(session.primary, it, generation()) },
             prefetch = localPrefetch::read,
             planningChanged = { session.planning = it },

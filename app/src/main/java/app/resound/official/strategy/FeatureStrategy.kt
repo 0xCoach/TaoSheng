@@ -7,9 +7,11 @@ import app.resound.digest.LlmException
 import app.resound.digest.LlmPreset
 import app.resound.digest.OfficialLlmProvider
 import app.resound.net.ServiceErrorKind
+import app.resound.official.OfficialStrategyTrace
 import app.resound.official.PinnedStrategy
 import app.resound.official.ResolvedStrategy
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.booleanOrNull
 import java.net.SocketTimeoutException
 
@@ -27,8 +29,8 @@ internal class FeatureStrategy(
 
     fun resolve(module: String, preset: LlmPreset): FeatureAttempt {
         val official = preset.id == OfficialLlmProvider.ID
-        return FeatureAttempt(module, pinned?.resolveFeature(module, official, custom.getOrPut(module) { customized(module) }),
-            recordUsed)
+        val edited = custom.getOrPut(module) { customized(module) }
+        return FeatureAttempt(module, pinned?.resolveFeature(module, official, edited), recordUsed, edited)
     }
 }
 
@@ -36,8 +38,11 @@ internal class FeatureAttempt(
     private val module: String,
     private val strategy: ResolvedStrategy?,
     private val recordUsed: (String, String) -> Unit,
+    customized: Boolean,
 ) {
     private var reported = false
+    private val trace = OfficialStrategyTrace(module, strategy?.version, customized)
+    val strategyLabel get() = trace.value
 
     fun prompt(local: () -> String, today: String = "", decorate: (String) -> String = { it }): String =
         strategy?.overrides?.prompts?.get(module)?.replace("{{TODAY}}", today)?.let(decorate) ?: local()
@@ -49,11 +54,13 @@ internal class FeatureAttempt(
     fun includeContext(allowed: Boolean): Boolean =
         allowed && strategy?.switches?.get("includeContext")?.booleanOrNull != false
 
-    suspend fun <T> request(call: suspend () -> T): T {
+    suspend fun <T> request(attachStrategy: Boolean = true, call: suspend () -> T): T {
         runCatching { recordUsed(module, strategy?.version ?: "builtin") }.onFailure {
             FailureNotes.record("official/strategy/version", it)
         }
-        return try { call() } catch (e: CancellationException) { throw e }
+        return try {
+            if (attachStrategy) withContext(trace) { call() } else call()
+        } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             report(when {
                 e is SocketTimeoutException || (e is LlmException &&

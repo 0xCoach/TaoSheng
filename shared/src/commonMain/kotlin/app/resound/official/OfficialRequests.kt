@@ -8,10 +8,13 @@ import io.ktor.http.HttpHeaders
 import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 fun officialSigningBytes(method: String, path: String, time: Long, nonce: String, body: ByteArray,
                          sha256: (ByteArray) -> ByteArray): ByteArray =
@@ -29,6 +32,14 @@ interface OfficialIdentity {
 
 data class OfficialResponse(val status: Int, val body: String, val ref: String? = null)
 internal const val PROCESSORS_HEADER = "X-TaoEcho-Processors-Revision"
+
+/** 与生成请求绑定，独立于服务用途和重试凭据。 */
+class OfficialStrategyTrace(module: String, version: String? = null, customized: Boolean = false) :
+    AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<OfficialStrategyTrace>
+
+    val value = "$module:${if (customized) "custom" else version ?: "builtin"}"
+}
 
 fun interface OfficialTransport {
     suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?): OfficialResponse
@@ -132,11 +143,13 @@ class OfficialRequests(
     catch (e: OfficialException) { throw e }
     catch (_: Exception) { throw OfficialException(OfficialError.Network) }
 
-    internal suspend fun <T> chat(api: String, payload: JsonObject, revision: String, trace: OfficialResponseTrace,
+    internal suspend fun <T> chat(api: String, payload: JsonObject, revision: String, purpose: OfficialPurpose, trace: OfficialResponseTrace,
                                   read: suspend (Int, String?, ByteReadChannel) -> T): T {
         val path = "/v1/chat/completions"
         val body = payload.toString().encodeToByteArray()
-        return signed(api, path, body, listOf(PROCESSORS_HEADER to revision), trace) { headers ->
+        val strategy = currentCoroutineContext()[OfficialStrategyTrace] ?: OfficialStrategyTrace(purpose.wire)
+        val extra = listOf(PROCESSORS_HEADER to revision, "X-TS-Strategy" to strategy.value)
+        return signed(api, path, body, extra, trace) { headers ->
             transport.consume(api + path, headers, body) { status, type, ref, source ->
                 trace.received(ref)
                 read(status, type, source)

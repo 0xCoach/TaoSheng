@@ -28,8 +28,8 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
     network: (TranscribeSource) -> Boolean,
     provider: SourceAsrProvider,
     situation: SituationLookup? = null,
+    files: SkillFiles = SkillFiles(context),
 ): RedoEngine {
-    val files = SkillFiles(context)
     return RedoEngine(db, chooser, recognize = { segment, source ->
         val timing = SegmentTimings(segment.id, source, segment.endAt - segment.startAt)
         withContext(timing) {
@@ -119,7 +119,8 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
             val parsed = attempt.parse(reply.content, { it.first.isEmpty() && it.second.isEmpty() }) {
                 DigestPrompt.parse(reply.content, batch, unseparated = hiddenSpeakers, diagnostics = reply.diagnostics, requireEvidence = requireEvidence)
             }
-            val (merged, extracted) = coalesceWithStrategy(parsed, digestSettings, preset, key, memory, mergeTemplate, context.appName, requireEvidence = requireEvidence) { _, actual, secret, system, input ->
+            val (merged, extracted) = coalesceWithStrategy(parsed, digestSettings, preset, key, memory, mergeTemplate, context.appName,
+                requireEvidence = requireEvidence, digestStrategy = attempt.strategyLabel) { _, actual, secret, system, input ->
                 request(actual, secret, system, input)
             }
             items += extracted.map { it.copy(eventIndex = it.eventIndex + events.size) }
@@ -131,7 +132,7 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
         RedoDigest(events.mapIndexed { eventIndex, e -> MemoryEventEntity(startAt = e.startAt, endAt = e.endAt,
             scene = if (items.none { it.eventIndex == eventIndex && it.category in setOf("待办", "约定") } && db.envSound().media(e.startAt, e.endAt)) "媒体" else e.scene, title = e.title, summary = e.summary,
             pointsJson = JSONArray(e.points).toString(), peopleJson = JSONArray(e.people).toString(), place = e.place,
-            emotion = e.emotion, intensity = e.intensity, important = e.important, createdAt = at, model = models[eventIndex]) to e.lineIds },
+            emotion = e.emotion, intensity = e.intensity, important = e.important, createdAt = at, model = models[eventIndex], strategy = e.strategy) to e.lineIds },
             { ids -> items.map { i -> i.pendingEntity(ids[i.eventIndex], at) } })
     }, merge = { events, lines, presetId ->
         val (preset, key) = synchronized(digestSettings.providers.guard) {
@@ -161,7 +162,7 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
             summary = event.summary, pointsJson = JSONArray(event.points).toString(),
             peopleJson = JSONArray(event.people).toString(), place = event.place, emotion = event.emotion,
             intensity = event.intensity, important = event.important, createdAt = created,
-            model = reply.actualModel ?: preset.model,
+            model = reply.actualModel ?: preset.model, strategy = attempt.strategyLabel,
         )
         RedoDigest(listOf(merged to event.lineIds)) { ids ->
             details.map { detail ->

@@ -39,18 +39,18 @@
   ],
   "version": {
     "oldLine": "user_version=33",
-    "newLine": "user_version=49",
+    "newLine": "user_version=50",
     "occurrences": 1
   },
   "identity": {
     "table": "room_master_table",
     "columns": "columns=[\"id\",\"identity_hash\"]",
     "oldRow": "[{\"integer\":42},{\"text\":\"c8e25a89cb4bb9cf5903037158d9d8d3\"}]",
-    "newRow": "[{\"integer\":42},{\"text\":\"f824d0e6ee528b8c88cdb9e8138a60c6\"}]",
+    "newRow": "[{\"integer\":42},{\"text\":\"db63d438842c41bd6c39a55cb1cd0438\"}]",
     "occurrences": 1
   },
   "oldIdentityHash": "c8e25a89cb4bb9cf5903037158d9d8d3",
-  "newIdentityHash": "f824d0e6ee528b8c88cdb9e8138a60c6",
+  "newIdentityHash": "db63d438842c41bd6c39a55cb1cd0438",
   "oldSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
     "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c8e25a89cb4bb9cf5903037158d9d8d3')"
@@ -893,10 +893,10 @@
     {
       "table": "memory_events",
       "columnsOldLine": "columns=[\"id\",\"startAt\",\"endAt\",\"scene\",\"title\",\"summary\",\"pointsJson\",\"peopleJson\",\"place\",\"emotion\",\"intensity\",\"important\",\"deleted\",\"createdAt\",\"model\",\"starred\",\"starredAt\",\"editedAt\",\"originalTitle\",\"originalSummary\",\"originalPointsJson\"]",
-      "columnsNewLine": "columns=[\"id\",\"startAt\",\"endAt\",\"scene\",\"title\",\"summary\",\"pointsJson\",\"peopleJson\",\"place\",\"emotion\",\"intensity\",\"important\",\"deleted\",\"createdAt\",\"model\",\"starred\",\"starredAt\",\"editedAt\",\"originalTitle\",\"originalSummary\",\"originalPointsJson\",\"peopleEditsJson\",\"transcriptEditedAt\"]",
-      "dataSuffix": ",null,null]",
-      "insertSql": "ALTER TABLE memory_events ADD COLUMN peopleEditsJson TEXT, transcriptEditedAt INTEGER",
-      "masterFreshLine": "[\"table\",\"memory_events\",\"memory_events\",\"CREATE TABLE `memory_events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `startAt` INTEGER NOT NULL, `endAt` INTEGER NOT NULL, `scene` TEXT NOT NULL, `title` TEXT NOT NULL, `summary` TEXT NOT NULL, `pointsJson` TEXT NOT NULL, `peopleJson` TEXT NOT NULL, `place` TEXT, `emotion` TEXT, `intensity` INTEGER, `important` INTEGER NOT NULL, `deleted` INTEGER NOT NULL DEFAULT 0, `createdAt` INTEGER NOT NULL, `model` TEXT NOT NULL, `starred` INTEGER NOT NULL DEFAULT 0, `starredAt` INTEGER, `editedAt` INTEGER, `originalTitle` TEXT, `originalSummary` TEXT, `originalPointsJson` TEXT, `peopleEditsJson` TEXT, `transcriptEditedAt` INTEGER)\"]"
+      "columnsNewLine": "columns=[\"id\",\"startAt\",\"endAt\",\"scene\",\"title\",\"summary\",\"pointsJson\",\"peopleJson\",\"place\",\"emotion\",\"intensity\",\"important\",\"deleted\",\"createdAt\",\"model\",\"starred\",\"starredAt\",\"editedAt\",\"originalTitle\",\"originalSummary\",\"originalPointsJson\",\"peopleEditsJson\",\"transcriptEditedAt\",\"strategy\"]",
+      "dataSuffix": ",null,null,null]",
+      "insertSql": "ALTER TABLE memory_events ADD COLUMN peopleEditsJson TEXT, transcriptEditedAt INTEGER, strategy TEXT",
+      "masterFreshLine": "[\"table\",\"memory_events\",\"memory_events\",\"CREATE TABLE `memory_events` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `startAt` INTEGER NOT NULL, `endAt` INTEGER NOT NULL, `scene` TEXT NOT NULL, `title` TEXT NOT NULL, `summary` TEXT NOT NULL, `pointsJson` TEXT NOT NULL, `peopleJson` TEXT NOT NULL, `place` TEXT, `emotion` TEXT, `intensity` INTEGER, `important` INTEGER NOT NULL, `deleted` INTEGER NOT NULL DEFAULT 0, `createdAt` INTEGER NOT NULL, `model` TEXT NOT NULL, `starred` INTEGER NOT NULL DEFAULT 0, `starredAt` INTEGER, `editedAt` INTEGER, `originalTitle` TEXT, `originalSummary` TEXT, `originalPointsJson` TEXT, `peopleEditsJson` TEXT, `transcriptEditedAt` INTEGER, `strategy` TEXT)\"]"
     },
     {
       "table": "transcript_lines",
@@ -948,6 +948,14 @@
       "dataSuffix": ",{\"integer\":0}]",
       "insertSql": "ALTER TABLE memory_items ADD COLUMN attributionUncertain INTEGER NOT NULL DEFAULT 0",
       "masterFreshLine": "[\"table\",\"memory_items\",\"memory_items\",\"CREATE TABLE `memory_items` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `eventId` INTEGER, `category` TEXT NOT NULL, `kind` TEXT, `content` TEXT NOT NULL, `dueText` TEXT, `dueAt` INTEGER, `who` TEXT, `lineId` INTEGER, `status` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `doneAt` INTEGER, `statusChangedAt` INTEGER, `sortOrder` INTEGER, `mergedInto` INTEGER, `noMerge` INTEGER NOT NULL DEFAULT 0, `deleted` INTEGER NOT NULL DEFAULT 0, `editedAt` INTEGER, `doneHintLineId` INTEGER, `doneHintAt` INTEGER, `dismissedDoneLinesJson` TEXT NOT NULL DEFAULT '[]', `reminderVersion` INTEGER NOT NULL DEFAULT 0, `origin` TEXT NOT NULL DEFAULT 'digest', `sourceText` TEXT, `strongReminder` INTEGER NOT NULL DEFAULT 0, `attributionUncertain` INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(`eventId`) REFERENCES `memory_events`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )\"]"
+    },
+    {
+      "table": "digest_pending",
+      "columnsOldLine": "columns=[\"id\",\"lineIds\",\"content\",\"day\",\"promptTokens\",\"completionTokens\",\"thingRevision\"]",
+      "columnsNewLine": "columns=[\"id\",\"lineIds\",\"content\",\"day\",\"promptTokens\",\"completionTokens\",\"thingRevision\",\"strategy\"]",
+      "dataSuffix": ",null]",
+      "insertSql": "ALTER TABLE digest_pending ADD COLUMN strategy TEXT",
+      "masterFreshLine": "[\"table\",\"digest_pending\",\"digest_pending\",\"CREATE TABLE `digest_pending` (`id` TEXT NOT NULL, `lineIds` TEXT NOT NULL, `content` TEXT NOT NULL, `day` TEXT NOT NULL, `promptTokens` INTEGER NOT NULL, `completionTokens` INTEGER NOT NULL, `thingRevision` INTEGER, `strategy` TEXT, PRIMARY KEY(`id`))\"]"
     }
   ]
 }

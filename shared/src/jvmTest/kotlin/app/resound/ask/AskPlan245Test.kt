@@ -51,6 +51,8 @@ class AskPlan245Test {
         var index = 0
         val engine = AskEngineCore(AskModel { messages, tools, delta, _ ->
             if (official) assertEquals("[]", tools)
+            val expectedVersion = if (custom) "custom" else if (official) "v1" else "builtin"
+            assertEquals("ask:$expectedVersion", coroutineContext[OfficialStrategyTrace]?.value)
             requests += messages
             planRequests += coroutineContext[OfficialAskPlan.Key] != null
             version = "v2"
@@ -60,7 +62,7 @@ class AskPlan245Test {
         }, "[]", { _, _, _ -> error("工具不应执行") }, { _, _ -> },
             mode = { if (official) AskMode.Prefetch else AskMode.Tools },
             resolveStrategy = { AskStrategyDefaults.resolve(provider, official, custom) },
-            prefetch = reader::read, reader = reader.takeUnless { custom })
+            prefetch = reader::read, reader = reader.takeUnless { custom }, strategyCustomized = custom)
         val updates = mutableListOf<AskEngineCore.Update>()
         engine.answerWithContext("自定义提示", history, question, { follow ->
             contexts += follow

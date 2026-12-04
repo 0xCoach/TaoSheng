@@ -51,6 +51,28 @@ class ResultEdits235MigrationTest {
         } finally { context.deleteDatabase(name) }
     }
 
+    @Test fun version49KeepsEventsAndPendingRepliesWithUnknownStrategy() = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val name = "strategy282.db"
+        context.deleteDatabase(name)
+        try {
+            createOld(context, name, 49) { old ->
+                old.execSQL("""INSERT INTO memory_events(id,startAt,endAt,scene,title,summary,pointsJson,peopleJson,
+                    important,createdAt,model,starred,starredAt,transcriptEditedAt)
+                    VALUES(1,10,20,'工作','旧事件','摘要','[]','[]',1,21,'fixture',1,22,23)""")
+                old.execSQL("""INSERT INTO digest_pending(id,lineIds,content,day,promptTokens,completionTokens)
+                    VALUES('batch','3','{}','2026-01-01',1,2)""")
+            }
+            CaptureDatabase.open(context, name).use { db ->
+                assertEquals(CaptureDatabase.VERSION, db.testSql.version)
+                assertEquals(MemoryEventEntity(1, 10, 20, "工作", "旧事件", "摘要", "[]", "[]",
+                    null, null, null, true, createdAt = 21, model = "fixture",
+                    starred = true, starredAt = 22, transcriptEditedAt = 23), db.memory().event(1))
+                assertEquals(PendingDigest("batch", "3", "{}", "2026-01-01", 1, 2, null), db.memory().pendingDigest("batch"))
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
     @Test fun upgradedEditsSurviveReopenUntilAcknowledged() = runBlocking {
         val context: Context = RuntimeEnvironment.getApplication()
         val name = "edits235.db"

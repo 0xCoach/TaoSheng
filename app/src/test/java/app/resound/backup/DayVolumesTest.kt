@@ -262,6 +262,16 @@ class DayVolumesTest {
             startAt=now,endAt=now+1000,byChannel=false,importedAt=now+86400000))
         db.testSql.execSQL("""INSERT INTO memory_items(id,category,content,status,createdAt,attributionUncertain)
             VALUES(1,'决定','周末复盘','Pending',?,1)""", arrayOf(now))
+        db.testSql.execSQL("""INSERT INTO memory_events(id,startAt,endAt,scene,title,summary,pointsJson,peopleJson,
+            important,createdAt,model,strategy) VALUES(1,?,?,'工作','事件','','[]','[]',0,?,'fixture','merge:custom')""",
+            arrayOf(now, now + 1000, now))
+        val snapshot = File(work(), "copy.db")
+        BackupArchive.snapshot(db, snapshot)
+        val (_, volumes) = DayVolumeRows.write(snapshot, File(snapshot.parentFile, "rows"))
+        val event = volumes.getValue(DayVolumeRows.day(now)).readLines().map(::JSONObject)
+            .single { it.getString("table") == "memory_events" }
+        assertEquals("merge:custom", event.getString("strategy"))
+        assertFalse(event.getJSONObject("values").has("strategy"))
         val feature = File(context.applicationInfo.dataDir, BackupArchive.FEATURES + "a".repeat(64)).apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
         // 自定义技能和改过的要求也在备份里（原卡 031 的整包往返测试移到这里）
         val skill = File(context.filesDir, "skills/mine/my_meeting/prompt.md").apply { parentFile!!.mkdirs(); writeText("自定义要求") }
@@ -272,6 +282,7 @@ class DayVolumesTest {
         try {
             val sql = room.testSql
             assertTrue(room.memory().itemIncludingDeleted(1)!!.attributionUncertain)
+            assertEquals("merge:custom", room.memory().event(1)?.strategy)
             assertEquals(now+86400000,room.imports().byPending("volume-import")?.importedAt)
             sql.query("SELECT text FROM transcript_lines").use { assertTrue(it.moveToFirst()); assertEquals("hello world", it.getString(0)) }
             sql.query("SELECT rowid FROM lines_fts WHERE lines_fts MATCH 'hello'").use { assertTrue(it.moveToFirst()) }
@@ -290,8 +301,9 @@ class DayVolumesTest {
         DayVolumeRows.rebuild(context, target, 1, state, listOf(rows))
         val room = CaptureDatabase.open(context, target.path)
         try {
-            room.testSql.query("SELECT starred,starredAt,important FROM memory_events").use {
+            room.testSql.query("SELECT starred,starredAt,important,strategy FROM memory_events").use {
                 assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)); assertTrue(it.isNull(1)); assertEquals(1, it.getInt(2))
+                assertTrue(it.isNull(3))
             }
             room.testSql.query("SELECT attempts,playbackMillis FROM segments").use { it.moveToFirst(); assertEquals(0, it.getInt(0)); assertEquals(0, it.getInt(1)) }
             room.testSql.query("SELECT content,mergedInto,noMerge,attributionUncertain FROM memory_items").use {

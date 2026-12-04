@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
 
 internal data class BackupConfig(val endpoint: String = "https://dav.jianguoyun.com/dav/", val label: String = "坚果云")
 internal open class BackupFailure(val human: String, val retryable: Boolean = false) : IOException(human)
-private class PreconditionFailed : BackupFailure("备份对象已变化，请重试", true)
+private class WebDavConflict(message: String) : BackupFailure(message)
 internal class WebDavRateLimit : BackupFailure("网盘限制了请求次数", true)
 
 internal fun backupError(e: Exception): BackupFailure = when (e) {
@@ -74,7 +74,7 @@ internal class WebDavClient(
             401, 403 -> BackupFailure("账号或应用密码不对")
             507 -> BackupFailure("${label}空间不足")
             404 -> BackupFailure("备份目录不存在")
-            412 -> PreconditionFailed()
+            409 -> WebDavConflict("${label}操作失败")
             429 -> WebDavRateLimit()
             503 -> if (label == "坚果云" || root.host == "dav.jianguoyun.com") WebDavRateLimit()
                 else BackupFailure("${label}服务器暂时出错，稍后自动重试", true)
@@ -236,30 +236,23 @@ internal class WebDavClient(
             parents(path)
             val destination = target(path)
             if (objectPath(path)) {
-                try {
-                    request("PUT", destination, source.asRequestBody(), mapOf("If-None-Match" to "*")).close()
-                    return
-                } catch (_: PreconditionFailed) {
-                    // 另一客户端可能刚发布了同一对象。确认完整后复用，只修复已核实损坏的版本。
-                    val probe = File.createTempFile("object-check-", ".bin", source.parentFile)
-                    try {
-                        val etag = request("GET", destination).use { response ->
-                            probe.outputStream().use { output -> response.body!!.byteStream().copyTo(output) }
-                            response.header("ETag")
-                        }
-                        if (BackupArchive.sha(probe) == path.substringAfter('/').removeSuffix(".bin")) return
-                        if (etag != null && !etag.startsWith("W/")) {
-                            request("PUT", destination, source.asRequestBody(), mapOf("If-Match" to etag)).close()
-                            return
-                        }
-                    } finally { probe.delete() }
-                }
+                request("PUT", destination, source.asRequestBody()).close()
+                return
             }
             val temporary = destination.newBuilder().setPathSegment(destination.pathSegments.lastIndex,
                 destination.pathSegments.last() + ".${UUID.randomUUID()}.part").build()
             try {
                 request("PUT", temporary, source.asRequestBody()).close()
-                request("MOVE", temporary, headers = mapOf("Destination" to destination.toString(), "Overwrite" to "T")).close()
+                val headers = mapOf("Destination" to destination.toString(), "Overwrite" to "T")
+                try {
+                    request("MOVE", temporary, headers = headers).close()
+                } catch (conflict: WebDavConflict) {
+                    val replaceable = path == HistoryVolumes.GC_MARKER || legacyVolumePath(path) ||
+                        (path.startsWith("device-archives/") && path.endsWith(".json"))
+                    if (!replaceable || !exists(path)) throw conflict
+                    request("DELETE", destination).close()
+                    request("MOVE", temporary, headers = headers + ("Overwrite" to "F")).close()
+                }
             } catch (e: Exception) {
                 runCatching { request("DELETE", temporary).close() }
                 throw e

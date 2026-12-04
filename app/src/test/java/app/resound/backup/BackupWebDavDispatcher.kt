@@ -12,6 +12,7 @@ internal class BackupWebDavDispatcher : Dispatcher() {
     val requests: MutableList<RecordedRequest> = Collections.synchronizedList(mutableListOf())
     @Volatile var failBackupUploads = false
     @Volatile var failDiaryUploads = false
+    @Volatile var conflictOnOverwrite = false
     @Volatile var reject: (RecordedRequest) -> Boolean = { false }
     fun damage(path: String, truncate: Boolean = false) = synchronized(files) {
         val bytes = files.getValue(path)
@@ -46,12 +47,15 @@ internal class BackupWebDavDispatcher : Dispatcher() {
             "PUT" -> when {
                 (failBackupUploads && WebDavClient.FOLDER in url.pathSegments) ||
                     (failDiaryUploads && WebDavClient.DIARY_FOLDER in url.pathSegments) -> response(503)
-                request.getHeader("If-None-Match") == "*" && path in files -> response(412)
+                request.getHeader("If-None-Match") != null || request.getHeader("If-Match") != null -> response(400)
                 path.substringBeforeLast('/') + "/" !in directories -> response(409)
                 else -> { files[path] = request.body.clone().readByteArray(); response(201) }
             }
             "MOVE" -> {
                 val destination = request.getHeader("Destination")!!.toHttpUrl().encodedPath
+                if (destination in files && (conflictOnOverwrite || request.getHeader("Overwrite") == "F")) {
+                    return@synchronized response(409)
+                }
                 val bytes = files.remove(path)
                 if (bytes == null) response(404) else { files[destination] = bytes; response(201) }
             }

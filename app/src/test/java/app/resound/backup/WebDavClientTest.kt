@@ -60,6 +60,28 @@ class WebDavClientTest {
         assertTrue(move.getHeader("Destination")!!.endsWith("0310.zip"))
         assertEquals(2, server.requestCount)
     }
+    @Test fun replacesDeviceManifestWhenServerRejectsOverwriteMove() {
+        val dav = BackupWebDavDispatcher().apply { conflictOnOverwrite = true }
+        server.dispatcher = dav
+        val store = client.volumes()
+        val name = "device-archives/${"a".repeat(64)}.json"
+        val path = "/dav/${WebDavClient.FOLDER}/$name"
+        val file = File.createTempFile("manifest", ".json")
+        try {
+            store.put(name, file.apply { writeText("""{"version":1}""") })
+            dav.requests.clear()
+            store.put(name, file.apply { writeText("""{"version":2}""") })
+            val requests = dav.requests.toList()
+            assertEquals(listOf("PUT", "MOVE", "HEAD", "DELETE", "MOVE"), requests.map { it.method })
+            assertEquals("T", requests[1].getHeader("Overwrite"))
+            assertEquals(path, requests[3].path)
+            assertEquals("F", requests[4].getHeader("Overwrite"))
+            assertEquals(requests[1].path, requests[4].path)
+            assertEquals(file.readText(), dav.read(path).decodeToString())
+            assertFalse(dav.paths().any { it.endsWith(".part") })
+        } finally { file.delete() }
+    }
+
     @Test fun failedUploadNeverDeletesFormalBackups() {
         server.enqueue(MockResponse().setResponseCode(507)); server.enqueue(MockResponse().setResponseCode(404))
         val file = File.createTempFile("backup", ".zip")

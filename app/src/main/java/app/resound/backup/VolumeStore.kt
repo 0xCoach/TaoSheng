@@ -2,7 +2,7 @@ package app.resound.backup
 
 import java.io.File
 
-/** 所有实现只允许访问备份根目录；恢复点及可变清单必须原子发布，对象按内容哈希寻址。 */
+/** 所有实现只允许访问备份根目录；恢复点必须原子发布，对象按内容哈希寻址。 */
 internal interface VolumeStore {
     fun read(path: String, target: File): Boolean
     fun exists(path: String): Boolean

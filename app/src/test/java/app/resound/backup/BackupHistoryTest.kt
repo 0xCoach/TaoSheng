@@ -325,7 +325,7 @@ class BackupHistoryTest {
 
     @Test fun webDavRequestBudgetForFirstDailyAndWeeklyBackups() {
         for (day in 2 until 700) add(day.toLong()+1, time-day*86400000L, "day-$day")
-        val dispatcher = BackupWebDavDispatcher()
+        val dispatcher = BackupWebDavDispatcher().apply { conflictOnOverwrite = true }
         MockWebServer().use { server ->
             server.dispatcher = dispatcher
             server.start()
@@ -349,6 +349,8 @@ class BackupHistoryTest {
             val daily = backup()
             time += 7 * 86400000L
             val weekly = backup()
+            val marker = "/dav/${WebDavClient.FOLDER}/${HistoryVolumes.GC_MARKER}"
+            assertEquals(time, JSONObject(dispatcher.read(marker).decodeToString()).getLong("completed"))
             println("objects=$count first=$first daily=$daily weekly=$weekly")
             assertEquals(701, count)
             assertTrue("first=$first", first <= count + 20)

@@ -216,12 +216,15 @@ class Starred041Test {
     @Test fun dailyMemoryCarriesBooleanAndTimelineStarWithoutMarkingImportantOnly() = runBlocking {
         event(1, star = at, important = false); event(2, important = true)
         db.testSql.execSQL("UPDATE memory_events SET scene='媒体' WHERE id=1")
-        val message = DailyMemorySource(context, memory, reviews(), db.memory(), db.review(), db.skills()).load(day, false)!!
-        val json = message.memory!!
+        val zone = java.time.ZoneId.systemDefault()
+        val json = PublishedDays(PushSubscription(records = setOf(RecordKind.Timeline), excludeMedia = false), day,
+            app.resound.platform.HistoricalZones.history(), zone) { d ->
+            db.push().snapshot(d.atStartOfDay(zone).toInstant().toEpochMilli(), false, archived=d, end=d.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
+        }.load(day)!!.payload(at)
         val events = json.getJSONObject("data").getJSONArray("events")
         assertEquals(true, events.getJSONObject(0).get("starred")); assertEquals(false, events.getJSONObject(1).get("starred"))
         val markdown = json.getString("markdown")
-        assertTrue(markdown.contains("★ 事件1")); assertFalse(markdown.contains("★ 事件2"))
+        assertTrue(markdown.contains("★ 重点 · 事件1")); assertFalse(markdown.contains("★ 重点 · 事件2"))
     }
 
     @Test fun emptyDayStillFollowsStaleStarsWithoutCallingCloud() = runBlocking {

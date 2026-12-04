@@ -35,39 +35,29 @@ internal class RecordPushScheduler(private val context: Context) {
 internal fun SubscriptionRuntime.attachPublicationSources(database: CaptureDatabase, startOfToday: () -> Long = {
     java.time.LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 }) {
-    source = { since, lines -> database.push().snapshot(since?.atStartOfDay(ZoneId.systemDefault())?.toInstant()?.toEpochMilli() ?: Long.MIN_VALUE, lines) }
-    suspend fun quietEventIds(ids: List<Long>, today: Long) =
-        ids.chunked(400).flatMap { database.folderRecordings().quietEvents(today, it) }.toSet()
-    documentEventSource = { date, manual, zones ->
-        val spans = zones.zonesOn(kotlinx.datetime.LocalDate.parse(date.toString()))
-        val events = database.memory().dayEvents(spans.first().from, spans.last().until)
-        if (manual) events else {
-            val quiet = quietEventIds(events.map { it.id }, startOfToday())
-            events.filter { it.id !in quiet }
-        }
-    }
-    suspend fun automatic(start: Long, lines: Boolean, date: java.time.LocalDate?=null, end:Long=Long.MAX_VALUE): PushSnapshot {
+    suspend fun automatic(start: Long, lines: Boolean, date: java.time.LocalDate?=null, end:Long=Long.MAX_VALUE): PushSnapshot = database.push().transaction {
         val today = startOfToday()
         val raw=database.push().snapshot(start,lines,archived=date,end=end)
         val folder=database.folderRecordings()
         val references=(raw.lines.map { it.id } + raw.items.mapNotNull { it.lineId } + raw.lineOrigins.keys).distinct()
         val hidden=references.chunked(400).flatMap { folder.quietLines(today,it) }.toSet()
-        val events=quietEventIds(raw.events.map { it.id }, today)
+        val events=raw.events.map { it.id }.chunked(400).flatMap { folder.quietEvents(today,it) }.toSet()
         val cards=raw.cards.map { it.id }.chunked(400).flatMap { folder.quietCards(today,it) }.toSet()
-        return raw.copy(events=raw.events.filter { it.id !in events }, items=raw.items.filter { it.lineId !in hidden && it.eventId !in events },
+        raw.copy(events=raw.events.filter { it.id !in events }, items=raw.items.filter { it.lineId !in hidden && it.eventId !in events },
             cards=raw.cards.filter { it.id !in cards }, lines=raw.lines.filter { it.id !in hidden },
             lineOrigins=raw.lineOrigins.filterKeys { it !in hidden }, repeats=raw.items.filter { it.lineId !in hidden && it.eventId !in events }.groupingBy { it.mergedInto ?: it.id }.eachCount())
     }
-    automaticSource = { since, lines -> automatic(since?.atStartOfDay(ZoneId.systemDefault())?.toInstant()?.toEpochMilli() ?: Long.MIN_VALUE, lines) }
+    publicationDates = database::publicationDates
     publicationChanges = PublicationChanges(database)
     archiveSource = { date,lines,manual,zones ->
-        val spans=zones.zonesOn(kotlinx.datetime.LocalDate.parse(date.toString()))
-        if(manual)database.push().snapshot(spans.first().from,lines,archived=date,end=spans.last().until)
-        else automatic(spans.first().from,lines,date,spans.last().until)
+        val (start, end) = zones.documentBounds(date)
+        if(manual)database.push().snapshot(start,lines,archived=date,end=end)
+        else automatic(start,lines,date,end)
     }
     reviewsEnding = { day -> database.push().reviewsEnding(day.toString()).mapNotNull { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } }
     reminderSource = { automatic(Long.MAX_VALUE, false) }
 }
+
 
 @OptIn(FlowPreview::class)
 internal fun AndroidPushChannels.attachSubscriptions(context: Context, database: CaptureDatabase, backup: AndroidBackupRepository, scope: CoroutineScope) {

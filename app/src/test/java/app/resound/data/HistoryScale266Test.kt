@@ -305,7 +305,7 @@ class HistoryScale266Test {
                         }
                     }
                 )
-                if (!baseline) operations["推送空文档按日复核"] = listOf(window("MemoryDao.dayEvents"))
+                if (!baseline) operations["推送日文档事件"] = listOf(window("PushDao.archivedEvents"))
                 operations.forEach { (name, queries) ->
                     val sample = measure(db, queries)
                     println("${if (baseline) "BEFORE266" else "SCALE266"} $days $name ${sample.rows} ${sample.millis}")

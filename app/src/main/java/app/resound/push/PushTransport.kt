@@ -30,7 +30,7 @@ internal data class PushMessage(val title: String, val body: String, val topic: 
     /** 每日屏幕时间的结构化数据（Webhook / JSON 才会带出去） */
     val screenTime: JSONObject? = null) {
     fun rendered(format: PushFormat): String = review?.pushBody(format) ?: PushTransport.renderedBody(body, format)
-    // 内部重试快照与对外协议分开；快照保留完整文档，不在重试时改变日期或带原话选项。
+    // 内部重试快照与对外协议分开；旧日文档可从快照取回日期，投递时按当前订阅重新生成。
     fun json() = JSONObject().put("title", title).put("body", body).put("topic", topic?.name ?: JSONObject.NULL)
         .put("deepLink", deepLink ?: JSONObject.NULL).put("at", at).apply {
             review?.let { put("review", it.pushJson()) }; memory?.let { put("memory", it) }

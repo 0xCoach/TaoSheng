@@ -49,7 +49,7 @@ class PushMoreTest {
     private val database = "0123456789abcdef0123456789abcdef"
     private val notion = mapOf("token" to "fake-notion-token", "databaseId" to database)
     private suspend fun document(markdown: String = "# 记忆\n- 要点\n> 原话") = message.copy(title = "每日记忆文档 · $date", body = "回顾简洁版", topic = PushTopic.DailyMemory,
-        memory = dailyMemoryJson(date, at, markdown, null, ReviewInput(emptyList(), emptyList()), emptyList(), null))
+        memory = legacyDailyPacket(date, at, markdown, null, ReviewInput(emptyList(), emptyList()), emptyList(), null))
 
     private class Fake : AutoCloseable {
         val server = MockWebServer().apply { start() }
@@ -205,12 +205,11 @@ class PushMoreTest {
         Fake().use { f ->
             f.reply("""{"properties":{"名称":{"type":"title"}}}""")
             f.reply("""{"results":[{"id":"old-page"}],"has_more":false}""")
-            f.reply("{}"); f.reply("{\"id\":\"new-page\"}"); f.reply("{}")
+            f.reply("{\"id\":\"new-page\"}"); f.reply("{}"); f.reply("{}")
             val markdown = "# 标题\n- 清单\n> 引用\n" + "长".repeat(2100) + "\n" + (1..92).joinToString("\n") { "段落$it" }
             f.transport.send(PushKind.Notion, PushFormat.Json, notion, document(markdown)).getOrThrow()
             assertEquals("/v1/databases/$database", f.take().path)
             val query = JSONObject(f.take().body.readUtf8()); assertEquals("名称", query.getJSONObject("filter").getString("property"))
-            val archive = f.take(); assertEquals("PATCH", archive.method); assertTrue(JSONObject(archive.body.readUtf8()).getBoolean("archived"))
             val create = f.take(); assertEquals("2022-06-28", create.getHeader("Notion-Version"))
             val page = JSONObject(create.body.readUtf8()); assertEquals(database, page.getJSONObject("parent").getString("database_id"))
             assertEquals("$date 的记忆文档", page.getJSONObject("properties").getJSONObject("名称").getJSONArray("title").getJSONObject(0).getJSONObject("text").getString("content"))
@@ -218,6 +217,7 @@ class PushMoreTest {
             assertEquals("heading_1", blocks.getJSONObject(0).getString("type")); assertEquals("bulleted_list_item", blocks.getJSONObject(1).getString("type")); assertEquals("quote", blocks.getJSONObject(2).getString("type"))
             assertEquals(2000, blocks.getJSONObject(3).getJSONObject("paragraph").getJSONArray("rich_text").getJSONObject(0).getJSONObject("text").getString("content").length)
             val append = f.take(); assertEquals("/v1/blocks/new-page/children", append.path); assertEquals(7, JSONObject(append.body.readUtf8()).getJSONArray("children").length())
+            val archive = f.take(); assertEquals("PATCH", archive.method); assertTrue(JSONObject(archive.body.readUtf8()).getBoolean("archived"))
             f.reply("{\"id\":\"ordinary\"}"); f.transport.send(PushKind.Notion, PushFormat.Markdown, notion, message).getOrThrow()
             assertEquals("paragraph", JSONObject(f.take().body.readUtf8()).getJSONArray("children").getJSONObject(0).getString("type"))
             assertEquals(6, f.server.requestCount) // 第二次没有重新 GET 属性。
@@ -283,7 +283,7 @@ class PushMoreTest {
         val input = ReviewInput(listOf(event()), listOf(MemoryItemEntity(1, 1, "待办", "我要做", "发报价", null, at, "小王", 1, "Accepted", at)))
         val review = DailyReview(date.toKotlinLocalDate(), "简述", listOf(ReviewSection("一句话", listOf("内容"), listOf(1))), at)
         val lines = listOf(TranscriptLineEntity(1, 1, at, at + 1000, "原句", "speaker1", "我"))
-        val j = dailyMemoryJson(date, at, "# 文档", review, input, listOf(card()), lines)
+        val j = legacyDailyPacket(date, at, "# 文档", review, input, listOf(card()), lines)
         assertEquals(setOf("type", "version", "app", "date", "generatedAt", "markdown", "data", "utcOffset"), j.keys().asSequence().toSet())
         val data = j.getJSONObject("data")
         assertEquals(setOf("review", "events", "items", "cards", "lines"), data.keys().asSequence().toSet())
@@ -292,12 +292,12 @@ class PushMoreTest {
         assertEquals("会议纪要", data.getJSONArray("cards").getJSONObject(0).getString("skill")); assertEquals("我", data.getJSONArray("lines").getJSONObject(0).getString("speaker"))
         val message = document().copy(memory = j)
         assertEquals(j.toString(), PushMessage.from(message.json()).envelope(PushFormat.Text).toString())
-        assertFalse(dailyMemoryJson(date, at, "md", review, input, listOf(card()), null).getJSONObject("data").has("lines"))
+        assertFalse(legacyDailyPacket(date, at, "md", review, input, listOf(card()), null).getJSONObject("data").has("lines"))
     }
     private val quietNotifier = object : Notifier {
         override suspend fun send(title: String, body: String, deepLink: String?, topic: PushTopic?) {}
     }
-    @Test fun diaryAndDailySourceIncludeTypedCardsAndUseReviewCutoffWindow() = runBlocking {
+    @Test fun diaryAndPublishedDayIncludeTypedCardsAndUseCalendarDay() = runBlocking {
         val db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).build()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
@@ -322,13 +322,19 @@ class PushMoreTest {
             val diary = LocalDiaryRepository(context, memory, reviews, db.memory(), app.resound.platform.SystemZone, Dispatchers.IO, cards = { d -> db.skills().cards(d.toEpochDay()).first().map { it.card() } })
             val md = diary.markdown(date, date, false)
             assertTrue(md.indexOf("## 卡片") > md.indexOf("## 回顾")); assertTrue(md.contains("会议纪要 ·")); assertTrue(md.contains("- 报价")); assertTrue(md.contains("- [x] 发送")); assertTrue(md.contains("> 下一行"))
-            val source = DailyMemorySource(context, memory, reviews, db.memory(), db.review(), db.skills())
-            val with = source.load(date, true)!!; val without = source.load(date, false)!!
-            val data = with.memory!!.getJSONObject("data")
-            assertEquals(listOf(1L, 4L), (0 until data.getJSONArray("events").length()).map { data.getJSONArray("events").getJSONObject(it).getLong("id") })
-            assertEquals(1, data.getJSONArray("lines").length()); assertFalse(without.memory!!.getJSONObject("data").has("lines"))
-            assertTrue(with.memory.getString("markdown").contains("前夜在窗口内")); assertFalse(with.memory.getString("markdown").contains("起点应排除")); assertFalse(with.memory.getString("markdown").contains("窗口外原话"))
-            assertFalse(without.memory.getString("markdown").contains("## 原话")); assertTrue(with.memory.getString("markdown").contains("## 卡片"))
+            val zones = app.resound.platform.HistoricalZones.history()
+            suspend fun document(lines: LinesMode) = PublishedDays(PushSubscription(records = RecordKind.entries.toSet(), lines = lines), date, zones, zone) { d ->
+                val from = d.atStartOfDay(zone).toInstant().toEpochMilli()
+                db.push().snapshot(from, lines != LinesMode.Off, archived=d, end=d.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
+            }.load(date)!!.payload(at)
+            val with = document(LinesMode.All)
+            val data = with.getJSONObject("data")
+            assertEquals(setOf(3L, 4L), data.getJSONArray("events").objects().map { it.getLong("id") }.toSet())
+            assertEquals(1, data.getJSONArray("lines").length())
+            assertFalse(document(LinesMode.Off).getJSONObject("data").has("lines"))
+            assertFalse(with.getString("markdown").contains("前夜在窗口内"))
+            assertTrue(with.getString("markdown").contains("窗口外原话"))
+            assertTrue(with.getString("markdown").contains("## 技能卡片"))
         } finally { scope.coroutineContext[Job]!!.cancelAndJoin(); db.close() }
     }
     // 卡 042 将“回顾触发全量文档”和“文档快照消息重试”改为独立的订阅调度。

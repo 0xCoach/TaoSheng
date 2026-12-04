@@ -77,7 +77,6 @@ class AndroidPushChannels internal constructor(
     }
     internal val privacyChanges = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
     internal var phoneReminders: PhoneReminders? = null
-    internal var memoryDocument: suspend (java.time.LocalDate?, Boolean, Boolean) -> PushMessage? = { _, _, _ -> null }
 
     private val mutableChannels = MutableStateFlow(readChannels().map(::publicChannel))
     override val channels = mutableChannels.asStateFlow()
@@ -143,7 +142,7 @@ class AndroidPushChannels internal constructor(
     override suspend fun rebuild(id: Long) = subscriptions.run(id, rebuild = true)
     override fun status(id: Long): Flow<PushChannelStatus> = subscriptions.status(id)
     internal suspend fun recordsChanged(reminders: Boolean = true) {
-        val snapshot = if (reminders && channels.value.any { it.enabled && it.subscription.reminders }) (subscriptions.reminderSource?.invoke() ?: (subscriptions.automaticSource ?: subscriptions.source)(null, false)) else null
+        val snapshot = if (reminders && channels.value.any { it.enabled && it.subscription.reminders }) subscriptions.reminderSource?.invoke() else null
         channels.value.forEach { channel ->
             subscriptions.changed(channel)
             if (snapshot != null) subscriptions.reminderSchedule(channel, snapshot)
@@ -533,11 +532,15 @@ class AndroidPushChannels internal constructor(
         if (!testing && (!channel.enabled || message.topic !in channel.topics)) return@run null
         var snapshot = message
         val result = try {
-            if (message.memoryDate != null && message.memory == null) {
-                snapshot = memoryDocument(java.time.LocalDate.parse(message.memoryDate), message.memoryWithLines, channel.subscription.lineContext)
-                    ?: return@run Attempt(Result.success(Unit), message) // 已无内容，不发送、不记成功日志。
-            }
-            transport.send(channel.kind, channel.format, values, snapshot)
+            val date = message.memoryDate ?: message.memory?.takeIf {
+                it.optString("type") == "daily_memory" || message.topic == PushTopic.DailyMemory && it.has("date") && it.has("markdown")
+            }?.getString("date")
+            if (date != null) {
+                val day = java.time.LocalDate.parse(date)
+                if (!subscriptions.retryDocument(channel, values, day)) return@run Attempt(Result.success(Unit), message)
+                snapshot = message.copy(memory = null, memoryDate = date, body = "$date 的记忆文档")
+                Result.success(Unit)
+            } else transport.send(channel.kind, channel.format, values, snapshot)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { trace.exception = e.javaClass.simpleName; Result.failure(if (e is PushFailure) e else PushFailure("记忆文档读取失败，请稍后重试")) }
         PushDiagnostics.record(prefs, channel, message.topic, result, trace)
@@ -551,7 +554,7 @@ class AndroidPushChannels internal constructor(
             val result = attempt.result
             if (result.isFailure) {
                 val job = UUID.randomUUID().toString()
-                val payload = JSONObject().put("channelId", id).put("testing", testing).put("message", attempt.snapshot.json())
+                val payload = JSONObject().put("channelId", id).put("testing", testing).put("message", message.json())
                 check(outbox.edit().putString(job, payload.toString()).commit())
                 try { enqueue(job) } catch (caught: Exception) {
                     FailureNotes.record("push/AndroidPushChannels.kt:358", caught)
@@ -598,7 +601,6 @@ class AndroidPushChannels internal constructor(
             } else message
             val attempt = attempt(row.getLong("channelId"), outgoing, testing)
             val again = attempt?.result?.isFailure == true && attemptCount < 2
-            if (again) check(outbox.edit().putString(job, row.put("message", attempt!!.snapshot.json()).toString()).commit())
             if (!again) outbox.edit().remove(job).commit()
             again
         } catch (e: CancellationException) { throw e }

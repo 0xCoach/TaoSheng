@@ -33,10 +33,14 @@ class YesterdayDocumentTest {
 
     private class Destination : SubscriptionDelivery, FolderStorage {
         val reminders = mutableListOf<PushMessage>()
+        val written = mutableListOf<Pair<String, String>>()
+        var failNext = false
+        private fun checkDelivery() { if (failNext) { failNext = false; throw PushFailure("测试传输失败") } }
         val messages = mutableListOf<JSONObject>()
         val files = mutableMapOf<String, String>()
         val notes = mutableMapOf<String, String>()
         override suspend fun send(kind: PushKind, format: PushFormat, values: Map<String, String>, message: PushMessage): Result<Unit> {
+            checkDelivery()
             if (message.topic == PushTopic.TodoReminder) {
                 reminders += message
                 return Result.success(Unit)
@@ -55,7 +59,7 @@ class YesterdayDocumentTest {
                                 now: Long, limit: Int, partial: Boolean) = FolderSync(this, state).run(files, category, now, limit, partial)
         override fun directories(path: String) = Unit
         override fun delete(path: String) { files.remove(path) }
-        override fun put(path: String, content: String, state: PushSyncState) { files[path] = content }
+        override fun put(path: String, content: String, state: PushSyncState) { checkDelivery(); written += path to content; files[path] = content }
     }
 
     private inner class Fixture(val kind: PushKind, val db: CaptureDatabase, rangeDays: Int?, reminders: Boolean) {
@@ -117,10 +121,10 @@ class YesterdayDocumentTest {
         val expected = db.push().archivedEvents(at(date, 0), at(date.plusDays(1), 0)).filter { it.scene != "媒体" }.map { it.id }.toSet()
         assertEquals(setOf(1L, 2L, 3L), expected)
         clock = at(date.plusDays(1), 4)
-        val fullReads = runtime.automaticSource!!
-        runtime.automaticSource = { _, _ -> error("定稿不应遍历历史") }
+        val fullReads = runtime.publicationDates
+        runtime.publicationDates = { _, _, _ -> error("定稿不应枚举全部日期") }
         finalizeDay()
-        runtime.automaticSource = fullReads
+        runtime.publicationDates = fullReads
         when (kind) {
             PushKind.Webhook -> {
                 val thread = output.messages.last { it.optString("type") == "day_context" && it.getString("date") == date.toString() }
@@ -151,113 +155,118 @@ class YesterdayDocumentTest {
         document(setOf(1))
     }
 
-    @Test fun emptyProjectionCannotSendASummaryOverExistingEvents() = fixture(PushKind.Email) {
+    @Test fun emptyDiscoverySnapshotCannotEmptyTheDocument() = fixture(PushKind.Email) {
         event(1, clock)
         db.review().save(ReviewEntity(1, "daily", date.toString(), date.toString(), "合成回顾", "[]", clock, "test"))
-        val read = runtime.automaticSource!!
-        runtime.automaticSource = { from, lines -> read(from, lines).copy(events = emptyList()) }
-        runtime.run(1, manual = false).getOrThrow()
-        assertTrue(output.messages.isEmpty())
-        assertTrue(PushDiagnostics.dump(prefs).contains("$date 的记忆文档缺少事件"))
-        runtime.automaticSource = read
+        runtime.publicationDates = { _, _, _ -> setOf(date) }
         ordinary()
         document(setOf(1))
     }
 
-    @Test fun permanentMismatchOnlyDelaysItsOwnDateAndReleasesAfterThreeRounds() =
-        fixture(PushKind.Email, rangeDays = null, reminders = true) {
-            val suspect = date.minusDays(20)
-            val valid = date.minusDays(10)
-            event(1, at(suspect, 12))
-            event(2, at(valid, 12))
-            db.review().save(ReviewEntity(1, "daily", suspect.toString(), suspect.toString(), "测试回顾", "[]", clock, "test"))
-            val todo = MemoryItemEntity(10, null, "待办", null, "测试提醒", null, null, null, null, "Accepted", clock)
-            runtime.reminderSource = { PushSnapshot(items = listOf(todo.copy(dueAt = clock))) }
-            fun withoutFirst(snapshot: PushSnapshot) = snapshot.copy(events = snapshot.events.filter { it.id != 1L })
-            val ordinarySource = runtime.automaticSource!!
-            runtime.automaticSource = { from, lines -> withoutFirst(ordinarySource(from, lines)) }
-            val archivedSource = runtime.archiveSource!!
-            val archiveDates = mutableListOf<LocalDate>()
-            runtime.archiveSource = { day, lines, manual, zones ->
-                archiveDates += day
-                withoutFirst(archivedSource(day, lines, manual, zones))
-            }
-
-            assertFalse(runtime.scheduled(1))
-            assertEquals(listOf(valid.toString()), output.messages.map { it.getString("date") })
-            assertEquals(1, output.reminders.size)
-            archiveDates.clear()
-            runtime.automaticSource = { _, _ -> error("补发不能读取整段历史") }
-            runtime.reminderSource = { PushSnapshot() }
-            repeat(3) { index ->
-                clock += 30_000
-                assertFalse(runtime.scheduled(1))
-                val dates = output.messages.map { it.getString("date") }
-                assertEquals(if (index < 2) listOf(valid.toString()) else listOf(valid.toString(), suspect.toString()), dates)
-            }
-            assertEquals(List(3) { suspect }, archiveDates)
-            val diagnostic = org.json.JSONArray(prefs.getString("diagnostics", "[]")).objects()
-                .flatMap { it.getJSONArray("notices").strings() }
-            for (n in 1..3) assertTrue(diagnostic.contains("$suspect 的记忆文档缺少事件，已暂缓发送（$n/3）"))
-            assertTrue(diagnostic.contains("$suspect 的记忆文档缺少事件，已达到暂缓上限，本次放行"))
-            clock += 30_000
-            assertFalse(runtime.scheduled(1))
-            assertEquals(2, output.messages.size)
-        }
-
-    @Test fun folderSendsReminderAndKeepsPreviousFileWhileTodayIsHeld() =
-        fixture(PushKind.LocalFolder, rangeDays = null, reminders = true) {
-            event(1, clock)
-            ordinary()
-            val path = MemoryFolder.dailyPath(date)
-            val previous = output.files.getValue(path)
-            db.review().save(ReviewEntity(1, "daily", date.toString(), date.toString(), "测试回顾", "[]", clock, "test"))
-            val archive = runtime.archiveSource!!
-            runtime.archiveSource = { d, lines, manual, zones -> archive(d, lines, manual, zones).copy(events = emptyList()) }
-            // 模拟旧模板也缺正文；远端仍有上次成功写入的完整文件。
-            val state = PushSyncState(File(directory, "1.json"), indexed = true)
-            state.templates.put(path, "测试空模板")
-            state.save()
-            clock += 3_600_000
-            val reminder = MemoryItemEntity(10, null, "待办", null, "测试提醒", null, null, null, null, "Accepted", clock).copy(dueAt = clock)
-            val reminders = PushSnapshot(items = listOf(reminder))
-            runtime.reminderSource = { reminders }
-            runtime.reminderSchedule(channel, reminders)
-            runtime.changed(channel)
-            assertFalse(runtime.scheduled(1))
-            assertEquals(1, output.reminders.size)
-            assertEquals(previous, output.files.getValue(path))
-            val notices = org.json.JSONArray(prefs.getString("diagnostics", "[]")).getJSONObject(0).getJSONArray("notices").strings()
-            assertEquals(listOf("$date 的记忆文档缺少事件，已暂缓发送（1/3）"), notices)
-        }
-
-    @Test fun replayOfVerifiedEmptyReviewDoesNotReadItsHistoricalEventsAgain() = fixture(PushKind.Email, rangeDays = null) {
+    @Test fun replayUsesIntactPacketAndRebuildsStaleOrDamagedDate() = fixture(PushKind.Email, rangeDays = null) {
         val old = date.minusYears(1)
-        db.review().save(ReviewEntity(1, "daily", old.toString(), old.toString(), "测试回顾", "[]", clock, "test"))
-        val source = runtime.documentEventSource!!
+        event(1, at(old, 10))
+        val read = runtime.archiveSource
         val reads = mutableListOf<LocalDate>()
-        runtime.documentEventSource = { d, manual, zones -> reads += d; source(d, manual, zones) }
+        runtime.archiveSource = { d, lines, manual, zones -> reads += d; read(d, lines, manual, zones) }
+
         ordinary()
+        val original = output.messages.single().toString()
+        reads.clear()
         ordinary()
-        assertEquals(listOf(old), reads)
-        assertEquals(2, output.messages.count { it.getString("date") == old.toString() })
+        assertEquals(original, output.messages.last().toString())
+        assertFalse(old in reads)
+        SQLiteDatabase.openDatabase(File(directory, "1.receipts").path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("UPDATE day_delivery SET packet='{}' WHERE day=?", arrayOf(old.toString()))
+        }
+        ordinary()
+        assertTrue(old in reads)
+        assertEquals(original, output.messages.last().toString())
+        event(2, at(old, 15))
+        ordinary()
+        val last = output.messages.last()
+        assertEquals(listOf(1L, 2L), last.getJSONObject("data").getJSONArray("events").objects().map { it.getLong("id") })
+        for (id in 1..2) assertTrue(last.getString("markdown").contains("### E$id ·"))
     }
 
-    @Test fun staleEmptyMailIsWithheldThenRebuiltFromItsOwnDay() = fixture(PushKind.Email, rangeDays = null) {
-        val old = date.minusMonths(1)
-        event(1, at(old, 12))
-        ordinary()
-        val file = File(directory, "1.receipts")
-        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use {
-            it.execSQL("UPDATE replay_day SET body=? WHERE day=?", arrayOf("只有标题", old.toString()))
+    @Test fun repeatedCalendarDateAfterTravelUsesSubscriptionAndEventTimeZone() = fixture(PushKind.Email) {
+        val start = date.atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli()
+        val hour = 3_600_000L
+        val zones = app.resound.platform.ZoneHistory(listOf(
+            app.resound.platform.ZoneChange(0, "UTC"),
+            app.resound.platform.ZoneChange(start + 26 * hour, "America/Los_Angeles")), "America/Los_Angeles")
+        for ((id, h) in listOf(1L to 10, 2L to 25, 3L to 27, 4L to 28, 5L to 29)) {
+            val t = start + h * hour
+            db.memory().insertEvent(MemoryEventEntity(id, t, t + 1000, if (id == 5L) "媒体" else "工作", "测试$id",
+                "合成", "[]", "[]", null, null, null, false, false, t, "test", starred = id != 4L))
         }
-        output.messages.clear()
-        runtime.run(1, manual = false).getOrThrow()
-        assertTrue(output.messages.isEmpty())
-        assertTrue(PushDiagnostics.dump(prefs).contains("$old 的记忆文档缺少事件"))
-        ordinary()
-        val mail = output.messages.single { it.getString("date") == old.toString() }
-        assertTrue(mail.getString("markdown").contains("### E1 ·"))
-        assertEquals(1, mail.getJSONObject("data").getJSONArray("events").length())
+        val starred = subscription.copy(records = setOf(RecordKind.Starred))
+        val doc = PublishedDays(starred, date.plusDays(2), zones, zone) { d -> runtime.archiveSource(d, false, false, zones) }.load(date)!!
+        assertEquals(setOf(1L, 3L), doc.payload(clock).getJSONObject("data").getJSONArray("events").objects().map { it.getLong("id") }.toSet())
+        assertEquals(setOf(1L, 3L), Regex("""(?m)^### E([0-9]+) · """).findAll(doc.markdown).map { it.groupValues[1].toLong() }.toSet())
+    }
+
+    @Test fun eachTriggerPublishesExactlyTheEventsOfEachDate() {
+        for (kind in listOf(PushKind.Email, PushKind.Notion, PushKind.Ima, PushKind.LocalFolder, PushKind.MarkdownFolder, PushKind.Webhook)) {
+            clock = at(date, 8)
+            fixture(kind, rangeDays = null, reminders = true) {
+                var nextId = 1L
+                suspend fun verify(stage: String, action: suspend () -> Unit) {
+                    output.messages.clear()
+                    output.written.clear()
+                    action()
+                    suspend fun expected(d: LocalDate) = db.memory().dayEvents(at(d, 0), at(d.plusDays(1), 0))
+                        .filter { it.scene != "媒体" }.map { it.id }.toSet()
+                    fun ids(text: String) = Regex("""(?m)^### E([0-9]+) · """).findAll(text).map { it.groupValues[1].toLong() }.toSet()
+                    for ((path, body) in output.written) if (path.startsWith("daily/")) {
+                        val d = LocalDate.parse(path.substringAfterLast('/').take(10))
+                        assertEquals("$kind $stage $d", expected(d), ids(body))
+                    }
+                    for (payload in output.messages) {
+                        val d = LocalDate.parse(payload.getString("date"))
+                        when (payload.getString("type")) {
+                            "daily_memory" -> {
+                                val want = expected(d)
+                                assertEquals("$kind $stage markdown $d", want, ids(payload.getString("markdown")))
+                                assertEquals("$kind $stage JSON $d", want, payload.getJSONObject("data").getJSONArray("events").objects().map { it.getLong("id") }.toSet())
+                            }
+                            "day_context" -> assertEquals("$kind $stage thread $d", expected(d), payload.getJSONArray("entries").objects()
+                                .filter { it.getString("kind") == "Event" }.flatMap { it.getJSONArray("eventIds").strings() }.map(String::toLong).toSet())
+                        }
+                    }
+                    assertFalse(PushDiagnostics.dump(prefs).contains("缺少事件"))
+                }
+                val tomorrow = date.plusDays(1)
+                for ((phase, moment) in listOf("白天" to at(date, 9), "下午" to at(date, 17), "跨日" to at(tomorrow, 0),
+                        "定稿" to at(tomorrow, 4), "早上" to at(tomorrow, 8), "迟到入库" to at(tomorrow, 9))) {
+                    clock = moment
+                    val eventAt = if (phase == "迟到入库") at(date, 22) else clock
+                    event(nextId++, eventAt)
+                    event(nextId++, eventAt, media = true)
+                    verify("$phase 普通", ::ordinary)
+                    verify("$phase 定稿", ::finalizeDay)
+                    verify("$phase 局部定稿", ::finalizeDay)
+                    verify("$phase 手动") { runtime.run(1).getOrThrow() }
+                    verify("$phase 重建") { runtime.run(1, rebuild = true).getOrThrow() }
+                    val todo = MemoryItemEntity(nextId++, null, "待办", null, "合成提醒$nextId", null, clock, null, null, "Accepted", clock)
+                    val reminder = PushSnapshot(items = listOf(todo))
+                    runtime.reminderSource = { reminder }
+                    runtime.reminderSchedule(channel, reminder)
+                    val reminderCount = output.reminders.size
+                    verify("$phase 提醒") { runtime.run(1, manual = false).getOrThrow() }
+                    when (kind) {
+                        PushKind.MarkdownFolder, PushKind.LocalFolder -> assertTrue(output.written.any { (path, text) ->
+                            path == MemoryFolder.dailyPath(day(clock, zone)) && todo.content in text })
+                        PushKind.Notion -> assertTrue(output.messages.any { todo.content in it.optString("markdown") })
+                        else -> assertTrue(output.reminders.size > reminderCount)
+                    }
+                    event(nextId++, eventAt)
+                    output.failNext = true
+                    assertTrue("$kind $phase 未触发发送失败", runtime.run(1, rebuild = true).isFailure)
+                    verify("$phase 失败补发") { runtime.run(1, rebuild = true).getOrThrow() }
+                    verify("$phase 重发", ::ordinary)
+                }
+            }
+        }
     }
 }

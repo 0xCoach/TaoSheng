@@ -73,7 +73,7 @@ class DayThread204Test {
             AppGraph.push = channels
             channels.saveWithSubscription(null,PushKind.Webhook,"测试",mapOf("url" to "https://example.test/hook"),
                 channel.subscription,PushFormat.Json,false).getOrThrow()
-            channels.subscriptions.source = { _,lines -> db.push().snapshot(Long.MIN_VALUE,lines) }
+            channels.subscriptions.withFixtureSource { _,lines -> db.push().snapshot(Long.MIN_VALUE,lines) }
             channels.subscriptions.dayThreadSource = { d,r,s,h,f -> loadDayThread(db,d,r,s,h,f) }
             val date = LocalDate.now().minusDays(2)
             val at = date.atStartOfDay(offset).toInstant().toEpochMilli()
@@ -118,13 +118,15 @@ class DayThread204Test {
                 val state = PushSyncState(temp.newFolder().resolve("state.json"))
                 state.json.put("dayThreadInitialized",true)
                 suspend fun publish(dateOfRun: LocalDate = today): String {
-                    val files = mutableMapOf<String,String>()
-                    val snapshot = db.push().snapshot(Long.MIN_VALUE,true)
-                    val days = prepareDayThreads(files,state,channel,snapshot,dateOfRun,4,zones) { date,raw,s,h,f ->
-                        loadDayThread(db,date,raw,s,h,f)
+                    val daysSource = PublishedDays(channel.subscription, dateOfRun, zones, ZoneOffset.ofHours(8)) { d ->
+                        val (start, end) = zones.documentBounds(d)
+                        db.push().snapshot(start, true, archived = d, end = end)
+                    }
+                    val days = prepareDayThreads(state,channel,dateOfRun,4,zones) { date,s,h,f ->
+                        loadDayThread(db,date,daysSource.input(date).timeline,s,h,f)
                     }
                     days.forEach { acknowledgeDay(state,it,start) }
-                    return files.getValue(MemoryFolder.dailyPath(today.minusDays(2)))
+                    return days.single { it.date == today.minusDays(2) }.section
                 }
                 assertFalse("补录事件" in publish(today.minusDays(1)))
                 delay(1200) // 启动校对完成后，陆续提交录音和原话。
@@ -139,7 +141,7 @@ class DayThread204Test {
                 assertTrue(manager.getWorkInfosByTag(DayThreadPushWork::class.java.name).get().isEmpty())
                 val final = publish()
                 assertTrue("补录事件" in final)
-                assertEquals("79c719316a5105c221db80b877e24933338c2d87158f674cc8053e659435c49e",sha256(final))
+                assertEquals("6e5d7205d4a5cb480484737e77ed76ba0af0e9f2d4c57b51406634f702fee62f",sha256(final))
                 RoomPrivacyActions(db, onErased = { DayThreadPushScheduler.afterDeletion(context) }).forgetEvent(1)
                 val work = manager.getWorkInfosForUniqueWork("push-day-thread-privacy").get().single()
                 assertEquals(0L,work.initialDelayMillis)

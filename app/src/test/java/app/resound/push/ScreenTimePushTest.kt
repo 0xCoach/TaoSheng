@@ -210,7 +210,7 @@ class ScreenTimePushTest {
             val runtime = SubscriptionRuntime(prefs, dir, { ch }, { ch to folder }, PushTransport(dav.client),
                 { _, _, _ -> }, { _, _, _ -> }, { at }, { zone })
             runtime.screenTimeMarkdown = { "新屏幕时间" }
-            runtime.source = { _, _ -> PushSnapshot(events = listOf(event()), items = listOf(
+            runtime.withFixtureSource { _, _ -> PushSnapshot(events = listOf(event()), items = listOf(
                 MemoryItemEntity(1, 1, "待办", null, "开会", "2026-11-14 15:00", at, null, null, "Accepted", at - 60_000),
             )) }
             runtime.run(1, manual = false).getOrThrow()
@@ -240,7 +240,7 @@ class ScreenTimePushTest {
             var ch = PushChannel(1, PushKind.Webhook, "测试", true, Subscriptions.topics(openSub), PushFormat.Json, "", subscription = openSub)
             val runtime = SubscriptionRuntime(context.getSharedPreferences(UUID.randomUUID().toString(), 0), temp.newFolder(),
                 { ch }, { ch to hook }, PushTransport(client), { _, _, _ -> }, { _, _, _ -> }, { t(10, 0) }, { zone })
-            runtime.source = { _, _ -> PushSnapshot(events = listOf(event())) }
+            runtime.withFixtureSource { _, _ -> PushSnapshot(events = listOf(event())) }
             runtime.screenTimeMarkdown = { "今日共 3 小时 12 分\n\n- 哔哩哔哩 192 分" }
             server.enqueue(MockResponse().setResponseCode(204))
             runtime.run(1).getOrThrow()
@@ -334,7 +334,7 @@ class ScreenTimePushTest {
             val runtime = SubscriptionRuntime(prefs, dir, { ch }, { ch to folder }, PushTransport(dav.client),
                 { _, _, _ -> }, { _, _, _ -> }, { at }, { zone })
             runtime.screenTimeMarkdown = { d -> asked += d; null }
-            runtime.source = { _, _ -> PushSnapshot(reviews = listOf(
+            runtime.withFixtureSource { _, _ -> PushSnapshot(reviews = listOf(
                 ReviewEntity(1, "daily", date.toString(), date.toString(), "摘要", "[]", at, "test"))) }
             runtime.run(1, manual = false).getOrThrow()
             val uploaded = dav.files.values.joinToString("\n")

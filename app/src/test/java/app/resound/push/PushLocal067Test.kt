@@ -53,7 +53,7 @@ class PushLocal067Test {
         MockWebServer().use { server ->
             server.start(); server.enqueue(MockResponse().setBody("<html>ignored</html>"))
             val (repo, id) = repository(server)
-            repo.subscriptions.source = { _, _ -> PushSnapshot(events = listOf(event()), cards = listOf(card())) }
+            repo.subscriptions.withFixtureSource { _, _ -> PushSnapshot(events = listOf(event()), cards = listOf(card())) }
             assertEquals("已推送；有 1 条记录格式异常，已跳过", repo.pushNow(id).getOrThrow())
             val body = server.takeRequest().body.readUtf8()
             assertTrue(body.contains("正常内容")); assertFalse(body.contains("秘密卡标题"))
@@ -63,7 +63,7 @@ class PushLocal067Test {
     @Test fun allBrokenIsLocalFailureAndNoRequest() = runBlocking {
         MockWebServer().use { server ->
             server.start(); val (repo, id) = repository(server)
-            repo.subscriptions.source = { _, _ -> PushSnapshot(cards = listOf(card())) }
+            repo.subscriptions.withFixtureSource { _, _ -> PushSnapshot(cards = listOf(card())) }
             val error = repo.pushNow(id).exceptionOrNull()!!.message!!
             assertEquals("本地有 1 条记录格式异常，无法生成推送内容", error)
             assertFalse(error.contains("服务返回")); assertEquals(0, server.requestCount)
@@ -89,7 +89,7 @@ class PushLocal067Test {
             settings.edit().putString("subscription-1", "broken").commit()
             java.io.File(directory, "1.json").writeText("broken")
             val runtime = SubscriptionRuntime(settings, directory, { channel }, { channel to mapOf("url" to "https://example.test/") }, transport(server), { _, _, _ -> }, { _, _, _ -> }, { at }, { zone })
-            runtime.source = { _, _ -> PushSnapshot(events = listOf(event())) }
+            runtime.withFixtureSource { _, _ -> PushSnapshot(events = listOf(event())) }
             assertTrue(runtime.run(1).isSuccess)
             assertTrue(PushDiagnostics.dump(settings).contains("订阅状态损坏"))
             PushTrace.run { trace ->
@@ -104,7 +104,7 @@ class PushLocal067Test {
         MockWebServer().use { server ->
             server.start(); server.enqueue(MockResponse().setBody("{}"))
             val settings = prefs(); val (repo, id) = repository(server, settings)
-            repo.subscriptions.source = { _, _ -> PushSnapshot(events = listOf(event()), cards = listOf(card())) }
+            repo.subscriptions.withFixtureSource { _, _ -> PushSnapshot(events = listOf(event()), cards = listOf(card())) }
             repo.pushNow(id).getOrThrow()
             val first = PushDiagnostics.dump(settings)
             assertTrue(first.contains("card")); assertTrue(first.contains("\"skipped\":1")); assertTrue(first.contains("stage"))
@@ -113,6 +113,28 @@ class PushLocal067Test {
             assertEquals(30, org.json.JSONArray(settings.getString("diagnostics", "[]")).length())
             assertTrue(report.contains("类型=Webhook 格式=Json")); assertTrue(report.contains("上次结果=已推送"))
             listOf("private-path", "127.0.0.1", "secret-value", "秘密通道名", "正常内容", "秘密卡标题", "秘密摘要").forEach { assertFalse(it, report.contains(it)) }
+        }
+    }
+    @Test fun retryOfOldDailyPacketReadsItsDateAndCurrentSubscription() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setBody("{}"))
+            val outbox = prefs()
+            val (repo, id) = repository(server, outbox = outbox)
+            repo.subscriptions.archiveSource = { d, _, _, _ ->
+                assertEquals(date, d)
+                PushSnapshot(events = listOf(event(1), event(2).copy(scene = "媒体")))
+            }
+            val old = JSONObject().put("type", "daily_memory").put("date", date).put("markdown", "旧空正文")
+            val message = PushMessage("旧文档", "", PushTopic.DailyMemory, null, at, memory = old)
+            outbox.edit().putString("legacy", JSONObject().put("channelId", id).put("testing", false)
+                .put("message", message.json()).toString()).commit()
+            assertFalse(repo.retry("legacy", 0))
+            assertFalse(outbox.contains("legacy"))
+            val received = JSONObject(server.takeRequest().body.readUtf8())
+            assertEquals(listOf(1L), received.getJSONObject("data").getJSONArray("events").objects().map { it.getLong("id") })
+            assertTrue(received.getString("markdown").contains("### E1 ·"))
+            assertFalse(received.getString("markdown").contains("旧空正文"))
         }
     }
     @Test fun corruptRetryIsDiscardedImmediately() = runBlocking {
@@ -131,7 +153,7 @@ class PushLocal067Test {
             val changes = RecordDelta.changes(records, JSONObject().put("event:1", "old")).getJSONArray("changes")
             assertEquals(1, changes.length()); assertEquals("upsert", changes.getJSONObject(0).getString("op"))
             assertFalse(MemoryFolder(date, zone).generate(data, sub).values.joinToString().contains("秘密回顾"))
-            dailyMemoryJson(date, at, "", null, app.resound.data.ReviewInput(snapshot.events, emptyList()), emptyList(), null)
+            legacyDailyPacket(date, at, "", null, app.resound.data.ReviewInput(snapshot.events, emptyList()), emptyList(), null)
             assertEquals(3, trace.skipped.size)
         }
     }

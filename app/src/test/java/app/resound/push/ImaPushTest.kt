@@ -189,7 +189,7 @@ class ImaPushTest {
         Ima().use { f ->
             var snapshot = PushSnapshot(events = listOf(event(1)), reviews = listOf(ReviewEntity(1, "daily", "$date", "$date", "完成讨论", "[]", at, "test")))
             val (r, _, directory) = runtime(f)
-            r.source = { _, _ -> snapshot }
+            r.withFixtureSource { _, _ -> snapshot }
             r.run(1).getOrThrow()
             // 第一次没有笔记编号：先在最近的笔记里按标题找（重装后接着写同一篇），找不到才新建
             assertEquals(listOf("list_note", "import_doc"), f.calls.map { it.first })
@@ -217,21 +217,21 @@ class ImaPushTest {
         }
     }
 
-    @Test fun summaryPushAppendsOnlyTheReviewAndKeepsRecordFingerprints() = runBlocking {
+    @Test fun summaryPushAppendsNewRecordsFromTheSameDay() = runBlocking {
         Ima().use { f ->
             var clock = at
             var snapshot = PushSnapshot(events = listOf(event(1)))
             val (r, ch, directory) = runtime(f) { clock }
-            r.source = { _, _ -> snapshot }
+            r.withFixtureSource { _, _ -> snapshot }
             r.run(1).getOrThrow()
             snapshot = snapshot.copy(events = listOf(event(1), event(2, "等整理结果自己的触发点")),
                 reviews = listOf(ReviewEntity(1, "daily", "$date", "$date", "新回顾", "[]", at, "test")))
-            // 摘要按“有新内容就推”的间隔（30 分钟）合并推：只追加回顾，新事件不跟着提前出去
+            // 摘要触发点到达后，追加这一天新出现的回顾和事件。
             clock += 30 * 60_000 + 1000; r.changed(ch, summary = true); assertFalse(r.scheduled(1))
             val content = f.calls.last().second.getString("content")
             assertEquals("append_doc", f.calls.last().first)
-            assertTrue(content.contains("新回顾")); assertFalse(content.contains("等整理结果自己的触发点"))
-            assertEquals(setOf("event:1", "review:1"), PushSyncState(File(directory, "1.json")).files.getJSONObject(MemoryFolder.dailyPath(date)).getJSONObject("records").keys().asSequence().toSet())
+            assertTrue(content.contains("新回顾")); assertTrue(content.contains("等整理结果自己的触发点"))
+            assertEquals(setOf("event:1", "event:2", "review:1"), PushSyncState(File(directory, "1.json")).files.getJSONObject(MemoryFolder.dailyPath(date)).getJSONObject("records").keys().asSequence().toSet())
         }
     }
 }

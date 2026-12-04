@@ -4,6 +4,8 @@
 
 **涛声 iPhone 版开放测试**，需要 iOS 26 或更高版本
 
+<sub>受 iOS 系统权限限制，iPhone 版的功能无法与安卓版完全一致；<br>但也有自己的特色，比如快捷指令、灵动岛、锁屏卡片和控制中心。</sub>
+
 <img src="docs/media/cover.jpg" alt="涛声 TaoSheng" width="720">
 
 # 涛声 TaoSheng

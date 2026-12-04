@@ -4,6 +4,8 @@
 
 **TaoSheng for iPhone is now in open beta.** Requires iOS 26 or later.
 
+<sub>Because of iOS permission limits, the iPhone version can't match every Android feature.<br>It does have its own, including Shortcuts, Dynamic Island, a Lock Screen card and Control Center controls.</sub>
+
 <img src="docs/media/cover.jpg" alt="TaoSheng" width="720">
 
 # TaoSheng 涛声

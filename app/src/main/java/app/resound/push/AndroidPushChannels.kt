@@ -94,7 +94,7 @@ class AndroidPushChannels internal constructor(
     override fun capabilities(kind: PushKind) = when (kind) {
         PushKind.PushPlus, PushKind.WeCom, PushKind.ServerChan, PushKind.Feishu, PushKind.DingTalk ->
             PushCapabilities(records = false, incremental = false, folder = false, formats = setOf(PushFormat.Text, PushFormat.Markdown))
-        PushKind.Telegram, PushKind.Email -> PushCapabilities(records = true, incremental = false, folder = false, formats = setOf(PushFormat.Text, PushFormat.Markdown))
+        PushKind.Telegram, PushKind.Email -> PushCapabilities(records = true, incremental = true, folder = false, formats = setOf(PushFormat.Text, PushFormat.Markdown))
         PushKind.Notion, PushKind.Ima -> PushCapabilities(records = true, incremental = true, folder = false, formats = setOf(PushFormat.Markdown))
         PushKind.MarkdownFolder, PushKind.LocalFolder -> PushCapabilities(records = true, incremental = true, folder = true, formats = setOf(PushFormat.Markdown), audio = true)
         PushKind.Webhook -> PushCapabilities(records = true, incremental = true, folder = false, formats = PushFormat.entries.toSet())
@@ -148,24 +148,40 @@ class AndroidPushChannels internal constructor(
             if (snapshot != null) subscriptions.reminderSchedule(channel, snapshot)
         }
     }
-    internal fun restoreSubscriptions() { channels.value.forEach { subscriptions.configure(it, false) } }
+    internal suspend fun restoreSubscriptions() {
+        for (channel in channels.value) {
+            try { subscriptions.initializeMessageDocuments(channel.id) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { FailureNotes.record("push/message-documents-upgrade", e) }
+            subscriptions.configure(channel, false)
+        }
+    }
     override fun topics(kind: PushKind): Set<PushTopic> =
         if (kind in setOf(PushKind.Webhook, PushKind.Email, PushKind.Notion, PushKind.Ima, PushKind.Telegram, PushKind.MarkdownFolder, PushKind.LocalFolder)) PushTopic.entries.toSet()
         else PushTopic.entries.toSet() - PushTopic.DailyMemory
 
     private fun array(key: String) = JSONArray(prefs.getString(key, "[]"))
-    private fun readChannels(): List<JSONObject> = array("channels").let { a ->
+    @Synchronized private fun readChannels(): List<JSONObject> = array("channels").let { a ->
         var changed = false
+        val edit = prefs.edit()
+        val upgradeAt = System.currentTimeMillis()
         val rows = List(a.length()) { a.getJSONObject(it) }.onEach { row ->
+            val kind = PushKind.valueOf(row.getString("kind"))
             if (!row.has("subscription")) {
                 val oldTopics = row.getJSONArray("topics").strings().map { PushTopic.valueOf(it) }.toSet()
-                val subscription = Subscriptions.tighten(Subscriptions.migrate(oldTopics, row.optBoolean("memoryWithLines")), capabilities(PushKind.valueOf(row.getString("kind"))))
+                val subscription = Subscriptions.tighten(Subscriptions.migrate(oldTopics, row.optBoolean("memoryWithLines")), capabilities(kind))
                 row.put("subscription", Subscriptions.json(subscription)).put("topics", JSONArray(Subscriptions.topics(subscription).map { it.name }))
                     .put("memoryWithLines", subscription.lines != LinesMode.Off).put("useLinkedNutstore", row.optBoolean("useLinkedNutstore"))
                 changed = true
             }
+            if (kind.sendsDocumentMessages && !row.optBoolean("messageDocuments")) {
+                val subscription = Subscriptions.read(row.getJSONObject("subscription")).copy(incremental = true, fullCheckAt = null)
+                row.put("subscription", Subscriptions.json(subscription)).put("messageDocuments", true)
+                edit.putLong(messageBaselineKey(row.getLong("id")), upgradeAt)
+                changed = true
+            }
         }
-        if (changed) check(prefs.edit().putString("channels", JSONArray(rows).toString()).commit())
+        if (changed) check(edit.putString("channels", JSONArray(rows).toString()).commit())
         rows
     }
     private fun readLogs(): List<PushLog> = array("logs").let { a -> List(a.length()) { i ->
@@ -241,7 +257,8 @@ class AndroidPushChannels internal constructor(
             if (kind == PushKind.LocalFolder && rows.any { it.getLong("id") != id && it.getString("kind") == kind.name &&
                     values(it)["treeUri"] == configured["treeUri"] }) throw PushFailure("这个文件夹已经给其他通道用了，请重新选择")
             PushFields.validate(kind, configured)
-            val chosen = subscription ?: Subscriptions.tighten(Subscriptions.migrate(topics, memoryWithLines), capabilities(kind))
+            val chosen = subscription ?: Subscriptions.tighten(Subscriptions.migrate(topics, memoryWithLines)
+                .copy(incremental = kind.sendsDocumentMessages), capabilities(kind))
             val channelId = id ?: maxOf(System.currentTimeMillis(), (rows.maxOfOrNull { it.getLong("id") } ?: 0) + 1)
             val refs = JSONObject()
             val plain = JSONObject()
@@ -259,6 +276,7 @@ class AndroidPushChannels internal constructor(
                 .put("topics", JSONArray(Subscriptions.topics(chosen).map { it.name })).put("memoryWithLines", chosen.lines != LinesMode.Off)
                 .put("subscription", Subscriptions.json(chosen)).put("useLinkedNutstore", actualLinked)
                 .put("format", (if (format in capabilities(kind).formats) format else capabilities(kind).formats.first()).name).put("values", plain).put("secrets", refs)
+            if (kind.sendsDocumentMessages) row.put("messageDocuments", true)
             persist(rows.filterNot { it.getLong("id") == channelId } + row)
             stored = true
             old?.let(::removeSecrets)

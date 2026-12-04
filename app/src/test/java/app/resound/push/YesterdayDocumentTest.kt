@@ -8,6 +8,7 @@ import app.resound.data.MemoryItemEntity
 import app.resound.data.MemoryEventEntity
 import app.resound.data.open
 import kotlinx.coroutines.runBlocking
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -33,8 +34,10 @@ class YesterdayDocumentTest {
 
     private class Destination : SubscriptionDelivery, FolderStorage {
         val reminders = mutableListOf<PushMessage>()
+        val documentMessages = mutableListOf<PushMessage>()
         val written = mutableListOf<Pair<String, String>>()
         var failNext = false
+        var failDate: LocalDate? = null
         private fun checkDelivery() { if (failNext) { failNext = false; throw PushFailure("测试传输失败") } }
         val messages = mutableListOf<JSONObject>()
         val files = mutableMapOf<String, String>()
@@ -46,6 +49,8 @@ class YesterdayDocumentTest {
                 return Result.success(Unit)
             }
             val payload = requireNotNull(message.memory)
+            if (payload.optString("date") == failDate?.toString()) throw PushFailure("测试日期传输失败")
+            documentMessages += message
             messages += payload
             if (kind == PushKind.Ima) {
                 val date = payload.getString("date")
@@ -62,16 +67,16 @@ class YesterdayDocumentTest {
         override fun put(path: String, content: String, state: PushSyncState) { checkDelivery(); written += path to content; files[path] = content }
     }
 
-    private inner class Fixture(val kind: PushKind, val db: CaptureDatabase, rangeDays: Int?, reminders: Boolean) {
+    private inner class Fixture(val kind: PushKind, val db: CaptureDatabase, rangeDays: Int?, reminders: Boolean, incremental: Boolean?) {
         val output = Destination()
         val context = RuntimeEnvironment.getApplication()
         val prefs = context.getSharedPreferences(UUID.randomUUID().toString(), 0)
         val directory = temp.newFolder()
         val subscription = PushSubscription(records = setOf(RecordKind.Timeline), layout = FolderLayout.ByDay,
-            incremental = kind in setOf(PushKind.LocalFolder, PushKind.MarkdownFolder, PushKind.Notion, PushKind.Ima),
+            incremental = incremental ?: (kind in setOf(PushKind.LocalFolder, PushKind.MarkdownFolder, PushKind.Notion, PushKind.Ima)),
             fullCheckAt = null, backfillDays = null,
             rangeDays = rangeDays, reminders = reminders)
-        val channel = PushChannel(1, kind, "测试", true, emptySet(), PushFormat.Markdown, "", subscription = subscription)
+        var channel = PushChannel(1, kind, "测试", true, emptySet(), PushFormat.Markdown, "", subscription = subscription)
         val runtime = SubscriptionRuntime(prefs, directory, { channel }, { channel to emptyMap() }, output,
             { _, _, _ -> }, { _, _, _ -> }, { clock }, { zone }).apply {
             attachPublicationSources(db) { at(day(clock, zone), 0) }
@@ -85,9 +90,9 @@ class YesterdayDocumentTest {
         suspend fun finalizeDay() {
             if (DayThreadPolicy.eligible(kind, subscription)) runtime.run(1, manual = false, dayFinal = true).getOrThrow()
         }
-        suspend fun event(id: Long, whenAt: Long, media: Boolean = false) {
+        suspend fun event(id: Long, whenAt: Long, media: Boolean = false, starred: Boolean = false) {
             db.memory().insertEvent(MemoryEventEntity(id, whenAt, whenAt + 60_000, if (media) "媒体" else "工作", "测试事件$id",
-                "合成摘要", "[]", "[]", null, null, null, false, false, whenAt, "test"))
+                "合成摘要", "[]", "[]", null, null, null, false, false, whenAt, "test", starred = starred))
         }
         fun document(expected: Set<Long>, finalized: Boolean = false) {
             val files = kind == PushKind.LocalFolder || kind == PushKind.MarkdownFolder
@@ -103,9 +108,114 @@ class YesterdayDocumentTest {
         }
     }
 
-    private fun fixture(kind: PushKind, rangeDays: Int? = 1, reminders: Boolean = false, action: suspend Fixture.() -> Unit) = runBlocking {
+    private fun fixture(kind: PushKind, rangeDays: Int? = if (kind.sendsDocumentMessages) 7 else 1, reminders: Boolean = false,
+                        incremental: Boolean? = null, action: suspend Fixture.() -> Unit) = runBlocking {
         val db = CaptureDatabase.open(RuntimeEnvironment.getApplication(), temp.newFolder().resolve("capture.db").path)
-        try { Fixture(kind, db, rangeDays, reminders).action() } finally { db.close() }
+        try { Fixture(kind, db, rangeDays, reminders, incremental).action() } finally { db.close() }
+    }
+
+    private fun incrementalMessages(kind: PushKind) = fixture(kind, incremental = true) {
+        val yesterday = date.minusDays(1)
+        event(1, at(yesterday, 10), starred = true)
+        event(2, clock)
+        ordinary()
+        assertEquals(listOf("$yesterday", "$date"), output.messages.map { it.getString("date") })
+        clock = at(date, 12)
+        ordinary()
+        assertEquals(2, output.messages.size)
+        db.memory().setStarred(1, true, clock)
+        ordinary()
+        assertEquals(2, output.messages.size)
+
+        event(3, at(yesterday, 15))
+        ordinary()
+        assertEquals(listOf("$yesterday"), output.messages.drop(2).map { it.getString("date") })
+        assertTrue(output.documentMessages.last().title.startsWith("更新"))
+        assertTrue(output.documentMessages.last().body.startsWith("更新"))
+        assertTrue(output.messages.last().getString("markdown").contains("### E3 ·"))
+
+        val tomorrow = date.plusDays(1)
+        clock = at(tomorrow, 10)
+        event(4, clock)
+        ordinary()
+        assertEquals(listOf("$tomorrow"), output.messages.drop(3).map { it.getString("date") })
+        assertFalse(output.documentMessages.last().title.startsWith("更新"))
+        runtime.run(1, rebuild = true).getOrThrow()
+        assertEquals(listOf("$yesterday", "$date", "$tomorrow"), output.messages.drop(4).map { it.getString("date") })
+    }
+
+    @Test fun incrementalEmail() = incrementalMessages(PushKind.Email)
+    @Test fun incrementalTelegram() = incrementalMessages(PushKind.Telegram)
+
+    @Test fun upgradeSeedsHistoryWithAndWithoutReceipts() = fixture(PushKind.Email) {
+        val yesterday = date.minusDays(1)
+        event(1, at(yesterday, 10))
+        ordinary() // 昨天有真实回执。
+        val state = PushSyncState(File(directory, "1.json"), indexed = true, partial = true)
+        state.loadDays(setOf(yesterday))
+        state.files.put(MemoryFolder.dailyPath(yesterday), JSONObject().put("sourceHash", sha256("旧版回执")))
+        state.save()
+        event(2, clock) // 今天已有内容，旧版状态无法证明它送达。
+        val legacy = JSONObject().put("id", 1).put("kind", kind.name).put("name", "旧通道").put("enabled", true)
+            .put("format", PushFormat.Markdown.name).put("topics", JSONArray(listOf(PushTopic.DailyMemory.name)))
+            .put("subscription", Subscriptions.json(subscription)).put("values", JSONObject()).put("secrets", JSONObject())
+        prefs.edit().putString("channels", JSONArray().put(legacy).toString()).commit()
+        fun openChannels() = AndroidPushChannels(prefs, context.getSharedPreferences("277-outbox", 0), object : PushSecrets {
+            override fun read(ref: String) = ""
+            override fun write(ref: String, value: String) = Unit
+            override fun remove(ref: String) = Unit
+        }, PushTransport(), {}, stateDirectory = directory)
+        channel = openChannels().channels.value.single()
+        assertTrue(channel.subscription.incremental)
+        assertTrue(prefs.contains(messageBaselineKey(1)))
+        prefs.edit().putLong(messageBaselineKey(1), clock).commit()
+        runtime.initializeMessageDocuments(1)
+        assertFalse(prefs.contains(messageBaselineKey(1)))
+        channel = openChannels().channels.value.single()
+        ordinary()
+        assertEquals(1, output.messages.size)
+        assertFalse(prefs.contains(messageBaselineKey(1)))
+
+        event(3, at(date, 14))
+        ordinary()
+        assertEquals(listOf("$yesterday", "$date"), output.messages.map { it.getString("date") })
+        assertTrue(output.documentMessages.last().title.startsWith("更新"))
+    }
+
+    @Test fun oneDaySendsOnlyYesterdayIncludingAfterMidnight() = fixture(PushKind.Telegram, rangeDays = 1, incremental = true) {
+        val yesterday = date.minusDays(1)
+        event(1, at(yesterday.minusDays(1), 10))
+        event(2, at(yesterday, 10))
+        event(3, clock)
+        ordinary()
+        assertEquals(listOf("$yesterday"), output.messages.map { it.getString("date") })
+        assertFalse(runtime.retryDocument(channel, emptyMap(), date))
+
+        clock = at(date.plusDays(1), 9)
+        event(4, clock)
+        ordinary()
+        assertEquals(listOf("$yesterday", "$date"), output.messages.map { it.getString("date") })
+        channel = channel.copy(subscription = channel.subscription.copy(incremental = false))
+        ordinary()
+        assertEquals(listOf("$yesterday", "$date", "$date"), output.messages.map { it.getString("date") })
+    }
+
+    @Test fun partialFailureAndEmptyDateKeepOtherReceipts() = fixture(PushKind.Email, incremental = true) {
+        val empty = date.minusDays(2)
+        val yesterday = date.minusDays(1)
+        event(1, at(empty, 10), media = true)
+        event(2, at(yesterday, 10))
+        event(3, clock)
+        output.failDate = date
+        assertTrue(runtime.run(1, manual = false).isFailure)
+        assertEquals(listOf("$yesterday"), output.messages.map { it.getString("date") })
+        output.failDate = null
+        ordinary()
+        assertEquals(listOf("$yesterday", "$date"), output.messages.map { it.getString("date") })
+
+        event(4, at(empty, 12))
+        ordinary()
+        assertEquals(listOf("$yesterday", "$date", "$empty"), output.messages.map { it.getString("date") })
     }
     private fun timeline(kind: PushKind) = fixture(kind) {
         finalizeDay() // 已有上一轮定稿水位

@@ -71,6 +71,8 @@ internal data class PublishedDay(
     val document = listOfNotNull(markdown, weekly).joinToString("\n")
     val body = listOfNotNull(document, transcript).joinToString("\n")
 
+    fun fingerprint() = sha256(body + canonical(JSONObject(records)))
+
     fun payload(at: Long, ima: Boolean = false): JSONObject {
         val data = JSONObject()
         for ((prefix, key) in listOf("event" to "events", "item" to "items", "card" to "cards", "review" to "reviews", "line" to "lines")) {

@@ -119,6 +119,7 @@ class AskSmoke247Test {
                         strategy.switches.getValue("strategy").content == config.getString("strategy"))
                     var planning = false
                     val plans = JSONArray()
+                    val droppedFilters = JSONArray()
                     val replies = JSONArray()
                     val before = data.queries.length()
                     val reportsBefore = service?.reports?.size ?: 0
@@ -153,7 +154,8 @@ class AskSmoke247Test {
                         mode = { if (direct && !incompatible) AskMode.Tools else AskMode.Prefetch },
                         markFallback = { _, actual -> directPrefetch = true; if (actual) incompatible = true },
                         prefetch = data.prefetch::read, adaptivePrefetch = { if (direct) null else data.prefetch.core },
-                        resolveStrategy = { strategy }, planningChanged = { planning = it }, observeOutcome = { outcome = it }, catalogReader = data.prefetch.core)
+                        resolveStrategy = { strategy }, planningChanged = { planning = it }, observeOutcome = { outcome = it }, catalogReader = data.prefetch.core,
+                        observeDroppedFilter = { source,key -> droppedFilters.put(JSONObject().put("source",source).put("filter",key)) })
                     lateinit var answer: AskEngineCore.Update
                     val system = DigestPrompt.system(File(assets, "ask.md").readText(), data.date, "涛声")
                         .replace("{{SOURCES}}", data.catalog.description).replace("{{TODAY}}", data.date.toString())
@@ -185,7 +187,7 @@ class AskSmoke247Test {
                         .put("firstMs", firstText ?: JSONObject.NULL).put("totalMs", total)
                     if (direct) metrics.put("inputTokens", input).put("outputTokens", generated)
                     val ids = service?.requestIds?.drop(idsBefore).orEmpty()
-                    val row = JSONObject().put("id", id).put("question", question).put("plans", plans)
+                    val row = JSONObject().put("id", id).put("question", question).put("plans", plans).put("droppedFilters",droppedFilters)
                         .put("modelReplies", replies)
                         .put("queries", JSONArray(queries)).put("answer", answer.text).put("sources", JSONArray(sources))
                         .put("toolEvidence", JSONArray(AskCitations.encode(toolEvidence)))

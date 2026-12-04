@@ -84,11 +84,7 @@ internal class SmokeSources(
         situation::dayStays, { if (location()) null else MissingReason.disabled }, {
             val stored = flags.optJSONObject("night")?.optJSONObject("settings")?.optString("value")
             val night = stored?.let(::JSONObject)
-            when {
-                night?.optBoolean("enabled") != true -> MissingReason.disabled
-                !night.optBoolean("includeInPush",true) -> MissingReason.privacy_off
-                else -> null
-            }
+            if (night?.optBoolean("enabled") == true) null else MissingReason.disabled
         }, { if (flags.optJSONObject("env-sound")?.optJSONObject("enabled")?.optBoolean("value") == true) null else MissingReason.disabled },
         { flags.optJSONObject("env-sound")?.optJSONObject("showInSummaries")?.optBoolean("value", true) ?: true })
     val prefetch = AskPrefetch(::search, { question, from, until -> usage.matchesApp(question, from, until) {

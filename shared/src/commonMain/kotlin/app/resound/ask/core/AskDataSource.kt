@@ -31,7 +31,7 @@ data class AskDataSource(val name: String, val tool: String) {
 
         suspend fun lookup(words: List<String>) = query.filters.map { filter ->
             val found = mutableListOf<AskSource>()
-            SearchSlice(execute(search, arguments(filter, query.question, words), found), found, query.question)
+            SearchSlice(execute(search, arguments(filter, query, words), found), found, query.question)
         }
         fun List<SearchSlice>.empty() = all { it.rows.isEmpty() && !it.result.optBoolean("truncated") }
         var slices = lookup(query.words)
@@ -50,7 +50,7 @@ data class AskDataSource(val name: String, val tool: String) {
             if (adjacent.isNotEmpty()) {
                 slices = adjacent.map { range ->
                     val found = mutableListOf<AskSource>()
-                    SearchSlice(execute(search, arguments(range, query.question, query.words), found), found, query.question)
+                    SearchSlice(execute(search, arguments(range, query, query.words), found), found, query.question)
                 }
                 if (!slices.empty()) batch.add(Obj().put("notice", "约略时间内未命中，以下含相邻十分钟的记录。"))
             }
@@ -59,14 +59,26 @@ data class AskDataSource(val name: String, val tool: String) {
         if (name in setOf("lines", "events") && slices.empty() && query.words.isNotEmpty() &&
             query.filters.all { it.has("from") && it.has("to") &&
                 AskTime.timestamp(it.getString("to"), true, query.zone) - AskTime.timestamp(it.getString("from"), false, query.zone) <= 3_600_000 }) {
-            if (this == lines && query.useCatalog) {
+            if (this == lines && query.useCatalog && query.sourceFilters.length() == 0) {
                 slices = query.filters.map { f ->
                     val found = mutableListOf<AskSource>()
-                    val args = arguments(f, query.question, query.words).put("source", name).put("relaxed", true)
+                    val args = arguments(f, query, query.words).put("source", name).put("relaxed", true)
                     SearchSlice(Obj(search(AskSourceCatalog.TOOL,args.toString(),found)),found,query.question)
                 }
             }
             if (slices.empty()) slices = lookup(emptyList())
+        }
+        for ((i,slice) in slices.withIndex()) {
+            if (slice.result.has("matchedCount")) {
+                val range = query.filters[i]
+                val overview = Obj(range.toString()).put("source",name).put("matchedCount",slice.result.getLong("matchedCount"))
+                if (overview.getLong("matchedCount") > minOf(query.limit,slice.rows.size)) {
+                    appendStarredTitles(overview,slice.result,batch.remaining / 2) { cursor ->
+                        execute(search,arguments(range,query,emptyList()).put("cursor",cursor),mutableListOf())
+                    }
+                }
+                batch.add(overview)
+            }
         }
         if (slices.empty()) {
             batch.missing += MissingEvidence(name, slices.firstNotNullOfOrNull { slice -> MissingReason.entries.find { it.name == slice.result.optString("reason") } } ?: MissingReason.not_found)
@@ -84,7 +96,7 @@ data class AskDataSource(val name: String, val tool: String) {
             val source = slice.sources.getOrNull(row.optInt("ref") - 1) ?: continue
             val previous = if (compact) sources.indexOfFirst { it.kind == source.kind && it.id == source.id && it.quote == source.quote }
                 else sources.indexOf(source)
-            if (compact && (source.quote.isBlank() || previous >= 0)) continue
+            if (compact && ((source.quote.isBlank() && (this != events || source.title.isBlank())) || previous >= 0)) continue
             val ref = if (previous >= 0) previous + 1 else sources.size + 1
             if (added == query.limit) {
                 truncated = true
@@ -92,7 +104,7 @@ data class AskDataSource(val name: String, val tool: String) {
             }
             val fits = if (compact) {
                 val excerpt = evidenceRow(source, ref, row.optString("time"))
-                for (field in listOf("summary", "status", "dueText", "starred")) {
+                for (field in listOf("summary", "status", "dueText", "starred","starred_at")) {
                     if (!row.isNull(field)) excerpt.put(field, row.optString(field).take(160))
                 }
                 batch.add(excerpt)
@@ -105,12 +117,35 @@ data class AskDataSource(val name: String, val tool: String) {
                 added++
             } else truncated = true
         }
+        if (compact && truncated && query.sourceFilters.length() > 0)
+            batch.add(Obj().put("source",name).put("truncated",true))
         if (!compact && merged.length() > 0) batch.add(full.put("truncated", truncated))
     }
 
-    private fun arguments(filters: Obj, question: String, words: List<String>) = Obj(filters.toString()).apply {
-        if (this@AskDataSource == semantic) put("query", question.take(1000))
+    // 保留原有详细引用名额；其余重点的标题和两个时刻也可在同一份资料中核对。
+    private suspend fun appendStarredTitles(overview: Obj, first: Obj, budget: Int, next: suspend (String) -> Obj) {
+        val entries = Arr()
+        overview.put("starredEvents",entries).put("listTruncated",true)
+        var length = overview.toString().length
+        var page = first
+        while (true) {
+            for (row in page.rows("results")) {
+                val item = Obj().put("id",row.getLong("id")).put("title",row.getString("title"))
+                    .put("at",row.getLong("at")).put("starred_at",row.get("starred_at"))
+                length += item.toString().length + 1
+                if (length > budget) return
+                entries.put(item)
+            }
+            val cursor = page.opt("nextCursor") as? String ?: break
+            page = next(cursor)
+        }
+        overview.put("listTruncated",entries.length().toLong() < overview.getLong("matchedCount"))
+    }
+
+    private fun arguments(filters: Obj, query: EvidenceQuery, words: List<String>) = Obj(filters.toString()).apply {
+        if (this@AskDataSource == semantic) put("query", query.question.take(1000))
         else put("keywords", Arr(words))
+        for (key in query.sourceFilters.keys()) put(key,query.sourceFilters.get(key))
     }
 
     internal fun screenStatus(result: Obj): SourceStatus {
@@ -151,6 +186,7 @@ internal data class EvidenceQuery(
     val question: String, val filters: List<Obj>, val words: List<String>, val screenRanges: List<Obj>,
     val limit: Int, val zone: TimeZone, val matchesApp: suspend (String, Long, Long) -> Boolean, val planned: Boolean = false,
     val useCatalog: Boolean = false,
+    val sourceFilters: Obj = Obj(),
     val screenLimit: Int? = if (planned) limit else null,
 )
 

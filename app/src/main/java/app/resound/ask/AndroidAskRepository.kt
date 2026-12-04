@@ -85,11 +85,7 @@ fun createAskRepository(
         { from, until -> places.placesDuring(from, until) }, accessLocation,
         {
             val night = if (AppGraph.isNightReady) AppGraph.night.settings.value else null
-            when {
-                night?.enabled != true -> MissingReason.disabled
-                !night.includeInPush -> MissingReason.privacy_off
-                else -> null
-            }
+            if (night?.enabled == true) null else MissingReason.disabled
         }, { if (AppGraph.isEnvSoundReady && AppGraph.envSound.settings.value.enabled) null else MissingReason.disabled },
         { AppGraph.isEnvSoundReady && AppGraph.envSound.settings.value.showInSummaries },
         currentConversation = { selection.getLong("id",0L).takeIf { it > 0 } })

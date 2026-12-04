@@ -1,6 +1,7 @@
 package app.resound.smoke
 
 import app.resound.ask.core.AskRange
+import app.resound.net.Obj
 import kotlinx.datetime.LocalDate as SummaryDate
 import org.json.JSONArray
 import org.json.JSONObject
@@ -43,6 +44,23 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
                 .put("coverageUntil",state.coverageUntil))
             .put("daily",daily).put("weekly",weekly).put("details",read(date.minusDays(6),date,"details")))
     }
+    // 使用查询工具给出的续页，覆盖整个快照，包括统计日期之前的重点。
+    val starred = JSONArray()
+    var cursor: String? = null
+    val seen = mutableSetOf<Long>()
+    do {
+        val args = Obj().put("source","events").put("starred_only",true).put("cursor",cursor)
+        val page = catalog.execute(args,mutableListOf())
+        val rows = page.getJSONArray("results")
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            check(row.getBoolean("starred") && seen.add(row.getLong("id"))) { "重点续页出现重复或非重点记录" }
+            starred.put(JSONObject(row.toString()))
+        }
+        cursor = page.opt("nextCursor") as? String
+        check(!page.getBoolean("truncated") || cursor != null) { "重点清单截断后缺少续页" }
+    } while (cursor != null)
+    sources.getJSONObject("events").put("starredDetails",starred)
     output.writeText(JSONObject().put("zone",zone.id).put("through",date.toString()).put("days",days)
         .put("sources",sources).toString(2))
 }

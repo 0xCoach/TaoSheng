@@ -26,6 +26,16 @@ internal class MemorySource(
         }
         return main.firstOrNull()?.let { AskRecord(it.copy(quote = main.joinToString("；") { event -> event.quote }.take(160))) }
     }
+    override suspend fun stats(range: AskRange): AskPage {
+        val page = records.stats(range)
+        if (type != AskDataSource.events) return page
+        if (page.records.isEmpty()) return page.copy(metadata = page.metadata.put("starredCount",0))
+        return page.copy(records = page.records.map { row ->
+            val total = row.fields.getLong("count")
+            val starred = row.fields.getLong("starredCount")
+            row.copy(source = row.source.copy(quote = "共 $total 件事件，其中 $starred 件已标为重点。"))
+        })
+    }
     override suspend fun status() = availability()
     override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage {
         if (type == AskDataSource.lines && filters.keys() == setOf("relaxed") && filters.getBoolean("relaxed")) {
@@ -45,6 +55,19 @@ internal class MemorySource(
             AskRecord(found[row.getInt("ref")-1], row)
         }
         raw.remove("results")
+        if (type == AskDataSource.events && filters.opt("starred_only") == true && keywords.isEmpty() &&
+            filters.keys().all { it in setOf("starred_only","time_basis") }) {
+            val marked = filters.optString("time_basis") == "marked"
+            val window = if (marked)
+                "(?1 IS NULL OR starredAt >= ?1) AND (?2 IS NULL OR starredAt < ?2)"
+            else overlap("memory_events","startAt","endAt")
+            val bounds = arrayOf(range.start(store.zone).takeUnless { marked && range.from == null },
+                range.end(store.zone).takeUnless { marked && range.to == null })
+            store.scan("SELECT count(*) FROM memory_events WHERE deleted=0 AND starred=1 AND $window",bounds) { c ->
+                raw.put("matchedCount",c.getLong(0))
+                false
+            }
+        }
         return AskPage(rows, raw.optBoolean("truncated") || list.length() > limit, raw)
     }
 }
@@ -79,15 +102,27 @@ internal fun SourceDatabase.memorySources(search: LegacySearch, status: suspend 
     val sources = mutableListOf<AskSourceProvider>()
     val line = """SELECT l.id,l.startAt,l.text FROM transcript_lines l WHERE ${overlap("transcript_lines","l.startAt","l.endAt")}
         AND (l.eventId IS NULL OR EXISTS(SELECT 1 FROM memory_events e WHERE e.id=l.eventId AND e.deleted=0)) ORDER BY l.startAt DESC"""
-    val event = """SELECT e.id,e.startAt,e.title FROM memory_events e WHERE ${overlap("memory_events","e.startAt","e.endAt")} AND e.deleted=0"""
+    val eventWindow = """FROM memory_events e WHERE ${overlap("memory_events","e.startAt","e.endAt")} AND e.deleted=0"""
+    val event = "SELECT e.id,e.startAt,e.title,e.starred $eventWindow"
     val items = """SELECT i.id,e.startAt,i.content FROM memory_events e CROSS JOIN memory_items i ON i.eventId=e.id
         WHERE ${overlap("memory_events","e.startAt","e.endAt")} AND e.deleted=0 AND i.deleted=0 AND i.mergedInto IS NULL
         UNION ALL SELECT i.id,i.createdAt,i.content FROM memory_items i INDEXED BY index_memory_items_createdAt WHERE i.eventId IS NULL AND i.createdAt>=?1 AND i.createdAt<?2
         AND i.deleted=0 AND i.mergedInto IS NULL"""
     fun register(type: AskDataSource, name: String, description: String, table: String, field: String, extra: Set<String>,
         sql: String, kind: String) {
-        val records = rows(type.name, name, description, table, field, sql, CollectionMode.Continuous, extra, kinds = setOf(kind)) { c, _ ->
-            Observation(AskSource(if (kind == "semantic") c.text(3) else kind, c.getLong(0), c.getLong(1), name, c.text(2).take(900)))
+        val filters = when (type) {
+            AskDataSource.events -> listOf(AskFilter.Starred,AskFilter.Place,AskFilter.Speaker,
+                AskFilter("time_basis",AskFilterType.Text,"日期按事件发生时间 event 或标重点的时间 marked 查询","日期口径",listOf("event","marked")))
+            AskDataSource.lines -> listOf(AskFilter.Place,AskFilter.Speaker)
+            AskDataSource.items -> listOf(
+                AskFilter("status",AskFilterType.Text,"提取项的处理状态","状态",app.resound.digest.ItemStatus.entries.map { it.name }),
+                AskFilter("category",AskFilterType.Text,"提取项类别","类别",app.resound.digest.core.DigestPrompt.CATEGORIES.toList()))
+            AskDataSource.semantic -> listOf(AskFilter("query",AskFilterType.Text,"完整检索意图","检索意图",maxLength = 1000))
+            else -> emptyList()
+        }
+        val records = rows(type.name, name, description, table, field, sql, CollectionMode.Continuous, extra, kinds = setOf(kind), filters = filters) { c, _ ->
+            Observation(AskSource(if (kind == "semantic") c.text(3) else kind, c.getLong(0), c.getLong(1), name, c.text(2).take(900)),
+                counts = if (type == AskDataSource.events) mapOf("starredCount" to c.getLong(3)) else emptyMap())
         }
         sources += MemorySource(records, type, this, search) {
             val s = status(type)
@@ -98,7 +133,7 @@ internal fun SourceDatabase.memorySources(search: LegacySearch, status: suspend 
     register(AskDataSource.events,"事件","提供事件概况","memory_events","startAt",setOf("events_fts"),event,"event")
     register(AskDataSource.lines,"原话","提供原话","transcript_lines","startAt",setOf("lines_fts"),line,"line")
     register(AskDataSource.items,"提取项","提供提取的事项","memory_items","createdAt",setOf("items_fts"),items,"item")
-    val semantic = """SELECT d.*, 'event' FROM ($event) d WHERE EXISTS (SELECT 1 FROM embeddings v WHERE v.kind='event' AND v.refId=d.id)
+    val semantic = """SELECT d.id,d.startAt,d.title, 'event' FROM ($event) d WHERE EXISTS (SELECT 1 FROM embeddings v WHERE v.kind='event' AND v.refId=d.id)
         UNION ALL SELECT d.*, 'item' FROM ($items) d WHERE EXISTS (SELECT 1 FROM embeddings v WHERE v.kind='item' AND v.refId=d.id)"""
     register(AskDataSource.semantic,"语义检索","用于相近概念","memory_events","startAt",setOf("embeddings"),semantic,"semantic")
     return sources

@@ -91,10 +91,27 @@ class AskPrefetchCore(
         val budget = limits["evidenceChars"]?.let { it - context?.text.orEmpty().length - label.length - 3 }
             ?: if (catalog == null) MATERIAL_BUDGET - previousPrefetch.length
             else MATERIAL_BUDGET - context?.text.orEmpty().length - label.length - 6
-        val overview = if (request == null) catalog?.overview(parsed, budget / 3, sources).orEmpty() else ""
+        val specific = mutableMapOf<String, EvidenceQuery>()
+        for (provider in catalog?.providers.orEmpty()) {
+            var remaining = parsed.withoutTime
+            val values = Obj()
+            for (filter in provider.info.filters) {
+                val (value,rest) = filter.extract(remaining) ?: continue
+                values.put(filter.name,value)
+                remaining = rest
+            }
+            if (values.length() > 0) {
+                val terms = AskKeywords.from(listOf(remaining)).filterNot { it in listingWords }
+                specific[provider.info.id] = query.copy(sourceFilters = values.withMarkingTime(question,parsed.windows.isNotEmpty()), words = terms)
+            }
+        }
+        val overview = if (request == null && specific.isEmpty()) catalog?.overview(parsed, budget / 3, sources).orEmpty() else ""
         val batch = EvidenceBatch(budget - overview.length - 2)
         val selected = if (request == null) this.sources.sortedBy { it != AskDataSource.screen } else this.sources.filter { it in AskDataSource.supplement || it.tool == AskSourceCatalog.TOOL }
-        for (source in selected) source.appendEvidence(evidenceSearch, query, sources, batch, compact)
+        for (source in selected) {
+            if (specific.isNotEmpty() && source.name !in specific) continue
+            source.appendEvidence(evidenceSearch,specific[source.name] ?: query,sources,batch,compact)
+        }
         if (locationHints.containsMatchIn(subject) && !footprintsEnabled()) {
             batch.missing += MissingEvidence("place", MissingReason.disabled, FOOTPRINTS_DISABLED_NOTICE)
         }
@@ -114,6 +131,7 @@ class AskPrefetchCore(
         private const val WEEK_LIMIT = 4
         internal const val WIDE_LIMIT = 5
         internal const val MATERIAL_BUDGET = 12000
+        private val listingWords = setOf("有","有哪","事件","记录","的事件","的记录","有哪些","清单","列表")
         private val locationHints = Regex("足迹|位置记录|去了哪|去过哪|在哪里|在哪儿|在哪个地方|在家")
 
         fun timeRange(question: String, today: LocalDate): String {

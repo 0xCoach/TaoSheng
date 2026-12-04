@@ -13,7 +13,14 @@ data class AskSourceInfo(
     val tables: Set<String>, val timeField: String, val index: String,
     val collectionMode: CollectionMode,
     val kinds: Set<String> = setOf(id),
-)
+    val filters: List<AskFilter> = emptyList(),
+) {
+    val planningDescription: String get() = description + filters.takeIf { it.isNotEmpty() }
+        ?.joinToString("，","（可选 filters：","）") { filter ->
+            val values = filter.choices.takeIf { it.isNotEmpty() }?.joinToString("/") ?: filter.type.wire
+            "${filter.name} ($values) ${filter.description}"
+        }.orEmpty()
+}
 
 data class AskRange(val from: String?, val to: String?) {
     fun start(zone: TimeZone) = from?.let { AskTime.timestamp(it, false, zone) } ?: Long.MIN_VALUE
@@ -60,7 +67,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
     }
     val description = providers.joinToString("，") { provider ->
         val old = aliases.filterValues { it == provider.info.id }.keys
-        provider.info.id + (if (old.isEmpty()) "" else old.joinToString("、","（","）")) + " " + provider.info.description
+        provider.info.id + (if (old.isEmpty()) "" else old.joinToString("、","（","）")) + " " + provider.info.planningDescription
     }
     fun provider(id: String) = requireNotNull(byId[id]) { "未知数据源" }
 
@@ -101,10 +108,17 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         val filters = Obj(args.toString()).apply {
             for (key in listOf("source", "mode", "limit", "keywords", "from", "to")) remove(key)
         }
+        for (key in filters.keys()) {
+            // relaxed 仅供已有的短时间窗原话补查使用。
+            if (key == "relaxed" && provider.info.id == "lines" && filters.opt(key) == true) continue
+            if (key == "cursor" && provider.info.id == "events" && filters.opt("starred_only") == true && words.isEmpty()) continue
+            require(provider.info.filters.any { it.name == key && it.accepts(filters.opt(key)) }) { "无效筛选条件 $key" }
+        }
         if (mode == "stats") require(filters.keys().isEmpty() && words.isEmpty()) { "统计按时间范围汇总" }
         val page = if (mode == "stats") provider.stats(range) else provider.query(range, words, limit, filters)
         val rows = Arr()
         val result = page.metadata.put("results", rows).put("truncated", false)
+        val starredList = provider.info.id == "events" && filters.opt("starred_only") == true && words.isEmpty()
         var truncated = page.truncated
         for (record in page.records) {
             val source = record.source
@@ -112,6 +126,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
             rows.put(Obj(record.fields.toString()).put("kind", source.kind).put("id", source.id)
                 .put("at", source.at).put("title", source.title.take(120)).put("quote", source.quote.take(900))
                 .put("time", AskTime.format(source.at, zone)).put("ref", if (previous >= 0) previous + 1 else sources.size + 1))
+            if (starredList) result.put("nextCursor",starCursor(rows.getJSONObject(rows.length()-1)))
             if (rows.length() > limit || result.toString().length > 6000) {
                 rows.remove(rows.length() - 1)
                 truncated = true
@@ -125,6 +140,10 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
             result.put("reason", if (outside) MissingReason.no_coverage.name else MissingReason.not_found.name)
                 .put("coverageUntil", coverage)
         }
+        if (truncated && starredList && rows.length() > 0) {
+            val last = rows.getJSONObject(rows.length() - 1)
+            result.put("nextCursor",starCursor(last))
+        } else result.remove("nextCursor")
         return result.put("truncated", truncated)
     }
 
@@ -135,13 +154,12 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
             .put("keywords", Obj().put("type", "array").put("items", Obj().put("type", "string")))
             .put("mode", Obj().put("type", "string").put("enum", Arr(listOf("details", "stats"))))
             .put("limit", Obj().put("type", "integer").put("minimum", 1).put("maximum", 40))
-        // 沿用原工具各筛选条件的格式和说明。
-        for (index in 0 until legacy.length()) {
-            val function = legacy.getJSONObject(index).getJSONObject("function")
-            if (function.getString("name") !in aliases || function.getString("name") == "get_day") continue
-            val properties = function.getJSONObject("parameters").getJSONObject("properties")
-            for (key in properties.keys()) if (!parameters.has(key)) parameters.put(key, properties.get(key))
+        for ((name,declarations) in providers.flatMap { it.info.filters }.groupBy { it.name }) {
+            val schema = declarations.maxBy { it.maxLength }.schema()
+            schema.put("description",declarations.map { it.description }.distinct().joinToString("；"))
+            parameters.put(name,schema)
         }
+        parameters.put("cursor",Obj().put("type","string").put("description","重点清单续页，沿用上次返回的 nextCursor 和查询条件"))
         val tool = Obj().put("name", TOOL).put("description", description)
             .put("parameters", Obj().put("type", "object").put("properties", parameters)
                 .put("additionalProperties", false).put("required", Arr(listOf("source"))))
@@ -149,6 +167,11 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
             (0 until legacy.length()).map(legacy::getJSONObject).filter {
                 it.getJSONObject("function").getString("name") == "propose_change"
             }).toString()
+    }
+
+    private fun starCursor(row: Obj): String {
+        val markedAt = if (row.isNull("starred_at")) "" else row.getLong("starred_at").toString()
+        return "$markedAt/${row.getLong("id")}"
     }
 
     companion object { const val TOOL = "query_source" }

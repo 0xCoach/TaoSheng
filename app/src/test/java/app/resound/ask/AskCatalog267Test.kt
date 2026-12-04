@@ -14,7 +14,12 @@ import app.resound.voiceprint.people
 import app.resound.ask.sources.androidSourceCatalog
 import app.resound.context.PlaceAt
 import app.resound.data.*
+import app.resound.net.NetStreamReply
 import app.resound.net.Obj
+import app.resound.official.StrategyProvider
+import app.resound.search.Embedder
+import kotlinx.serialization.json.JsonPrimitive
+import app.resound.smoke.SmokeSources
 import app.resound.screentime.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.datetime.TimeZone
@@ -203,6 +208,134 @@ class AskCatalog267Test {
         assertEquals(3L,people.stats(all).records.single().fields.getLong("sentenceCount"))
         db.writeSql("UPDATE memory_events SET deleted=1 WHERE id=1")
         assertEquals("known_person",people.query(all,listOf("合成人物0"),40).records.single().source.kind)
+    }
+
+    private suspend fun SourceDatabase.filterFixture(): AskSourceCatalog {
+        db.writeSql("UPDATE memory_events SET starred=1,starredAt=? WHERE id=1", arrayOf(epoch+4*day))
+        db.writeSql("UPDATE transcript_lines SET speakerName='甲' WHERE id=1")
+        db.writeSql("UPDATE memory_items SET status='Done',category='决定' WHERE id=1")
+        db.writeSql("""UPDATE things SET aliasesJson='["备用件"]' WHERE id=1""")
+        db.writeSql("UPDATE thing_records SET place='储物柜' WHERE id=1")
+        db.writeSql("DELETE FROM embeddings WHERE refId=2")
+        db.writeSql("UPDATE embeddings SET dim=1,vector=X'0000803F'")
+        val vectors = object : Embedder {
+            override val model = "fixture"
+            override fun ready() = true
+            override fun embed(text: String, query: Boolean): FloatArray {
+                check(text == "检索意图甲")
+                return floatArrayOf(1f)
+            }
+        }
+        val sql = JSONObject(File("src/main/assets/prompts/ask-sql.json").readText())
+        val place = PlaceAt("资料室",false,epoch+day-300000,epoch+day)
+        val tools = AskPlaceTools(AskTools(db,sql,ZoneOffset.UTC) { vectors }, { true },
+            { name,_,_ -> listOf(place).filter { it.name == name } }, { _,_ -> listOf(place) }, ZoneOffset.UTC)
+        val screen = AskScreenToolsCore({ error("未选择屏幕") },zone)
+        return androidSourceCatalog(db,zone,{ name,args,refs ->
+            Obj(tools.execute(name,JSONObject(args.toString()),refs).toString())
+        }, { AskPlanningStatus(coverageUntil="2024-01-05") },screen,{ _,_ -> emptyList() },{ null },{ null },{ null })
+    }
+
+    @Test fun declaredFiltersRetrieveTheSameRecordsThroughPlansAndTools() = withSecondBatch {
+        val catalog = filterFixture()
+        val values = mapOf(
+            "events" to mapOf("starred_only" to true, "place" to "资料室", "speaker" to "甲", "time_basis" to "marked"),
+            "lines" to mapOf("place" to "资料室","speaker" to "甲"),
+            "items" to mapOf("category" to "决定","status" to "Done"),
+            "things" to mapOf("query" to "备用件","place" to "储物柜"),
+            "people" to mapOf("name" to "合成人物0"),
+            "semantic" to mapOf("query" to "检索意图甲"),
+        )
+        val declared = catalog.providers.filter { it.info.filters.isNotEmpty() }
+            .associate { it.info.id to it.info.filters.map { filter -> filter.name }.toSet() }
+        assertEquals(values.mapValues { it.value.keys },declared)
+        val called = mutableListOf<Obj>()
+        val reader = AskPrefetchCore({ name,raw,refs ->
+            val args = Obj(raw)
+            called += args
+            catalog.executeTool(name,args,refs).toString()
+        }, { _,_,_ -> false },zone,catalog=catalog) { kotlinx.datetime.LocalDate(2024,1,5) }
+        val planStrategy = StrategyProvider(
+            { AskStrategyDefaults.values.copy(switches=mapOf("strategy" to JsonPrimitive("plan"))) },
+            { emptyMap() }, { _,_,_,_ -> },
+        ).resolve("ask",true,false)
+        for ((source,filters) in values) for ((key,value) in filters) {
+            val date = if (key == "time_basis") "2024-01-05" else null
+            val args = AskRange(date,date).fields().put("source",source).put(key,value)
+            val expected = mutableListOf<AskSource>()
+            catalog.executeTool(AskSourceCatalog.TOOL,args,expected)
+            assertEquals("$source/$key",setOf(1L),expected.map { it.id }.toSet())
+            val supplied = Obj().put(key,value).put("unknown",true)
+            if (key == "speaker") supplied.put("place",false)
+            val ranges = date?.let { """[{"from":"$it 00:00","to":"$it 23:59"}]""" } ?: "[]"
+            val plan = """{"needsLookup":true,"followUp":false,"ranges":$ranges,"sources":[{"type":"$source","filters":$supplied}]}"""
+            for (strategy in listOf(planStrategy,null)) {
+                val dropped = mutableListOf<String>()
+                var calls = 0
+                called.clear()
+                val engine = AskEngineCore(AskModel { _,_,_,_ ->
+                    val response = if (calls++ == 0) plan else expected.indices.joinToString(" ") { "出处[^${it+1}]" }
+                    AskReply(NetStreamReply(response,emptyList(),null))
+                }, catalog.definitions(), { _,_,_ -> error("固定计划只走预查") }, { _,_ -> },
+                    mode={ AskMode.Prefetch }, prefetch=reader::read, catalogReader=reader,
+                    adaptivePrefetch={ reader }, resolveStrategy={ strategy },
+                    observeDroppedFilter={ id,field -> assertEquals(source,id); dropped += field })
+                val updates = mutableListOf<AskEngineCore.Update>()
+                engine.answer("",emptyList(),"查这些记录",updates::add)
+                assertEquals("$source/$key",expected.toSet(),updates.last().sources.toSet())
+                assertEquals(value,called.single().opt(key))
+                assertEquals(if (key == "speaker") setOf("unknown","place") else setOf("unknown"),dropped.toSet())
+            }
+        }
+        for (question in listOf("我标的重点有哪些","今天标了哪些重点")) {
+            called.clear()
+            assertEquals(listOf(1L),reader.read(question,null).sources.map { it.id })
+            assertEquals(true,called.single().opt("starred_only"))
+            if (question.startsWith("今天")) assertEquals("marked",called.single().getString("time_basis"))
+        }
+
+    }
+
+    @Test fun starredListsPagePastTheDetailBudgetAndKeepOldMarks() = withSecondBatch {
+        val catalog = filterFixture()
+        val reader = AskPrefetchCore({ name,raw,refs -> catalog.executeTool(name,Obj(raw),refs).toString() },
+            { _,_,_ -> false },zone,catalog=catalog) { kotlinx.datetime.LocalDate(2024,1,5) }
+        // 老数据可能只有重点标记，没有标记时间。第一页的计数应包含这些记录。
+        db.writeSql("UPDATE memory_events SET starred=1,starredAt=NULL WHERE id=2")
+        val args = Obj().put("source","events").put("starred_only",true).put("limit",1)
+        val first = catalog.execute(args,mutableListOf())
+        assertEquals(2,first.getInt("matchedCount"))
+        assertEquals(1L,first.getJSONArray("results").getJSONObject(0).getLong("id"))
+        val second = catalog.execute(args.put("cursor",first.getString("nextCursor")),mutableListOf())
+        val old = second.getJSONArray("results").getJSONObject(0)
+        assertEquals(2L,old.getLong("id"))
+        assertTrue(old.isNull("starred_at"))
+        assertFalse(second.getBoolean("truncated"))
+
+        seed(db,2,9)
+        db.writeSql("UPDATE memory_events SET starred=1,title='记录'||id,summary=printf('%0900d',id)")
+        val material = reader.read("我标的重点有哪些",null)
+        val report = JSONArray(material.currentText.substringAfter('\n')).getJSONObject(0)
+        val titles = report.getJSONArray("starredEvents")
+        assertEquals((1L..9L).toSet(),(0 until titles.length()).map { titles.getJSONObject(it).getLong("id") }.toSet())
+        assertEquals(9,report.getInt("matchedCount"))
+        assertFalse(report.getBoolean("listTruncated"))
+        assertTrue(material.currentSources.size <= 5)
+    }
+
+    @Test fun nightLookupDependsOnlyOnTheNightSwitch() = withSecondBatch {
+        for (enabled in listOf(false,true)) for (push in listOf(false,true)) {
+            val settings = JSONObject().put("enabled",enabled).put("includeInPush",push)
+            val flags = JSONObject().put("night",JSONObject().put("settings",JSONObject().put("value",settings.toString())))
+                .put("screen-time",JSONObject()).put("playback-title",JSONObject()).put("location",JSONObject())
+                .put("includeAppPlayback",false)
+            val snapshot = JSONObject().put("zone","UTC").put("at",epoch+day).put("flags",flags)
+            val sources = SmokeSources(RuntimeEnvironment.getApplication(),db,File("src/main/assets/prompts"),snapshot)
+            val args = AskRange("2024-01-02","2024-01-02").fields().put("source","sleep")
+            val page = sources.catalog.execute(args, mutableListOf())
+            assertEquals(enabled,page.getJSONArray("results").length() > 0)
+            if (!enabled) assertEquals("disabled",page.getString("reason"))
+        }
     }
 
     @Test fun registeredTablesAndIndexedProviderContract() = runBlocking {

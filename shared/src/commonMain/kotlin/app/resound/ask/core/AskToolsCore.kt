@@ -27,7 +27,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
         val s = spec.getJSONObject(name)
         val allowed = when (name) {
             "search_lines" -> setOf("keywords", "from", "to", "speaker")
-            "search_events" -> setOf("keywords", "from", "to", "starred_only")
+            "search_events" -> setOf("keywords", "from", "to", "starred_only", "speaker", "cursor", "time_basis")
             "list_items" -> setOf("keywords", "category", "status", "from", "to")
             else -> setOf("date")
         }
@@ -41,6 +41,21 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
         if (a.has("starred_only")) require(a.opt("starred_only") is Boolean)
         val starredOnly = a.optBoolean("starred_only", false)
         if (starredOnly) where += "e.starred = 1"
+        val markingTime = a.optString("time_basis","event") == "marked"
+        require(a.optString("time_basis","event") in setOf("event","marked"))
+        if (markingTime) where += "e.starred = 1"
+        if (a.has("cursor")) {
+            require(starredOnly && (a.optJSONArray("keywords")?.length() ?: 0) == 0)
+            val parts = a.getString("cursor").split('/')
+            require(parts.size == 2)
+            if (parts[0].isEmpty()) where += "(e.starredAt IS NULL AND e.id < ?)"
+            else {
+                where += "(e.starredAt IS NULL OR e.starredAt < ? OR (e.starredAt = ? AND e.id < ?))"
+                val markedAt = parts[0].toLong()
+                args.addAll(listOf(markedAt,markedAt))
+            }
+            args += parts[1].toLong()
+        }
         if (name == "list_items") where += "i.deleted = 0 AND i.mergedInto IS NULL"
         if (name == "list_items" && (a.has("from") || a.has("to"))) {
             // 手动事项按创建时间，事件事项跟随父事件的区间。两路都先走各自的时间索引。
@@ -58,7 +73,10 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
         for ((field, op) in listOf("from" to ">=", "to" to "<")) if (name != "list_items" && a.has(field) && !a.isNull(field)) {
             val at = timestamp(a.getString(field), field == "to", zone)
             val interval = when (name) { "search_lines" -> "transcript_lines" to "l"; "search_events" -> "memory_events" to "e"; else -> null }
-            if (field == "from" && interval != null) {
+            if (markingTime) {
+                where += "e.starredAt$op?"
+                args += at
+            } else if (field == "from" && interval != null) {
                 val (table, alias) = interval
                 where += "$alias.startAt >= ? - COALESCE((SELECT duration FROM history_bounds WHERE source='$table'),1e25) AND ($alias.endAt > ? OR $alias.startAt >= ?)"
                 args.addAll(listOf(at, at, at))
@@ -105,6 +123,11 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
             val value = a.getString(field); require(value.length in 1..80)
             if (field == "category") require(value in DigestPrompt.CATEGORIES)
             if (field == "status") require(value in ItemStatus.entries.map { it.name })
+            if (field == "speaker" && name == "search_events") {
+                where += "EXISTS (SELECT 1 FROM transcript_lines sl WHERE sl.eventId=e.id AND (sl.speakerName=? OR sl.speakerTag=?))"
+                args.addAll(listOf(value,value))
+                continue
+            }
             val columns = s.optJSONArray(field)?.let { c -> (0 until c.length()).map { c.getString(it) } }
                 ?: listOf(s.getString(field))
             where += columns.joinToString(" OR ", "(", ")") { "$it=?" }; columns.forEach { args += value }
@@ -160,6 +183,12 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
         }
         val results = JSONArray()
         for (row in rows) {
+            // 即使旧正文里有大量转义字符，单条重点也应能放入空页，供调用方继续翻页。
+            if (name == "search_events" && args.optBoolean("starred_only") && row.toString().length > 5000) {
+                for (field in listOf("title","quote","summary","points","people")) {
+                    (row.opt(field) as? String)?.let { row.put(field,it.take(140)) }
+                }
+            }
             val source = AskSource(row.getString("kind"), row.getLong("id"), row.getLong("at"), row.getString("title"), row.getString("quote"))
             val existing = sources.indexOf(source)
             row.put("ref", if (existing >= 0) existing + 1 else sources.size + 1)

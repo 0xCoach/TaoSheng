@@ -26,6 +26,7 @@ class AskEngineCore(
     private val planningChanged: (Boolean) -> Unit = {},
     private val observeOutcome: (String) -> Unit = {},
     private val catalogReader: AskPrefetchCore? = null,
+    private val observeDroppedFilter: (String, String) -> Unit = { _, _ -> },
 ) {
     data class Update(val text: String, val sources: List<AskSource>, val progress: String?, val error: String? = null, val proposal: ChangeProposal? = null, val mode: AskMode = AskMode.Tools)
 
@@ -69,7 +70,7 @@ class AskEngineCore(
             val rounds = strategy?.params?.get("maxSupplementRounds") ?: 1
             if (planMode) {
                 val outcome = withContext(OfficialAskPlan) {
-                    val execution = AskPlanExecution(requireNotNull(adaptive), requireNotNull(strategy).merged) { messages ->
+                    val execution = AskPlanExecution(requireNotNull(adaptive), requireNotNull(strategy).merged, observeDroppedFilter) { messages ->
                         var prompt = 0L
                         var completion = 0L
                         planningChanged(true)
@@ -103,7 +104,7 @@ class AskEngineCore(
             val limits = overrides?.params.orEmpty()
             // 兼容预查路径也先判定是否需要个人资料。只给问题、日历和目录，尚未读取记录。
             val decision = if (!planMode && currentMode == AskMode.Prefetch && catalogReader != null) {
-                val classifier = AskPlanExecution(catalogReader, AskStrategyDefaults.values) { messages ->
+                val classifier = AskPlanExecution(catalogReader, AskStrategyDefaults.values, observeDroppedFilter) { messages ->
                     var prompt = 0L
                     var completion = 0L
                     try { stream.call(messages, "[]", {}, { p, c -> prompt = p; completion = c }) }

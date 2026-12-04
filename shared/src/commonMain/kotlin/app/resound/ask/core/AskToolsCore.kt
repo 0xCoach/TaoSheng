@@ -22,7 +22,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
     suspend fun execute(name: String, args: String, sources: MutableList<AskSource>, stays: List<PlaceAt>? = null): String = execute(name, JSONObject(args), sources, stays).toString()
     private suspend fun read(query: Query) = store.read(query).map(::JSONObject)
     data class Query(val sql: String, val args: List<Any>, val kind: String)
-    internal fun query(name: String, input: JSONObject, ids: List<Long>? = null, stays: List<PlaceAt>? = null): Query {
+    internal fun query(name: String, input: JSONObject, ids: List<Long>? = null, stays: List<PlaceAt>? = null, forCatalog: Boolean = false): Query {
         require(name in setOf("search_lines", "search_events", "list_items", "get_day"))
         val s = spec.getJSONObject(name)
         val allowed = when (name) {
@@ -136,8 +136,10 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
         val table = s.getString("table").let {
             if (a.has("from") || a.has("to")) it.removeSuffix(" NOT INDEXED") else it
         }
+        val endField = if (forCatalog && name in setOf("search_lines","search_events","get_day"))
+            ", $prefix.endAt AS endMillis" else ""
         return Query(
-            "SELECT ${s.getString("select")}${if (name == "search_lines") ", l.voiceInputJson" else ""} FROM $table WHERE ${where.joinToString(" AND ")} ORDER BY $order DESC, $prefix.id DESC LIMIT 41", args, s.getString("kind"))
+            "SELECT ${s.getString("select")}$endField${if (name == "search_lines") ", l.voiceInputJson" else ""} FROM $table WHERE ${where.joinToString(" AND ")} ORDER BY $order DESC, $prefix.id DESC LIMIT 41", args, s.getString("kind"))
     }
 
     private fun withoutKeywords(args: JSONObject) = JSONObject(args.toString()).apply { remove("keywords") }
@@ -148,7 +150,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
     internal suspend fun execute(name: String, args: JSONObject, sources: MutableList<AskSource>): JSONObject =
         execute(name, args, sources, null)
 
-    internal suspend fun execute(name: String, args: JSONObject, sources: MutableList<AskSource>, stays: List<PlaceAt>?): JSONObject {
+    internal suspend fun execute(name: String, args: JSONObject, sources: MutableList<AskSource>, stays: List<PlaceAt>?, forCatalog: Boolean = false): JSONObject {
         if (name == "find_things") return JSONObject(store.findThings(args.toString(), sources))
         val rows: List<JSONObject>
         var truncated = false
@@ -163,12 +165,12 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
                 .sortedByDescending { it.third }
             val top = ranked.take(10)
             val found = top.groupBy { it.first }.flatMap { (tool, values) ->
-                read(query(tool, filters, values.map { it.second })).map { (tool to it.getLong("id")) to it }
+                read(query(tool, filters, values.map { it.second }, forCatalog = forCatalog)).map { (tool to it.getLong("id")) to it }
             }.toMap()
             rows = top.mapNotNull { found[it.first to it.second] }
             truncated = ranked.size > 10
         } else {
-            val q = query(name, args, stays = stays)
+            val q = query(name, args, stays = stays, forCatalog = forCatalog)
             val keyword = read(q)
             val words = args.optJSONArray("keywords")
             if (name in setOf("search_events", "list_items") && words != null && words.length() > 0) {
@@ -176,7 +178,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
                 val semantic = semantic(listOf(name), args, text, stays)[name].orEmpty().map { it.first }
                 val first = keyword.take(20)
                 val ids = store.merge(first.map { it.getLong("id") }, semantic)
-                val found = (first + read(query(name, withoutKeywords(args), semantic, stays))).associateBy { it.getLong("id") }
+                val found = (first + read(query(name, withoutKeywords(args), semantic, stays, forCatalog))).associateBy { it.getLong("id") }
                 rows = ids.mapNotNull { found[it] }
                 truncated = (keyword.map { it.getLong("id") } + semantic).distinct().size > rows.size
             } else { rows = keyword.take(40); truncated = keyword.size > 40 }
@@ -184,7 +186,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
         val results = JSONArray()
         for (row in rows) {
             // 即使旧正文里有大量转义字符，单条重点也应能放入空页，供调用方继续翻页。
-            if (name == "search_events" && args.optBoolean("starred_only") && row.toString().length > 5000) {
+            if (!forCatalog && name == "search_events" && args.optBoolean("starred_only") && row.toString().length > 5000) {
                 for (field in listOf("title","quote","summary","points","people")) {
                     (row.opt(field) as? String)?.let { row.put(field,it.take(140)) }
                 }
@@ -194,7 +196,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
             row.put("ref", if (existing >= 0) existing + 1 else sources.size + 1)
                 .put("time", AskTime.format(source.at, zone))
             results.put(row)
-            if (JSONObject().put("results", results).put("truncated", false).toString().length > 6000) {
+            if (!forCatalog && JSONObject().put("results", results).put("truncated", false).toString().length > 6000) {
                 results.remove(results.length() - 1); truncated = true; break
             }
             if (existing < 0) sources += source

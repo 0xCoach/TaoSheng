@@ -89,7 +89,7 @@ class AskEngine(
 }
 internal fun LlmException.toAskNet() = NetLlmException(NetLlmError.valueOf(type.name), status, detail,
     usage?.let { NetReply(it.content, it.promptTokens, it.completionTokens) }, truncated, officialError = officialError)
-private fun ProposedChange.toCore() = ChangeProposal(action, operation, args.toString(), expected)
+internal fun ProposedChange.toCore() = ChangeProposal(action, operation, args.toString(), expected)
 private inline fun <T> toolArguments(block: () -> T): T = try { block() }
 catch (e: org.json.JSONException) { throw AskArgumentFormatException(e) }
 catch (e: java.time.DateTimeException) { throw IllegalArgumentException(e) }

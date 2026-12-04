@@ -8,7 +8,16 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
-/** 每条查询使用独立的临时出处表。所有读取完成后按请求顺序提交可见资料和编号。 */
+/** 每条查询按请求顺序提交资料和 ref。
+ * source 是来源；status 表示找到、截断、未找到或不可用的具体原因。
+ * total 是已知的匹配总数，shown 是实际展示的明细行数（统计摘要算一行，附注不计）。
+ * list 是标题清单，listComplete 表示清单是否齐全，与明细是否截断无关。
+ * nextCursor 供继续读取明细，results 存放带 ref 的明细/统计及无 ref 的来源附注。
+ */
+internal fun queryResult(source: String, status: String, results: Arr = Arr(), shown: Int = 0, total: Long? = null) =
+    Obj().put("source",source).put("status",status).put("total",total).put("shown",shown).put("results",results)
+
+/** 同批并行读取，按输入顺序分配出处编号。 */
 internal class AskQueryBatch(
     val reader: AskPrefetchCore, val profile: AskModelProfile, val question: String,
     val dropped: (String,String) -> Unit,
@@ -23,7 +32,8 @@ internal class AskQueryBatch(
     var hasMissing = false
         private set
 
-    fun parse(raw: Obj): AskQuery? {
+    fun parse(input: Obj): AskQuery? {
+        val raw = catalog.queryInput(input) ?: return null
         val id = raw.optString("source",raw.optString("type"))
         return AskQuery.parse(raw,ids,reader.zone,catalog.providers.find { it.info.id == id }?.info,dropped)
     }
@@ -68,7 +78,7 @@ internal class AskQueryBatch(
             return Page(Obj(reader.search(AskSourceCatalog.TOOL,input.toString(),refs)),refs)
         }
         var page = fetch(args)
-        fun missed() = page.data.optString("reason") == MissingReason.not_found.name
+        fun missed() = page.data.optString("status") == MissingReason.not_found.name
         if (query.mode == "details" && query.source in setOf("lines","events") && missed()) {
             val words = (query.keywords + query.synonyms).distinct()
             val shorter = AskKeywords.shorter(words)
@@ -79,7 +89,7 @@ internal class AskQueryBatch(
                 if (query.source == "lines" && hi-lo <= 11*60_000 && listOf("左右","前后").any(question::contains)) {
                     page = fetch(Obj(args.toString()).put("from",AskTime.format(lo-600_000,reader.zone))
                         .put("to",AskTime.format(hi+540_000,reader.zone)))
-                    if (page.refs.isNotEmpty()) page.data.put("notice","约略时间内未命中，以下含相邻十分钟的记录。")
+                    if (page.refs.isNotEmpty()) page.data.getJSONArray("results").put(Obj().put("notice","约略时间内未命中，以下含相邻十分钟的记录。"))
                 }
                 if (missed() && hi-lo <= 3_600_000) {
                     if (query.source == "lines" && query.filters.length() == 0)
@@ -88,13 +98,21 @@ internal class AskQueryBatch(
                 }
             }
         }
-        if (page.data.has("nextCursor") && page.data.has("matchedCount")) {
-            val summary = Obj().put("matchedCount",page.data.getLong("matchedCount"))
-            AskDataSource.events.appendStarredTitles(summary,page.data,profile.evidenceChars/2) { cursor ->
-                fetch(Obj(args.toString()).put("cursor",cursor)).data
+        if (page.data.has("list") && page.data.has("nextCursor")) {
+            val titles = page.data.getJSONArray("list")
+            var size = titles.toString().length
+            var cursor = page.data.opt("nextCursor") as? String
+            while (cursor != null && size < profile.evidenceChars / 2) {
+                val next = fetch(Obj(args.toString()).put("cursor",cursor)).data
+                for (title in next.rows("list")) {
+                    size += title.toString().length + 1
+                    if (size > profile.evidenceChars / 2) break
+                    titles.put(title)
+                }
+                cursor = next.opt("nextCursor") as? String
             }
-            page.data.put("starredEvents",summary.getJSONArray("starredEvents"))
-                .put("listTruncated",summary.getBoolean("listTruncated"))
+            page.data.put("listComplete", cursor == null && size <= profile.evidenceChars / 2 &&
+                (!page.data.has("total") || titles.length().toLong() == page.data.getLong("total")))
         }
         return page
     }
@@ -116,28 +134,39 @@ internal class AskQueryBatch(
         }
         queries.drop(selected.size).forEach { dropped(it.source,"maxQueriesPerRound") }
         val pages = coroutineScope { selected.map { async { read(it) } }.awaitAll() }
+        // 先用整批可用空间分配摘录，避免多个来源依次追加时首个来源占满预算。
+        val details = pages.flatMap { page -> page.data.rows("results").filter { it.has("ref") } }
+        val overhead = pages.sumOf { page ->
+            page.data.toString().length - page.data.rows("results").filter { it.has("ref") }.sumOf { it.toString().length } + 10
+        }
+        fitQuotes(details, profile.evidenceChars - base.text.length - overhead)
         val states = mutableListOf<Pair<AskQuery,String>>()
         for ((query,page) in selected.zip(pages)) {
             val rows = page.data.rows("results")
-            var state = when {
-                page.data.optBoolean("truncated") -> "truncated"
-                page.data.has("reason") -> page.data.getString("reason")
-                rows.isEmpty() -> "not_found"
-                else -> "found"
-            }
+            var state = page.data.getString("status")
+            hasMissing = hasMissing || MissingReason.entries.any { it.name == state }
             val refs = base.currentSources.toMutableList()
             val original = base
             val remaining = profile.maxItemsPerSource - counts.getOrElse(query.source) { 0 }
             val output = Arr()
-            val block = page.data.put("results",output).put("source",query.source).put("status",state)
+            val block = page.data.put("results",output).put("shown",0)
             fun candidate() = original.withCurrent(listOf(original.currentText,block.toString()).filter(String::isNotEmpty).joinToString("\n"),refs.toList())
-            // 宽列表先舍弃标题摘要，保留状态和可核验的明细。
-            if (candidate().text.length > profile.evidenceChars && block.has("starredEvents")) {
-                block.remove("starredEvents")
-                block.put("listTruncated",true)
-                state = "truncated"
+            val notes = rows.filterNot { it.has("ref") }
+            notes.forEach(output::put)
+            val detail = rows.filter { it.has("ref") }
+            // 先保留明细所需空间，再从清单尾部收短；完整清单可以与截断的明细并存。
+            val titles = block.optJSONArray("list")
+            if (titles != null) {
+                val reserve = detail.sumOf { it.toString().length + 1 }
+                var length = candidate().text.length + reserve
+                while (titles.length() > 0 && length > profile.evidenceChars) {
+                    length -= titles.remove(titles.length()-1).toString().length + 1
+                    block.put("listComplete", false)
+                    state = "truncated"
+                }
             }
-            for (row in rows) {
+            fitQuotes(detail, profile.evidenceChars - candidate().text.length - 10)
+            for (row in detail) {
                 val source = page.refs.getOrNull(row.optInt("ref")-1) ?: continue
                 val old = refs.indexOf(source)
                 if (old < 0 && refs.size - original.currentSources.size >= remaining) {
@@ -153,13 +182,19 @@ internal class AskQueryBatch(
                     break
                 }
             }
-            block.put("status",state)
+            val shown = output.length() - notes.size
+            if (shown < detail.size && titles != null) {
+                // 本轮预算可能在原页中途用尽。续页必须从最后展示的明细之后开始。
+                val cursor = if (shown == 0) null else catalog.execute(query.arguments().put("limit",shown),
+                    mutableListOf()).opt("nextCursor")
+                block.put("nextCursor",cursor)
+            }
+            block.put("status",state).put("shown",shown)
             val next = candidate()
             if (next.text.length <= profile.evidenceChars) {
                 counts[query.source] = profile.maxItemsPerSource - remaining + refs.size - original.currentSources.size
                 base = next
             } else state = "truncated"
-            hasMissing = hasMissing || page.data.has("reason")
             signals.put(Obj().put("source",query.source).put("status",state))
             states += query to state
         }

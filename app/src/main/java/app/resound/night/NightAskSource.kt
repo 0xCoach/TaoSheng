@@ -57,7 +57,7 @@ internal fun SourceDatabase.sleep(access: () -> MissingReason?): AskSourceProvid
                     else -> raw
                 }
                 more = accept(Observation(AskSource("night_event",c.getLong(0),c.getLong(1),kind,
-                    "${time(c.getLong(1))} 至 ${time(c.getLong(2))} $kind ${(p.opt("text") as? String).orEmpty()}".take(900)), counts = mapOf(kind to 1L)))
+                    "${time(c.getLong(1))} 至 ${time(c.getLong(2))} $kind ${(p.opt("text") as? String).orEmpty()}".take(900)), counts = mapOf(kind to 1L), fields = interval(c.getLong(1),c.getLong(2))))
             }
             more
         }

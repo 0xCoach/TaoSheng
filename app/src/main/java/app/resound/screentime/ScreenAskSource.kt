@@ -30,13 +30,13 @@ internal fun SourceDatabase.screenSource(
                 if (!rows.enabled) break
                 for (s in rows.sessions) {
                     more = accept(Observation(AskSource("screen",s.from,s.from,s.name,
-                        "${time(s.from)} 至 ${time(s.until)} 使用 ${s.name}"),s.name,s.until - s.from))
+                        "${time(s.from)} 至 ${time(s.until)} 使用 ${s.name}"),s.name,s.until - s.from, fields = interval(s.from,s.until)))
                     if (!more) break
                 }
                 if (more) for (p in rows.devicePlayback) {
                     more = accept(Observation(AskSource("playback",p.from,p.from,p.name,
                         "${time(p.from)} 至 ${time(p.until)} 设备播放 ${p.name} ${p.title.orEmpty()} ${p.subtitle.orEmpty()}"),
-                        "${p.name}设备播放", counts = mapOf("playbacks" to 1L)))
+                        "${p.name}设备播放", counts = mapOf("playbacks" to 1L), fields = interval(p.from,p.until)))
                     if (!more) break
                 }
                 since = until

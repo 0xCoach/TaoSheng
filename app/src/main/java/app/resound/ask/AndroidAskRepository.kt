@@ -23,7 +23,6 @@ import android.content.Context
 import app.resound.appName
 import app.resound.data.CaptureDatabase
 import app.resound.digest.AndroidDigestSettings
-import app.resound.digest.DigestPrompt
 import app.resound.digest.LlmClient
 import app.resound.digest.LlmReply
 import app.resound.digest.LlmError
@@ -40,6 +39,7 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.LocalDate
+import kotlinx.datetime.toKotlinLocalDate
 import java.time.ZoneId
 
 private fun androidToolSearch(placeTools: AskPlaceTools, usageHistory: AskScreenToolsCore):
@@ -89,7 +89,8 @@ fun createAskRepository(
             if (night?.enabled == true) null else MissingReason.disabled
         }, { if (AppGraph.isEnvSoundReady && AppGraph.envSound.settings.value.enabled) null else MissingReason.disabled },
         { AppGraph.isEnvSoundReady && AppGraph.envSound.settings.value.showInSummaries },
-        currentConversation = { selection.getLong("id",0L).takeIf { it > 0 } })
+        currentConversation = { selection.getLong("id",0L).takeIf { it > 0 } },
+        readMemory = { name, args, refs -> Obj(placeTools.execute(name, JSONObject(args.toString()), refs, forCatalog = true).toString()) })
     val profileTable = context.assets.open("ask-model-profiles.json").bufferedReader().use { Obj(it.readText()) }
     val definitions = JSONArray(catalog.definitions())
     val search: suspend (String, JSONObject, MutableList<AskSource>) -> JSONObject = { name, args, sources ->
@@ -171,7 +172,7 @@ fun createAskRepository(
         )
     }, system = {
         val today = LocalDate.now()
-        DigestPrompt.system(AppGraph.prompts.text("ask"), today, context.appName).replace("{{SOURCES}}", catalog.description).replace("{{TODAY}}", today.toString())
+        catalog.systemPrompt(AppGraph.prompts.text("ask"), today.toKotlinLocalDate(), context.appName)
     }, recommended = suggestions, now = now::now,
         readSelected = { if (selection.contains("id")) selection.getLong("id", 0) else null },
         saveSelected = { selection.edit().putLong("id", it).apply() },

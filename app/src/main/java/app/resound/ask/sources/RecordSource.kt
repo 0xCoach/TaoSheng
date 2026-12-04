@@ -115,6 +115,7 @@ internal fun <T> interleave(groups: List<List<T>>): Sequence<T> = sequence {
 }
 
 internal class SourceDatabase(val db: CaptureDatabase, val zone: TimeZone) {
+    fun interval(start: Long, end: Long) = Obj().put("start",time(start)).put("end",time(end))
     fun time(at: Long) = AskTime.format(at, zone)
     suspend fun maximum(table: String, field: String) = db.readSql("SELECT MAX($field) FROM $table") { c ->
         if (c.step() && !c.isNull(0)) time(c.getLong(0)).take(10) else null

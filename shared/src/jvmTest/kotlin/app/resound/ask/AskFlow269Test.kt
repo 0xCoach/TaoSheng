@@ -139,6 +139,67 @@ class AskFlow269Test {
         assertEquals("program",trace.getJSONArray("rounds").getJSONObject(0).getString("stage"))
     }
 
+    @Test fun compactPromptsKeepSchemasInTransportAndAvailabilityInUserMessage() = runTest {
+        for (delivery in AskDelivery.entries) {
+            var requests = 0
+            val engine = AskEngineCore(AskModel { messages,tools,_,_ ->
+                val wire = Arr(messages)
+                val system = wire.getJSONObject(0).getString("content")
+                assertTrue(catalog.queryFormat in system)
+                assertFalse("anyOf" in system || "additionalProperties" in system)
+                if (requests++ == 0) {
+                    val state = Obj(wire.getJSONObject(1).getString("content")).getJSONObject("sources").getJSONObject("alpha")
+                    assertEquals(setOf("enabled","reason","coverageUntil"),state.keys())
+                    assertTrue(state.getBoolean("enabled"))
+                    if (delivery == AskDelivery.tools) assertTrue("anyOf" in tools)
+                    reply(plans,emptyList())
+                } else {
+                    for (field in listOf("propose_change","create_item","event_star","starred","due")) assertTrue(field in system)
+                    reply("记录[^1]",emptyList())
+                }
+            }, catalog.definitions(),lookup,{ _,_ -> },propose = { _,_ -> error("本题只读") },
+                prefetch = reader::read, reader = reader, modelProfile = { AskModelProfile(delivery = delivery) })
+            engine.answer("",emptyList(),"查记录") { assertNull(it.error) }
+            assertEquals(2,requests)
+        }
+    }
+
+    @Test fun materialSharesSpaceWithoutChangingTheCitationRecord() = runTest {
+        val full = "\"".repeat(900)
+        val entries = (1L..5L).map {
+            AskRecord(AskSource("event",it,1_700_000_000_000L,"标题",full),
+                Obj().put("points","[\"要点\"]").put("people","[]").put("starred_at",1_700_000_000_000L))
+        }
+        val provider = object : AskSourceProvider by provider("events") {
+            override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj) =
+                AskPage(entries.take(limit))
+        }
+        val store = AskSourceCatalog(listOf(provider),TimeZone.of("Asia/Shanghai"),mapOf("search_events" to "events"))
+        val system = store.systemPrompt("{{TODAY}} {{CALENDAR}} {{APP_NAME}} {{SOURCES}} search_events",LocalDate(2026,1,5),"合成应用")
+        assertFalse("{{" in system || "search_events" in system || app.resound.digest.core.DigestPrompt.VOICE_INPUT_RULES in system)
+        assertTrue("合成应用" in system && "2026-01-05" in system && store.description in system)
+        for (limit in listOf(1,5)) {
+            val refs = mutableListOf<AskSource>()
+            val page = store.execute(Obj().put("source","events").put("limit",limit),refs)
+            assertEquals(limit,page.getInt("shown"))
+            for (i in 0 until limit) {
+                val row = page.getJSONArray("results").getJSONObject(i)
+                assertEquals(900 / limit,row.getString("quote").length)
+                assertEquals(full,refs[row.getInt("ref")-1].quote)
+                assertEquals("2023-11-15 06:13",row.getString("starred_time"))
+                assertEquals(row.getString("time"),row.getString("starred_time"))
+                assertEquals("要点",row.getJSONArray("points").getString(0))
+                assertFalse(row.has("at") || row.has("starred_at") || row.has("people"))
+            }
+        }
+        entries.first().fields.put("summary","\u0001".repeat(1500))
+        val partial = store.execute(Obj().put("source","events").put("limit",5),mutableListOf())
+        assertEquals("truncated",partial.getString("status"))
+        assertEquals(5,partial.getInt("shown"))
+        assertTrue(partial.getJSONArray("results").getJSONObject(0).has("notice"))
+
+    }
+
     @Test fun tableMatchingAndOldStrategyOverrideOnlyNamedFields() {
         val table=Obj("""{"default":{"maxSupplementRounds":1},"models":[{"provider":"sample","model":"fixture","profile":{"understand":false}}]}""")
         val profile=AskModelProfile.match(table,"sample","fixture")

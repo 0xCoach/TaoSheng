@@ -66,9 +66,48 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         require(byId.size == providers.size && providers.all { it.info.id.isNotBlank() && it.info.tables.isNotEmpty() })
     }
     val description = providers.joinToString("，") { provider ->
-        val old = aliases.filterValues { it == provider.info.id }.keys
-        provider.info.id + (if (old.isEmpty()) "" else old.joinToString("、","（","）")) + " " + provider.info.planningDescription
+        "${provider.info.id} ${provider.info.planningDescription}"
     }
+
+    val queryFormat = "source 来源，from、to 本地时间 YYYY-MM-DD 或 YYYY-MM-DD HH:mm，keywords、synonyms 字符串数组，filters 对象，mode 为 details 或 stats，limit 为 1–40 的整数"
+
+    internal fun answerFormat(proposal: Obj?, native: Boolean = false): String = buildString {
+        append(if (native) "直接答复正文；查询调用 query_source，字段：" else "答复 {answer: 字符串}；查询 {queries: [查询]}，查询字段：")
+        append(queryFormat)
+        if (proposal != null) {
+            val properties = proposal.getJSONObject("properties")
+            val fields = properties.keys().joinToString("，") { key ->
+                val property = properties.getJSONObject(key)
+                val choices = property.optJSONArray("enum") ?: property.optJSONArray("type")
+                val type = choices?.let { (0 until it.length()).joinToString("/") { i -> it.getString(i) } }
+                    ?: property.getString("type")
+                "$key: $type"
+            }
+            if (native) append("；待确认改动调用 propose_change，字段：").append(fields)
+            else append("；待确认改动 {propose_change: {").append(fields).append("}}")
+        }
+    }
+
+    /** 自定义模板和旧版 ask.md 中的来源引用在渲染时统一使用目录名称。 */
+    internal fun sourceNames(template: String) = aliases.entries.fold(template) { text, (old, id) ->
+        text.replace(old, id)
+    }
+
+    fun systemPrompt(template: String, today: LocalDate, appName: String) =
+        sourceNames(template).replace("truncated=true","status=truncated").replace("{{CALENDAR}}", app.resound.digest.core.DigestPrompt.calendar(today))
+            .replace("{{APP_NAME}}", appName).replace("{{TODAY}}", today.toString()).replace("{{SOURCES}}", description)
+
+    internal fun queryInput(args: Obj, name: String = TOOL): Obj? {
+        val old = if (name == TOOL) args.optString("source",args.optString("type")) else name
+        val source = aliases[old] ?: return if (name == TOOL) args else null
+        return Obj(args.toString()).put("source",source).apply {
+            if (old == "get_day" && has("date")) {
+                val date = remove("date")
+                put("from",date).put("to",date)
+            }
+        }
+    }
+
     fun provider(id: String) = requireNotNull(byId[id]) { "未知数据源" }
 
     /** 重新从库中核验，删除、权限变化或无法定位时舍弃旧引用。 */
@@ -78,8 +117,10 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         val minute = AskTime.format(source.at, zone)
         val row = provider.query(AskRange(minute,minute), emptyList(),40).records.find {
             it.source.kind == source.kind && it.source.id == source.id
-        }?.source ?: return null
-        return Obj().put("kind",row.kind).put("id",row.id).put("at",row.at).put("title",row.title).put("quote",row.quote)
+        } ?: return null
+        val current = row.source
+        return Obj(row.fields.toString()).put("kind",current.kind).put("id",current.id).put("at",current.at)
+            .put("title",current.title).put("quote",current.quote)
     }
 
     suspend fun executeTool(name: String, args: Obj, refs: MutableList<AskSource>): Obj {
@@ -105,37 +146,94 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         val filters = query.filters
         if (args.opt("relaxed") == true && id == "lines") filters.put("relaxed",true)
         if (id == "events" && filters.opt("starred_only") == true && words.isEmpty())
-            filters.put("cursor", args.opt("cursor") as? String)
+            filters.put("cursor", (args.opt("cursor") as? String)?.let(::legacyCursor))
         val page = if (mode == "stats") provider.stats(range) else provider.query(range, words, limit, filters)
-        val rows = Arr()
-        val result = page.metadata.put("results", rows).put("truncated", false)
-        val starredList = provider.info.id == "events" && filters.opt("starred_only") == true && words.isEmpty()
-        var truncated = page.truncated
-        for (record in page.records) {
-            val source = record.source
-            val previous = sources.indexOf(source)
-            rows.put(Obj(record.fields.toString()).put("kind", source.kind).put("id", source.id)
-                .put("at", source.at).put("title", source.title.take(120)).put("quote", source.quote.take(900))
-                .put("time", AskTime.format(source.at, zone)).put("ref", if (previous >= 0) previous + 1 else sources.size + 1))
-            if (starredList) result.put("nextCursor",starCursor(rows.getJSONObject(rows.length()-1)))
-            if (rows.length() > limit || result.toString().length > 6000) {
-                rows.remove(rows.length() - 1)
-                truncated = true
-                break
-            }
-            if (previous < 0) sources += source
-        }
-        if (rows.length() == 0 && !truncated && !result.has("reason")) {
+        val starredList = id == "events" && filters.optBoolean("starred_only") && words.isEmpty() && mode == "details"
+        val records = page.records.take(limit)
+        var truncated = page.truncated || page.records.size > limit
+        val missing = page.metadata.opt("reason") as? String ?: if (records.isEmpty() && !truncated) {
             val coverage = provider.status().coverageUntil
-            val outside = provider.info.collectionMode == CollectionMode.Continuous && range.from != null && coverage != null && range.from.take(10) > coverage
-            result.put("reason", if (outside) MissingReason.no_coverage.name else MissingReason.not_found.name)
-                .put("coverageUntil", coverage)
+            if (provider.info.collectionMode == CollectionMode.Continuous && range.from != null &&
+                coverage != null && range.from.take(10) > coverage) MissingReason.no_coverage.name
+            else MissingReason.not_found.name
+        } else null
+        val total = when {
+            missing == "not_found" -> 0L
+            missing != null -> null
+            page.metadata.has("matchedCount") -> page.metadata.getLong("matchedCount")
+            mode == "stats" -> records.firstOrNull()?.fields?.takeIf { it.has("count") }?.getLong("count")
+            !truncated && !args.has("cursor") -> records.size.toLong()
+            else -> null
         }
-        if (truncated && starredList && rows.length() > 0) {
-            val last = rows.getJSONObject(rows.length() - 1)
-            result.put("nextCursor",starCursor(last))
-        } else result.remove("nextCursor")
-        return result.put("truncated", truncated)
+        val output = Arr()
+        val result = queryResult(id, missing ?: if (truncated) "truncated" else "found", output, total = total)
+        val metadata = Obj()
+        for (key in page.metadata.keys() - setOf("reason","matchedCount","count","truncated","nextCursor","listTruncated")) {
+            metadata.put(key, page.metadata.get(key))
+        }
+        val notes = materialFields(metadata, zone)
+        if (notes.length() > 0) output.put(notes)
+        val rows = records.map { record ->
+            val source = record.source
+            val fields = Obj(record.fields.toString()).put("kind", source.kind).put("id", source.id)
+                .put("at", source.at).put("title", source.title.take(120)).put("quote", source.quote)
+            materialFields(fields, zone, mode == "details" && source.kind in setOf("event","item"))
+        }
+        // 预留外壳、引用、游标和重点标题的空间，真实长度仍在提交前校验。
+        val titles = Arr()
+        if (starredList && (missing == null || missing == "not_found")) result.put("list", titles).put("listComplete", false)
+        val available = 6000 - result.toString().length - 60
+        fun reservedSize(row: Obj): Int {
+            val quote = row.opt("quote") as? String
+            row.put("quote",quote?.take(24))
+            val size = row.toString().length + 12 + (if (starredList) starTitle(row).toString().length + 1 else 0)
+            row.put("quote",quote)
+            return size
+        }
+        val visible = mutableListOf<Obj>()
+        var reserved = 0
+        var shortened = false
+        for (full in rows) {
+            var row = full
+            var size = reservedSize(row)
+            if (size > available) {
+                // 旧记录的附加字段可能单独就超出整页。保留定位、计数和原文，使该条仍可引用和续读。
+                row = Obj().apply {
+                    for (key in listOf("kind","id","time","start","end","title","starred","starred_time","count","quote"))
+                        put(key,full.opt(key))
+                    put("notice","附加字段超出本页篇幅，仅展示摘要。")
+                }
+                size = reservedSize(row)
+            }
+            if (reserved + size > available) break
+            shortened = shortened || row !== full
+            visible += row
+            reserved += size
+        }
+        val listSize = if (starredList) visible.sumOf { starTitle(it).toString().length + 1 } else 0
+        fitQuotes(visible, available - visible.size * 12 - listSize)
+        var shown = 0
+        for ((record, row) in records.zip(visible)) {
+            val previous = sources.indexOf(record.source)
+            row.put("ref", if (previous >= 0) previous + 1 else sources.size + 1)
+            output.put(row)
+            if (starredList) titles.put(starTitle(row))
+            if (previous < 0) sources += record.source
+            shown++
+        }
+        truncated = truncated || shown < records.size
+        if (result.has("list")) {
+            result.put("listComplete", !truncated && !args.has("cursor"))
+            if (truncated && shown > 0) {
+                val last = records[shown - 1]
+                result.put("nextCursor", starCursor(last))
+            }
+        }
+        return result.put("shown",shown).put("status", missing ?: if (truncated || shortened) "truncated" else "found")
+    }
+
+    private fun starTitle(row: Obj) = Obj().apply {
+        for (key in listOf("id","title","time","starred_time")) if (row.has(key)) put(key,row.get(key))
     }
 
     val querySchema by lazy { AskQuery.schema(providers.map { it.info }) }
@@ -157,9 +255,16 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         return Arr(listOf(queryTool(),proposalTool)).toString()
     }
 
-    private fun starCursor(row: Obj): String {
-        val markedAt = if (row.isNull("starred_at")) "" else row.getLong("starred_at").toString()
-        return "$markedAt/${row.getLong("id")}"
+    private fun starCursor(record: AskRecord): String {
+        val marked = record.fields.opt("starred_at")?.takeUnless { it == Obj.NULL }?.toString()?.toLong()
+        return "v1.${marked?.toString(36).orEmpty()}.${record.source.id.toString(36)}"
+    }
+
+    private fun legacyCursor(cursor: String): String {
+        if (!cursor.startsWith("v1.")) return cursor
+        val parts = cursor.split('.')
+        require(parts.size == 3)
+        return "${parts[1].takeIf { it.isNotEmpty() }?.toLong(36) ?: ""}/${parts[2].toLong(36)}"
     }
 
     companion object { const val TOOL = "query_source" }

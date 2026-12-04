@@ -86,7 +86,8 @@ internal class SmokeSources(
             val night = stored?.let(::JSONObject)
             if (night?.optBoolean("enabled") == true) null else MissingReason.disabled
         }, { if (flags.optJSONObject("env-sound")?.optJSONObject("enabled")?.optBoolean("value") == true) null else MissingReason.disabled },
-        { flags.optJSONObject("env-sound")?.optJSONObject("showInSummaries")?.optBoolean("value", true) ?: true })
+        { flags.optJSONObject("env-sound")?.optJSONObject("showInSummaries")?.optBoolean("value", true) ?: true },
+        readMemory = { name, args, refs -> Obj(tools.execute(name,JSONObject(args.toString()),refs,forCatalog = true).toString()) })
     val prefetch = AskPrefetch(::search, { question, from, until -> usage.matchesApp(question, from, until) {
         '.' in question || dao.names().any { it.name.isNotBlank() && question.contains(it.name, true) }
     } }, location, ::planningStatus, catalog, { date })

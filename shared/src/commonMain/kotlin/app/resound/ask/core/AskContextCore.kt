@@ -12,7 +12,7 @@ interface AskContextStore {
     suspend fun record(source: AskSource): AskContextRecord
     suspend fun lines(eventId: Long?): List<AskContextLine>
 }
-class AskContextCore(private val store: AskContextStore) {
+class AskContextCore(private val store: AskContextStore, private val zone: kotlinx.datetime.TimeZone = kotlinx.datetime.TimeZone.currentSystemDefault()) {
     /** 追问只刷新最近回答引用的少量记录；不重发旧来源快照，不额外调用模型。 */
     suspend fun followUp(history: List<AskMessage>, followUp: Boolean? = null): AskContext? {
         if (followUp == false) return null
@@ -21,13 +21,20 @@ class AskContextCore(private val store: AskContextStore) {
         val candidates = previous.ifEmpty { recent.lastOrNull { it.role == AskRole.User && it.sources.isNotEmpty() }?.sources.orEmpty() }
             .distinctBy { it.kind to it.id }.take(8)
         if (candidates.isEmpty()) return null
-        val results = JSONArray(); val previousRows = mutableListOf<Pair<AskSource, String>>()
-        for (candidate in candidates) {
-            val row = store.refresh(candidate)?.let(::JSONObject) ?: continue
-            row.put("ref", previousRows.size + 1)
-            results.put(row)
-            if (results.toString().length > 6000) { results.remove(results.length() - 1); break }
-            previousRows += AskSource(candidate.kind, candidate.id, row.getLong("at"), row.getString("title"), row.getString("quote")) to row.toString()
+        val refreshed = candidates.mapNotNull { candidate ->
+            val raw = store.refresh(candidate)?.let(::JSONObject) ?: return@mapNotNull null
+            val source = candidate.copy(at = raw.getLong("at"), title = raw.getString("title"), quote = raw.getString("quote"))
+            val editable = source.kind in setOf("event", "item")
+            source to materialFields(raw.put("kind",source.kind).put("id",source.id), zone, editable)
+        }
+        fitQuotes(refreshed.map { it.second }, 6000 - refreshed.size * 12)
+        val previousRows = mutableListOf<Pair<AskSource, String>>()
+        var length = 2
+        for ((source, row) in refreshed) {
+            val text = row.put("ref", previousRows.size + 1).toString()
+            length += text.length + 1
+            if (length > 6000) break
+            previousRows += source to text
         }
         return AskContext("", emptyList(), previous = previousRows, followUp = followUp)
     }

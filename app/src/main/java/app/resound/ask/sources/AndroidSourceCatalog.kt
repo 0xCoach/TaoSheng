@@ -24,8 +24,9 @@ internal fun androidSourceCatalog(
     screen: AskScreenToolsCore, stays: suspend (Long, Long) -> List<PlaceAt>, locationAccess: () -> MissingReason?,
     nightAccess: () -> MissingReason?, soundAccess: () -> MissingReason?,
     showSoundSummary: () -> Boolean = { true }, currentConversation: () -> Long? = { null },
+    readMemory: LegacySearch = legacy,
 ): AskSourceCatalog = with(SourceDatabase(db, zone)) {
-    AskSourceCatalog(memorySources(legacy, status) + listOf(screenSource(screen, status), things(), sleep(nightAccess),
+    AskSourceCatalog(memorySources(readMemory, status) + listOf(screenSource(screen, status), things(), sleep(nightAccess),
         footprints(locationAccess, stays), reviews(), skillCards(), topics(), marks(),
         battery(), recordingCoverage(), imports(), askHistory(currentConversation), people(),
         object : AskSourceProvider by environment(soundAccess) {

@@ -204,18 +204,10 @@ object BuiltinPromptTemplates {
         template("ask.tools_exhausted_reply", "工具次数已用完，请根据已有出处回答；没有就说没找到"),
         template("ask.proposal_notice", "尚未修改数据，必须由用户在卡片上确认"),
         template("ask.invalid_tool_arguments", "参数无效，请检查日期与工具参数"),
-        template("ask.query_plan", "按 needsLookup、followUp 和 queries 给出理解结果，queries 中每项采用此结构：{{SCHEMA}}。", "SCHEMA"),
-        template("ask.query_tools", "需要查询时调用 query_source，可在回复正文用 JSON 的 needsLookup 和 followUp 表达判断，查询结构为 {{SCHEMA}}。", "SCHEMA"),
-        template("ask.query_answer", "可以直接回答，也可以按此结构给出答复、查询或待确认的改动：{{SCHEMA}}。", "SCHEMA"),
-        template("ask.plan",
-            """
-            |今天是 {{TODAY}}。为 question 生成检索计划。只输出一个 JSON 对象。字段结构如下。
-            |{"needsLookup":布尔值,"followUp":布尔值,"ranges":[{"from":"YYYY-MM-DD HH:mm","to":"YYYY-MM-DD HH:mm"}],"sources":[{"type":来源名,"keywords":[字符串],"synonyms":[字符串]}]}
-            |回答依赖个人记录时需要查询，即使可能找不到证据。寒暄和通用知识直接作答，needsLookup 设为 false，ranges 和 sources 均为空数组。
-            |本轮必须借助前文才能理解时才设 followUp。独立问题按本轮处理。采用 calendarRanges 提供的本地日期和分钟范围，首尾分钟均包含。追问未指定时间时可沿用 previousCalendarRanges。没有时间依据则留空。
-            |按待核实的事实选择来源。{{SOURCES}}。仅选相关来源，按来源状态判断证据可用性。
-            |关键词取能独立命中原文的短实义词或专名。复合词可拆分，排除泛词、问句成分和无关修饰。近义词须保留原意。时间范围足以定位或来源不按词检索时可留空。补查只针对尚缺的证据。
-            """.trimMargin(), "TODAY", "SOURCES"),
+        template("ask.query_plan", "按 needsLookup、followUp 和 queries 给出理解结果，queries 中每项采用此结构：{{FORMAT}}。", "FORMAT"),
+        template("ask.query_tools", "需要查询时调用 query_source，可在回复正文用 JSON 的 needsLookup 和 followUp 表达判断。本轮格式为 {{FORMAT}}。", "FORMAT"),
+        template("ask.query_answer", "可以直接回答，也可以按此结构给出答复、查询或待确认的改动：{{FORMAT}}。", "FORMAT"),
+        template("ask.plan", "请结合今天的日期 {{TODAY}} 和可用来源 {{SOURCES}} 理解本轮问题。", "TODAY", "SOURCES"),
         template("ask.plan_no_lookup",
             "用简体中文直接回应寒暄或回答通用问题，只输出答复正文。涉及个人经历而缺少证据时，说明无法核实。不要推测个人事实、添加出处或输出内部标记。"),
         template("ask.adaptive_system",

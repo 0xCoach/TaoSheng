@@ -15,6 +15,7 @@ import app.resound.ask.sources.androidSourceCatalog
 import app.resound.context.PlaceAt
 import app.resound.data.*
 import app.resound.net.NetStreamReply
+import app.resound.net.Arr
 import app.resound.net.Obj
 import app.resound.official.StrategyProvider
 import app.resound.search.Embedder
@@ -304,22 +305,22 @@ class AskCatalog267Test {
         db.writeSql("UPDATE memory_events SET starred=1,starredAt=NULL WHERE id=2")
         val args = Obj().put("source","events").put("starred_only",true).put("limit",1)
         val first = catalog.execute(args,mutableListOf())
-        assertEquals(2,first.getInt("matchedCount"))
+        assertEquals(2,first.getInt("total"))
         assertEquals(1L,first.getJSONArray("results").getJSONObject(0).getLong("id"))
         val second = catalog.execute(args.put("cursor",first.getString("nextCursor")),mutableListOf())
         val old = second.getJSONArray("results").getJSONObject(0)
         assertEquals(2L,old.getLong("id"))
-        assertTrue(old.isNull("starred_at"))
-        assertFalse(second.getBoolean("truncated"))
+        assertFalse(old.has("starred_time"))
+        assertEquals("found",second.getString("status"))
 
         seed(db,2,9)
         db.writeSql("UPDATE memory_events SET starred=1,title='记录'||id,summary=printf('%0900d',id)")
         val material = reader.read("我标的重点有哪些",null)
         val report = JSONObject(material.currentText)
-        val titles = report.getJSONArray("starredEvents")
+        val titles = report.getJSONArray("list")
         assertEquals((1L..9L).toSet(),(0 until titles.length()).map { titles.getJSONObject(it).getLong("id") }.toSet())
-        assertEquals(9,report.getInt("matchedCount"))
-        assertFalse(report.getBoolean("listTruncated"))
+        assertEquals(9,report.getInt("total"))
+        assertTrue(report.getBoolean("listComplete"))
         assertTrue(material.currentSources.size <= 5)
     }
 
@@ -333,9 +334,32 @@ class AskCatalog267Test {
             val sources = SmokeSources(RuntimeEnvironment.getApplication(),db,File("src/main/assets/prompts"),snapshot)
             val args = AskRange("2024-01-02","2024-01-02").fields().put("source","sleep")
             val page = sources.catalog.execute(args, mutableListOf())
-            assertEquals(enabled,page.getJSONArray("results").length() > 0)
-            if (!enabled) assertEquals("disabled",page.getString("reason"))
+            assertEquals(enabled,page.getInt("shown") > 0)
+            if (!enabled) assertEquals("disabled",page.getString("status"))
         }
+    }
+
+    private fun assertEnvelope(id: String, page: Obj) {
+        assertEquals(id, page.getString("source"))
+        val keys = setOf("source","status","total","shown","list","listComplete","nextCursor","results")
+        assertTrue(id, keys.containsAll(page.keys()))
+        assertTrue(id, page.getString("status") in setOf("found","truncated","not_found","disabled","privacy_off","no_permission","no_coverage"))
+        val rows = page.getJSONArray("results")
+        assertEquals(id,(0 until rows.length()).count { rows.getJSONObject(it).has("ref") },page.getInt("shown"))
+        fun inspect(value: Any) {
+            when (value) {
+                is Obj -> for (key in value.keys()) {
+                    assertFalse(id,key in setOf("at","starred_at","matchedCount","listTruncated"))
+                    if (key in setOf("points","people")) assertTrue(id,value.optJSONArray(key) != null)
+                    if (key in setOf("time","starred_time","start","end"))
+                        assertTrue(id,Regex("""\d{4}-\d\d-\d\d \d\d:\d\d""").matches(value.getString(key)))
+                    inspect(requireNotNull(value.opt(key)))
+                }
+                is Arr -> for (i in 0 until value.length()) inspect(value.get(i))
+                is Number -> assertFalse(id,value.toLong() in 1_000_000_000_000L..9_999_999_999_999L)
+            }
+        }
+        inspect(page)
     }
 
     @Test fun registeredTablesAndIndexedProviderContract() = runBlocking {
@@ -389,14 +413,18 @@ class AskCatalog267Test {
                         provider.stats(range)
                         (System.nanoTime() - start) / 1_000_000
                     }).sorted()[2]
+                    assertEnvelope(id,page)
+                    assertEnvelope(id,catalog.execute(Obj(args.toString()).put("mode","stats"), mutableListOf()))
                     val rows = page.getJSONArray("results")
                     assertTrue("$id 缺少合成明细：$page",rows.length() > 0)
                     assertEquals(id,rows.length(),stats.records.single().fields.getInt("count"))
                     for (i in 0 until rows.length()) {
                         val row = rows.getJSONObject(i)
                         val source = sources[row.getInt("ref")-1]
-                        assertEquals(id,source.id,row.getLong("id"))
-                        assertEquals(id,source.quote,row.getString("quote"))
+                        if (source.kind in setOf("event","item")) assertEquals(id,source.id,row.getLong("id"))
+                        else assertFalse(id,row.has("id"))
+                        assertTrue(id,source.quote.startsWith(row.optString("quote")))
+                        if (source.quote.isNotBlank()) assertTrue(id,row.optString("quote").isNotBlank())
                         if (source.kind in setOf("stay","screen")) {
                             assertEquals(id, epoch + 15*day - 300000, source.id)
                         } else if (source.kind == "review") {
@@ -412,8 +440,8 @@ class AskCatalog267Test {
                     val future = AskRange("2030-01-01","2030-01-01").fields().put("source",id).put("mode","stats")
                     val empty = catalog.execute(future,mutableListOf())
                     val expected = if (id in onDemand) MissingReason.not_found else MissingReason.no_coverage
-                    assertEquals(id,expected.name,empty.getString("reason"))
-                    if (id in onDemand) assertEquals(id,0,empty.getInt("count"))
+                    assertEquals(id,expected.name,empty.getString("status"))
+                    if (id in onDemand) assertEquals(id,0,empty.getInt("total"))
                     assertTrue(id,page.toString().length <= 6000)
                     val plans = android.database.sqlite.SQLiteDatabase.openDatabase(path.path,null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { inspect ->
                         trace.queries.joinToString("\n") { sql ->
@@ -432,7 +460,7 @@ class AskCatalog267Test {
                     assertTrue(id,provider.query(AskRange("2020-01-01","2020-01-02"), emptyList(),1).records.isEmpty())
                     val limited = catalog.execute(Obj(args.toString()).put("limit",1), mutableListOf())
                     assertEquals(id,1,limited.getJSONArray("results").length())
-                    if (rows.length()>1) assertTrue(id,limited.getBoolean("truncated"))
+                    if (rows.length()>1) assertTrue(id,limited.getString("status") == "truncated")
                     assertTrue(id,provider.daySummary(kotlinx.datetime.LocalDate(2024,1,15))!!.source.quote.length <= 160)
                     assertTrue(id,provider.daySummary(kotlinx.datetime.LocalDate(2020,1,1)) == null)
                 }
@@ -455,8 +483,8 @@ class AskCatalog267Test {
                 }
                 for (id in listOf("footprints","environment","sleep","screen","semantic")) {
                     val result = catalog.execute(Obj().put("source",id),mutableListOf())
-                    assertEquals(id,reason.name,result.getString("reason"))
-                    assertEquals(id,0,result.getJSONArray("results").length())
+                    assertEquals(id,reason.name,result.getString("status"))
+                    assertEquals(id,0,result.getInt("shown"))
                     val provider = catalog.provider(id)
                     val range = AskRange("2024-01-15","2024-01-16")
                     assertEquals(id,reason.name,provider.stats(range).metadata.getString("reason"))

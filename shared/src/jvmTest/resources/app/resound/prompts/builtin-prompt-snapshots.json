@@ -1,13 +1,13 @@
 {
-  "ask.query_plan": {"values": {"SCHEMA": "{}"}, "text": "按 needsLookup、followUp 和 queries 给出理解结果，queries 中每项采用此结构：{}。"},
-  "ask.query_tools": {"values": {"SCHEMA": "{}"}, "text": "需要查询时调用 query_source，可在回复正文用 JSON 的 needsLookup 和 followUp 表达判断，查询结构为 {}。"},
-  "ask.query_answer": {"values": {"SCHEMA": "{}"}, "text": "可以直接回答，也可以按此结构给出答复、查询或待确认的改动：{}。"},
+  "ask.query_plan": {"values": {"FORMAT": "{}"}, "text": "按 needsLookup、followUp 和 queries 给出理解结果，queries 中每项采用此结构：{}。"},
+  "ask.query_tools": {"values": {"FORMAT": "{}"}, "text": "需要查询时调用 query_source，可在回复正文用 JSON 的 needsLookup 和 followUp 表达判断。本轮格式为 {}。"},
+  "ask.query_answer": {"values": {"FORMAT": "{}"}, "text": "可以直接回答，也可以按此结构给出答复、查询或待确认的改动：{}。"},
   "ask.plan": {
     "values": {
       "SOURCES": "lines 提供原话，events 提供事件概况，items 提供提取的事项，semantic 用于相近概念，screen 提供设备使用和播放记录",
       "TODAY": "2026-12-02"
     },
-    "text": "今天是 2026-12-02。为 question 生成检索计划。只输出一个 JSON 对象。字段结构如下。\n{\"needsLookup\":布尔值,\"followUp\":布尔值,\"ranges\":[{\"from\":\"YYYY-MM-DD HH:mm\",\"to\":\"YYYY-MM-DD HH:mm\"}],\"sources\":[{\"type\":来源名,\"keywords\":[字符串],\"synonyms\":[字符串]}]}\n回答依赖个人记录时需要查询，即使可能找不到证据。寒暄和通用知识直接作答，needsLookup 设为 false，ranges 和 sources 均为空数组。\n本轮必须借助前文才能理解时才设 followUp。独立问题按本轮处理。采用 calendarRanges 提供的本地日期和分钟范围，首尾分钟均包含。追问未指定时间时可沿用 previousCalendarRanges。没有时间依据则留空。\n按待核实的事实选择来源。lines 提供原话，events 提供事件概况，items 提供提取的事项，semantic 用于相近概念，screen 提供设备使用和播放记录。仅选相关来源，按来源状态判断证据可用性。\n关键词取能独立命中原文的短实义词或专名。复合词可拆分，排除泛词、问句成分和无关修饰。近义词须保留原意。时间范围足以定位或来源不按词检索时可留空。补查只针对尚缺的证据。"
+    "text": "请结合今天的日期 2026-12-02 和可用来源 lines 提供原话，events 提供事件概况，items 提供提取的事项，semantic 用于相近概念，screen 提供设备使用和播放记录 理解本轮问题。"
   },
   "ask.adaptive_empty": {
     "values": {},

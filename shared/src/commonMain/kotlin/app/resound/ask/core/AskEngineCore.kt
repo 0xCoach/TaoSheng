@@ -119,7 +119,7 @@ class AskEngineCore(
                 }
             }
             val plan = if (profile.understand && execution != null) {
-                execution.plan(question,recent,includeStatus = batch == null,native = native)
+                execution.plan(question,recent,native = native)
                     .also { if (it == null) formatError = true }
             } else null
             val noLookup = plan?.needsLookup == false
@@ -138,12 +138,13 @@ class AskEngineCore(
             }
             observeEvidence(annotated?.sources.orEmpty())
             val answerPrompt = settings.prompts["answer"]?.takeIf { strategy?.overrides?.prompts?.containsKey("answer") == true }
+                ?.let { reader?.catalog?.sourceNames(it) ?: it }
                 ?.replace("{{TODAY}}",reader?.today().toString())?.replace("{{SOURCES}}",reader?.description.orEmpty())
             return answerOnce(answerPrompt ?: system, if (plan?.followUp == false) emptyList() else recent,
                 question,annotated,currentMode,reader,::emit, answerPrompt, if (noLookup || formatError) 0 else profile.maxSupplementRounds,
                 limits,noLookup,plan?.needsLookup == true,profile.maxQueriesPerRound,batch,measured,{ formatError = true },
                 if (plan == null || execution == null || batch != null) null else { request ->
-                    val next = execution.plan(question,recent,request,includeStatus = batch == null,native = native)
+                    val next = execution.plan(question,recent,request,native = native)
                     if (next?.needsLookup == true) execution.collectLegacy(next,question,annotated) else null
                 })
         }
@@ -233,8 +234,8 @@ class AskEngineCore(
                 messages = if (repairing) messages else messages(firstSystem, history, question, evidence, mode,
                     if (allowQuery) {
                         val key = if (mode == AskMode.Tools) "ask.query_tools" else "ask.query_answer"
-                        val schema = if (mode == AskMode.Tools) batch.catalog.querySchema else answerSchema(batch.catalog.querySchema,proposalSchema)
-                        BuiltinPromptTemplates.render(key,"SCHEMA" to schema.toString())
+                        val format = batch.catalog.answerFormat(proposalSchema, native = mode == AskMode.Tools)
+                        BuiltinPromptTemplates.render(key,"FORMAT" to format)
                     } else BuiltinPromptTemplates.render("ask.tools_exhausted_system"), batch.signals)
             }
             if (batch == null && count >= toolLimit) messages.put(JSONObject().put("role", "system").put("content",
@@ -284,7 +285,7 @@ class AskEngineCore(
             }
             // 模型把补查格式的示例原样抄回来时，按普通回答处理（去掉那一行，不补查、不显示缺口）
             val received = if (batch == null) raw else {
-                val turn = AskTurn.decode(raw,batch.profile.delivery)
+                val turn = AskTurn.decode(raw,batch.profile.delivery,batch.catalog)
                 when {
                     turn is AskTurn.Answer -> raw.copy(value = raw.value.copy(content = turn.text))
                     turn is AskTurn.Proposal && allowQuery && propose != null && proposal == null -> {

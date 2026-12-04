@@ -32,7 +32,7 @@ internal fun SourceDatabase.reviews(): AskSourceProvider {
             val brief = c.text(4).ifBlank { paragraphs.firstOrNull().orEmpty() }
             val body = (listOf(c.text(4)) + paragraphs).filter(String::isNotBlank).joinToString("\n")
             accept(Observation(AskSource("review", c.getLong(0), at, title,
-                "${c.text(2)} 至 ${c.text(3)} $body".take(900)), brief = brief))
+                "${c.text(2)} 至 ${c.text(3)} $body".take(900)), brief = brief, fields = app.resound.net.Obj().put("start", "${c.text(2)} 00:00").put("end", "${c.text(3)} 23:59")))
         }
     }
     return object : AskSourceProvider by records {

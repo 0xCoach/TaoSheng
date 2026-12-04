@@ -1,6 +1,7 @@
 package app.resound.ask.core
 
 import app.resound.ask.AskSource
+import app.resound.net.Arr
 import app.resound.net.Obj
 import kotlinx.datetime.*
 
@@ -17,7 +18,7 @@ internal suspend fun AskSourceCatalog.overview(
     if (floor > first) batch.add(Obj().put("notice","概览只列最近八周"))
     val status = providers.filter { it.includeInOverview }.associateWith { it.status() }
     for ((provider, state) in status) if (!state.enabled) {
-        batch.add(MissingEvidence(provider.info.id, requireNotNull(state.reason)).row(), 0)
+        batch.add(queryResult(provider.info.id, requireNotNull(state.reason).name), 0)
     }
     val periods = mutableListOf<Pair<LocalDate, LocalDate>>()
     var day = floor
@@ -32,26 +33,28 @@ internal suspend fun AskSourceCatalog.overview(
         val summaries = enabled.mapNotNull { provider ->
             val row = if (weekly) provider.stats(AskRange(start.toString(), end.toString())).records.firstOrNull()
                 else provider.daySummary(start)
-            row?.let { provider.info.id to it.source }
+            row?.let { provider.info.id to it }
         }
         if (summaries.isEmpty()) continue
-        val group = Obj().put("time", if (weekly) "$start 至 $end" else start.toString())
         val available = (minOf(budget, 3600) - batch.rows.toString().length - 1) / (periods.size - index)
-        val excerpt = ((available - group.toString().length) / summaries.size - 28).coerceIn(12, 160)
-        val refs = mutableListOf<AskSource>()
-        for ((id, full) in summaries) {
-            val source = full.copy(quote = full.quote.take(excerpt))
-            val prior = sources.indexOf(source)
-            val ref = if (prior >= 0) prior + 1 else sources.size + refs.size + 1
-            group.put(id, Obj().put("ref", ref).put("quote", source.quote))
-            if (group.toString().length > available) {
-                group.remove(id)
-                group.put("truncated", true)
-                break
-            }
-            if (prior < 0) refs += source
+        val rows = summaries.map { (id, record) ->
+            val detail = Obj().put("start","$start 00:00").put("end","$end 23:59")
+                .put("quote", record.source.quote.take(160)).put("ref", sources.size + summaries.size)
+            queryResult(id, "found", Arr(listOf(detail)), 1,
+                record.fields.takeIf { it.has("count") }?.getLong("count"))
         }
-        if (batch.add(group, 0)) sources += refs
+        val details = rows.map { it.getJSONArray("results").getJSONObject(0) }
+        val overhead = rows.indices.sumOf { rows[it].toString().length - details[it].toString().length + 1 }
+        fitQuotes(details, available - overhead)
+        var used = 0
+        for ((i, row) in rows.withIndex()) {
+            val source = summaries[i].second.source
+            val prior = sources.indexOf(source)
+            details[i].put("ref", if (prior >= 0) prior + 1 else sources.size + 1)
+            used += row.toString().length + 1
+            if (used > available || !batch.add(row, 0)) break
+            if (prior < 0) sources += source
+        }
     }
     return if (batch.rows.length() > 0) batch.rows.toString() else ""
 }

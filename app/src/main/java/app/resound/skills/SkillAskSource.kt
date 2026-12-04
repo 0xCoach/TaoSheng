@@ -9,7 +9,7 @@ import org.json.JSONObject
 
 internal fun SourceDatabase.skillCards(): AskSourceProvider {
     val records = rows("skills", "技能卡片", "提供按技能名称与时间保存的卡片内容",
-        "skill_cards", "at", """SELECT id,at,skillName,title,summary,COALESCE(editedValuesJson,valuesJson),fieldsJson
+        "skill_cards", "at", """SELECT id,at,skillName,title,summary,COALESCE(editedValuesJson,valuesJson),fieldsJson,endAt
             FROM skill_cards WHERE ${overlap("skill_cards", "at", "endAt")} AND deletedAt IS NULL ORDER BY at DESC,id DESC""", CollectionMode.OnDemand, kinds = setOf("skill")) { c, _ ->
         val fields = SkillJson.fields(JSONArray(c.text(6).ifBlank { "[]" }))
         val values = SkillJson.values(JSONObject(c.text(5).ifBlank { "{}" }))
@@ -22,7 +22,8 @@ internal fun SourceDatabase.skillCards(): AskSourceProvider {
                 if (lines.isNotEmpty()) add("${field.label}：" + lines.joinToString("\n"))
             }
         }.joinToString("\n")
-        Observation(AskSource("skill", c.getLong(0), c.getLong(1), c.text(2), body.take(900)), brief = brief.ifBlank { body })
+        Observation(AskSource("skill", c.getLong(0), c.getLong(1), c.text(2), body.take(900)), brief = brief.ifBlank { body },
+            fields = app.resound.net.Obj().put("start",time(c.getLong(1))).put("end",if (c.isNull(7)) null else time(c.getLong(7))))
     }
     return object : AskSourceProvider by records {
         override suspend fun daySummary(day: kotlinx.datetime.LocalDate) = records.firstBrief(day)

@@ -19,6 +19,16 @@ class AskFollowUp240Test {
         override suspend fun lines(eventId: Long?) = emptyList<AskContextLine>()
     })
 
+    @Test fun refreshedRowsUseLocalTimeAndKeepIdentityOnlyInTheCitation() = runTest {
+        val context = requireNotNull(reader.followUp(history,true))
+        val (citation, json) = context.previous.single()
+        val row = Obj(json)
+        assertEquals(old,citation)
+        assertEquals(AskTime.format(old.at,kotlinx.datetime.TimeZone.currentSystemDefault()),row.getString("time"))
+        assertEquals(1,row.getInt("ref"))
+        assertFalse(row.has("at") || row.has("id"))
+    }
+
     private fun prefetch(match: AskSource?) = AskPrefetchCore({ name, _, sources ->
         val rows = Arr()
         if (match != null && name == "search_lines") {

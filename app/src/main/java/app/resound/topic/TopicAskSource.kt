@@ -21,7 +21,7 @@ internal fun SourceDatabase.topics(): RecordSource {
             arrayOf(range.start(zone), range.end(zone))) { c ->
             val title = c.text(4).ifBlank { "专题" }
             accept(Observation(AskSource(c.text(0), c.getLong(1), c.getLong(2), title,
-                "$title ${time(c.getLong(2))} 至 ${time(c.getLong(3))}，${c.text(5)} ${c.text(6)}".take(900))))
+                "$title ${time(c.getLong(2))} 至 ${time(c.getLong(3))}，${c.text(5)} ${c.text(6)}".take(900)), fields = interval(c.getLong(2),c.getLong(3))))
         }
     }
 }

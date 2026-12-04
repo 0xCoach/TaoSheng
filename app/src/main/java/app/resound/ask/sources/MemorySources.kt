@@ -55,6 +55,8 @@ internal class MemorySource(
             AskRecord(found[row.getInt("ref")-1], row)
         }
         raw.remove("results")
+        if (!raw.optBoolean("truncated") && !filters.has("cursor")) raw.put("matchedCount",list.length())
+
         if (type == AskDataSource.events && filters.opt("starred_only") == true && keywords.isEmpty() &&
             filters.keys().all { it in setOf("starred_only","time_basis") }) {
             val marked = filters.optString("time_basis") == "marked"

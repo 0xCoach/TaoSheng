@@ -17,8 +17,8 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
         val state = provider.status()
         suspend fun read(start: LocalDate, end: LocalDate, mode: String): JSONObject {
             val args = AskRange(start.toString(),end.toString()).fields().put("source",id).put("mode",mode)
-            return JSONObject(catalog.execute(args, mutableListOf()).toString())
-                .put("from",start.toString()).put("to",end.toString())
+            return JSONObject().put("from",start.toString()).put("to",end.toString())
+                .put("result",JSONObject(catalog.execute(args, mutableListOf()).toString()))
         }
         val daily = JSONArray()
         var day = first
@@ -54,11 +54,12 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
         val rows = page.getJSONArray("results")
         for (i in 0 until rows.length()) {
             val row = rows.getJSONObject(i)
+            if (!row.has("ref")) continue
             check(row.getBoolean("starred") && seen.add(row.getLong("id"))) { "重点续页出现重复或非重点记录" }
             starred.put(JSONObject(row.toString()))
         }
         cursor = page.opt("nextCursor") as? String
-        check(!page.getBoolean("truncated") || cursor != null) { "重点清单截断后缺少续页" }
+        if (page.has("total") && cursor == null) check(seen.size.toLong() == page.getLong("total")) { "重点清单缺少续页" }
     } while (cursor != null)
     sources.getJSONObject("events").put("starredDetails",starred)
     output.writeText(JSONObject().put("zone",zone.id).put("through",date.toString()).put("days",days)

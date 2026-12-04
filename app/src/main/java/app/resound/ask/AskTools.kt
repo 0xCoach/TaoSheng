@@ -46,8 +46,21 @@ class AskTools(
                         cursor.isNull(i) -> JSONObject.NULL
                         column == "voiceInputJson" -> VoiceInputMetadata.read(cursor.getText(i))?.let { VoiceInputMetadata.json(it.copy(before = it.before?.take(750),
                             after = it.after?.take(750))) } ?: JSONObject.NULL
+                        column in setOf("points", "people") && cursor.getText(i).length > 900 -> {
+                            // 先解析完整列表再限长，避免从 JSON 字符串中间截断。
+                            val values = runCatching { org.json.JSONArray(cursor.getText(i)) }.getOrNull()
+                            val list = org.json.JSONArray()
+                            var remaining = 900
+                            if (values != null) for (j in 0 until values.length()) {
+                                if (remaining <= 0) break
+                                val value = values.opt(j) as? String ?: continue
+                                list.put(value.take(remaining))
+                                remaining -= value.length + 1
+                            }
+                            list.toString()
+                        }
                         column == "starred" -> cursor.getInt(i) != 0
-                        column in setOf("id", "at", "starred_at") -> cursor.getLong(i)
+                        column in setOf("id", "at", "starred_at", "endMillis") -> cursor.getLong(i)
                         else -> cursor.getText(i).take(900)
                     })
                 }

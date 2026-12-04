@@ -11,6 +11,7 @@ import app.resound.data.CaptureDatabase
 import app.resound.data.HistoryBounds
 import app.resound.data.executeSql
 import app.resound.search.SearchIndex
+import kotlinx.datetime.toKotlinLocalDate
 import app.resound.digest.DigestPrompt
 import app.resound.digest.OfficialLlmProvider
 import app.resound.digest.LlmClient
@@ -163,6 +164,7 @@ class AskSmoke247Test {
                         toolCalls++
                         data.search(name, JSONObject(args), sources).toString()
                     }, { p, c -> input += p; generated += c },
+                        propose = { raw, refs -> AskChanges(db).propose(JSONObject(raw),refs).toCore() },
                         modelProfile = { AskModelProfile.match(profiles, if (direct) preset.id else OfficialLlmProvider.ID,
                             if (direct) preset.model else "") },
                         overrideProfile = { base -> config.optJSONObject("profile")?.let {
@@ -174,8 +176,7 @@ class AskSmoke247Test {
                         resolveStrategy = { strategy }, planningChanged = { planning = it }, observeOutcome = { outcome = it }, reader = data.prefetch.core,
                         observeDroppedFilter = { source,key -> droppedFilters.put(JSONObject().put("source",source).put("filter",key)) })
                     lateinit var answer: AskEngineCore.Update
-                    val system = DigestPrompt.system(File(assets, "ask.md").readText(), data.date, "涛声")
-                        .replace("{{SOURCES}}", data.catalog.description).replace("{{TODAY}}", data.date.toString())
+                    val system = data.catalog.systemPrompt(File(assets, "ask.md").readText(), data.date.toKotlinLocalDate(), "涛声")
                     var initial = emptyList<AskSource>()
                     val start = System.nanoTime()
                     fun elapsed() = (System.nanoTime() - start) / 1_000_000

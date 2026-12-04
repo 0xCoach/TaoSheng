@@ -15,6 +15,6 @@ internal fun SourceDatabase.environment(access: () -> MissingReason?) = rows("en
         val end = c.getLong(2)
         val title = kinds.joinToString("、")
         Observation(AskSource("sound", c.getLong(0), start, title, "${time(start)} 至 ${time(end)}，$title"),
-            title, minOf(end, range.end(zone)) - maxOf(start, range.start(zone)), groups = kinds.distinct(), counts = kinds.associateWith { 1L })
+            title, minOf(end, range.end(zone)) - maxOf(start, range.start(zone)), groups = kinds.distinct(), counts = kinds.associateWith { 1L }, fields = interval(start,end))
     }
 }

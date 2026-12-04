@@ -43,10 +43,10 @@ internal class AskPlanExecution(
 ) {
     private val statuses = mutableMapOf<String, AskPlanningStatus>()
     private val today = reader.today()
-    private fun prompt(key: String) = settings.prompts.getValue(key).replace("{{TODAY}}", today.toString()).replace("{{SOURCES}}", reader.description)
+    private fun prompt(key: String) = settings.prompts.getValue(key).let { reader.catalog?.sourceNames(it) ?: it }.replace("{{TODAY}}", today.toString()).replace("{{SOURCES}}", reader.description)
     private fun calendar(question: String) = AskQuestionTime.parse(question, today).windows.map { it.filters() }
 
-    suspend fun plan(question: String, history: List<AskMessage>, gap: AskEvidenceRequest? = null, includeStatus: Boolean = true, native: Boolean = false): AskPlan? {
+    suspend fun plan(question: String, history: List<AskMessage>, gap: AskEvidenceRequest? = null, native: Boolean = false): AskPlan? {
         val questions = history.filter { it.role == AskRole.User }.map { it.text.take(4000) }
         val currentRanges = calendar(question)
         val previousRanges = questions.lastOrNull()?.let(::calendar).orEmpty()
@@ -57,20 +57,15 @@ internal class AskPlanExecution(
             .put("previousCalendarRanges", Arr(previousRanges))
         val catalog = Obj()
         for (type in reader.sources) {
-            if (!includeStatus) {
-                catalog.put(type.name, Obj().put("description", reader.catalog?.provider(type.name)?.info?.planningDescription))
-                continue
-            }
             val status = statuses.getOrPut(type.name) { reader.planningStatus(type) }
             catalog.put(type.name, Obj().put("enabled", status.enabled)
-                .put("description", reader.catalog?.provider(type.name)?.info?.planningDescription)
                 .put("reason", status.reason ?: Obj.NULL).put("coverageUntil", status.coverageUntil ?: Obj.NULL))
         }
         input.put("sources", catalog)
         gap?.let { input.put("missing", it.missing).put("keywords", Arr(it.keywords)) }
-        val schema = reader.catalog?.querySchema
-        val instruction = schema?.let { BuiltinPromptTemplates.render(if (native) "ask.query_tools" else "ask.query_plan",
-            "SCHEMA" to it.toString()) }
+        val format = reader.catalog?.queryFormat
+        val instruction = format?.let { BuiltinPromptTemplates.render(if (native) "ask.query_tools" else "ask.query_plan",
+            "FORMAT" to it) }
         val messages = Arr().put(Obj().put("role", "system").put("content", listOfNotNull(prompt("plan"),instruction).joinToString("\n")))
             .put(Obj().put("role", "user").put("content", input.toString()))
         val reply = try { modelCall(messages.toString()) } catch (e: NetLlmException) {
@@ -78,7 +73,8 @@ internal class AskPlanExecution(
             throw e
         }
         val ids = reader.sources.map { it.name }.toSet()
-        fun parse(raw: Obj): AskQuery? {
+        fun parse(input: Obj): AskQuery? {
+            val raw = reader.catalog?.queryInput(input) ?: input
             val id = raw.optString("source",raw.optString("type"))
             return AskQuery.parse(raw,ids,reader.zone,reader.catalog?.providers?.find { it.info.id == id }?.info,dropped)
         }
@@ -92,8 +88,9 @@ internal class AskPlanExecution(
         fun rows(array: Arr): List<Obj>? = (0 until array.length()).map { array.optJSONObject(it) ?: return null }
         val queries = when {
             called -> reply.calls.flatMap { call ->
-                if (call.name != AskSourceCatalog.TOOL) return null
-                val query = parse(responseObject(call.arguments) ?: return null) ?: return@flatMap emptyList()
+                val args = responseObject(call.arguments) ?: return null
+                val input = reader.catalog?.queryInput(args,call.name) ?: args.takeIf { call.name == AskSourceCatalog.TOOL } ?: return null
+                val query = parse(input) ?: return@flatMap emptyList()
                 inheritRange(query,fallback)
             }
             obj?.optJSONArray("queries") != null -> (rows(obj.getJSONArray("queries")) ?: return null)

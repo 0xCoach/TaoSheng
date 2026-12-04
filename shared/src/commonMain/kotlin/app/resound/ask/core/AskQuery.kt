@@ -99,15 +99,15 @@ internal sealed interface AskTurn {
             it.startsWith("{") || it.startsWith("`") || it.startsWith("[{")
         }
 
-        fun decode(reply: AskReply, delivery: AskDelivery): AskTurn {
+        fun decode(reply: AskReply, delivery: AskDelivery, catalog: AskSourceCatalog): AskTurn {
             if (reply.calls.isNotEmpty()) {
                 if (delivery != AskDelivery.tools) return Invalid
                 val single = reply.calls.singleOrNull()
                 if (single?.name == "propose_change")
                     return responseObject(single.arguments)?.let(::Proposal) ?: Invalid
                 return Queries(reply.calls.map {
-                    if (it.name != AskSourceCatalog.TOOL) return Invalid
-                    responseObject(it.arguments) ?: return Invalid
+                    val args = responseObject(it.arguments) ?: return Invalid
+                    catalog.queryInput(args,it.name) ?: return Invalid
                 })
             }
             if (!envelope(reply.content)) return Answer(reply.content)

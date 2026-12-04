@@ -21,6 +21,7 @@ import app.resound.capture.CaptureController
 import app.resound.capture.CaptureState
 import app.resound.ui.ShellNav
 import app.resound.ui.settings.SettingsPage
+import app.resound.ui.theme.CapFontScale
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.fade
 import app.resound.ui.theme.RsType
@@ -174,13 +175,16 @@ fun StartChecklist(capture: CaptureController, hasLlmKey: Boolean, topGap: andro
         shown.forEachIndexed { i, step ->
             Row(Modifier.fillMaxWidth().springClick { ShellNav.openSettings(step.page) }.padding(vertical = 10.dp),
                 verticalAlignment = Alignment.Top) {
-                Box(Modifier.padding(top = 1.dp).size(24.dp).clip(CircleShape).background(when {
-                    step.done -> c.good.copy(alpha = 0.14f)
-                    i == next -> c.accent
-                    else -> c.accentSoft
-                }), contentAlignment = Alignment.Center) {
-                    Text(if (step.done) "✓" else "${i + 1}", style = RsType.caption.copy(fontWeight = FontWeight.SemiBold),
-                        color = when { step.done -> c.good; i == next -> c.onAccent; else -> c.accent })
+                // 圆点和里面的字一起随系统字体放大（最多 1.5 倍），字不会撑出圆点
+                CapFontScale(1.5f) {
+                    Box(Modifier.padding(top = 1.dp).size(app.resound.ui.theme.scaledDp(24.dp)).clip(CircleShape).background(when {
+                        step.done -> c.good.copy(alpha = 0.14f)
+                        i == next -> c.accent
+                        else -> c.accentSoft
+                    }), contentAlignment = Alignment.Center) {
+                        Text(if (step.done) "✓" else "${i + 1}", style = RsType.caption.copy(fontWeight = FontWeight.SemiBold),
+                            color = when { step.done -> c.good; i == next -> c.onAccent; else -> c.accent })
+                    }
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {

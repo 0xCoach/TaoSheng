@@ -606,10 +606,12 @@ private fun SetupRow(item: SetupItem, onOpen: () -> Unit, onDone: () -> Unit) {
             false -> "!" to c.accent
             null -> "?" to c.textTertiary
         }
-        Box(
-            Modifier.size(26.dp).clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
-        ) { Text(mark, style = RsType.subhead, color = color) }
+        app.resound.ui.theme.CapFontScale(1.5f) {
+            Box(
+                Modifier.size(app.resound.ui.theme.scaledDp(26.dp)).clip(RoundedCornerShape(8.dp)).background(color.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) { Text(mark, style = RsType.subhead, color = color) }
+        }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(item.title, style = RsType.body, color = c.text)

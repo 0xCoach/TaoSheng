@@ -9,7 +9,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
@@ -115,15 +119,31 @@ val DarkRs = RsColors(
 
 /** 字号层级（澎湃 OS 默认字体即 MiSans，不另外打包字体）。 */
 object RsType {
-    val largeTitle = TextStyle(fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.2.sp)
-    val title = TextStyle(fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
-    val headline = TextStyle(fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
-    val body = TextStyle(fontSize = 15.sp, lineHeight = 21.sp)
-    val subhead = TextStyle(fontSize = 13.sp, lineHeight = 18.sp)
-    val caption = TextStyle(fontSize = 12.sp, lineHeight = 16.sp)
-    val number = TextStyle(fontSize = 26.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp)
-    val section = TextStyle(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.4.sp)
+    // 文字在行高里上下居中：中文字体在胶囊、按钮里不偏上偏下，系统字体调大后也对齐。
+    private val centered = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
+    val largeTitle = TextStyle(lineHeightStyle = centered, fontSize = 32.sp, lineHeight = 38.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.2.sp)
+    val title = TextStyle(lineHeightStyle = centered, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold)
+    val headline = TextStyle(lineHeightStyle = centered, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.SemiBold)
+    val body = TextStyle(lineHeightStyle = centered, fontSize = 15.sp, lineHeight = 21.sp)
+    val subhead = TextStyle(lineHeightStyle = centered, fontSize = 13.sp, lineHeight = 18.sp)
+    val caption = TextStyle(lineHeightStyle = centered, fontSize = 12.sp, lineHeight = 16.sp)
+    val number = TextStyle(lineHeightStyle = centered, fontSize = 26.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp)
+    val section = TextStyle(lineHeightStyle = centered, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, letterSpacing = 0.4.sp)
 }
+
+/**
+ * 系统字体调大时，给空间固定的小部件（状态小方块、侧边刻度、角标）限制最大放大倍数。正文不要用。
+ */
+@Composable
+fun CapFontScale(max: Float, content: @Composable () -> Unit) {
+    val d = LocalDensity.current
+    if (d.fontScale <= max) content()
+    else CompositionLocalProvider(LocalDensity provides Density(d.density, max), content = content)
+}
+
+/** 跟着系统字体一起放大的尺寸（用于和文字配套的图标、小方块），最多放大 [max] 倍。 */
+@Composable
+fun scaledDp(base: Dp, max: Float = 1.5f): Dp = base * LocalDensity.current.fontScale.coerceIn(1f, max)
 
 enum class ThemeMode { System, Light, Dark }
 

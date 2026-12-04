@@ -153,7 +153,7 @@ internal fun OverviewCard(
 
 @Composable
 private fun PastDayCard(date: LocalDate, speechMillis: Long?, eventCount: Int?, ink: CardInk, screenMinutes: Int?, onScreen: () -> Unit) {
-    Row(Modifier.height(36.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(date.format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)) + " · 回顾", style = RsType.headline, color = ink.text)
     }
     Spacer(Modifier.height(6.dp))
@@ -161,6 +161,7 @@ private fun PastDayCard(date: LocalDate, speechMillis: Long?, eventCount: Int?, 
     Spacer(Modifier.height(4.dp))
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun ColumnScope.LiveCard(
     capture: CaptureController, memory: MemoryRepository, transcripts: TranscriptRepository, hasKey: Boolean,
@@ -213,7 +214,7 @@ private fun ColumnScope.LiveCard(
     // 屏幕窄或系统字体调大时先舍弃声波（装饰），把空间全给状态文字，避免“正在聆听”被挤成“正在…”
     val roomy = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 360 &&
         androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.15f
-    Row(Modifier.fillMaxWidth().height(36.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
             // 紧凑时状态文字撑满中间，按钮自然靠右；宽松时与声波分享空档
             Row(Modifier.weight(1f, fill = !roomy).springClick {
                 if (topic != null) app.resound.ui.topic.TopicUi.openTopic = topic.id else listenOpen = true
@@ -323,70 +324,85 @@ private fun ColumnScope.LiveCard(
     val model = HomeRules.modelButton(provider?.name, hasKey, quotaOrAuth)
     // #56：待转写又转不了（未配置、鉴权失败等）时，这行字可点，直接去“语音转写”测试，不让人误找整理模型
     val transcribeStuck = stage == null && !queue.running && !digest.running && toTranscribe > 0 && queue.lastError != null
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f).then(if (transcribeStuck) Modifier.springClick {
-            app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Transcript) } else Modifier)) {
-        Text(
-            when {
-                transcribeStuck -> "$toTranscribe 段待转写 · ${queue.lastError} · 去语音转写测试 ›"
-                stage != null -> stageLine(pipeline, queue.runDone, queue.runTotal)
-                digest.running -> "按已保存的原话计数"
-                queue.running -> "正在转写录音…"
-                toTranscribe > 0 -> "$toTranscribe 段录音待转写" + (queue.lastError?.let { " · $it" } ?: "")
-                else -> digestLine(digest.running, digest.pendingLines, digest.lastRunAt, digest.lastError, hasKey, now, nextDigest)
-            },
-            style = RsType.caption, color = ink.soft, maxLines = 2, overflow = TextOverflow.Ellipsis,
-        )
-        }
-        if (hasKey) {
-            // 整理出错或暂停时，转写等后台处理中也能重试整理；正常处理中仍显示进度。
-            val retry = err != null && !digest.running
-            Spacer(Modifier.width(8.dp))
-            Row(
-                Modifier.clip(CircleShape).background(ink.primary).springClick {
-                    if (busy && !retry) Toast.makeText(context, "正在后台处理，请稍等", Toast.LENGTH_SHORT).show() else memory.runNow()
-                }.padding(horizontal = 12.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (busy) {
-                    val (done, total) = when {
-                        stage == Stage.Digest || (stage == null && digest.running) -> digestProgress.done to digestProgress.total
-                        stage == Stage.Transcribe && pipeline.total == 0 -> queue.runDone to queue.runTotal
-                        stage == Stage.Queued || stage == Stage.Skills -> 0 to 0
-                        stage != null -> pipeline.done to pipeline.total
-                        else -> queue.runDone to queue.runTotal
-                    }
-                    ProgressRing(done, total, ink.primaryText, Modifier.size(12.dp))
-                    Spacer(Modifier.width(6.dp))
-                }
-                Text(
-                    when {
-                        retry -> "重试整理"
-                        stage == Stage.Queued -> "排队中"
-                        stage == Stage.Transcribe -> runLabel(if (pipeline.total > 0) pipeline.done else queue.runDone,
-                            if (pipeline.total > 0) pipeline.total else queue.runTotal, "转写")
-                        stage == Stage.Voiceprint -> runLabel(pipeline.done, pipeline.total, "认人")
-                        stage == Stage.Skills -> "生成卡片"
-                        stage == Stage.Digest -> digestProgress.label
-                        queue.running -> runLabel(queue.runDone, queue.runTotal)
-                        busy -> digestProgress.label
-                        else -> "现在整理"
-                    },
-                    style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = ink.primaryText,
-                )
+    // 系统字体调大（1.3 倍起）时，状态文字单独一行，按钮放到下一行并可换行，不再挤在一行里
+    val stacked = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f
+    val statusText: @Composable (Modifier) -> Unit = { statusModifier ->
+            Column(statusModifier.then(if (transcribeStuck) Modifier.springClick {
+                app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Transcript) } else Modifier)) {
+            Text(
+                when {
+                    transcribeStuck -> "$toTranscribe 段待转写 · ${queue.lastError} · 去语音转写测试 ›"
+                    stage != null -> stageLine(pipeline, queue.runDone, queue.runTotal)
+                    digest.running -> "按已保存的原话计数"
+                    queue.running -> "正在转写录音…"
+                    toTranscribe > 0 -> "$toTranscribe 段录音待转写" + (queue.lastError?.let { " · $it" } ?: "")
+                    else -> digestLine(digest.running, digest.pendingLines, digest.lastRunAt, digest.lastError, hasKey, now, nextDigest)
+                },
+                style = RsType.caption, color = ink.soft, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
             }
+    }
+    val actions: @Composable () -> Unit = {
+            if (hasKey) {
+                // 整理出错或暂停时，转写等后台处理中也能重试整理；正常处理中仍显示进度。
+                val retry = err != null && !digest.running
+                if (!stacked) Spacer(Modifier.width(8.dp))
+                Row(
+                    Modifier.clip(CircleShape).background(ink.primary).springClick {
+                        if (busy && !retry) Toast.makeText(context, "正在后台处理，请稍等", Toast.LENGTH_SHORT).show() else memory.runNow()
+                    }.padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (busy) {
+                        val (done, total) = when {
+                            stage == Stage.Digest || (stage == null && digest.running) -> digestProgress.done to digestProgress.total
+                            stage == Stage.Transcribe && pipeline.total == 0 -> queue.runDone to queue.runTotal
+                            stage == Stage.Queued || stage == Stage.Skills -> 0 to 0
+                            stage != null -> pipeline.done to pipeline.total
+                            else -> queue.runDone to queue.runTotal
+                        }
+                        ProgressRing(done, total, ink.primaryText, Modifier.size(app.resound.ui.theme.scaledDp(12.dp)))
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(
+                        when {
+                            retry -> "重试整理"
+                            stage == Stage.Queued -> "排队中"
+                            stage == Stage.Transcribe -> runLabel(if (pipeline.total > 0) pipeline.done else queue.runDone,
+                                if (pipeline.total > 0) pipeline.total else queue.runTotal, "转写")
+                            stage == Stage.Voiceprint -> runLabel(pipeline.done, pipeline.total, "认人")
+                            stage == Stage.Skills -> "生成卡片"
+                            stage == Stage.Digest -> digestProgress.label
+                            queue.running -> runLabel(queue.runDone, queue.runTotal)
+                            busy -> digestProgress.label
+                            else -> "现在整理"
+                        },
+                        style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = ink.primaryText,
+                    )
+                }
+            }
+            if (!stacked) Spacer(Modifier.width(6.dp))
+            // 模型按钮：直接写当前服务商名，点了去整理模型页；没设模型时强调
+            Box {
+                Text(model.label + " ›", style = RsType.caption.copy(fontWeight = FontWeight.Medium),
+                    color = if (model.emphasize) ink.primaryText else ink.pillText, maxLines = 1,
+                    modifier = Modifier.clip(CircleShape).background(if (model.emphasize) ink.primary else ink.pill)
+                        .springClick { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Model) }
+                        .padding(horizontal = 12.dp, vertical = 5.dp))
+                if (model.alertDot) Box(Modifier.align(Alignment.TopEnd).offset(x = 1.dp, y = (-1).dp).size(8.dp).clip(CircleShape)
+                    .background(Rs.colors.critical).border(1.5.dp, if (Rs.colors.isDark) Rs.colors.card else Color(0xFFE2632A), CircleShape))
+            }
+    }
+    if (stacked) {
+        Column {
+            statusText(Modifier.fillMaxWidth())
+            Spacer(Modifier.height(6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp),
+                itemVerticalAlignment = Alignment.CenterVertically) { actions() }
         }
-        Spacer(Modifier.width(6.dp))
-        // 模型按钮：直接写当前服务商名，点了去整理模型页；没设模型时强调
-        Box {
-            Text(model.label + " ›", style = RsType.caption.copy(fontWeight = FontWeight.Medium),
-                color = if (model.emphasize) ink.primaryText else ink.pillText, maxLines = 1,
-                modifier = Modifier.clip(CircleShape).background(if (model.emphasize) ink.primary else ink.pill)
-                    .springClick { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Model) }
-                    .padding(horizontal = 12.dp, vertical = 5.dp))
-            if (model.alertDot) Box(Modifier.align(Alignment.TopEnd).offset(x = 1.dp, y = (-1).dp).size(8.dp).clip(CircleShape)
-                .background(Rs.colors.critical).border(1.5.dp, if (Rs.colors.isDark) Rs.colors.card else Color(0xFFE2632A), CircleShape))
-        }
+    } else Row(verticalAlignment = Alignment.CenterVertically) {
+        statusText(Modifier.weight(1f))
+        actions()
     }
     // 整理因余额不足 / 密钥无效失败时，直接给出处理入口（DeepSeek 直达充值页，其他去模型设置）
     if (quotaOrAuth) {

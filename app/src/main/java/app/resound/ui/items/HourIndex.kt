@@ -133,10 +133,11 @@ fun HourIndex(slots: List<HourSlot>, currentKey: Any?, modifier: Modifier, onJum
                     val on = s == activeSlot
                     val fg by animateColorAsState(if (on) c.onSelected else c.textSecondary, label = "hourFg")
                     val bg by animateColorAsState(if (on) c.selected else c.accent.copy(alpha = 0f), label = "hourBg")
+                    // 刻度条宽度固定，数字最多放大 1.15 倍，系统字体再大也不会被裁掉
                     Box(Modifier.height(with(density) { heights[s].toDp() }).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                        Text("${slot.hour}", style = RsType.caption.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold), color = fg,
+                        app.resound.ui.theme.CapFontScale(1.15f) { Text("${slot.hour}", style = RsType.caption.copy(fontSize = 11.sp, fontWeight = FontWeight.SemiBold), color = fg,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(top = 3.dp).clip(CircleShape).background(bg).widthIn(min = 22.dp).padding(vertical = 2.dp))
+                            modifier = Modifier.padding(top = 3.dp).clip(CircleShape).background(bg).widthIn(min = 22.dp).padding(vertical = 2.dp)) }
                     }
                 }
             }

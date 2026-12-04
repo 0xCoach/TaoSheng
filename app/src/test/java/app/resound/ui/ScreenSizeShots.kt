@@ -42,6 +42,8 @@ class ScreenSizeShots {
     @Test @Config(qualifiers = "w852dp-h393dp-xhdpi") fun landscape() = shoot("6-横屏", 1f)
     @Test @Config(qualifiers = "w393dp-h852dp-xhdpi") fun normalDark() = shoot("7-暗色", 1f, ThemeMode.Dark)
     @Test @Config(qualifiers = "w320dp-h568dp-xhdpi") fun smallDark() = shoot("8-小屏暗色", 1f, ThemeMode.Dark)
+    @Test @Config(qualifiers = "w393dp-h852dp-xhdpi") fun hugeFont() = shoot("9-特大字体", 2f)
+    @Test @Config(qualifiers = "w360dp-h780dp-xhdpi") fun midFont() = shoot("10-中屏偏大字体", 1.3f)
 
     private fun shoot(name: String, fontScale: Float, theme: ThemeMode = ThemeMode.Light) {
         val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }

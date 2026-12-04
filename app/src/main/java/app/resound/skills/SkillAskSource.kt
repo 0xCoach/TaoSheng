@@ -3,10 +3,28 @@ package app.resound.skills
 import app.resound.ask.AskSource
 import app.resound.ask.core.*
 import app.resound.ask.sources.*
+import app.resound.skills.core.SkillCardPush
+import org.json.JSONArray
+import org.json.JSONObject
 
-internal fun SourceDatabase.skillCards() = rows("skills", "技能卡片", "提供按技能名称与时间保存的卡片内容",
-    "skill_cards", "at", """SELECT id,at,skillName,title,summary,COALESCE(editedValuesJson,valuesJson)
-        FROM skill_cards WHERE ${overlap("skill_cards", "at", "endAt")} AND deletedAt IS NULL ORDER BY at DESC,id DESC""", kinds = setOf("skill")) { c, _ ->
-    Observation(AskSource("skill", c.getLong(0), c.getLong(1), c.text(2),
-        listOf(c.text(3), c.text(4), c.text(5)).joinToString(" ").take(900)))
+internal fun SourceDatabase.skillCards(): AskSourceProvider {
+    val records = rows("skills", "技能卡片", "提供按技能名称与时间保存的卡片内容",
+        "skill_cards", "at", """SELECT id,at,skillName,title,summary,COALESCE(editedValuesJson,valuesJson),fieldsJson
+            FROM skill_cards WHERE ${overlap("skill_cards", "at", "endAt")} AND deletedAt IS NULL ORDER BY at DESC,id DESC""", CollectionMode.OnDemand, kinds = setOf("skill")) { c, _ ->
+        val fields = SkillJson.fields(JSONArray(c.text(6).ifBlank { "[]" }))
+        val values = SkillJson.values(JSONObject(c.text(5).ifBlank { "{}" }))
+        val brief = listOf(c.text(3), c.text(4)).filter(String::isNotBlank).joinToString("：")
+        val body = buildList {
+            if (brief.isNotEmpty()) add(brief)
+            for (field in fields) {
+                val value = values[field.key] ?: continue
+                val lines = SkillCardPush.lines(field, value, ::time, Double::toString)
+                if (lines.isNotEmpty()) add("${field.label}：" + lines.joinToString("\n"))
+            }
+        }.joinToString("\n")
+        Observation(AskSource("skill", c.getLong(0), c.getLong(1), c.text(2), body.take(900)), brief = brief.ifBlank { body })
+    }
+    return object : AskSourceProvider by records {
+        override suspend fun daySummary(day: kotlinx.datetime.LocalDate) = records.firstBrief(day)
+    }
 }

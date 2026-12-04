@@ -6,97 +6,103 @@ import app.resound.ask.sources.*
 import app.resound.net.Arr
 import app.resound.net.Obj
 import kotlinx.coroutines.flow.first
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 
+private data class BatteryPeriod(
+    val id: Long, val start: Long, var end: Long, val first: Int, var last: Int,
+    val charging: Boolean = false, val firstSample: Long = start, var lastSample: Long = end,
+)
+private data class BatteryWindow(
+    val charges: MutableList<BatteryPeriod> = mutableListOf(),
+    val hours: MutableMap<Long,BatteryPeriod> = linkedMapOf(),
+)
+
 internal fun SourceDatabase.battery(): AskSourceProvider {
-    val name = "电量与耗电"
     val sampleGap = CaptureTuning.BATTERY_MS * 2
-    // 只在相邻采样都在充电且采样连续时累计，边界处可使用窗口外的一个采样点。
-    val sql = """SELECT b.id,b.at,b.percent,b.charging,n.at,n.charging,0 FROM battery b
+    val localZone = ZoneId.of(zone.id)
+    val sql = """SELECT b.id,b.at,b.percent,b.charging,n.at,n.percent,n.charging FROM battery b
         LEFT JOIN battery n ON n.id=(SELECT id FROM battery WHERE at>b.at ORDER BY at,id LIMIT 1)
-        WHERE b.at>=?1-$sampleGap AND b.at<?2 AND (b.at>=?1 OR
-            (b.charging=1 AND n.charging=1 AND n.at>?1 AND n.at-b.at<=$sampleGap))
-        UNION ALL SELECT id,at,NULL,charging,NULL,NULL,1 FROM app_power WHERE at>=?1 AND at<?2
-        ORDER BY 2 DESC,1 DESC"""
-    val info = AskSourceInfo("battery", name, "提供整机电量变化、充电采样时段和涛声自身的耗电估算",
-        setOf("battery","app_power"), "at", "index_battery_at", setOf("battery_sample","power_sample"))
-    fun state(value: Int?) = when (value) { 1 -> "充电中"; 0 -> "未充电"; else -> "充电状态未知" }
-    val visit: Visit = { range, accept ->
+        WHERE b.at>=?1-$sampleGap AND b.at<?2 ORDER BY b.at,b.id"""
+    val info = AskSourceInfo("battery", "电量与耗电", "提供整机电量变化、充电采样时段和涛声自身的耗电估算",
+        setOf("battery","app_power"), "at", "index_battery_at", CollectionMode.Continuous, setOf("battery_sample","battery_charge","power_sample"))
+    suspend fun window(range: AskRange): BatteryWindow {
         val from = range.start(zone)
         val until = range.end(zone)
+        val result = BatteryWindow()
         scan(sql, arrayOf(from,until)) { c ->
+            val id = c.getLong(0)
             val at = c.getLong(1)
-            val power = c.getInt(6) == 1
-            val level = if (at >= from && !c.isNull(2)) c.getInt(2) else null
-            val charging = if (c.isNull(3)) null else c.getInt(3)
-            val fields = Obj().put("percent",level)
-            val chargeEnd = c.getLong(4)
-            if (charging == 1 && c.getInt(5) == 1 && chargeEnd - at in 1..sampleGap) {
-                fields.put("chargeFrom",maxOf(at,from)).put("chargeTo",minOf(chargeEnd,until))
+            val level = c.getInt(2)
+            if (at >= from) {
+                val hour = Instant.ofEpochMilli(at).atZone(localZone).truncatedTo(ChronoUnit.HOURS).toInstant().toEpochMilli()
+                val trend = result.hours.getOrPut(hour) { BatteryPeriod(id,at,at,level,level) }
+                trend.end = at
+                trend.lastSample = at
+                trend.last = level
             }
-            val title = if (power) "涛声耗电采样" else "电量采样"
-            val quote = if (power) "涛声自身的耗电估算采样，${state(charging)}"
-                else listOfNotNull(level?.let { "电量 $it%" },state(charging)).joinToString("，")
-            accept(Observation(AskSource(if (power) "power_sample" else "battery_sample", c.getLong(0), at, title, quote), fields = fields))
+            val next = c.getLong(4)
+            if (c.getInt(3) == 1 && c.getInt(6) == 1 && next-at in 1..sampleGap && next > from) {
+                val start = maxOf(at,from)
+                val stop = minOf(next,until)
+                val last = result.charges.lastOrNull()
+                if (last != null && last.end == start) {
+                    last.end = stop
+                    last.lastSample = next
+                    last.last = c.getInt(5)
+                } else result.charges += BatteryPeriod(id,start,stop,level,c.getInt(5),charging = true,firstSample = at,lastSample = next)
+            }
+            true
+        }
+        return result
+    }
+    fun record(period: BatteryPeriod, title: String): Observation {
+        val fields = Obj().put("from",time(period.start)).put("to",time(period.end))
+            .put("firstPercent",period.first).put("lastPercent",period.last)
+        val clipped = period.firstSample != period.start || period.lastSample != period.end
+        if (clipped) fields.put("sampleFrom",time(period.firstSample)).put("sampleTo",time(period.lastSample))
+        val label = if (clipped) "相邻采样电量 " else ""
+        val quote = "$title：${time(period.start)} 至 ${time(period.end)}，$label${period.first}% 至 ${period.last}%"
+        return Observation(AskSource(if (period.charging) "battery_charge" else "battery_sample",period.id,period.firstSample,title,quote),fields = fields)
+    }
+    val records = RecordSource(info,zone,{ null },{
+        listOfNotNull(maximum("battery","at"), maximum("app_power","at")).maxOrNull()
+    }) { range, accept ->
+        val data = window(range)
+        val periods = interleave(listOf(data.charges.asReversed(),data.hours.values.reversed()))
+        for (period in periods) {
+            val title = if (period.charging) "充电段" else "小时电量走势"
+            if (!accept(record(period,title))) break
         }
     }
-    val records = RecordSource(info, zone, { null }, {
-        listOfNotNull(maximum("battery","at"), maximum("app_power","at")).maxOrNull()
-    }, visit)
     return object : AskSourceProvider by records {
         override suspend fun stats(range: AskRange): AskPage {
-            var count = 0
-            var latest: AskSource? = null
-            var firstLevel: Int? = null
-            var lastLevel: Int? = null
-            var chargingMs = 0L
-            val periods = Arr()
-            var periodStart: Long? = null
-            var periodEnd = 0L
-            var truncated = false
-            fun flush() {
-                val start = periodStart ?: return
-                chargingMs += periodEnd - start
-                if (periods.length() < 12) periods.put(Obj().put("from",time(start)).put("to",time(periodEnd)))
-                else truncated = true
-            }
-            visit(range) { row ->
-                count++
-                if (latest == null) latest = row.record
-                val f = row.fields
-                if (!f.isNull("percent")) {
-                    firstLevel = f.getInt("percent")
-                    if (lastLevel == null) lastLevel = firstLevel
-                }
-                if (f.has("chargeFrom")) {
-                    val start = f.getLong("chargeFrom")
-                    val end = f.getLong("chargeTo")
-                    if (periodStart == null || end < periodStart!!) {
-                        flush()
-                        periodEnd = end
-                    }
-                    periodStart = start
-                }
-                true
-            }
-            flush()
-            val ref = latest ?: return AskPage(emptyList())
+            val data = window(range)
             val start = range.start(zone)
             val end = range.end(zone)
-            val rate = AppPowerModel.perHour(db.capture().appPowerSamples(start,end).first(),start,end)
-            val delta = firstLevel?.let { lastLevel!! - it }
-            val fields = Obj().put("count",count).put("firstPercent",firstLevel).put("lastPercent",lastLevel)
-                .put("changePercentagePoints",delta).put("chargingMs",chargingMs).put("chargingPeriods",periods)
+            val samples = db.capture().appPowerSamples(start,end).first()
+            val latest = data.hours.values.lastOrNull() ?: data.charges.lastOrNull()
+            val ref = latest?.let { record(it,"电量与耗电").record } ?: samples.lastOrNull { it.at >= start && it.at < end }?.let {
+                AskSource("power_sample",it.id,it.at,"电量与耗电","")
+            } ?: return AskPage(emptyList())
+            val rate = AppPowerModel.perHour(samples,start,end)
+            val chargingMs = data.charges.sumOf { it.end - it.start }
+            val periods = Arr(data.charges.asReversed().take(12).map { record(it,"充电段").fields })
+            val first = data.hours.values.firstOrNull()?.first
+            val last = data.hours.values.lastOrNull()?.last
+            val fields = Obj().put("count",data.hours.size + data.charges.size).put("firstPercent",first).put("lastPercent",last)
+                .put("changePercentagePoints",first?.let { last!! - it }).put("chargingMs",chargingMs).put("chargingPeriods",periods)
                 .put("ownPercentPerHour",rate?.toDouble()).put("appRankingAvailable",false)
             val quote = buildString {
-                if (delta != null) append("电量 ${firstLevel}% 至 ${lastLevel}%，")
+                if (first != null) append("电量 ${first}% 至 ${last}%，")
                 append("连续充电采样合计 ${chargingMs / 60000} 分钟。")
                 append(rate?.let { String.format(Locale.ROOT,"涛声自身估算 %.2f%%/小时。",it) } ?: "自身有效耗电样本不足。")
                 append("未记录其他应用耗电，无法排名。")
             }
-            return AskPage(listOf(AskRecord(ref.copy(quote = quote),fields)),truncated)
+            return AskPage(listOf(AskRecord(ref.copy(quote = quote),fields)),data.charges.size > periods.length())
         }
-
         override suspend fun daySummary(day: kotlinx.datetime.LocalDate) =
             stats(AskRange(day.toString(),day.toString())).records.firstOrNull()
     }

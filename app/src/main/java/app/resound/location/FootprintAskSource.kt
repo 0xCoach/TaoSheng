@@ -9,7 +9,7 @@ import app.resound.context.PlaceAt
 
 internal fun SourceDatabase.footprints(access: () -> MissingReason?, stays: suspend (Long, Long) -> List<PlaceAt>): RecordSource {
     val info = AskSourceInfo("footprints", "足迹", "提供到访地点、停留时段与时长", setOf("location_points", "location_places"),
-        "at", "index_location_points_at",setOf("stay"))
+        "at", "index_location_points_at",CollectionMode.Continuous, setOf("stay"))
     return RecordSource(info, zone, access, { maximum("location_points", "at") }) { range, accept ->
         val first = range.start(zone)
         val until = range.end(zone)

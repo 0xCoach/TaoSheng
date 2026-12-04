@@ -6,8 +6,8 @@ import app.resound.ask.sources.*
 
 internal fun SourceDatabase.topics(): RecordSource {
     val info = AskSourceInfo("topics", "专题", "提供专题名称、进行时段和最近进展",
-        setOf("topics","topic_spans","topic_marks"), "startAt", "index_topic_spans_startAt", setOf("topic","topic_span","topic_mark"))
-    return RecordSource(info, zone, { null }, { listOfNotNull(maximum("topics","createdAt"), maximum("topic_spans","startAt")).maxOrNull() }) { range, accept ->
+        setOf("topics","topic_spans","topic_marks"), "startAt", "index_topic_spans_startAt", CollectionMode.OnDemand, setOf("topic","topic_span","topic_mark"))
+    return RecordSource(info, zone, { null }, { null }) { range, accept ->
         val end = "COALESCE(s.endAt,t.plannedEndAt,(SELECT MIN(initial.startAt)+14400000 FROM topic_spans initial WHERE initial.topicId=t.id))"
         val progress = "COALESCE((SELECT summary FROM memory_events WHERE id=t.eventId AND deleted=0),(SELECT summary FROM skill_cards WHERE id=t.cardId AND deletedAt IS NULL),'')"
         scan("""SELECT 'topic_span',s.id,s.startAt,$end,t.name,t.status,$progress FROM topic_spans s JOIN topics t ON t.id=s.topicId

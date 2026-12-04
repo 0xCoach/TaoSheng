@@ -12,6 +12,20 @@ internal class MemorySource(
     private val records: AskSourceProvider, private val type: AskDataSource,
     private val store: SourceDatabase, private val search: LegacySearch, private val availability: suspend () -> SourceStatus,
 ) : AskSourceProvider by records {
+    override val includeInOverview = type != AskDataSource.lines && type != AskDataSource.semantic
+    override suspend fun daySummary(day: kotlinx.datetime.LocalDate): AskRecord? {
+        if (type != AskDataSource.events) return records.daySummary(day)
+        val range = AskRange(day.toString(), day.toString())
+        val main = mutableListOf<AskSource>()
+        store.scan("""SELECT id,startAt,title FROM memory_events WHERE deleted=0 AND trim(title)<>''
+            AND ${overlap("memory_events","startAt","endAt")}
+            ORDER BY starred DESC,(endAt-startAt) DESC,startAt DESC,id DESC LIMIT 4""",
+            arrayOf(range.start(store.zone),range.end(store.zone))) { c ->
+            main += AskSource("event",c.getLong(0),c.getLong(1),"事件",c.text(2).take(38))
+            true
+        }
+        return main.firstOrNull()?.let { AskRecord(it.copy(quote = main.joinToString("；") { event -> event.quote }.take(160))) }
+    }
     override suspend fun status() = availability()
     override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage {
         if (type == AskDataSource.lines && filters.keys() == setOf("relaxed") && filters.getBoolean("relaxed")) {
@@ -72,7 +86,7 @@ internal fun SourceDatabase.memorySources(search: LegacySearch, status: suspend 
         AND i.deleted=0 AND i.mergedInto IS NULL"""
     fun register(type: AskDataSource, name: String, description: String, table: String, field: String, extra: Set<String>,
         sql: String, kind: String) {
-        val records = rows(type.name, name, description, table, field, sql, extra, kinds = setOf(kind)) { c, _ ->
+        val records = rows(type.name, name, description, table, field, sql, CollectionMode.Continuous, extra, kinds = setOf(kind)) { c, _ ->
             Observation(AskSource(if (kind == "semantic") c.text(3) else kind, c.getLong(0), c.getLong(1), name, c.text(2).take(900)))
         }
         sources += MemorySource(records, type, this, search) {

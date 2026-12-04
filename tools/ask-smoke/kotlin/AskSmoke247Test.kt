@@ -44,12 +44,14 @@ class AskSmoke247Test {
         val dir = File(root, requireNotNull(run)).canonicalFile
         require(dir.parentFile == root && dir.isDirectory)
         val config = JSONObject(File(dir, "run.json").readText())
-        val snapshot = JSONObject(File(dir, "snapshot.json").readText())
+        val exporting = config.has("sourceExportDays")
+        val input = if (exporting) root else dir
+        val snapshot = JSONObject(File(input, "snapshot.json").readText())
         val context = RuntimeEnvironment.getApplication()
         val oldZone = java.util.TimeZone.getDefault()
         java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(snapshot.getString("zone")))
-        val snapshotDb = File(dir, "snapshot.db")
-        val working = if (config.optBoolean("localEvidence"))
+        val snapshotDb = File(input, "snapshot.db")
+        val working = if (exporting || config.optBoolean("localEvidence"))
             File.createTempFile("evidence-", ".db", dir).also { snapshotDb.copyTo(it, overwrite = true) }
         else snapshotDb
         val db = Room.databaseBuilder(context, CaptureDatabase::class.java, working.absolutePath)
@@ -61,6 +63,11 @@ class AskSmoke247Test {
                 SearchIndex.install(indexSql::add, backfill = true)
                 db.useWriterConnection { connection ->
                     connection.immediateTransaction { indexSql.forEach { connection.executeSql(it) } }
+                }
+                if (exporting) {
+                    val data = SmokeSources(context, db, File("src/main/assets/prompts"), snapshot)
+                    data.exportSources(config.getInt("sourceExportDays"), File(dir, "sources.json"))
+                    return@runBlocking
                 }
                 if (config.optBoolean("localEvidence")) {
                     val data = SmokeSources(context, db, File("src/main/assets/prompts"),snapshot)

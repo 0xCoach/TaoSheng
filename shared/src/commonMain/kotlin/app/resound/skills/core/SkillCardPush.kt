@@ -25,7 +25,7 @@ object SkillCardPush {
 
     private val INLINE = setOf(FieldType.Text, FieldType.Paragraph, FieldType.Number, FieldType.Rating, FieldType.Tags)
 
-    private fun lines(field: SkillField, value: FieldValue, moment: (Long) -> String, decimal: (Double) -> String): List<String> = when (field.type) {
+    fun lines(field: SkillField, value: FieldValue, moment: (Long) -> String, decimal: (Double) -> String): List<String> = when (field.type) {
         FieldType.Text, FieldType.Paragraph -> listOfNotNull(value.text?.trim()?.takeIf { it.isNotEmpty() })
         FieldType.Bullets -> value.items.filter { it.isNotBlank() }.map { "· ${it.trim()}" }
         FieldType.Checklist -> value.items.mapIndexedNotNull { i, item ->

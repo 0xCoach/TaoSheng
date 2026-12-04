@@ -7,9 +7,9 @@ import app.resound.ask.sources.*
 internal fun SourceDatabase.things(): AskSourceProvider {
     val history = rows("things","寻物","提供物品位置、借还和确认状态","thing_records","at",
     """SELECT r.id,r.at,COALESCE(t.name,r.name),r.action,r.status,r.place,r.who,r.sourceText,t.aliasesJson,l.id,l.text,r.sameAsId,l.startAt
-        FROM thing_records r LEFT JOIN things t ON t.id=r.thingId LEFT JOIN transcript_lines l ON l.id=r.sourceLineId
+        FROM thing_records r INDEXED BY index_thing_records_at LEFT JOIN things t ON t.id=r.thingId LEFT JOIN transcript_lines l ON l.id=r.sourceLineId
         AND (l.eventId IS NULL OR EXISTS(SELECT 1 FROM memory_events e WHERE e.id=l.eventId AND e.deleted=0))
-        WHERE r.at>=?1 AND r.at<?2 AND r.status IN ('Accepted','Pending') AND COALESCE(t.deleted,0)=0 ORDER BY r.at DESC""",
+        WHERE r.at>=?1 AND r.at<?2 AND r.status IN ('Accepted','Pending') AND COALESCE(t.deleted,0)=0 ORDER BY r.at DESC""", CollectionMode.OnDemand,
     setOf("things"), kinds = setOf("thing_record")) { c, _ ->
     val label = c.text(2)
     val status = if (c.text(4) == "Pending") "未确认" else "已确认"

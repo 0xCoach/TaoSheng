@@ -35,21 +35,20 @@ internal fun SourceDatabase.recordingCoverage(): AskSourceProvider {
         ORDER BY 3 DESC,2 DESC,1 DESC"""
     val info = AskSourceInfo("recording", "录音覆盖", "提供保留的录音时长、服务运行时段及有记录的停录原因",
         setOf("segments","watchdog","heartbeats"), "startAt", "index_segments_startAt",
-        setOf("recorded_segment","capture_heartbeat","capture_gap"))
+        CollectionMode.Continuous, setOf("recorded_segment","capture_heartbeat","capture_gap"))
     val coverage: suspend () -> String? = {
         listOfNotNull(maximum("heartbeats","at"),maximum("watchdog","at"),
             db.readSql("SELECT max(startAt) FROM segments INDEXED BY index_segments_startAt WHERE $realSegment") { c ->
                 if (c.step() && !c.isNull(0)) time(c.getLong(0)).take(10) else null
             }).maxOrNull()
     }
-    val visit: Visit = { range, accept ->
+    suspend fun periods(range: AskRange): List<CapturePeriod> {
         val from = range.start(zone)
         val until = range.end(zone)
-        // 按结束时间倒序，同类重叠区间只累计尚未覆盖的部分。
-        val earliest = mutableMapOf<String,Long>()
+        val spans = mutableListOf<CapturePeriod>()
         scan(sql,arrayOf(from,until)) { c ->
-            val start = c.getLong(1)
-            val stop = c.getLong(2)
+            val start = maxOf(c.getLong(1),from)
+            val stop = minOf(c.getLong(2),until)
             val kind = c.text(3)
             val title = when (kind) {
                 "segment" -> "保留的录音"
@@ -60,40 +59,58 @@ internal fun SourceDatabase.recordingCoverage(): AskSourceProvider {
                 "MicBusy" -> "麦克风不可用"
                 else -> if ("权限" in c.text(4)) "权限异常停录" else "服务停止"
             }
-            val metric = when (kind) {
-                "segment" -> "recordedMs"
-                "running" -> "serviceRunningMs"
-                else -> "interruptedMs"
-            }
-            val clippedStart = maxOf(start,from)
-            val clippedEnd = minOf(stop,until)
-            val addition = (minOf(clippedEnd,earliest[metric] ?: Long.MAX_VALUE)-clippedStart).coerceAtLeast(0)
-            earliest[metric] = minOf(earliest[metric] ?: Long.MAX_VALUE,clippedStart)
             val ref = when (kind) {
                 "segment" -> "recorded_segment"
                 "running","idle" -> "capture_heartbeat"
                 else -> "capture_gap"
             }
-            val quote = if (stop > start) "$title：${time(start)} 至 ${time(stop)}" else "$title：${time(start)}，未记录结束时间"
-            val fields = Obj().put("start",time(start)).put("end",stop.takeIf { it > start }?.let(::time))
-            accept(Observation(AskSource(ref,c.getLong(0),start,title,quote),title,counts = mapOf(metric to addition),fields = fields))
+            val metric = when (kind) {
+                "segment" -> "recordedMs"
+                "running" -> "serviceRunningMs"
+                else -> "interruptedMs"
+            }
+            // 同一缺口优先采用明确的停录状态，其次是估计缺口，最后才用心跳。
+            val priority = when (kind) { "idle" -> 0; "Killed" -> 1; else -> 2 }
+            spans += CapturePeriod(AskSource(ref,c.getLong(0),c.getLong(1),title,""),start,stop,metric,priority)
+            true
+        }
+        val groups = spans.groupBy { it.metric }
+        return interleave(listOf("interruptedMs","serviceRunningMs","recordedMs").map { metric ->
+            mergeCapturePeriods(groups[metric].orEmpty()).sortedByDescending { it.start }
+        }).toList()
+    }
+    val visit: Visit = { range,accept ->
+        for (period in periods(range)) {
+            val fields = Obj().put("start",time(period.start))
+            val title = period.ref.title
+            val quote = if (period.end > period.start) {
+                fields.put("end",time(period.end))
+                "$title：${time(period.start)} 至 ${time(period.end)}"
+            } else "$title：${time(period.start)}，未记录结束时间"
+            if (period.metric == "interruptedMs") fields.put("reason",title)
+            val row = Observation(period.ref.copy(quote = quote),counts = mapOf(period.metric to period.end-period.start),fields = fields)
+            if (!accept(row)) break
         }
     }
-    val records = RecordSource(info,zone,{ null },coverage,visit)
+    val records = RecordSource(info,zone,{ null },coverage,visit = visit)
     return object : AskSourceProvider by records {
         override suspend fun stats(range: AskRange): AskPage {
-            var count = 0L
+            var count = 0
             var ref: AskSource? = null
             val totals = mutableMapOf<String,Long>()
+            val reasons = mutableMapOf<String,Long>()
             val gaps = Arr()
             var truncated = false
             visit(range) { row ->
                 count++
                 if (ref == null) ref = row.record
-                for ((key,ms) in row.counts) totals[key] = totals.getOrDefault(key,0L) + ms
-                if (row.record.kind == "capture_gap" || row.group == "服务未运行") {
-                    if (gaps.length() < 12) gaps.put(row.fields.put("reason",row.group).put("id",row.record.id).put("kind",row.record.kind))
-                    else truncated = true
+                for ((key,ms) in row.counts) {
+                    totals[key] = totals.getOrDefault(key,0L) + ms
+                    if (key == "interruptedMs") {
+                        reasons[row.group] = reasons.getOrDefault(row.group,0L) + ms
+                        if (gaps.length() < 12) gaps.put(row.fields.put("id",row.record.id).put("kind",row.record.kind))
+                        else truncated = true
+                    }
                 }
                 true
             }
@@ -103,11 +120,39 @@ internal fun SourceDatabase.recordingCoverage(): AskSourceProvider {
             val missing = totals.getOrDefault("interruptedMs",0L)
             val fields = Obj().put("count",count).put("recordedMs",recorded).put("serviceRunningMs",running)
                 .put("interruptedMs",missing).put("interruptions",gaps)
+                .put("byReasonMs",Obj().apply { reasons.forEach { (reason,ms) -> put(reason,ms) } })
             val summary = "保留录音 ${recorded / 1000} 秒，服务运行 ${running / 60000} 分钟，" +
-                "有记录的停录或估计缺口 ${missing / 60000} 分钟。" + (gaps.optJSONObject(0)?.getString("reason") ?: "")
+                "有记录的停录或估计缺口 ${missing / 60000} 分钟。" +
+                reasons.entries.joinToString("、") { (reason,ms) -> "$reason ${ms / 60000} 分钟" }
             return AskPage(listOf(AskRecord(sample.copy(quote = summary),fields)),truncated)
         }
         override suspend fun daySummary(day: kotlinx.datetime.LocalDate) = stats(AskRange(day.toString(),day.toString()))
             .records.firstOrNull()?.let { it.copy(source = it.source.copy(quote = it.source.quote.take(160))) }
     }
+}
+
+private data class CapturePeriod(val ref: AskSource, val start: Long, val end: Long, val metric: String, val priority: Int)
+
+/** 扫过起止边界分配时长。高优先级区间结束后，仍生效的原因可以继续。 */
+private fun mergeCapturePeriods(spans: List<CapturePeriod>): List<CapturePeriod> {
+    val intervals = spans.filter { it.end > it.start }
+    val starts = intervals.groupBy { it.start }
+    val ends = intervals.groupBy { it.end }
+    val active = sortedSetOf(compareBy<CapturePeriod> { it.priority }.thenBy { it.start }
+        .thenBy { it.ref.kind }.thenBy { it.ref.id })
+    val merged = mutableListOf<CapturePeriod>()
+    var previous = 0L
+    for (at in (starts.keys + ends.keys).sorted()) {
+        if (active.isNotEmpty()) {
+            val span = active.last()
+            val last = merged.lastOrNull()
+            if (last != null && last.end == previous && last.ref.title == span.ref.title)
+                merged[merged.lastIndex] = last.copy(end = at)
+            else merged += span.copy(start = previous, end = at)
+        }
+        ends[at]?.let(active::removeAll)
+        starts[at]?.let(active::addAll)
+        previous = at
+    }
+    return merged + spans.filter { it.start == it.end }
 }

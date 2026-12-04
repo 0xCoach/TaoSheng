@@ -71,9 +71,10 @@ object SkillJson {
     }
     fun values(j: JSONObject): Map<String, FieldValue> = j.keys().asSequence().associateWith { key ->
         val v = j.getJSONObject(key)
-        FieldValue(v.nullString("text"), v.optJSONArray("items").elements().map { it.toString() },
-            v.optJSONArray("quotes").elements().map { raw -> val q = raw as JSONObject
-                CardQuote(if (q.isNull("lineId")) null else q.getLong("lineId"), q.getString("speaker"), q.getLong("at"), q.getString("text")) },
+        FieldValue(v.nullString("text"), v.optJSONArray("items").elements().mapNotNull { it as? String },
+            v.optJSONArray("quotes").elements().mapNotNull { raw -> val q = raw as? JSONObject ?: return@mapNotNull null
+                val text = q.nullString("text") ?: return@mapNotNull null
+                CardQuote(if (q.isNull("lineId")) null else q.getLong("lineId"), q.nullString("speaker").orEmpty(), q.getLong("at"), text) },
             if (v.isNull("number")) null else v.getDouble("number"), v.nullString("unit"),
             v.optJSONArray("checked").elements().map { it == true }, if (v.isNull("rating")) null else v.getInt("rating"))
     }

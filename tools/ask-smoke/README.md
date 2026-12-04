@@ -80,3 +80,13 @@ python3 tools/ask-smoke/run.py --group-250 G
 每道问问题可附 `"sources": ["sleep", "footprints"]`，使用目录里的稳定 id。一题涉及多个来源时，每组各记一次。未标注的旧题按实际查询归类，无查询计入 `no_lookup`。每次核验在运行目录生成 `source-stats.json`，列出各组题数、通过数及失败题号。
 
 纯离线排查在私有目录的独立运行子目录中放入 `snapshot.db`、`snapshot.json`、`questions.json` 和内容为 `{"localEvidence":true}` 的 `run.json`。设置 `TS_ASK_SMOKE_ROOT` 指向私有目录，`TS_ASK_SMOKE_RUN` 指向子目录名，运行 `./gradlew --offline :app:testDebugUnitTest --tests '*AskSmoke247Test'`。程序在临时数据库副本上重建索引，输出该题预查资料的出处到 `local-evidence.json`。用 `followUpTo` 指定已知上下文的上题 id，`replay:false` 可将上题仅作为上下文。此模式不创建模型客户端，适合核对检索和出处；问答质量另用冻结留出题验收。
+
+## 离线导出全部来源
+
+在仓库根目录使用 JDK 21 执行以下命令。参数指向仓库外的私有快照，同目录需要配套的 `snapshot.json`。
+
+```sh
+python3 tools/ask-smoke/export_sources.py /私有目录/snapshot.db --days 14
+```
+
+工具只在临时副本上迁移并恢复索引，直接调用安卓数据源目录。以快照时区和备份日为准，导出各来源状态、最近 N 天逐日统计和日摘要、同一范围按自然周（周一至周日）裁剪的统计，以及最近七天的明细。明细和统计保留实际工具的条数、字符预算、截断标记和空结果原因。输出路径打印在最后一行，每次在快照目录新增一份私有 JSON。此入口使用 Gradle 离线模式，无需题集、服务或模型密钥。

@@ -30,7 +30,7 @@ class AskCatalogEngine267Test {
 
     @Test fun replayUsesRegisteredSourceAndSkipsReadOnGeneralQuestion() = runTest {
         val record = AskSource("fixture",7,0,"合成记录","合成摘要")
-        val info = AskSourceInfo("fixture","合成","提供测试记录",setOf("fixture"),"at","idx")
+        val info = AskSourceInfo("fixture","合成","提供测试记录",setOf("fixture"),"at","idx",CollectionMode.Continuous)
         var reads = 0
         val provider = object : AskSourceProvider {
             override val info = info

@@ -11,7 +11,8 @@ import kotlinx.datetime.TimeZone
 /** 一个访问过程消费时间窗口内的行；明细取够即停，统计不受明细截断影响。 */
 internal data class Observation(
     val record: AskSource, val group: String = record.title, val duration: Long? = null,
-    val counts: Map<String, Long> = emptyMap(), val fields: Obj = Obj(),
+    val groups: List<String> = listOf(group), val groupCount: Long = 1,
+    val brief: String? = null, val counts: Map<String, Long> = emptyMap(), val fields: Obj = Obj(),
 )
 
 internal typealias Visit = suspend (AskRange, (Observation) -> Boolean) -> Unit
@@ -19,10 +20,11 @@ internal typealias Visit = suspend (AskRange, (Observation) -> Boolean) -> Unit
 internal class RecordSource(
     override val info: AskSourceInfo, private val zone: TimeZone,
     private val access: suspend () -> MissingReason?, private val coverage: suspend () -> String?,
-    private val visit: Visit,
+    override val includeInOverview: Boolean = true, private val visit: Visit,
 ) : AskSourceProvider {
     override suspend fun status(): SourceStatus {
         access()?.let { return SourceStatus(it) }
+        if (info.collectionMode == CollectionMode.OnDemand) return SourceStatus()
         val day = coverage()
         return SourceStatus(if (day == null) MissingReason.no_coverage else null, day)
     }
@@ -45,6 +47,16 @@ internal class RecordSource(
         return AskPage(rows, truncated)
     }
 
+    suspend fun firstBrief(day: kotlinx.datetime.LocalDate): AskRecord? {
+        var result: AskRecord? = null
+        visit(AskRange(day.toString(), day.toString())) { row ->
+            val brief = row.brief?.takeIf { it.isNotBlank() }
+            if (brief != null) result = AskRecord(row.record.copy(quote = brief.take(160)))
+            result == null
+        }
+        return result
+    }
+
     override suspend fun stats(range: AskRange): AskPage {
         var count = 0L
         var earliest = Long.MAX_VALUE
@@ -62,16 +74,16 @@ internal class RecordSource(
             if (latest == null || source.at > latest!!.record.at) latest = observation
             if (observation.fields.keys().isNotEmpty() && source.at > (latestByGroup[observation.group]?.record?.at ?: Long.MIN_VALUE))
                 latestByGroup[observation.group] = observation
-            groups[observation.group] = groups.getOrElse(observation.group) { 0L } + 1
+            for (key in observation.groups) groups[key] = groups.getOrElse(key) { 0L } + observation.groupCount
             observation.duration?.let {
                 millis += it
                 durations++
-                times[observation.group] = times.getOrElse(observation.group) { 0L } + it
+                for (key in observation.groups) times[key] = times.getOrElse(key) { 0L } + it
             }
             for ((key, value) in observation.counts) metrics[key] = metrics.getOrElse(key) { 0L } + value
             true
         }
-        val last = latest ?: return AskPage(emptyList())
+        val last = latest ?: return AskPage(emptyList(), metadata = Obj().put("count", 0))
         val sample = last.record
         val ordered = groups.entries.sortedByDescending { it.value }
         val fields = Obj().put("count", count).put("earliest", AskTime.format(earliest, zone))
@@ -94,6 +106,14 @@ internal class RecordSource(
     }
 }
 
+/** 各类明细轮流占一个名额，条数和字符预算均沿用目录上限。 */
+internal fun <T> interleave(groups: List<List<T>>): Sequence<T> = sequence {
+    val iterators = groups.map { it.iterator() }
+    while (iterators.any { it.hasNext() }) {
+        for (items in iterators) if (items.hasNext()) yield(items.next())
+    }
+}
+
 internal class SourceDatabase(val db: CaptureDatabase, val zone: TimeZone) {
     fun time(at: Long) = AskTime.format(at, zone)
     suspend fun maximum(table: String, field: String) = db.readSql("SELECT MAX($field) FROM $table") { c ->
@@ -111,11 +131,11 @@ internal fun overlap(table: String, start: String, end: String) =
 
 internal fun SourceDatabase.rows(
     id: String, name: String, description: String, table: String, field: String, sql: String,
-    extra: Set<String> = emptySet(), kinds: Set<String> = setOf(id), access: suspend () -> MissingReason? = { null },
+    collectionMode: CollectionMode, extra: Set<String> = emptySet(), kinds: Set<String> = setOf(id), access: suspend () -> MissingReason? = { null },
     coverage: suspend () -> String? = { maximum(table, field) },
     decode: (SQLiteStatement, AskRange) -> Observation?,
 ): RecordSource = RecordSource(
-    AskSourceInfo(id, name, description, setOf(table) + extra, field, "index_${table}_$field", kinds), zone,
+    AskSourceInfo(id, name, description, setOf(table) + extra, field, "index_${table}_$field", collectionMode, kinds), zone,
     access, coverage,
 ) { range, accept ->
     scan(sql, arrayOf(range.start(zone), range.end(zone))) { row -> decode(row, range)?.let(accept) ?: true }

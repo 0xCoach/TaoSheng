@@ -15,7 +15,7 @@ internal suspend fun AskSourceCatalog.overview(
     val weekly = first.daysUntil(last) >= 7
     val batch = EvidenceBatch(minOf(budget, 3600))
     if (floor > first) batch.add(Obj().put("notice","概览只列最近八周"))
-    val status = providers.associateWith { it.status() }
+    val status = providers.filter { it.includeInOverview }.associateWith { it.status() }
     for ((provider, state) in status) if (!state.enabled) {
         batch.add(MissingEvidence(provider.info.id, requireNotNull(state.reason)).row(), 0)
     }
@@ -26,7 +26,7 @@ internal suspend fun AskSourceCatalog.overview(
         if (parsed.windows.any { it.from.date <= end && it.to.date >= day }) periods += day to end
         day = end.plus(1, DateTimeUnit.DAY)
     }
-    val enabled = providers.filter { it.includeInOverview && status.getValue(it).enabled }
+    val enabled = status.filterValues { it.enabled }.keys
     for ((index, period) in periods.withIndex()) {
         val (start, end) = period
         val summaries = enabled.mapNotNull { provider ->

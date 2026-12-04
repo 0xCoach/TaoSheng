@@ -6,9 +6,12 @@ import app.resound.net.Obj
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
 
+enum class CollectionMode { Continuous, OnDemand }
+
 data class AskSourceInfo(
     val id: String, val name: String, val description: String,
     val tables: Set<String>, val timeField: String, val index: String,
+    val collectionMode: CollectionMode,
     val kinds: Set<String> = setOf(id),
 )
 
@@ -118,7 +121,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         }
         if (rows.length() == 0 && !truncated && !result.has("reason")) {
             val coverage = provider.status().coverageUntil
-            val outside = range.from != null && coverage != null && range.from.take(10) > coverage
+            val outside = provider.info.collectionMode == CollectionMode.Continuous && range.from != null && coverage != null && range.from.take(10) > coverage
             result.put("reason", if (outside) MissingReason.no_coverage.name else MissingReason.not_found.name)
                 .put("coverageUntil", coverage)
         }

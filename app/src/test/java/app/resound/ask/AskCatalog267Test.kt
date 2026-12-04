@@ -8,6 +8,7 @@ import app.resound.ask.core.*
 import app.resound.ask.sources.SourceDatabase
 import app.resound.capture.battery
 import app.resound.capture.recordingCoverage
+import app.resound.night.sleep
 import app.resound.importer.imports
 import app.resound.voiceprint.people
 import app.resound.ask.sources.androidSourceCatalog
@@ -81,7 +82,7 @@ class AskCatalog267Test {
             "things" to mapOf("name" to "'合成物品'","aliasesJson" to "'[]'"),
             "thing_records" to mapOf("thingId" to "n+1","status" to "'Accepted'","name" to "'合成物品'","action" to "'Placed'","sourceLineId" to "n+1"),
             "skill_cards" to mapOf("skillName" to "'自建技能'","title" to "'合成卡片'","summary" to "'合成摘要'"),
-            "nights" to mapOf("kind" to "'night'","payload" to """'{"sleepMillis":600000}'"""),
+            "nights" to mapOf("date" to "date(($at+600000)/1000,'unixepoch')","kind" to "'night'","payload" to """'{"sleepMillis":600000}'"""),
             "night_events" to mapOf("nightId" to "n+1","payload" to "'{}'","kind" to "'Awake'"),
             "reviews" to mapOf("startDate" to date,"endDate" to date,"type" to "'daily'","brief" to "'合成回顾'"),
             "topics" to mapOf("name" to "'合成专题'","status" to "'Done'"),
@@ -133,6 +134,9 @@ class AskCatalog267Test {
         assertEquals(1,power.getJSONArray("chargingPeriods").length())
         assertEquals(80,power.getInt("firstPercent"))
         assertFalse(power.getBoolean("appRankingAvailable"))
+        val charge = battery().query(range,listOf("充电段"),1).records.single()
+        assertEquals(75,charge.fields.getInt("firstPercent"))
+        assertEquals(90,charge.fields.getInt("lastPercent"))
 
         db.writeSql("INSERT INTO watchdog(at,type,detail) VALUES(?,'Paused','暂停至'),(?,'Resumed','')",
             arrayOf(midnight-600000,midnight+600000))
@@ -141,7 +145,21 @@ class AskCatalog267Test {
         assertEquals(300000L,totals.getLong("recordedMs"))
         assertEquals(300000L,totals.getLong("serviceRunningMs"))
         assertEquals(300000L,totals.getLong("interruptedMs"))
+        assertEquals(300000L,totals.getJSONObject("byReasonMs").getLong("手动暂停"))
         assertEquals("手动暂停",coverage.query(range,listOf("手动暂停"),1).records.single().source.title)
+    }
+
+    @Test fun nightOwnsChildrenAcrossMidnightAndMinuteSearchKeepsOverlap() = withSecondBatch {
+        db.writeSql("""UPDATE night_events SET kind='Loud',payload='{"text":null}'""")
+        val source = sleep { null }
+        for (range in listOf(AskRange("2024-01-02","2024-01-02"),AskRange("2024-01-02 00:00","2024-01-02 23:59"))) {
+            val records = source.query(range,emptyList(),40).records
+            assertEquals(listOf(1L,1L),records.map { it.source.id })
+            assertTrue(records.none { "null" in it.source.quote })
+            assertEquals(1,source.stats(range).records.single().fields.getInt("nightCount"))
+        }
+        assertTrue(source.query(AskRange("2024-01-01 23:58","2024-01-01 23:58"),emptyList(),40)
+            .records.any { it.source.kind == "night_event" && it.source.id == 1L })
     }
 
     @Test fun importsLinkByIdentityAndKeepBothClocks() = withSecondBatch {
@@ -160,6 +178,8 @@ class AskCatalog267Test {
         val unrelated = imports.query(AskRange("2024-01-02 23:55","2024-01-02 23:55"),emptyList(),1).records.single()
         assertEquals("录音文件夹",unrelated.fields.getString("origin"))
         assertTrue(unrelated.fields.isNull("importedAt"))
+        assertFalse("未记录" in unrelated.source.quote)
+        assertEquals(1,imports.stats(AskRange(null,null)).records.single().fields.getInt("missingImportTime"))
         db.writeSql("UPDATE memory_events SET deleted=1 WHERE id=1")
         assertTrue(imports.query(range,emptyList(),1).records.single().fields.isNull("lineId"))
     }
@@ -169,14 +189,18 @@ class AskCatalog267Test {
         val history = askHistory { 2L }
         assertEquals(1L,history.query(all,emptyList(),40).records.single().fields.getLong("conversationId"))
         db.ask().delete(1)
-        assertEquals(MissingReason.no_coverage,history.status().reason)
+        assertEquals(SourceStatus(),history.status())
+        assertEquals(0,history.stats(all).metadata.getInt("count"))
         assertTrue(history.stats(all).records.isEmpty())
 
+        db.writeSql("""INSERT INTO transcript_lines(segmentId,startAt,endAt,speakerPersonId,eventId,text)
+            SELECT segmentId,startAt+1000,endAt,speakerPersonId,eventId,text FROM transcript_lines WHERE id=1""")
         val people = people()
         val speech = people.query(all,listOf("合成人物0"),40).records.single { it.source.kind == "person_speech" }
         assertEquals(1L,speech.fields.getLong("eventId"))
         assertFalse(speech.source.quote.contains("合成原话"))
-        assertEquals(2L,people.stats(all).records.single().fields.getLong("sentenceCount"))
+        assertEquals(2L,speech.fields.getLong("sentenceCount"))
+        assertEquals(3L,people.stats(all).records.single().fields.getLong("sentenceCount"))
         db.writeSql("UPDATE memory_events SET deleted=1 WHERE id=1")
         assertEquals("known_person",people.query(all,listOf("合成人物0"),40).records.single().source.kind)
     }
@@ -204,6 +228,11 @@ class AskCatalog267Test {
             assertTrue(exclusions.all { exempt.getString(it).isNotBlank() })
             assertEquals(emptySet<String>(),exclusions intersect covered)
             assertEquals(schema.keys, covered + exclusions)
+
+            val onDemand = setOf("marks","topics","reviews","skills","imports","ask_history","people","things")
+            assertEquals(onDemand,catalog.providers.filter { it.info.collectionMode == CollectionMode.OnDemand }.map { it.info.id }.toSet())
+            assertEquals(setOf("lines","semantic","ask_history"),catalog.providers.filterNot { it.includeInOverview }.map { it.info.id }.toSet())
+            for (source in catalog.providers.filter { it.info.id in onDemand }) assertEquals(SourceStatus(),source.status())
 
             val baseline = mutableMapOf<String,Pair<Int,Long>>()
             for (days in listOf(30,365)) {
@@ -247,6 +276,11 @@ class AskCatalog267Test {
                     val intervals = setOf("events","lines","semantic","skills","sleep","topics","environment","recording","imports","people")
                     if (id in intervals) assertTrue("$id 跨午夜未命中",afterMidnight.records.any { it.source.id == 15L })
                     else if (id != "reviews") assertTrue("$id 区间外来源",afterMidnight.records.isEmpty())
+                    val future = AskRange("2030-01-01","2030-01-01").fields().put("source",id).put("mode","stats")
+                    val empty = catalog.execute(future,mutableListOf())
+                    val expected = if (id in onDemand) MissingReason.not_found else MissingReason.no_coverage
+                    assertEquals(id,expected.name,empty.getString("reason"))
+                    if (id in onDemand) assertEquals(id,0,empty.getInt("count"))
                     assertTrue(id,page.toString().length <= 6000)
                     val plans = android.database.sqlite.SQLiteDatabase.openDatabase(path.path,null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { inspect ->
                         trace.queries.joinToString("\n") { sql ->

@@ -55,7 +55,12 @@ internal class AndroidAsrChooser(context: Context, private val settings: Android
 }
 
 internal fun llmOptions(settings: AndroidDigestSettings) = settings.presets.map { preset ->
-    val key = settings.skillCredentials(preset.id).second
-    val ready = (key.isNotBlank() || settings.canUseWithoutKey(preset)) && preset.model.isNotBlank() && OpenAiEndpoint.kind(preset.baseUrl) != EndpointKind.Invalid
-    LlmOption(preset.id, preset.name, ready, note = if (ready) null else "未填密钥或服务未配置")
+    val ready = llmOptionReady(preset, settings.skillCredentials(preset.id).second, settings.canUseWithoutKey(preset),
+        app.resound.AppGraph.official != null)
+    LlmOption(preset.id, preset.name, ready, note = if (ready) null else if (preset.id == app.resound.digest.OfficialLlmProvider.ID) "官方服务暂不可用" else "未填密钥或服务未配置")
 }
+
+/** 官方整理服务没有地址、模型和密钥，由服务端选模：官方服务可用就能选。 */
+internal fun llmOptionReady(preset: app.resound.digest.LlmPreset, key: String, withoutKey: Boolean, officialAvailable: Boolean): Boolean =
+    if (preset.id == app.resound.digest.OfficialLlmProvider.ID) officialAvailable
+    else (key.isNotBlank() || withoutKey) && preset.model.isNotBlank() && OpenAiEndpoint.kind(preset.baseUrl) != EndpointKind.Invalid

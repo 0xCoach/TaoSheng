@@ -108,22 +108,24 @@ class Todo046Test {
         assertTrue(runCatching { AskContextReader(db).read(AskSource("item", 1, at, "", "")) }.isFailure)
     }
 
-    @Test fun attributionAndPromisesSurviveDigestAndUserActions() = runBlocking {
+    @Test fun attributionSurvivesDigestAndUserActionsAndOthersPromisesAreNotTodos() = runBlocking {
         val lines = listOf(line(1), line(2, speaker = null, voice = "{}"), line(3, speaker = null))
         val reply = """{"events":[{"from":1,"to":3}],"items":[
             {"line":1,"category":"待办","kind":"我要做","content":"准备纸张","attribution":"不确定"},
             {"line":2,"category":"待办","kind":"我答应别人","content":"整理书架","attribution":"不确定"},
-            {"line":3,"category":"待办","kind":"别人答应我","who":"同事","content":"明天送钥匙","attribution":"不确定"},
-            {"line":3,"category":"待办","kind":"我要做","who":"同事","content":"自行取快递","attribution":"明确"}]}"""
+            {"line":3,"category":"待办","kind":"别人答应我","who":"同事","content":"明天送钥匙","attribution":"明确"},
+            {"line":3,"category":"待办","kind":"我答应别人","content":"下班前回复同事","attribution":"明确"}]}"""
         val parsed = DigestPrompt.parse(reply, lines, requireEvidence = true).second
+        // 待办只记负责人自己要做的事：别人答应负责人的不自动提取。
+        assertTrue(parsed.none { it.kind == "别人答应我" })
         val refs = lines.map { it.id }
         dao.saveDigest(listOf(event(0) to refs), { ids -> parsed.map { it.pendingEntity(ids.single(), at) } }, refs, at)
         val pending = dao.pendingItems().first().sortedBy { it.lineId }
         assertEquals(listOf(false, false, true), pending.map { it.attributionUncertain })
         val promise = pending.last()
-        assertEquals("别人答应我", promise.kind)
+        assertEquals("我答应别人", promise.kind)
         dao.setItemStatus(promise.id, "Accepted", at + 1)
-        dao.updateContent(promise.id, "下班送钥匙", at + 2)
+        dao.updateContent(promise.id, "下班前回复", at + 2)
         dao.setItemStatus(promise.id, "Done", at + 3)
         assertTrue(dao.itemIncludingDeleted(promise.id)!!.attributionUncertain)
     }

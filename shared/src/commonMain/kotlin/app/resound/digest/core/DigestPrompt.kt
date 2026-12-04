@@ -136,6 +136,7 @@ object DigestPrompt {
 
     /** 自动整理只收这些类别。备忘只能手动添加：自动提出的备忘几乎都没有负责人留记的意图。 */
     val EXTRACTED_CATEGORIES = CATEGORIES - "备忘"
+    const val OTHERS_PROMISED = "别人答应我"
     internal val NO_ITEMS_SCENES = setOf("媒体")
 
     /**
@@ -204,6 +205,8 @@ object DigestPrompt {
             val category = it.optString("category")
             val content = it.optStringOrNull("content").orEmpty()
             if (category !in EXTRACTED_CATEGORIES || content.isEmpty()) continue
+            // 待办只记负责人自己要做的事；别人答应负责人的事不自动提取（手动添加不受影响）。
+            if (category == "待办" && it.optStringOrNull("kind") == OTHERS_PROMISED) continue
             val line = it.optString("line").toIntOrNull()?.takeIf { l -> l in 1..n }
             if (requireEvidence && (line == null || events.none { (range, _) -> line in range })) continue
             val eventIndex = line?.let { l -> events.indexOfFirst { (r, _) -> l in r } }?.takeIf { idx -> idx >= 0 }

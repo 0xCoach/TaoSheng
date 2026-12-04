@@ -56,6 +56,7 @@ import app.resound.transcribe.TranscriptRepository
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
 import app.resound.ui.transcript.ProgressRing
+import app.resound.ui.transcript.runLabel
 import app.resound.ui.verify.BreathingWave
 import app.resound.ui.verify.formatClock
 import app.resound.ui.verify.springClick
@@ -337,25 +338,43 @@ private fun ColumnScope.LiveCard(
             style = RsType.caption, color = ink.soft, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
         }
-        Spacer(Modifier.width(8.dp))
-        Row(
-            Modifier.clip(CircleShape).background(ink.primary).springClick { memory.runNow() }
-                .padding(horizontal = 12.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (busy) {
-                val (done, total) = when {
-                    stage == Stage.Digest || (stage == null && digest.running) -> digestProgress.done to digestProgress.total
-                    stage == Stage.Transcribe && pipeline.total == 0 -> queue.runDone to queue.runTotal
-                    stage == Stage.Queued || stage == Stage.Skills -> 0 to 0
-                    stage != null -> pipeline.done to pipeline.total
-                    else -> queue.runDone to queue.runTotal
+        if (hasKey) {
+            // 整理出错或暂停时，转写等后台处理中也能重试整理；正常处理中仍显示进度。
+            val retry = err != null && !digest.running
+            Spacer(Modifier.width(8.dp))
+            Row(
+                Modifier.clip(CircleShape).background(ink.primary).springClick {
+                    if (busy && !retry) Toast.makeText(context, "正在后台处理，请稍等", Toast.LENGTH_SHORT).show() else memory.runNow()
+                }.padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (busy) {
+                    val (done, total) = when {
+                        stage == Stage.Digest || (stage == null && digest.running) -> digestProgress.done to digestProgress.total
+                        stage == Stage.Transcribe && pipeline.total == 0 -> queue.runDone to queue.runTotal
+                        stage == Stage.Queued || stage == Stage.Skills -> 0 to 0
+                        stage != null -> pipeline.done to pipeline.total
+                        else -> queue.runDone to queue.runTotal
+                    }
+                    ProgressRing(done, total, ink.primaryText, Modifier.size(12.dp))
+                    Spacer(Modifier.width(6.dp))
                 }
-                ProgressRing(done, total, ink.primaryText, Modifier.size(12.dp))
-                Spacer(Modifier.width(6.dp))
+                Text(
+                    when {
+                        retry -> "重试整理"
+                        stage == Stage.Queued -> "排队中"
+                        stage == Stage.Transcribe -> runLabel(if (pipeline.total > 0) pipeline.done else queue.runDone,
+                            if (pipeline.total > 0) pipeline.total else queue.runTotal, "转写")
+                        stage == Stage.Voiceprint -> runLabel(pipeline.done, pipeline.total, "认人")
+                        stage == Stage.Skills -> "生成卡片"
+                        stage == Stage.Digest -> digestProgress.label
+                        queue.running -> runLabel(queue.runDone, queue.runTotal)
+                        busy -> digestProgress.label
+                        else -> "现在整理"
+                    },
+                    style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = ink.primaryText,
+                )
             }
-            Text(if (busy || err != null) "重试整理" else "现在整理",
-                style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = ink.primaryText)
         }
         Spacer(Modifier.width(6.dp))
         // 模型按钮：直接写当前服务商名，点了去整理模型页；没设模型时强调

@@ -22,7 +22,12 @@ class DigestRetry276Shots {
 
     @Test fun retryRemainsClickableDuringTranscription() {
         var clicks = 0
-        val memory = object : MemoryRepository by FakeMemoryRepository() { override fun runNow() { clicks++ } }
+        val paused = kotlinx.coroutines.flow.MutableStateFlow(app.resound.digest.DigestState(5722, false, null,
+            "上次整理结果未能保存，已暂停自动请求", 0))
+        val memory = object : MemoryRepository by FakeMemoryRepository() {
+            override val state = paused
+            override fun runNow() { clicks++ }
+        }
         val capture = FakeCaptureController()
         val transcripts = FakeTranscriptRepository()
         PipelineProgress.stage(PipelineProgress.Stage.Transcribe)
@@ -36,6 +41,12 @@ class DigestRetry276Shots {
             compose.mainClock.advanceTimeBy(800)
             compose.onNodeWithText("重试整理").assertIsDisplayed().performClick()
             Assert.assertEquals(1, clicks)
+            // 没有整理错误时，转写中的按钮显示进度，不显示“重试整理”。
+            paused.value = paused.value.copy(lastError = null)
+            compose.mainClock.advanceTimeBy(800)
+            Assert.assertTrue(compose.onAllNodesWithText("重试整理").fetchSemanticsNodes().isEmpty())
+            paused.value = paused.value.copy(lastError = "上次整理结果未能保存，已暂停自动请求")
+            compose.mainClock.advanceTimeBy(800)
             val bitmap = compose.runOnUiThread {
                 val root = compose.activity.window.decorView
                 Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888).also { root.draw(android.graphics.Canvas(it)) }

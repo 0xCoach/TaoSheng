@@ -1,5 +1,11 @@
 <div align="center">
 
+<a href="https://testflight.apple.com/join/q9xMS3Mg"><img src="docs/media/testflight-zh.png" alt="在 TestFlight 加入涛声 iPhone 版测试" height="56"></a>
+
+**涛声 iPhone 版开放测试**，需要 iOS 26 或更高版本
+
+<sub>受 iOS 系统权限限制，iPhone 版的功能无法与安卓版完全一致；<br>但也有自己的特色，比如快捷指令、灵动岛、锁屏卡片和控制中心。</sub>
+
 <img src="docs/media/cover.jpg" alt="涛声 TaoSheng" width="720">
 
 # 涛声 TaoSheng
@@ -458,7 +464,8 @@ $env:JAVA_HOME = 'C:\Users\你的用户名\.jdks\你的JDK21目录'
 - [ ] 完善新手引导和使用文档
 - [ ] 探索开箱即用、按量付费的 AI 服务
 - [ ] 逐步适配 ESP32 等录音设备，探索开放接入协议
-- [ ] 推进 Google Play 上架，探索 iOS 版本
+- [x] iPhone 版开放 TestFlight 测试
+- [ ] 推进 Google Play 上架
 
 *具体进度和支持范围以实际开发和测试结果为准。*
 

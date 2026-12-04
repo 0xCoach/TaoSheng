@@ -1,5 +1,11 @@
 <div align="center">
 
+<a href="https://testflight.apple.com/join/q9xMS3Mg"><img src="docs/media/testflight-en.png" alt="Join the TaoSheng iPhone beta on TestFlight" height="56"></a>
+
+**TaoSheng for iPhone is now in open beta.** Requires iOS 26 or later.
+
+<sub>Because of iOS permission limits, the iPhone version can't match every Android feature.<br>It does have its own, including Shortcuts, Dynamic Island, a Lock Screen card and Control Center controls.</sub>
+
 <img src="docs/media/cover.jpg" alt="TaoSheng" width="720">
 
 # TaoSheng 涛声
@@ -461,7 +467,8 @@ More than two hundred task cards and their delivery notes are public in [`docs/�
 - [ ] Improve onboarding and documentation
 - [ ] Explore ready-to-use, pay-as-you-go AI services
 - [ ] Gradually support ESP32-based and other recorders, and explore an open integration protocol
-- [ ] Work toward a Google Play release and explore an iOS version
+- [x] iPhone version in open beta on TestFlight
+- [ ] Work toward a Google Play release
 
 *Progress and supported features depend on actual development and testing.*
 

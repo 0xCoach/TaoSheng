@@ -100,7 +100,7 @@ class AskSmoke247Test {
                 ownClient?.streamChat(preset, key, ping, JSONArray(), {}, { _, _ -> })
                 if (config.getString("strategy") == "tools") {
                     service!!.chat("ask", ping, tools = definitions)
-                } else if (config.has("group")) {
+                } else if (config.has("group") && service != null) {
                     service!!.chat("ask", ping)
                 }
                 val profiles = app.resound.net.Obj(File(assets.parentFile,"ask-model-profiles.json").readText())
@@ -185,6 +185,8 @@ class AskSmoke247Test {
                             if (firstText == null && it.text.isNotBlank()) firstText = elapsed()
                             answer = it
                         }
+                    } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                        answer = AskEngineCore.Update("", emptyList(), null, e.javaClass.simpleName)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {

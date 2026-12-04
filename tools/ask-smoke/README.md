@@ -102,3 +102,14 @@ python3 tools/ask-smoke/export_sources.py /私有目录/snapshot.db --days 14
 ```sh
 python3 tools/ask-smoke/run.py --offline-replay /私有目录/合成回放 --profile /私有目录/档案.json
 ```
+
+## 按私有分组表运行
+
+在仓库外设置 `TS_ASK_SMOKE_ROOT` 为本次共用的私有运行目录。分组表包含 `inputs`（快照目录）、`holdout`（相对题集路径）、`sha256`、`snapshotSha256`、`serviceConfig`（本机服务的私有配置路径），以及以组名为键的 `groups`。每组填写 `strategy`、`profile`，经过本机服务的组另填 `model`。生效档案逐题保存在 `flow.profile`。
+
+```sh
+python3 tools/ask-smoke/run.py --matrix /私有目录/matrix.json --case-group G1 --probe
+python3 tools/ask-smoke/run.py --matrix /私有目录/matrix.json --case-group G1 --holdout
+```
+
+先逐组用空数据库和合成问题检查传输，再在同一私有目录逐组运行冻结题。每组使用独立快照副本，在第一道冻结题前独占创建一次性标记。分组模式输出逐题原始观察与传输统计，题目专用的判分规则和报告在私有目录维护。

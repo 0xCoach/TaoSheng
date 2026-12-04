@@ -107,7 +107,7 @@ def source_scores(cases, rows, checks):
     return scores
 
 
-def verify(directory, suite, db, cli, model=None):
+def verify(directory, suite, db, cli, model=None, observations_only=False):
     rows = [json.loads(line) for line in (directory / "observations.jsonl").read_text().splitlines()]
     if db:
         with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
@@ -171,6 +171,8 @@ def verify(directory, suite, db, cli, model=None):
         if any(r["report"] is not None for r in rows):
             raise ValueError("自带密钥不应上报官方结果")
         save(directory / "stats.json", dict(models=["deepseek-flash"], reported=False))
+    if observations_only:
+        return directory
     results = []
     for case, row in zip(cases, rows):
         results.append(dict(id=case["id"], expect=case["expect"], issues=match(case, row)))
@@ -216,33 +218,60 @@ def scripted_replay(fixture, profile):
     print(directory)
 
 
-def run(strategy, service, skip_digest=False, holdout=False, compare_249=False, group=None, profile=None):
+def run(strategy, service, skip_digest=False, holdout=False, compare_249=False, group=None, profile=None,
+        experiment=None, probe=False):
     model = None
     if group:
         model, strategy = GROUPS_250[group]
     holdout = holdout or compare_249 or group
     filename = "holdout-250" if group else "holdout-249" if compare_249 else "holdout"
+    inputs = PRIVATE
+    if experiment:
+        inputs = Path(experiment["inputs"]).resolve()
+        entry = experiment["groups"][experiment["selected"]]
+        strategy, profile = entry["strategy"], entry["profile"]
+        model = entry.get("model")
+        if strategy not in ("tools", "prefetch", "plan", "deepseek") or (strategy != "deepseek") != bool(model):
+            raise ValueError("分组传输配置不符")
+        holdout = not probe
     if holdout:
-        frozen = (PRIVATE / f"{filename}.json").read_bytes()
-        expected = (PRIVATE / f"{filename}.sha256").read_text().split()[0]
+        if experiment:
+            frozen = (inputs / experiment["holdout"]).read_bytes()
+            expected = experiment["sha256"]
+        else:
+            frozen = (PRIVATE / f"{filename}.json").read_bytes()
+            expected = (PRIVATE / f"{filename}.sha256").read_text().split()[0]
         if hashlib.sha256(frozen).hexdigest() != expected:
             raise ValueError("留出题指纹不符")
         suite = json.loads(frozen)
+    elif probe:
+        suite = {"ask": [{"id": "probe", "question": "今天的记录里提到过紫铜书签吗？"}], "digest": []}
     else:
         suite = read(PRIVATE / "questions.json")
     config = dict(strategy=strategy)
     if profile is not None:
         config["profile"] = profile
-    if group:
-        config.update(group=group, model=model)
+    label = experiment["selected"] if experiment else group
+    if label:
+        config.update(group=label, model=model)
     if holdout:
-        config["marker"] = f"holdout-{expected}-{group or strategy}.run"
+        config["marker"] = f"holdout-{expected}-{label or strategy}.run"
         if (PRIVATE / config["marker"]).exists():
             raise ValueError("这组留出题已经开始运行")
-    directory = Path(tempfile.mkdtemp(prefix=f"{strategy}-", dir=PRIVATE))
+    prefix = ("probe-" if probe else "") + (label if experiment else strategy)
+    directory = Path(tempfile.mkdtemp(prefix=f"{prefix}-", dir=PRIVATE))
     run_id = directory.name
     for name in ("snapshot.db", "snapshot.json"):
-        shutil.copyfile(PRIVATE / name, directory / name)
+        if probe and name == "snapshot.db":
+            (directory / name).touch()  # Room 在空库上建立当前结构。
+        else:
+            shutil.copyfile(inputs / name, directory / name)
+    if experiment and not probe:
+        with (directory / "snapshot.db").open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if digest != experiment["snapshotSha256"]:
+            raise ValueError("快照副本指纹不符")
+        config.update(snapshotSha256=digest, questionSha256=expected)
     if skip_digest or holdout:
         suite["digest"] = []
     save(directory / "questions.json", suite)
@@ -250,7 +279,7 @@ def run(strategy, service, skip_digest=False, holdout=False, compare_249=False, 
         if suite["digest"]:
             raise ValueError("自带密钥仅用于问问")
         replay(directory, config)
-        return verify(directory, suite, None, None)
+        return verify(directory, suite, None, None, observations_only=bool(experiment))
     with tempfile.TemporaryDirectory(prefix="service-", dir=directory) as work:
         key = subprocess.check_output(["openssl", "genpkey", "-algorithm", "Ed25519"]).decode()
         env = dict(PATH=os.environ["PATH"], HOME=os.environ["HOME"], NODE_ENV="development",
@@ -261,12 +290,15 @@ def run(strategy, service, skip_digest=False, holdout=False, compare_249=False, 
         config.update(device=device, publicKey=cli("strategy", "pubkey"))
         service_config = json.loads(cli("config", "show"))
         modules = ("ask", "digest") if suite["digest"] else ("ask",)
-        if group:
+        if group or experiment:
             # 业务配置留在忽略目录，各组共用同一份基线。
-            service_config = read(PRIVATE / "service-250.json")
-            if service_config["routes"]["ask"] != ["qwen-flash"]:
+            if experiment:
+                service_config = read(Path(experiment["serviceConfig"]))
+            else:
+                service_config = read(PRIVATE / "service-250.json")
+            if not experiment and service_config["routes"]["ask"] != ["qwen-flash"]:
                 raise ValueError("基线 ask 路由与评测约定不同")
-            if model == "qwen-plus":
+            if not experiment and model == "qwen-plus":
                 service_config["models"][model] = read(PRIVATE / "model-plus-250.json")
             service_config["routes"]["ask"] = [model]
             if "ask" in service_config["models"][model].get("thinking", {}).get("purposes", []):
@@ -284,7 +316,7 @@ def run(strategy, service, skip_digest=False, holdout=False, compare_249=False, 
                          switches={"strategy": strategy} if module == "ask" else {"includeContext": False})
             if module == "ask" and strategy == "tools":
                 draft["params"]["maxToolCalls"] = 3
-            if not group and not compare_249 and module == "ask" and strategy == "plan" and (PRIVATE / "candidate.json").exists():
+            if not experiment and not group and not compare_249 and module == "ask" and strategy == "plan" and (PRIVATE / "candidate.json").exists():
                 candidate = read(PRIVATE / "candidate.json")
                 for field in ("params", "prompts"):
                     draft[field] = candidate[field]
@@ -303,7 +335,12 @@ def run(strategy, service, skip_digest=False, holdout=False, compare_249=False, 
                                           "-a", "dev", "-w"], stderr=subprocess.DEVNULL).decode().strip()
         child = dict(env, UPSTREAM_API_KEY=secret, DASHSCOPE_WORKSPACE_ID=url.hostname.split(".")[0],
                      UPSTREAM_TIMEOUT_MS="120000")
-        server = subprocess.Popen(["node", service / "src/server.ts"], cwd=work, env=child, stdout=subprocess.PIPE,
+        node = ["node"]
+        if experiment:
+            child.update(SMOKE_CHAT_ENDPOINT=base.rstrip("/") + "/compatible-mode/v1/chat/completions",
+                         SMOKE_CHAT_MODEL=model, SMOKE_ROUTE_LOG=str(directory / "route.jsonl"))
+            node.extend(["--import", HERE / "check-route.mjs"])
+        server = subprocess.Popen([*node, service / "src/server.ts"], cwd=work, env=child, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, text=True)
         try:
             banner = server.stdout.readline()
@@ -316,11 +353,12 @@ def run(strategy, service, skip_digest=False, holdout=False, compare_249=False, 
                 wallet, = conn.execute("SELECT wallet FROM devices WHERE id=?", (device,)).fetchone()
             cli("wallet", "adjust", wallet, "10000", "本地联调")
             replay(directory, config)
-            verify(directory, suite, env["SERVICE_DB_PATH"], cli, model)
+            verify(directory, suite, env["SERVICE_DB_PATH"], cli, model, observations_only=bool(experiment))
             print(f"统计已核对 {run_id}", flush=True)
         finally:
             server.terminate()
             server.wait(timeout=15)
+    return directory
 
 
 if __name__ == "__main__":
@@ -334,9 +372,22 @@ if __name__ == "__main__":
     parser.add_argument("--offline-replay", type=Path, help="用目录中的快照、题目和固定响应离线回放")
     parser.add_argument("--profile", type=Path, help="覆盖本次问问档案的 JSON 文件")
     parser.add_argument("--service", type=Path, default=Path.home() / "Developer/taosheng-service")
+    parser.add_argument("--matrix", type=Path, help="读取私有分组、输入和服务配置")
+    parser.add_argument("--case-group", help="私有分组表中的组名")
+    parser.add_argument("--probe", action="store_true", help="用空快照和合成问题检查分组连通性")
     args = parser.parse_args()
     profile = read(args.profile) if args.profile else None
-    if args.offline_replay:
+    if args.matrix:
+        matrix = read(args.matrix)
+        if args.case_group not in matrix["groups"] or args.probe == args.holdout:
+            parser.error("请选择有效分组，以及 --probe 或 --holdout 之一")
+        if args.profile or args.group_250 or args.compare_249 or args.offline_replay:
+            parser.error("分组评测的配置由私有分组表指定")
+        matrix["selected"] = args.case_group
+        run(None, args.service.resolve(), skip_digest=True, experiment=matrix, probe=args.probe)
+    elif args.case_group or args.probe:
+        parser.error("分组参数需要 --matrix")
+    elif args.offline_replay:
         scripted_replay(args.offline_replay.resolve(), profile)
     else:
         run(args.strategy, args.service.resolve(), args.skip_digest or args.strategy == "deepseek",

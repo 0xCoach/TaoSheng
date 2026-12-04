@@ -113,6 +113,13 @@ class AskSmoke247Test {
                     lock.writeText(dir.name + "\n")
                 }
                 for (case in suite.getJSONArray("ask").objects()) {
+                    // 单题超过 3 分钟时记下各线程调用栈，便于定位卡住的位置；不打断运行。
+                    val watchdog = Thread {
+                        try { Thread.sleep(180_000) } catch (_: InterruptedException) { return@Thread }
+                        File(dir, "stuck-${case.getString("id")}.txt").writeText(Thread.getAllStackTraces().entries
+                            .joinToString("\n\n") { (t, st) -> "${t.name} ${t.state}\n" + st.joinToString("\n") { "  at $it" } })
+                    }.apply { isDaemon = true; start() }
+                    try {
                     val parent = case.optString("after")
                     val history = if (parent.isEmpty()) emptyList() else histories.getValue(parent)
                     val question = case.getString("question")
@@ -219,6 +226,7 @@ class AskSmoke247Test {
                         .put("requestIds", JSONArray(ids)).put("metrics", metrics).put("localOutcome", outcome)
                         .put("report", label ?: JSONObject.NULL).put("error", answer.error ?: JSONObject.NULL)
                     output.appendText(row.toString() + "\n")
+                    } finally { watchdog.interrupt() }
                 }
                 for (case in suite.getJSONArray("digest").objects()) {
                     requireNotNull(service)

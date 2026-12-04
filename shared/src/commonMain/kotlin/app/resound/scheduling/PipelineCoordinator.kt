@@ -22,16 +22,16 @@ object PipelineModes {
 
 interface PipelineStages {
     suspend fun transcribe(retryFailed: Boolean): Boolean
-    suspend fun voiceprint(): Boolean
+    suspend fun scheduleVoiceprint()
     suspend fun organize(force: Boolean, manual: Boolean): DigestOutcome
 }
 
-data class PipelineResult(val transcribeRetry: Boolean = false, val voiceprintRetry: Boolean = false,
+data class PipelineResult(val transcribeRetry: Boolean = false,
                           val digest: DigestOutcome = DigestOutcome.NothingToDo) {
-    val retry: Boolean get() = transcribeRetry || voiceprintRetry || digest is DigestOutcome.Retryable
+    val retry: Boolean get() = transcribeRetry || digest is DigestOutcome.Retryable
     val blocked: Boolean get() = digest is DigestOutcome.NeedsUser
     val reason: String get() = listOfNotNull(
-        "转写未完成".takeIf { transcribeRetry }, "声纹未完成".takeIf { voiceprintRetry },
+        "转写未完成".takeIf { transcribeRetry },
         when (val result = digest) {
             is DigestOutcome.Retryable -> result.reason
             is DigestOutcome.NeedsUser -> result.reason
@@ -44,7 +44,6 @@ class PipelineCoordinator(private val stages: PipelineStages, private val elapse
     suspend fun run(mode: String, manual: Boolean, skip: String?,
                     timing: (String, Long) -> Unit): PipelineResult {
         var transcribeRetry = false
-        var voiceprintRetry = false
         var digest: DigestOutcome = DigestOutcome.NothingToDo
         suspend fun <T> measured(name: String, block: suspend () -> T): T {
             val start = elapsed()
@@ -53,12 +52,12 @@ class PipelineCoordinator(private val stages: PipelineStages, private val elapse
         }
         selectStages(mode, skip, {
             transcribeRetry = measured("转写") { stages.transcribe(PipelineModes.retryFailed(mode)) }
-            voiceprintRetry = measured("声纹") { stages.voiceprint() }
+            stages.scheduleVoiceprint()
         }, {
             digest = measured("整理") { stages.organize(PipelineModes.force(mode, manual), manual) }
         })
         currentCoroutineContext().ensureActive()
-        return PipelineResult(transcribeRetry, voiceprintRetry, digest)
+        return PipelineResult(transcribeRetry, digest)
     }
 
     companion object {

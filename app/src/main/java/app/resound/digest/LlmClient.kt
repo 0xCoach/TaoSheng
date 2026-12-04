@@ -124,11 +124,13 @@ class LlmClient(
     }
 
     private fun official() = officialLlm ?: throw OfficialException(OfficialError.FeatureDisabled)
-    suspend fun chatJson(preset: LlmPreset, key: String, system: String, user: String, thinking: Boolean = false): LlmReply =
-        jsonRequest(preset, key, system, user, thinking, probe = kotlin.coroutines.coroutineContext[app.resound.net.LlmProbeRequest] != null)
+    suspend fun chatJson(preset: LlmPreset, key: String, system: String, user: String, thinking: Boolean = false,
+                         onReply: suspend (LlmReply) -> Unit = {}): LlmReply =
+        jsonRequest(preset, key, system, user, thinking, probe = kotlin.coroutines.coroutineContext[app.resound.net.LlmProbeRequest] != null, onReply = onReply)
     suspend fun probeJson(preset: LlmPreset, key: String, system: String, user: String): LlmReply =
         jsonRequest(preset, key, system, user, thinking = false, probe = true)
-    private suspend fun jsonRequest(preset: LlmPreset, key: String, system: String, user: String, thinking: Boolean, probe: Boolean): LlmReply = withContext(Dispatchers.IO) {
+    private suspend fun jsonRequest(preset: LlmPreset, key: String, system: String, user: String, thinking: Boolean, probe: Boolean,
+                                    onReply: suspend (LlmReply) -> Unit = {}): LlmReply = withContext(Dispatchers.IO) {
         val t = kotlin.coroutines.coroutineContext[LlmResponseTrace]
             ?: runCatching { diagnostics?.start("其他/模型检测", preset) }.onFailure {
                 FailureNotes.record("digest/LlmClient.kt:72", it)
@@ -147,11 +149,13 @@ class LlmClient(
                     else client.chat(preset, key, requestHeaders(preset), system, user, thinking, trace(t))
                 }
             }
+            // 官方服务按点数计费，token 不计入用量（点数明细在官方服务页）
+            val result = if (preset.id == OfficialLlmProvider.ID) LlmReply(reply.content, 0, 0, diagnostics = t, reasoningChars = reasoningChars)
+            else LlmReply(reply.content, reply.promptTokens, reply.completionTokens, diagnostics = t, reasoningChars = reasoningChars, cachedTokens = reply.cachedTokens)
+            onReply(result)
             t?.complete()
             if (!probe) recordConnection(preset)
-            // 官方服务按点数计费，token 不计入用量（点数明细在官方服务页）
-            if (preset.id == OfficialLlmProvider.ID) LlmReply(reply.content, 0, 0, diagnostics = t, reasoningChars = reasoningChars)
-            else LlmReply(reply.content, reply.promptTokens, reply.completionTokens, diagnostics = t, reasoningChars = reasoningChars, cachedTokens = reply.cachedTokens)
+            result
         } catch (e: Throwable) {
             val safe = safeError(e, preset.id == OfficialLlmProvider.ID)
             t?.complete(safe)

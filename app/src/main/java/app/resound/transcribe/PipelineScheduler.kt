@@ -91,7 +91,7 @@ internal class PipelineScheduler(private val app: ResoundApp) {
                         currentCoroutineContext().ensureActive()
                         if (due != null) {
                             // 本轮主动攒批时，前置阶段的重试不能把下一次整理提前到退避时间。
-                            val scheduledResult = if (intervalDeferred) result.copy(transcribeRetry = false, voiceprintRetry = false) else result
+                            val scheduledResult = if (intervalDeferred) result.copy(transcribeRetry = false) else result
                             store.save(due.mode, PipelineRunRules.completed(requireNotNull(before), started, System.currentTimeMillis(), scheduledResult))
                             if (PipelineRunRules.consumeTicket(result)) due.ticket?.let {
                                 (AppGraph.digestTiming as AndroidDigestTiming).completeTimed(it)

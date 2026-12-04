@@ -1,5 +1,7 @@
 package app.resound.digest
 
+import app.resound.transcribe.TranscribeWork
+
 import android.app.AlarmManager
 import android.app.Application
 import android.content.Context
@@ -121,11 +123,9 @@ class DigestTiming053Test {
             scheduler.settingsChanged(scope)
             scope.coroutineContext[Job]!!.children.toList().joinAll()
             assertTrue(app.resound.transcribe.TranscribeWork.MANUAL_DIGEST in manager.getWorkInfoById(first.id).get()!!.tags)
-            scheduler.runNow()
-            withTimeout(3000) {
-                while (manager.getWorkInfosForUniqueWork(TranscribeScheduler.IMMEDIATE).get().single().id == first.id) delay(10)
-            }
-            assertFalse(app.resound.transcribe.TranscribeWork.MANUAL_DIGEST in manager.getWorkInfosForUniqueWork(TranscribeScheduler.IMMEDIATE).get().single().tags)
+            assertEquals(NetworkType.NOT_REQUIRED, first.constraints.requiredNetworkType)
+            assertFalse(TranscribeWork.request(androidx.work.Data.EMPTY, emptySet()).manual)
+            assertTrue(TranscribeWork.request(androidx.work.workDataOf(TranscribeWork.MODE to TranscribeWork.MODE_FULL), emptySet()).manual)
         } finally { scope.cancel(); manager.cancelAllWork().result.get(); WorkManagerTestInitHelper.closeWorkDatabase() }
     }
 

@@ -62,10 +62,10 @@ class DigestProgressTest {
         try {
             seed(db); var calls = 0
             val runner = runner(db) { if (++calls == 2) throw LlmException(LlmError.Network); success() }
-            assertTrue(runner.run())
+            assertTrue(runner.runOutcome() is app.resound.digest.core.DigestOutcome.NeedsUser)
             assertEquals(DigestRunner.MAX_LINES, runner.progress.value.done); assertEquals(DigestRunner.MAX_LINES + 1, runner.progress.value.total)
             assertEquals(1, db.memory().undigestedLines().size)
-            assertFalse(runner.running.value); assertEquals(LlmError.Network.human, runner.last.value.second)
+            assertFalse(runner.running.value); assertTrue(runner.last.value.second.orEmpty().contains("重试整理"))
         } finally { db.close() }
     }
     @Test fun cancellationClearsRunningWithoutFakeProgress() = runBlocking {

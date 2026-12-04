@@ -39,28 +39,18 @@ class DigestSplitRetryTest {
 
     private fun reply(title: String) = LlmReply("""{"events":[{"from":1,"to":20,"title":"$title"}],"items":[]}""", 1, 1)
 
-    @Test fun malformedBatchRetriesBothHalvesWithSeparateIdentitiesInSameRun() = runBlocking {
-        val prefs = context.getSharedPreferences("digest-state", 0)
-        val calls = mutableListOf<List<Long>>()
-        val identities = mutableListOf<String>()
-        val runner = runner { _, _, _, _ ->
-            val ids = prefs.getString("inflight-lines", "")!!.split(',').map(String::toLong)
-            calls += ids
-            identities += prefs.getString("inflight", null)!!
-            assertEquals(0, prefs.getInt("fail-1", 0))
-            assertEquals(0, prefs.getInt("fail-21", 0))
-            assertTrue(db.memory().pendingDigests().isEmpty())
-            if (ids.size == 40) LlmReply("""{"events":[""", 1, 1) else reply("新事件${ids.first()}")
+    @Test fun malformedReplyIsReparsedLocallyAndDoesNotBlockAnotherBatch() = runBlocking {
+        var calls = 0
+        val digest = runner { _, _, _, _ ->
+            calls++
+            if (calls == 1) LlmReply("""{"events":[""", 1, 1) else reply("后续")
         }
-        assertFalse(runner.run())
-        assertEquals(listOf(lines, lines.take(20), lines.drop(20)).map { batch -> batch.map { it.id } }, calls)
-        assertEquals(3, identities.distinct().size)
-        assertTrue(identities.all { it.startsWith("batch-v2:") })
-        assertEquals(listOf("新事件1", "新事件21"), db.redoData().events(0, 50_000).sortedBy { it.startAt }.map { it.title })
-        assertTrue(db.memory().undigestedLines().isEmpty())
-        assertTrue(db.memory().pendingDigests().isEmpty())
-        assertFalse(prefs.contains("inflight"))
-        assertNull(runner.last.value.second)
+        assertTrue(digest.run())
+        db.transcribe().insertLines(listOf(lines.last().copy(id = 41, startAt = 2_000_000, endAt = 2_001_000)))
+        assertTrue(digest.run())
+        assertEquals(2, calls)
+        assertEquals(40, db.memory().undigestedCount())
+        assertEquals(1, db.memory().pendingDigests().size)
     }
 
     @Test fun failedParentIsNotResentAndLeafKeepsThreeAttempts() = runBlocking {
@@ -111,19 +101,14 @@ class DigestSplitRetryTest {
         assertTrue(db.memory().undigestedLines().isEmpty())
     }
 
-    @Test fun minimumSlowBatchRemainsPendingEvenAfterThreeRunsAndHasSlowModelHint() = runBlocking {
-        val prefs = context.getSharedPreferences("digest-state", 0)
-        val calls = mutableListOf<Int>()
+    @Test fun timeoutLeavesOriginalBatchForExplicitRetry() = runBlocking {
+        var calls = 0
         val digest = runner { _, _, _, _ ->
-            calls += prefs.getString("inflight-lines", "")!!.split(',').size
+            calls++
             throw LlmException(LlmError.TooSlow)
         }
-        repeat(3) { assertTrue(digest.run()) }
-        assertEquals(listOf(40, 20, 40, 20, 40, 20), calls)
-        assertEquals(40, db.memory().undigestedLines().size)
-        assertEquals(0, prefs.getInt("fail-1", 0)); assertFalse(prefs.contains("inflight"))
-        assertEquals(SLOW_MODEL_TEXT, digest.last.value.second)
-        assertTrue(db.memory().pendingDigests().isEmpty())
+        repeat(3) { assertTrue(digest.runOutcome() is app.resound.digest.core.DigestOutcome.NeedsUser) }
+        assertEquals(1, calls)
+        assertEquals(lines.size, db.memory().undigestedCount())
     }
-
 }

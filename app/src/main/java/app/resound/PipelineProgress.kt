@@ -6,7 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 /**
- * 后台这一轮（转写 → 识别说话人 → 整理 → 技能卡片）走到哪一步、进度多少。
+ * 后台这一轮（转写 → 整理 → 技能卡片）走到哪一步、进度多少。
  * 首页“现在整理”据此逐步显示，免得以为卡死。只存本进程内存，进程重启即清空。
  */
 object PipelineProgress {

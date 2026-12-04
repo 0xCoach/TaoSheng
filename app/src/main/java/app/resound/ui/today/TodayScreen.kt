@@ -483,17 +483,16 @@ private fun Header(date: LocalDate, themeMode: ThemeMode, onThemeMode: (ThemeMod
 
 /** 这一轮走到哪一步：第几步、做什么、做到第几段。转写段数在 runner 刚开始时可能还没报，先用转写队列的数 */
 internal fun stageLine(p: app.resound.PipelineProgress.State, runDone: Int, runTotal: Int): String {
-    val steps = Stage.Digest.step
     return when (val stage = p.stage) {
         null -> ""
         Stage.Queued -> "已排队 · ${p.detail ?: "马上开始…"}"
         Stage.Transcribe -> {
             val total = if (p.total > 0) p.total else runTotal
             val done = if (p.total > 0) p.done else runDone
-            "第 1/$steps 步 · 转写录音" + if (total > 0) " ${minOf(done + 1, total)}/$total 段" else ""
+            "正在转写录音" + if (total > 0) " ${minOf(done + 1, total)}/$total 段" else ""
         }
-        Stage.Voiceprint -> "第 2/$steps 步 · 识别说话人" + if (p.total > 0) " ${minOf(p.done + 1, p.total)}/${p.total} 段" else ""
-        Stage.Digest -> "第 3/$steps 步 · ${stage.title}"
+        Stage.Voiceprint -> "正在识别说话人" + if (p.total > 0) " ${minOf(p.done + 1, p.total)}/${p.total} 段" else ""
+        Stage.Digest -> stage.title
         Stage.Skills -> "收尾 · ${stage.title}"
     }
 }

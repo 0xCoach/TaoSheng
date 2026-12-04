@@ -24,7 +24,7 @@ class RoomTranscriptRepository private constructor(private val store: Transcript
             }, { LocalDate.now().toString() },
             prefs.getLong("lastRunAt", 0).takeIf { it > 0 } to prefs.getString("lastError", null),
             { at, error -> check(prefs.edit().putLong("lastRunAt", at ?: 0).putString("lastError", error).commit()) },
-            { File(it.id).isFile }, VoiceInputMetadata::read, scheduler::runNow,
+            { File(it.id).isFile }, VoiceInputMetadata::read, scheduler::runDigestNow,
             { dao.deleteFailed(it) })
     })
     internal val clock get() = store.clock

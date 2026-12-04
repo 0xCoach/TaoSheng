@@ -3,6 +3,8 @@ package app.resound.transcribe
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.SystemClock
+import app.resound.voiceprint.PendingVoiceprintWork
+import app.resound.diagnostics.FailureNotes
 import app.resound.AppGraph
 import app.resound.PipelineProgress
 import app.resound.PipelineProgress.Stage
@@ -48,14 +50,10 @@ internal class AndroidPipeline(
         return app.transcribeRunner.run(retryLocalFailures = retryFailed)
     }
 
-    override suspend fun voiceprint(): Boolean {
-        var retry = false
-        if (app.voiceprintRepository.hasPending()) {
-            PipelineProgress.stage(Stage.Voiceprint)
-            retry = app.voiceprintRepository.run(PipelineProgress::progress)
-        }
-        app.voiceprintRepository.cleanupAudio()
-        return retry
+    override suspend fun scheduleVoiceprint() {
+        try { PendingVoiceprintWork.enqueue(app) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { FailureNotes.record("voiceprint/安排后台处理", e) }
     }
 
     override suspend fun organize(force: Boolean, manual: Boolean): DigestOutcome {
@@ -63,7 +61,6 @@ internal class AndroidPipeline(
         val result = app.voiceprintRepository.withStableResults {
             app.digestRunner.runOutcome(force, manual, foreground = mode == FOREGROUND_DIGEST, onIntervalDeferred = onIntervalDeferred)
         }
-        app.voiceprintRepository.cleanupAudio()
         if (AppGraph.isLlmBalanceReady) {
             try { AppGraph.llmBalance.refresh() }
             catch (e: CancellationException) { throw e }

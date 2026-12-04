@@ -187,15 +187,22 @@ class VoiceprintRepositoryTest {
         assertNotNull(db.transcribe().segment(segment.id).voiceprintProcessedAt)
         assertTrue(db.voiceprint().lines(segment.id).all { it.speakerScore == 1f }) // 音频已删仍可复用缓存。
     }
-    @Test fun digestWaitsForWholeSessionOnlyWhenReadyIncludingForceRun() = runBlocking {
+    @Test fun backgroundScanIncludesImportedChannelWithoutDiarization() = runBlocking {
+        val (segment, _) = segment()
+        db.transcribe().update(segment.copy(sourceId = "import", separateSpeakers = false, importChannel = 0))
+        assertTrue(db.voiceprint().hasPending())
+        assertFalse(repository.run())
+        assertNotNull(db.transcribe().segment(segment.id).voiceprintProcessedAt)
+    }
+    @Test fun digestUsesCompletedTranscriptWhileVoiceprintIsPending() = runBlocking {
         val (segment, lines) = segment()
         val client = LlmClient()
         val digest = DigestRunner(context, db.memory(), client, AndroidDigestSettings(context, client), { "" }, { true },
-            now = { clock }, voiceprintReady = repository::isReady)
+            now = { clock })
         assertTrue(digest.closed(lines, true))
-        enroll(); assertFalse(digest.closed(lines, true))
+        enroll(); assertTrue(digest.closed(lines, true))
         repository.run(); assertTrue(digest.closed(lines, true))
-        db.voiceprint().invalidate(); assertFalse(digest.closed(lines, false))
+        db.voiceprint().invalidate(); assertTrue(digest.closed(lines, false))
         assertEquals(1, db.memory().voiceprintPending(listOf(segment.id)))
         Unit
     }

@@ -43,7 +43,7 @@ class PipelinePersistence189Test {
         assertTrue(dump.contains("转写=20ms")); assertTrue(dump.contains("整理=30ms"))
     }
 
-    @Test fun replyNotPersistedIsReplayedInMemoryWithoutSecondPayment() = runBlocking {
+    @Test fun stagingFailureReplaysDurableFallbackAfterRestartWithoutSecondPayment() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java)
             .setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).allowMainThreadQueries().build()
@@ -55,14 +55,14 @@ class PipelinePersistence189Test {
             db.testSql.execSQL("CREATE TRIGGER fail_pending BEFORE INSERT ON digest_pending BEGIN SELECT RAISE(ABORT, 'test storage failure'); END")
             var calls = 0
             val client = LlmClient()
-            val runner = DigestRunner(context, db.memory(), client, AndroidDigestSettings(context, client),
+            fun runner() = DigestRunner(context, db.memory(), client, AndroidDigestSettings(context, client),
                 { "测试" }, { true }, now = { 3_600_000 }, readKey = { "synthetic" },
                 request = { _, _, _, _ -> calls++; LlmReply("""{"events":[],"items":[]}""", 1, 1) })
-            assertTrue(runner.run(force = true))
-            assertEquals(1, calls); assertTrue(prefs.contains("inflight"))
+            assertTrue(runner().run(force = true))
+            assertEquals(1, calls); assertTrue(prefs.all.keys.any { it.startsWith("reply/") })
             assertTrue(db.memory().pendingDigests().isEmpty())
             db.testSql.execSQL("DROP TRIGGER fail_pending")
-            assertFalse(runner.run(force = true))
+            assertFalse(runner().run(force = true))
             assertEquals(1, calls); assertFalse(prefs.contains("inflight"))
             assertTrue(db.memory().undigestedLines().isEmpty())
         } finally { db.close(); prefs.edit().clear().commit() }

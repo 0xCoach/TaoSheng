@@ -56,14 +56,21 @@ internal data class PushMessage(val title: String, val body: String, val topic: 
 }
 
 /** 不跟随跳转，不保留原始异常及响应。所有多步骤请求也走同一安全 HTTP 层。 */
+internal interface SubscriptionDelivery {
+    suspend fun send(kind: PushKind, format: PushFormat, values: Map<String, String>, message: PushMessage): Result<Unit>
+    fun syncFolder(values: Map<String, String>, state: PushSyncState, files: Map<String, String>, category: Boolean,
+                   now: Long, limit: Int = 20, partial: Boolean = false): SyncBatch
+    fun deleteNotionDay(values: Map<String, String>, date: String)
+}
+
 internal class PushTransport(private val client: OkHttpClient = OkHttpClient(), private val smtp: SmtpSender = SmtpSender(),
     private val now: () -> Long = System::currentTimeMillis,
-    private val localFolder: (Map<String, String>) -> LocalFolderStorage = { throw PushFailure("文件夹不可用，请重新选择") }) {
+    private val localFolder: (Map<String, String>) -> LocalFolderStorage = { throw PushFailure("文件夹不可用，请重新选择") }) : SubscriptionDelivery {
     private val http = PushHttp(client)
     private val notion = NotionPush(http)
     private val ima = ImaPush(http)
     private val folder = MarkdownFolderPush(http)
-    internal fun syncFolder(values: Map<String, String>, state: PushSyncState, files: Map<String, String>, category: Boolean, now: Long, limit: Int = 20,partial:Boolean=false): SyncBatch {
+    override fun syncFolder(values: Map<String, String>, state: PushSyncState, files: Map<String, String>, category: Boolean, now: Long, limit: Int, partial: Boolean): SyncBatch {
         return classified(values) {
             val local = values["treeUri"] != null
             PushFields.validate(if (local) PushKind.LocalFolder else PushKind.MarkdownFolder, values)
@@ -72,7 +79,7 @@ internal class PushTransport(private val client: OkHttpClient = OkHttpClient(), 
         }
     }
     internal fun checkLocalFolder(values: Map<String, String>) { classified(values) { localFolder(values).probe() } }
-    internal fun deleteNotionDay(values: Map<String, String>, date: String) {
+    override fun deleteNotionDay(values: Map<String, String>, date: String) {
         classified(values) {
             notion.send(values, PushFormat.Markdown, PushMessage("", "", PushTopic.DailyMemory, null, now(),
                 memory = JSONObject().put("date", date).put("markdown", "")), archiveOnly = true)
@@ -180,7 +187,7 @@ internal class PushTransport(private val client: OkHttpClient = OkHttpClient(), 
         }
         return builder.post(body).build()
     }
-    suspend fun send(kind: PushKind, format: PushFormat, values: Map<String, String>, message: PushMessage): Result<Unit> = withContext(Dispatchers.IO) {
+    override suspend fun send(kind: PushKind, format: PushFormat, values: Map<String, String>, message: PushMessage): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             PushFields.validate(kind, values)
             when (kind) {

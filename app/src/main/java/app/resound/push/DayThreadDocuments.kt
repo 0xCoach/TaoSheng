@@ -33,6 +33,12 @@ internal fun dayThreadPayload(thread: DayThread, zones: ZoneHistory): JSONObject
 }
 
 internal data class PreparedDay(val date: LocalDate, val thread: DayThread, val section: String, val hash: String, val segments: Set<Long>, val recordingRanges: Map<Long, RecordingSpan> = emptyMap())
+internal fun publicationThreadDates(due: List<LocalDate>, saved: JSONObject?, changed: Set<LocalDate>?, today: LocalDate): List<LocalDate> {
+    val archived = if (changed == null) saved?.keys()?.asSequence()?.map(LocalDate::parse)?.toList().orEmpty()
+        else changed.filter { saved?.has(it.toString()) == true }
+    return (due + archived).distinct().filter { it < today }
+}
+
 internal suspend fun prepareDayThreads(
     files: MutableMap<String, String>, state: PushSyncState, channel: PushChannel, raw: PushSnapshot,
     today: LocalDate, hour: Int, zones: ZoneHistory,
@@ -41,11 +47,10 @@ internal suspend fun prepareDayThreads(
 ): List<PreparedDay> {
     val saved = state.json.optJSONObject("dayThreads") ?: JSONObject()
     val eligible = DayThreadPolicy.eligible(channel.kind, channel.subscription)
-    val dates = if (eligible) (DayThreadPolicy.dates(today.toKotlinLocalDate(), hour, !state.json.optBoolean("dayThreadInitialized"))
-        .map { LocalDate.parse(it.toString()) } + (changed?.filter { saved.has(it.toString()) } ?: saved.keys().asSequence().map(LocalDate::parse).toList())).distinct() else emptyList()
+    val due = DayThreadPolicy.dates(today.toKotlinLocalDate(), hour, !state.json.optBoolean("dayThreadInitialized"))
+        .map { LocalDate.parse(it.toString()) }
     val prepared = mutableListOf<PreparedDay>()
-    for (date in dates) {
-        if (date >= today) continue
+    for (date in if (eligible) publicationThreadDates(due, saved, changed, today) else emptyList()) {
         val previous = saved.optJSONObject(date.toString())
         val frozen = previous != null && !DayThreadPolicy.mutable(date.toKotlinLocalDate(), today.toKotlinLocalDate())
         val input = source(date, raw, channel.subscription, zones, frozen)

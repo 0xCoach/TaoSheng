@@ -56,6 +56,7 @@ internal object PushDiagnostics {
             (300..599).map { PushErrors.status(it, channel.kind == PushKind.MarkdownFolder) })
             .firstOrNull { error == it || error.startsWith("$it；") }
         val safe = when {
+            error.matches(Regex("""[0-9]{4}-[0-9]{2}-[0-9]{2} 的记忆文档缺少事件，已暂缓发送""")) -> error
             fixed != null -> fixed
             error == PushErrors.INVALID_RESPONSE -> error
             error.matches(Regex("本地有 [0-9]+ 条记录格式异常，无法生成推送内容")) -> error

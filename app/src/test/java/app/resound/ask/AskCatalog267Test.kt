@@ -352,10 +352,16 @@ class AskCatalog267Test {
 
     private fun assertEnvelope(id: String, page: Obj) {
         assertEquals(id, page.getString("source"))
-        val keys = setOf("source","status","total","shown","list","listComplete","nextCursor","results")
+        val keys = setOf("source","status","total","shown","list","listComplete","nextCursor","results","queryId","repeatedOf","notice")
         assertTrue(id, keys.containsAll(page.keys()))
-        assertTrue(id, page.getString("status") in setOf("found","truncated","not_found","disabled","privacy_off","no_permission","no_coverage"))
+        val status = page.getString("status")
+        assertTrue(id, status in setOf("found","truncated","not_found","disabled","privacy_off","no_permission","no_coverage","repeated"))
         val rows = page.getJSONArray("results")
+        if (status == "repeated") {
+            assertTrue(id,page.getInt("repeatedOf") > 0)
+            assertTrue(id,page.getString("notice").isNotBlank())
+            assertEquals(id,0,rows.length())
+        }
         assertEquals(id,(0 until rows.length()).count { rows.getJSONObject(it).has("ref") },page.getInt("shown"))
         fun inspect(value: Any) {
             when (value) {

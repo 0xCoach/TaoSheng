@@ -15,16 +15,20 @@ import kotlinx.coroutines.currentCoroutineContext
 class AskFlow269Test {
     private val started = CompletableDeferred<Unit>()
     private val records = mutableListOf<String>()
+    private val readLimits = mutableListOf<Int>()
+    private var alphaSize = 1
     private var requireParallel = false
     private fun provider(id: String) = object : AskSourceProvider {
-        override val info = AskSourceInfo(id,id,id,setOf(id),"at","idx",CollectionMode.OnDemand,filters=listOf(AskFilter.Speaker))
+        override val info = AskSourceInfo(id,id,id,setOf(id),"at","idx",CollectionMode.OnDemand,
+            filters=listOf(AskFilter.Speaker, AskFilter.Place))
         override suspend fun status() = SourceStatus()
         override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage {
             if (requireParallel && id == "alpha") started.await()
             if (id == "beta") started.complete(Unit)
             records += id
-            val record = AskSource(id,7,0,"合成条目",id)
-            return AskPage(listOf(AskRecord(record)))
+            readLimits += limit
+            val size = if (id == "alpha") alphaSize else 1
+            return AskPage(List(minOf(limit,size)) { AskRecord(AskSource(id,7L+it,0,"合成条目",id)) },size > limit)
         }
         override suspend fun stats(range: AskRange, filters: Obj) = AskPage(emptyList())
     }
@@ -103,7 +107,11 @@ class AskFlow269Test {
                     val format=currentCoroutineContext()[AskResponseFormat]?.format
                     val response=when (calls++) {
                         0 -> { assertTrue(format.toString().contains("needsLookup")); plans }
-                        in 1..limit -> { assertTrue(format.toString().contains("queries")); """{"queries":[$beta,$alpha]}""" }
+                        in 1..limit -> {
+                            assertTrue(format.toString().contains("queries"))
+                            val newQuery = Obj(beta).put("keywords",Arr(listOf("词$calls")))
+                            """{"queries":[$newQuery,$alpha]}"""
+                        }
                         else -> { assertNull(format); "条目[^1]" }
                     }
                     delta(response)
@@ -115,6 +123,114 @@ class AskFlow269Test {
             val rounds=trace.getJSONArray("rounds")
             assertTrue((0 until rounds.length()).all { rounds.getJSONObject(it).getJSONArray("queries").length()==1 })
         }
+    }
+
+    @Test fun allRepeatedQueriesGoStraightToAnswerWithTheOriginalReferenceInBothDeliveries() = runTest {
+        val initial = Obj(alpha).put("limit",2).put("keywords",Arr(listOf("甲","丙")))
+            .put("filters",Obj().put("speaker","甲").put("place","甲地"))
+        val repeated = Obj(alpha).put("from","2026-01-03 00:00").put("to","2026-01-03 23:59").put("limit",4)
+            .put("keywords",Arr(listOf("丙","甲","丙"))).put("synonyms",Arr(listOf("乙","乙")))
+            .put("filters",Obj().put("place","甲地").put("speaker","甲"))
+        for (delivery in AskDelivery.entries) {
+            records.clear()
+            var calls = 0
+            fun queries(rows: List<Obj>, planning: Boolean = false) = if (delivery == AskDelivery.tools) {
+                reply("",rows.mapIndexed { index, row -> tool("q$index","query_source",row.toString()) })
+            } else {
+                val envelope = Obj().put("queries",Arr(rows))
+                if (planning) envelope.put("needsLookup",true).put("followUp",false)
+                reply(envelope.toString(),emptyList())
+            }
+            val answer = run(AskModelProfile(delivery=delivery,constrainedOutput=true,maxSupplementRounds=3),
+                AskModel { messages, tools, _, _ ->
+                    val format = currentCoroutineContext()[AskResponseFormat]
+                    when (calls++) {
+                        0 -> queries(listOf(initial),planning=true)
+                        1 -> {
+                            if (delivery == AskDelivery.tools) assertTrue("query_source" in tools) else assertNotNull(format)
+                            queries(listOf(repeated,Obj(repeated.toString()).put("limit",1)))
+                        }
+                        2 -> {
+                            assertEquals("[]",tools)
+                            assertNull(format)
+                            val wire = Arr(messages)
+                            val sections = wire.getJSONObject(wire.length()-1).getString("content").split("\n\n")
+                            val signals = Obj(sections.single { it.startsWith("{\"queryStatus\"") }).getJSONArray("queryStatus")
+                            val original = Obj(sections.single { it.startsWith("{\"source\"") })
+                            val queryId = signals.getJSONObject(0).getInt("queryId")
+                            assertEquals(queryId,original.getInt("queryId"))
+                            for (index in 1..2) {
+                                val signal = signals.getJSONObject(index)
+                                assertEquals(setOf("source","status","shown","results","repeatedOf","notice"),signal.keys())
+                                assertEquals("repeated",signal.getString("status"))
+                                assertEquals(queryId,signal.getInt("repeatedOf"))
+                                assertEquals(0,signal.getInt("shown"))
+                                assertEquals(0,signal.getJSONArray("results").length())
+                                assertTrue("改换查询条件或直接作答" in signal.getString("notice"))
+                            }
+                            reply("条目[^1]",emptyList())
+                        }
+                        else -> error("全重复后直接作答")
+                    }
+                })
+            assertNull(answer.error)
+            assertEquals("alpha",answer.sources.single().kind)
+            assertEquals(listOf("alpha"),records)
+            assertEquals(0,trace.getInt("supplementRounds"))
+            assertEquals(3,trace.getInt("modelCalls"))
+            assertFalse(trace.optBoolean("formatError"))
+            val skipped = trace.getJSONArray("rounds").getJSONObject(1).getJSONArray("queries")
+            assertEquals(2,skipped.length())
+            assertEquals("repeated",skipped.getJSONObject(0).getString("status"))
+            assertEquals(1,skipped.getJSONObject(0).getInt("repeatedOf"))
+        }
+    }
+
+    @Test fun largerLimitRereadsOnlyTruncatedQueriesAndMixedRoundCountsOnce() = runTest {
+        alphaSize = 5
+        fun query(limit: Int) = Obj(alpha).put("limit",limit).toString()
+        var calls = 0
+        val answer = run(AskModelProfile(maxSupplementRounds=2,maxItemsPerSource=3),AskModel { messages, _, _, _ ->
+            reply(when (calls++) {
+                0 -> """{"needsLookup":true,"followUp":false,"queries":[${query(2)}]}"""
+                1 -> """{"queries":[${query(4)},${query(5)},$beta]}"""
+                2 -> """{"queries":[${query(6)},$beta]}"""
+                3 -> { assertTrue("repeated" in messages); "条目[^3]" }
+                else -> error("全重复后直接作答")
+            },emptyList())
+        })
+        assertNull(answer.error)
+        assertEquals(9L,answer.sources.single().id)
+        assertEquals(listOf("alpha","alpha","beta"),records)
+        assertEquals(listOf(2,3,2),readLimits)
+        assertEquals(1,trace.getInt("supplementRounds"))
+        val rounds = trace.getJSONArray("rounds")
+        val mixed = rounds.getJSONObject(1).getJSONArray("queries")
+        assertEquals(listOf("truncated","repeated","found"),(0..2).map { mixed.getJSONObject(it).getString("status") })
+        assertEquals(mixed.getJSONObject(0).getInt("queryId"),mixed.getJSONObject(1).getInt("repeatedOf"))
+        val skipped = rounds.getJSONObject(2).getJSONArray("queries")
+        assertEquals(mixed.getJSONObject(0).getInt("queryId"),skipped.getJSONObject(0).getInt("repeatedOf"))
+        assertEquals(mixed.getJSONObject(2).getInt("queryId"),skipped.getJSONObject(1).getInt("repeatedOf"))
+    }
+
+    @Test fun changingAnySearchConditionRunsANewQuery() = runTest {
+        val base = Obj(alpha).put("keywords",null).put("synonyms",null).toString()
+        val changed = listOf(Obj(base).put("source","beta"), Obj(base).put("to","2026-01-04"),
+            Obj(base).put("keywords",Arr(listOf("甲"))), Obj(base).put("synonyms",Arr(listOf("乙"))),
+            Obj(base).put("filters",Obj().put("speaker","乙")), Obj(base).put("mode","stats"))
+        var calls = 0
+        val answer = run(AskModelProfile(maxQueriesPerRound=6), AskModel { _, _, _, _ ->
+            reply(when (calls++) {
+                0 -> """{"needsLookup":true,"followUp":false,"queries":[$base]}"""
+                1 -> Obj().put("queries",Arr(changed)).toString()
+                else -> "条目[^1]"
+            },emptyList())
+        })
+        assertNull(answer.error)
+        assertEquals(1,trace.getInt("supplementRounds"))
+        val queries = trace.getJSONArray("rounds").getJSONObject(1).getJSONArray("queries")
+        assertEquals(6,queries.length())
+        assertTrue((0..5).all { queries.getJSONObject(it).has("queryId") })
     }
 
     @Test fun malformedSupplementAnswersFromExistingEvidenceAndNoLookupReadsNothing() = runTest {

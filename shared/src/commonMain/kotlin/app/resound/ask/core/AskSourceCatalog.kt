@@ -141,7 +141,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         val query = requireNotNull(AskQuery.parse(args, byId.keys, zone, provider.info) { _, _ -> })
         val range = query.range
         val limit = query.limit
-        val words = (query.keywords + query.synonyms).distinct().take(8)
+        val words = query.searchWords
         val mode = query.mode
         val filters = query.filters
         if (args.opt("relaxed") == true && id == "lines") filters.put("relaxed",true)

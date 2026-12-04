@@ -5,11 +5,11 @@ import app.resound.ask.AskSource
 import app.resound.net.Arr
 import app.resound.net.Obj
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
 /** 每条查询按请求顺序提交资料和 ref。
- * source 是来源；status 表示找到、截断、未找到或不可用的具体原因。
+ * source 是来源；status 表示找到、截断、未找到、不可用或重复。
+ * queryId 标记实际执行的查询；repeated 的 repeatedOf 指向该编号，notice 提示下一步。
  * total 是已知的匹配总数，shown 是实际展示的明细行数（统计摘要算一行，附注不计）。
  * list 是标题清单，listComplete 表示清单是否齐全，与明细是否截断无关。
  * nextCursor 供继续读取明细，results 存放带 ref 的明细/统计及无 ref 的来源附注。
@@ -17,20 +17,36 @@ import kotlinx.coroutines.coroutineScope
 internal fun queryResult(source: String, status: String, results: Arr = Arr(), shown: Int = 0, total: Long? = null) =
     Obj().put("source",source).put("status",status).put("total",total).put("shown",shown).put("results",results)
 
+internal const val REPEATED_QUERY = "repeated"
+
 /** 同批并行读取，按输入顺序分配出处编号。 */
 internal class AskQueryBatch(
     val reader: AskPrefetchCore, val profile: AskModelProfile, val question: String,
     val dropped: (String,String) -> Unit,
-    val observed: (String, List<Pair<AskQuery,String>>) -> Unit,
+    val observed: (String, List<Pair<AskQuery,Obj>>) -> Unit,
 ) {
     val catalog = requireNotNull(reader.catalog)
     val calendar = AskQuestionTime.parse(question,reader.today())
     private val ids = catalog.providers.map { it.info.id }.toSet()
     private var overviewSent = false
     private val counts = mutableMapOf<String,Int>()
+    private data class QueryKey(
+        val source: String, val start: Long, val end: Long, val terms: Set<String>, val searchWords: Set<String>,
+        val filters: Map<String, Any?>, val mode: String,
+    )
+    private data class Execution(val id: Int, val limit: Int, val truncated: Boolean)
+    private val executed = mutableMapOf<QueryKey,Execution>()
+    private var nextId = 1
+    var supplementRounds = 0
+        private set
     val signals = Arr()
     var hasMissing = false
         private set
+
+    private fun AskQuery.key() = QueryKey(source,range.start(reader.zone),range.end(reader.zone),
+        (keywords + synonyms).toSet(),searchWords.toSet(),filters.keys().associateWith(filters::opt),mode)
+
+    private fun AskQuery.effectiveLimit() = minOf(limit,profile.maxItemsPerSource)
 
     fun parse(input: Obj): AskQuery? {
         val raw = catalog.queryInput(input) ?: return null
@@ -71,7 +87,7 @@ internal class AskQueryBatch(
     private data class Page(val data: Obj, val refs: List<AskSource>)
 
     private suspend fun read(query: AskQuery): Page {
-        val args = query.arguments().put("limit",minOf(query.limit,profile.maxItemsPerSource))
+        val args = query.arguments().put("limit",query.effectiveLimit())
         suspend fun fetch(input: Obj): Page {
             val refs = mutableListOf<AskSource>()
             return Page(Obj(reader.search(AskSourceCatalog.TOOL,input.toString(),refs)),refs)
@@ -116,7 +132,7 @@ internal class AskQueryBatch(
         return page
     }
 
-    suspend fun collect(stage: String, queries: List<AskQuery>, context: AskContext?): AskContext {
+    suspend fun collect(stage: String, queries: List<AskQuery>, context: AskContext?, onRead: () -> Unit = {}): AskContext {
         var base = context?.withinBudget(profile.evidenceChars) ?: AskContext("",emptyList())
         if (!overviewSent && queries.none { it.filters.length() > 0 }) {
             val sources = base.currentSources.toMutableList()
@@ -132,15 +148,42 @@ internal class AskQueryBatch(
                 question, query.range.from != null || query.range.to != null))
         }
         queries.drop(selected.size).forEach { dropped(it.source,"maxQueriesPerRound") }
-        val pages = coroutineScope { selected.map { async { read(it) } }.awaitAll() }
+        val supplement = stage == "supplement"
+        val keys = selected.map { it.key() }
+        fun repetition(query: AskQuery, key: QueryKey): Execution? = executed[key]?.takeIf {
+            supplement && (!it.truncated || query.effectiveLimit() <= it.limit)
+        }
+        val hasReads = selected.indices.any { repetition(selected[it],keys[it]) == null }
+        if (hasReads) onRead()
+        val pages = coroutineScope {
+            val started = mutableSetOf<QueryKey>()
+            val reads = selected.mapIndexed { index, query ->
+                val key = keys[index]
+                // 同条件的后续补查等前一条的最终展示状态，再决定是否扩大上限。
+                if (repetition(query,key) == null && (!supplement || started.add(key))) async { read(query) } else null
+            }
+            reads.map { it?.await() }
+        }
         // 先用整批可用空间分配摘录，避免多个来源依次追加时首个来源占满预算。
-        val details = pages.flatMap { page -> page.data.rows("results").filter { it.has("ref") } }
-        val overhead = pages.sumOf { page ->
+        val prepared = pages.filterNotNull()
+        val details = prepared.flatMap { page -> page.data.rows("results").filter { it.has("ref") } }
+        val overhead = prepared.sumOf { page ->
             page.data.toString().length - page.data.rows("results").filter { it.has("ref") }.sumOf { it.toString().length } + 10
         }
         fitQuotes(details, profile.evidenceChars - base.text.length - overhead)
-        val states = mutableListOf<Pair<AskQuery,String>>()
-        for ((query,page) in selected.zip(pages)) {
+        val states = mutableListOf<Pair<AskQuery,Obj>>()
+        for ((index,query) in selected.withIndex()) {
+            val key = keys[index]
+            val repeated = repetition(query,key)
+            if (repeated != null) {
+                val signal = queryResult(query.source,REPEATED_QUERY).put("repeatedOf",repeated.id)
+                    .put("notice","与本题查询 ${repeated.id} 相同。请改换查询条件或直接作答。")
+                signals.put(signal)
+                states += query to signal
+                continue
+            }
+            val page = pages[index] ?: read(query)
+            val id = nextId++
             val rows = page.data.rows("results")
             var state = page.data.getString("status")
             hasMissing = hasMissing || MissingReason.entries.any { it.name == state }
@@ -148,7 +191,7 @@ internal class AskQueryBatch(
             val original = base
             val remaining = profile.maxItemsPerSource - counts.getOrElse(query.source) { 0 }
             val output = Arr()
-            val block = page.data.put("results",output).put("shown",0)
+            val block = page.data.put("results",output).put("shown",0).put("queryId",id)
             fun candidate() = original.withCurrent(listOf(original.currentText,block.toString()).filter(String::isNotEmpty).joinToString("\n"),refs.toList())
             val notes = rows.filterNot { it.has("ref") }
             notes.forEach(output::put)
@@ -194,9 +237,15 @@ internal class AskQueryBatch(
                 counts[query.source] = profile.maxItemsPerSource - remaining + refs.size - original.currentSources.size
                 base = next
             } else state = "truncated"
-            signals.put(Obj().put("source",query.source).put("status",state))
-            states += query to state
+            val limit = query.effectiveLimit()
+            val previous = executed[key]
+            if (previous == null || limit > previous.limit || limit == previous.limit && previous.truncated)
+                executed[key] = Execution(id,limit,state == "truncated")
+            val signal = Obj().put("source",query.source).put("status",state).put("queryId",id)
+            signals.put(signal)
+            states += query to signal
         }
+        if (supplement && hasReads) supplementRounds++
         observed(stage,states)
         return base
     }

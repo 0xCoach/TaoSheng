@@ -9,11 +9,13 @@ data class AskQuery(
     val source: String, val range: AskRange, val keywords: List<String>, val synonyms: List<String>,
     val filters: Obj, val mode: String, val limit: Int,
 ) {
+    internal val searchWords get() = (keywords + synonyms).distinct().take(8)
+
     fun json() = range.fields().put("source", source).put("keywords", Arr(keywords))
         .put("synonyms", Arr(synonyms)).put("filters", filters).put("mode", mode).put("limit", limit)
 
     internal fun arguments() = range.fields().put("source", source).put("mode", mode)
-        .put("keywords", Arr((keywords + synonyms).distinct().take(8))).put("limit", limit).apply {
+        .put("keywords", Arr(searchWords)).put("limit", limit).apply {
             for (key in filters.keys()) put(key, filters.get(key))
         }
 

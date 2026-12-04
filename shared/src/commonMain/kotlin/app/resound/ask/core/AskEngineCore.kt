@@ -66,7 +66,6 @@ class AskEngineCore(
         val discarded = JSONArray()
         var firstMs: Long? = null
         var requests = 0
-        var supplements = 0
         val measured = AskModel { messages, tools, delta, tokens ->
             requests++
             if (profile.understand && !native && !formatError)
@@ -79,10 +78,9 @@ class AskEngineCore(
         }
         val batch = reader?.takeIf { it.catalog != null }?.let {
             AskQueryBatch(it,profile,question,::drop) { stage, results ->
-                rounds.put(JSONObject().put("stage",stage).put("queries",JSONArray(results.map { (query,state) ->
-                    JSONObject().put("query",query.json()).put("status",state)
+                rounds.put(JSONObject().put("stage",stage).put("queries",JSONArray(results.map { (query,signal) ->
+                    JSONObject(signal.toString()).put("query",query.json())
                 })))
-                if (stage == "supplement") supplements++
             }
         }
         fun emit(value: Update) {
@@ -183,7 +181,7 @@ class AskEngineCore(
         } catch (e: Exception) { report("upstream_error"); recordFailure(AskFailure.Query); throw e }
         finally {
             observeQuestion(JSONObject().put("profile",profile.json()).put("rounds",rounds)
-                .put("supplementRounds",supplements).put("dropped",discarded).put("formatError",formatError)
+                .put("supplementRounds",batch?.supplementRounds ?: 0).put("dropped",discarded).put("formatError",formatError)
                 .put("firstMs",firstMs ?: JSONObject.NULL).put("totalMs",start.elapsedNow().inWholeMilliseconds)
                 .put("modelCalls",requests))
         }
@@ -222,14 +220,13 @@ class AskEngineCore(
             return if (partial.invalid && (plannedSupplement == null || initialSources.isNotEmpty())) "citation_failed"
                 else if (text == null) "empty" else "ok"
         }
-        var queryRounds = 0
         var finalOnly = plannedNoLookup || rounds == 0
         var count = 0
         var repairing = false
         var formatRetry = false
         var recovering = false
         repeat(MAX_ROUNDS + rounds) {
-            val allowQuery = batch != null && !finalOnly && !repairing && queryRounds < rounds
+            val allowQuery = batch != null && !finalOnly && !repairing && batch.supplementRounds < rounds
             if (batch != null && !plannedNoLookup) {
                 messages = if (repairing) messages else messages(firstSystem, history, question, evidence, mode,
                     if (allowQuery) {
@@ -302,9 +299,11 @@ class AskEngineCore(
                     else -> {
                         val queries = (turn as? AskTurn.Queries)?.rows?.mapNotNull(batch::parse).orEmpty()
                         if (allowQuery && queries.isNotEmpty()) {
-                            queryRounds++
-                            emit(Update("",emptyList(),"正在补查相关记录…"))
-                            val expanded = batch.collect("supplement",queries,evidence)
+                            val before = batch.supplementRounds
+                            val expanded = batch.collect("supplement",queries,evidence) {
+                                emit(Update("",emptyList(),"正在补查相关记录…"))
+                            }
+                            finalOnly = batch.supplementRounds == before
                             evidence = expanded
                             observeEvidence(expanded.sources)
                             currentSources.clear()

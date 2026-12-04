@@ -601,7 +601,7 @@ private fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, fo
         is RecordTrigger.OnChange -> {
             SubLabel("两次之间至少隔")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(15, 30, 60, 120, 240).forEach { m -> Choice(if (m < 60) "$m 分钟" else "${m / 60} 小时", t.minGapMinutes == m) { onChange(sub.copy(trigger = RecordTrigger.OnChange(m))) } }
+                app.resound.push.SubscriptionRules.gapChoices(kind).forEach { m -> Choice(if (m < 60) "$m 分钟" else "${m / 60} 小时", t.minGapMinutes == m) { onChange(sub.copy(trigger = RecordTrigger.OnChange(m))) } }
             }
         }
         is RecordTrigger.Schedule -> {

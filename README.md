@@ -1,5 +1,9 @@
 <div align="center">
 
+<a href="https://testflight.apple.com/join/q9xMS3Mg"><img src="docs/media/testflight-zh.png" alt="在 TestFlight 加入涛声 iPhone 版测试" height="56"></a>
+
+**涛声 iPhone 版开放测试**，需要 iOS 26 或更高版本
+
 <img src="docs/media/cover.jpg" alt="涛声 TaoSheng" width="720">
 
 # 涛声 TaoSheng

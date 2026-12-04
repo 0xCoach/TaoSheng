@@ -1,5 +1,9 @@
 <div align="center">
 
+<a href="https://testflight.apple.com/join/q9xMS3Mg"><img src="docs/media/testflight-en.png" alt="Join the TaoSheng iPhone beta on TestFlight" height="56"></a>
+
+**TaoSheng for iPhone is now in open beta.** Requires iOS 26 or later.
+
 <img src="docs/media/cover.jpg" alt="TaoSheng" width="720">
 
 # TaoSheng 涛声

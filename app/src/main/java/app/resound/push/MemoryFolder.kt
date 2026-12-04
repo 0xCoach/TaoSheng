@@ -34,7 +34,7 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
         "Pending" -> "待确认"; "Accepted" -> "进行中"; "Done" -> "已完成"; "Ignored" -> "已忽略"; else -> status.toString()
     }
     private val historical get() = app.resound.platform.HistoricalZones.history()
-    private fun date(at: Long) = day(at, ZoneId.of(historical.zoneAt(at).id))
+    private fun date(at: Long) = historical.documentDate(at)
     private val outputTime = OutputTime(zone, today, { at -> ZoneId.of(historical.zoneAt(at).id) })
     private fun time(at: Long) = outputTime.moment(at)
     private fun cn(date: LocalDate) = date.format(DateTimeFormatter.ofPattern("yyyy年M月d日 EEEE", Locale.CHINESE))
@@ -78,7 +78,7 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
     private suspend fun generateFiles(input: PushSnapshot, s: PushSubscription): Map<String, String> {
         val data = input.validated()
         val files = sortedMapOf<String, String>()
-        val events = data.events.filter { RecordKind.Timeline in s.records || (RecordKind.Starred in s.records && it.starred) }
+        val events = data.documentEvents(s)
         val days = (events.map { date(it.startAt) } + data.items.flatMap { listOfNotNull(date(it.createdAt), it.doneAt?.let(::date), it.dueAt?.let(::date)) } +
             data.cards.map { LocalDate.ofEpochDay(it.date) } + data.reviews.filter { it.type == "daily" }.map { LocalDate.parse(it.startDate) } + data.lines.map { date(it
                 .startAt) }).filter { it <= today && (data.startDate == null || it >= data.startDate) }.toSortedSet()

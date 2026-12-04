@@ -9,7 +9,14 @@ import org.json.JSONObject
 
 /** 全量通道按既有协议逐日发送。按水位更新本机的日文档，依日期分页取出要发送的内容。 */
 internal class ReplayDocuments(private val database: File) {
-    data class Entry(val date: String, val body: String, val payload: JSONObject, val removed: Boolean)
+    data class Entry(val date: String, val body: String, val payload: JSONObject, val removed: Boolean) {
+        // 本地核对回执不属于远端协议。重新生成当天缓存时，旧回执随该行一起替换。
+        private val checked = payload.remove("_dayEventCheck") as? JSONObject
+        fun cachedCheck(timeline: Boolean, rows: Boolean): DayDocumentCheck? {
+            if (checked == null || checked.optBoolean("timeline") != timeline || checked.optBoolean("rows") != rows) return null
+            return if (checked.optBoolean("released")) DayDocumentCheck.Release else DayDocumentCheck.Ready
+        }
+    }
     private fun <T> use(block: (SQLiteDatabase) -> T): T = SQLiteDatabase.openOrCreateDatabase(database, null).use(block)
 
     fun replace(days: Set<LocalDate>?, entries: List<Entry>) = use { db ->
@@ -24,7 +31,19 @@ internal class ReplayDocuments(private val database: File) {
         } finally { db.endTransaction() }
     }
 
-    suspend fun publish(send: suspend (Entry) -> Unit): Int {
+    fun rememberCheck(row: Entry, timeline: Boolean, rows: Boolean, check: DayDocumentCheck) = use { db ->
+        val receipt = JSONObject().put("timeline", timeline).put("rows", rows).put("released", check == DayDocumentCheck.Release)
+        val local = JSONObject(row.payload.toString()).put("_dayEventCheck", receipt)
+        db.execSQL("UPDATE replay_day SET payload=? WHERE day=?", arrayOf(local.toString(), row.date))
+    }
+
+    suspend fun publish(only: List<Entry>?, send: suspend (Entry) -> Boolean): Int {
+        suspend fun deliver(entry: Entry): Boolean {
+            if (!send(entry)) return false
+            if (entry.removed) use { it.execSQL("DELETE FROM replay_day WHERE day=?",arrayOf(entry.date)) }
+            return true
+        }
+        if (only != null) return only.count { deliver(it) }
         var after = ""
         var count = 0
         while (true) {
@@ -34,10 +53,8 @@ internal class ReplayDocuments(private val database: File) {
             } }
             if (page.isEmpty()) return count
             for (entry in page) {
-                send(entry)
-                if (entry.removed) use { it.execSQL("DELETE FROM replay_day WHERE day=?",arrayOf(entry.date)) }
+                if (deliver(entry)) count++
                 after=entry.date
-                count++
             }
         }
     }

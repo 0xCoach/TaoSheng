@@ -16,6 +16,8 @@ internal data class PushSnapshot(
     val startDate: LocalDate? = null,
     val lineOrigins: Map<Long, Long?> = emptyMap(),
 ) {
+    fun documentEvents(s: PushSubscription) = events.filter { RecordKind.Timeline in s.records || (RecordKind.Starred in s.records && it.starred) }
+
     suspend fun select(s: PushSubscription, since: LocalDate?, today: LocalDate, zone: ZoneId): PushSnapshot {
         val lower = PushRecordRules.lower(s, since?.toKotlinLocalDate(), today.toKotlinLocalDate())?.toJavaLocalDate()
         fun included(at: Long) = lower == null || day(at, zone) >= lower
@@ -57,6 +59,8 @@ internal fun mergePublicationDays(parts: List<PushSnapshot>) = PushSnapshot(
     repeats=parts.flatMap { it.repeats.entries }.associate { it.key to it.value },
     lineOrigins=parts.flatMap { it.lineOrigins.entries }.associate { it.key to it.value },
 )
+
+internal fun app.resound.platform.ZoneHistory.documentDate(at: Long) = day(at, ZoneId.of(zoneAt(at).id))
 
 internal fun day(at: Long, zone: ZoneId) = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
 

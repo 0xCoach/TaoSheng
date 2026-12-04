@@ -25,7 +25,7 @@ internal fun canonical(value: Any?): String = when (value) {
 
 /** 保存本通道的指纹与已发布模板；模板用于摘要即时刷新时保留尚未触发更新的记录。绝不存凭据。 */
 internal class PushSyncState(private val file: File, indexed: Boolean=false, partial: Boolean=false) {
-    private val groups=listOf("records","recordDates","generatedPaths","files","templates","dayThreads","nightWeeks","summaryCounts")
+    private val groups=listOf("records","recordDates","generatedPaths","files","templates","dayThreads","nightWeeks","summaryCounts","deferralCounts")
     private fun readLegacy(file: File): JSONObject = try {
         (if (file.exists()) JSONObject(file.readText()) else JSONObject()).also { j ->
             listOf("files", "records", "templates", "summaryCounts").forEach { if (j.has(it)) j.getJSONObject(it) }
@@ -43,6 +43,7 @@ internal class PushSyncState(private val file: File, indexed: Boolean=false, par
     private val index=if(indexed) PublicationStateFile(file,groups,::readLegacy) else null
     init { if(!partial) index?.all() }
     val json: JSONObject = index?.json ?: readLegacy(file)
+    val protectedPaths = mutableSetOf<String>()
     fun loadAll() { index?.all() }
     fun loadDays(dates: Set<LocalDate>) {
         val days=dates.map(LocalDate::toString)
@@ -57,6 +58,10 @@ internal class PushSyncState(private val file: File, indexed: Boolean=false, par
     }
     fun loadPaths(paths: Collection<String>) {
         for (section in listOf("templates", "files", "generatedPaths")) index?.keys(section,paths)
+    }
+    fun deferralCounts(date: LocalDate): JSONObject {
+        index?.keys("deferralCounts", listOf(date.toString()))
+        return json.optJSONObject("deferralCounts") ?: JSONObject().also { json.put("deferralCounts", it) }
     }
     fun loadRecordDates(dates:Set<LocalDate>) = index?.recordDates(dates.mapTo(mutableSetOf(),LocalDate::toString))
     fun recordDate(value: JSONObject,zone: java.time.ZoneId): LocalDate = when {
@@ -154,7 +159,7 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
         require(limit in 1..20)
         // 卡 210：没东西要传/删、目录也建过，就不连云端（原先每次先建目录，“更新 0 个文件”也要发好几次请求，容易被坚果云限流）
         val idle = state.json.optString("temporary").isEmpty() && !state.json.optBoolean("rebuilding") && state.json.optBoolean("directoriesReady") &&
-            (partial || state.files.keys().asSequence().none { PushTrace.current()?.skipped.isNullOrEmpty() && owned(it) && it !in files }) &&
+            (partial || state.files.keys().asSequence().none { PushTrace.current()?.skipped.isNullOrEmpty() && owned(it) && it !in state.protectedPaths && it !in files }) &&
             files.all { (path, content) -> state.files.optJSONObject(path)?.optString("sourceHash") == sha256(content) }
         if (idle) return SyncBatch(0, 0, false)
         return try { sync(files, category, now, limit,partial) } catch (e: Exception) {
@@ -172,7 +177,7 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
         state.json.put("directoriesReady", true); state.save()
         var deleted = 0; var updated = 0
         val rebuilding = state.json.optBoolean("rebuilding")
-        val stale = if(partial) emptyList() else state.files.keys().asSequence().toList().filter { PushTrace.current()?.skipped.isNullOrEmpty() && owned(it) && (rebuilding || it !in files) }
+        val stale = if(partial) emptyList() else state.files.keys().asSequence().toList().filter { PushTrace.current()?.skipped.isNullOrEmpty() && owned(it) && it !in state.protectedPaths && (rebuilding || it !in files) }
         stale.take(20).forEach { path -> remote.delete(path); state.files.remove(path); state.templates.remove(path); state.save(); deleted++ }
         if (stale.size > 20) return SyncBatch(0, deleted, true)
         if (rebuilding) { state.json.remove("rebuilding"); state.save() }
@@ -191,7 +196,7 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
 internal object RecordDelta {
     suspend fun records(input: PushSnapshot, s: PushSubscription): Map<String, JSONObject> = buildMap {
         val data = input.validated()
-        data.events.filter { RecordKind.Timeline in s.records || (RecordKind.Starred in s.records && it.starred) }.forEach { e ->
+        data.documentEvents(s).forEach { e ->
             put("event:${e.id}", JSONObject().put("id", e.id).put("start", e.startAt).put("end", e.endAt).put("title", e.title).put("summary", e.summary)
                 .put("points", JSONArray(e.pointsJson)).put("people", JSONArray(e.peopleJson)).put("scene", e.scene).put("important", e.important).put("starred", e
                     .starred).put("starredAt", e.starredAt ?: JSONObject.NULL))

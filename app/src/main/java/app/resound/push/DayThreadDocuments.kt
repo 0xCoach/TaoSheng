@@ -43,6 +43,7 @@ internal suspend fun prepareDayThreads(
     files: MutableMap<String, String>, state: PushSyncState, channel: PushChannel, raw: PushSnapshot,
     today: LocalDate, hour: Int, zones: ZoneHistory,
     changed: Set<LocalDate>? = null,
+    onlyDates: Set<LocalDate>? = null,
     source: suspend (LocalDate, PushSnapshot, PushSubscription, ZoneHistory, Boolean) -> DayThreadSource,
 ): List<PreparedDay> {
     val saved = state.json.optJSONObject("dayThreads") ?: JSONObject()
@@ -50,7 +51,7 @@ internal suspend fun prepareDayThreads(
     val due = DayThreadPolicy.dates(today.toKotlinLocalDate(), hour, !state.json.optBoolean("dayThreadInitialized"))
         .map { LocalDate.parse(it.toString()) }
     val prepared = mutableListOf<PreparedDay>()
-    for (date in if (eligible) publicationThreadDates(due, saved, changed, today) else emptyList()) {
+    for (date in if (eligible) (onlyDates?.filter { it < today } ?: publicationThreadDates(due, saved, changed, today)) else emptyList()) {
         val previous = saved.optJSONObject(date.toString())
         val frozen = previous != null && !DayThreadPolicy.mutable(date.toKotlinLocalDate(), today.toKotlinLocalDate())
         val input = source(date, raw, channel.subscription, zones, frozen)

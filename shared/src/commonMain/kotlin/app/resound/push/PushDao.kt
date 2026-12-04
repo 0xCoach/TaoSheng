@@ -12,9 +12,6 @@ abstract class PushDao {
     @Query("SELECT id, eventId FROM transcript_lines WHERE id IN (:ids)") abstract suspend fun lineOrigins(ids: List<Long>): List<PushLineOrigin>
     @Query("SELECT * FROM memory_events WHERE startAt >= :start ORDER BY startAt,id")
     abstract suspend fun events(start: Long): List<MemoryEventEntity>
-    @Query("""SELECT id FROM memory_events WHERE startAt >= :start AND startAt < :end AND deleted=0
-        AND (NOT :excludeMedia OR scene!='媒体') AND (NOT :starredOnly OR starred=1)""")
-    abstract suspend fun dayEventIds(start: Long, end: Long, excludeMedia: Boolean, starredOnly: Boolean): List<Long>
     @Query("SELECT * FROM memory_events WHERE id IN (:ids)")
     abstract suspend fun references(ids: List<Long>): List<MemoryEventEntity>
     @Query("""SELECT i.* FROM memory_items i LEFT JOIN memory_events e ON e.id=i.eventId

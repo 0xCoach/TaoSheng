@@ -14,6 +14,18 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [32], manifest = Config.NONE, application = Application::class)
 class LocalLanguage093Test {
+    @Test fun liveDraftDefaultsOffAndOnlyUsesVerifiedNpu() {
+        val context = RuntimeEnvironment.getApplication()
+        val settings = AndroidTranscribeSettings(context)
+        assertFalse(settings.liveDraft.value)
+        assertFalse(settings.canEnableLiveDraft.value)
+        val facts = LocalFacts(LocalBackend.Npu, npuSupported = true, npuReady = true, cpuReady = true, npuCheck = null)
+        assertEquals(LocalBackend.Cpu, settings.liveDraftBackend(facts))
+        assertNull(settings.liveDraftBackend(facts.copy(cpuReady = false)))
+        assertEquals(LocalBackend.Npu, settings.liveDraftBackend(facts.copy(npuCheck = true)))
+        assertEquals(LocalBackend.Cpu, settings.liveDraftBackend(facts.copy(wish = LocalBackend.Cpu, npuCheck = true)))
+    }
+
     @Test fun selectionPersistsChangesLocalIdentityAndSurvivesBackup() {
         val context = RuntimeEnvironment.getApplication()
         val settings = AndroidTranscribeSettings(context)

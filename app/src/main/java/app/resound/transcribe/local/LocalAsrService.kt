@@ -41,7 +41,7 @@ class LocalAsrService : Service() {
                 val position=queued.incrementAndGet()
                 val request=Request(id,Bundle(msg.data),reply)
                 if(queue.trySend(request).isFailure) {queued.decrementAndGet();accepted.remove(id);send(request,4){putString("phase","asr")}}
-                else send(request,5){putInt("position",position)}
+                else if (!request.data.getBoolean("draft")) send(request,5){putInt("position",position)}
             }
             7->if(id in accepted){
                 cancelled.add(id)
@@ -96,22 +96,50 @@ class LocalAsrService : Service() {
             try { return block() } finally { times[name]=(times[name] ?: 0L)+SystemClock.elapsedRealtime()-at }
         }
         fun Bundle.timingFields() { times.forEach { (name,value) -> putLong(name,value) }; putString("speakerDecision",speakerDecision) }
-        send(request,6)
+        val draft = request.data.getBoolean("draft")
+        send(request,6) { if (draft) putLong("startedAt", SystemClock.elapsedRealtime()) }
         try {
             val shared=request.data.getString("pcmPath")
+            if (draft) requireNotNull(shared)
             val pcm=timed("Prepare") { if(shared != null) readLocalAudio(shared, filesDir, cacheDir) { file ->
                 require(file.canonicalPath.startsWith(cacheDir.canonicalPath + "/asr-shared-"))
                 readPcm16(file)
             } else readLocalAudio(request.data.getString("path"), filesDir, cacheDir, AsrAudioReader(cacheDir)::readPcm) }
             // 音频已解码；后续进度文件 I/O 失败不能误判为录音损坏。
             phase="asr"
+            val backend=LocalBackend.valueOf(request.data.getString("backend")!!)
+            val language=LocalAsrLanguage.fromCode(request.data.getString("language"))
+            if (draft) {
+                if (request.id in cancelled) return
+                val rec = timed("ModelLoad") { model(backend, language) }
+                if (request.id in cancelled) return
+                val decoded = timed("Recognize") {
+                    val stream = rec.createStream()
+                    try {
+                        stream.acceptWaveform(FloatArray(pcm.size) { pcm[it] / 32768f }, 16000)
+                        rec.decode(stream)
+                        rec.getResult(stream)
+                    } finally { stream.release() }
+                }
+                if (request.id in cancelled) return
+                send(request,3) {
+                    timingFields()
+                    putStringArrayList("texts", arrayListOf(decoded.text))
+                    putLongArray("starts", longArrayOf(0))
+                    putLongArray("ends", longArrayOf(pcm.size / 16L))
+                    putLong("duration", pcm.size / 16L)
+                    putInt("loads", loads)
+                    putInt("chunks", 1)
+                    putString("language", language.code)
+                    putStringArrayList("detectedLanguages", arrayListOf(decoded.lang))
+                }
+                return
+            }
             val segment = requireNotNull(request.data.getString("segment"))
             val files = LocalResumeFiles(File(noBackupFilesDir, "asr-progress")) { reason ->
                 send(request,8){putString("reason",reason);putString("segment",segment)}
             }
             val separateSpeakers=request.data.getBoolean("separateSpeakers",true)
-            val backend=LocalBackend.valueOf(request.data.getString("backend")!!)
-            val language=LocalAsrLanguage.fromCode(request.data.getString("language"))
             val spec=LocalModels.spec(backend)
             val speakerSpec=LocalModels.speakers
             val speakerFile=File(LocalModels.directory(this,speakerSpec),speakerSpec.modelName)

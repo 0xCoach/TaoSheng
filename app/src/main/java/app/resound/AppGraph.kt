@@ -250,6 +250,7 @@ object AppGraph {
 
     lateinit var transcripts: TranscriptRepository
     lateinit var transcribeSettings: TranscribeSettings
+    lateinit var liveDraftStore: app.resound.capture.LiveDraftStore
 
     lateinit var memory: MemoryRepository
     private val digestControls = ServiceSlot<DigestSettings>()

@@ -33,6 +33,7 @@ internal class RedoEngine(
     private val now: () -> Long = System::currentTimeMillis,
     /** 停多久算说完（与自动整理同一设置）；选中的相邻事件间隔不超过它就并成一段一起重新整理 */
     private val pauseMillis: () -> Long = { DigestRunner.GAP_MS },
+    private val onFinalSaved: (SegmentEntity) -> Unit = {},
 ) {
     private val dao = db.redoData()
     private val snapshots = RedoSnapshot(db)
@@ -178,7 +179,7 @@ internal class RedoEngine(
                         withContext(official) { recognize(segment, source) }
                     else recognize(segment, source)
                     currentCoroutineContext().ensureActive(); checkpoint()
-                    db.writeTransaction {
+                    val completed = db.writeTransaction {
                         checkpoint()
                         check(snapshots.unchanged(payload.getJSONObject("after"))) { "记录已被修改，请重新重做" }
                         check(db.transcribe().findSegment(segment.id) != null) { "录音已删除" }
@@ -190,10 +191,13 @@ internal class RedoEngine(
                                 // 重转写不自动让常规整理再次产出事件；明确重新整理时才替换。
                                 digestedAt = old?.digestedAt ?: now())
                         }
-                        db.transcribe().completeRedo(db.transcribe().segment(segment.id).copy(status = if (lines.isEmpty()) "Empty" else "Done", completedAt = now(),
-                            error = null, nextRetryAt = null, firstFailedAt = null, voiceprintProcessedAt = if (segment.separateSpeakers == false) now() else null), lines, now())
+                        val row = db.transcribe().segment(segment.id).copy(status = if (lines.isEmpty()) "Empty" else "Done", completedAt = now(),
+                            error = null, nextRetryAt = null, firstFailedAt = null, voiceprintProcessedAt = if (segment.separateSpeakers == false) now() else null)
+                        val saved = db.transcribe().completeRedo(row, lines, now())
                         saveAfter()
+                        row.takeIf { saved && it.status == "Done" }
                     }
+                    completed?.let(onFinalSaved)
                 } catch (e: CancellationException) { throw e }
                 catch (e: AsrException) {
                     db.writeTransaction {

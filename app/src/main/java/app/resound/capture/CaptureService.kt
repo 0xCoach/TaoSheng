@@ -17,6 +17,7 @@ import app.resound.importer.AndroidFolderImports
 import app.resound.audio.*
 import app.resound.data.HeartbeatEntity
 import app.resound.data.AppPowerEntity
+import app.resound.transcribe.AndroidTranscribeSettings
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.map
@@ -32,6 +33,7 @@ class CaptureService : Service() {
     private data class Command(val intent: Intent, val completion: CompletableDeferred<Unit>? = null)
     private val commands = Channel<Command>(Channel.UNLIMITED)
     private var discardOnFinish = false
+    private var draftSegmentStart: Long? = null
     private val app get() = application as ResoundApp
     private val store get() = app.store
     private val holders by lazy { MicHolderGuess(this) }
@@ -140,12 +142,21 @@ class CaptureService : Service() {
             return
         }
         if (intent.action == DISCARD_CURRENT) {
-            val wasCapturing = capture?.isActive == true
-            discardOnFinish = true
-            try { capture?.cancelAndJoin(); capture = null }
-            finally { discardOnFinish = false }
-            // 只换录音协程，服务、心跳、暂停计时均不重启。
-            if (wasCapturing) { releaseWakeLock(); resumeCapture() }
+            app.liveDraftRecognizer.withDeletion {
+                val wasCapturing = capture?.isActive == true
+                val start = draftSegmentStart
+                discardOnFinish = true
+                try { capture?.cancelAndJoin(); capture = null }
+                finally { discardOnFinish = false }
+                try {
+                    if (start != null) withContext(Dispatchers.IO) {
+                        AppGraph.liveDraftStore.drop(listOf(start to System.currentTimeMillis()))
+                    }
+                } finally {
+                    // 只换录音协程，服务、心跳、暂停计时均不重启。
+                    if (wasCapturing) { releaseWakeLock(); resumeCapture() }
+                }
+            }
             return
         }
         if (intent.action == STOP) {
@@ -302,8 +313,18 @@ class CaptureService : Service() {
         var zeroFails = 0
         var zeroFailAt = 0L
         var zeroAlerted = false
+        val draftSettings = AppGraph.transcribeSettings as? AndroidTranscribeSettings
+        val draftStore = AppGraph.liveDraftStore
         while (currentCoroutineContext().isActive) {
             var segmenter: SpeechSegmenter? = null
+            var draftCutter: DraftCutter? = null
+            var draftTicket: Any? = null
+            fun finishDraft() {
+                if (draftTicket === draftStore.generation && draftSettings?.canEnableLiveDraft?.value == true) draftCutter?.finish()
+                else draftCutter?.discard()
+                draftCutter = null
+                draftTicket = null
+            }
             var timeline: AudioTimeline? = null
             var retryMs = CaptureTuning.MIC_RETRY_MS
             try {
@@ -314,6 +335,7 @@ class CaptureService : Service() {
                 else ExternalAudioSource(this, route.device,
                     app.inputs.port(requireNotNull(route.portId))
                         ?: throw AudioSourceException(AudioSourceException.Reason.Disconnected), micClock::setOpen, readMillis)
+                val realTime = source is MicAudioSource || source is ExternalAudioSource
                 // 卡 143：设备音源可带设备时间和存档来源，并在人声检测后回报“已处理”
                 timeline = source as? AudioTimeline
                 val sensitivity = VadSensitivity.forInput(route.device.kind)
@@ -323,10 +345,14 @@ class CaptureService : Service() {
                     var diagnosticAt = SystemClock.elapsedRealtime()
                     var diagnosticPeak = 0f
                     var speechSamples = 0L
+                    var pendingVadSamples = 0
+                    var usePendingForDraft = false
                     source.events().collect { event ->
                         when (event) {
                             is AudioEvent.Busy -> {
                                 // 让出麦克风期间：正在录的片段按正常结束收尾，恢复后从新片段开始计时
+                                finishDraft()
+                                usePendingForDraft = false
                                 segmenter?.finish(); segmenter = null
                                 if (!busy) {
                                     // 被占的那一刻猜一次；之后前台换了也不重猜，免得猜成后来打开的应用
@@ -359,13 +385,41 @@ class CaptureService : Service() {
                             zeroAlerted = false; zeroFails = 0
                             CaptureNotifications.cancelSilentMic(this@CaptureService)
                         }
-                        val cutter = segmenter ?: SpeechSegmenter(app.segmentFiles.sink(
-                            timeline?.frameEpochMillis ?: (System.currentTimeMillis() - frame.size * 1000L / AudioSource.SAMPLE_RATE),
-                            timeline?.frameArchiveId ?: source.id, sensitivity.minSpeechSamples),
-                            sensitivity.minSpeechSamples).also { segmenter = it }
+                        val frameAt = timeline?.frameEpochMillis ?: (System.currentTimeMillis() - frame.size * 1000L / AudioSource.SAMPLE_RATE)
+                        val cutter = segmenter ?: run {
+                            val sink = app.segmentFiles.sink(frameAt, timeline?.frameArchiveId ?: source.id, sensitivity.minSpeechSamples)
+                            val tracked = if (!realTime) sink else object : SpeechSegmenter.Sink by sink {
+                                override fun begin(startSample: Long) {
+                                    sink.begin(startSample)
+                                    draftSegmentStart = frameAt + startSample * 1000 / AudioSource.SAMPLE_RATE
+                                }
+
+                                override fun end(endSample: Long, keep: Boolean) {
+                                    try { sink.end(endSample, keep) } finally { draftSegmentStart = null }
+                                }
+                            }
+                            SpeechSegmenter(tracked, sensitivity.minSpeechSamples).also { segmenter = it }
+                        }
+                        val ticket = if (realTime && draftSettings?.canEnableLiveDraft?.value == true) draftStore.generation else null
+                        if (draftTicket !== ticket) {
+                            draftCutter?.discard()
+                            draftCutter = ticket?.let {
+                                DraftCutter({ sentence -> app.liveDraftRecognizer.enqueue(it, sentence, source.id) }, app.liveDraftRecognizer::reportCut)
+                            }
+                            draftTicket = ticket
+                            usePendingForDraft = false
+                        }
+                        // VAD 可跨读批保留半帧。忙过或隐私令牌变更后，混有旧采样的一帧只给正式切段。
+                        var vadOffset = -pendingVadSamples
                         vad.accept(frame) { pcm, speech, level ->
                             if (route.device.kind == InputKind.Phone) nightCapture?.accept(pcm, speech, System.currentTimeMillis() - pcm.size / 16)
-                            cutter.accept(pcm, speech, AppGraph.playback.state.value.speakerPlaying)
+                            val playback = AppGraph.playback.state.value.speakerPlaying
+                            cutter.accept(pcm, speech, playback)
+                            if (usePendingForDraft || vadOffset >= 0) {
+                                draftCutter?.accept(pcm, speech, playback, frameAt + vadOffset * 1000L / AudioSource.SAMPLE_RATE)
+                            }
+                            usePendingForDraft = true
+                            vadOffset += pcm.size
                             val next = if (cutter.active) CaptureState.Recording else CaptureState.Listening
                             // 状态和采样在此线程串行；人声状态切换不改变 running 区间。
                             if (state != next) { state = next; controller.update(next) }
@@ -382,6 +436,7 @@ class CaptureService : Service() {
                             // 每 50 毫秒报一次这段时间里的最大音量，界面据此画真实波形
                             if (elapsed - levelAt >= 50) { controller.level(levelPeak); levelPeak = 0f; levelAt = elapsed }
                         }
+                        pendingVadSamples = frame.size - vadOffset
                         timeline?.processed(frame.size)
                     }
                 }
@@ -409,6 +464,7 @@ class CaptureService : Service() {
                 if (e is CancellationException || route.device.kind == InputKind.Phone) throw e
                 throw AudioSourceException(AudioSourceException.Reason.Unknown, "${e.javaClass.simpleName}: ${e.message}")
             } finally {
+                if (discardOnFinish) draftCutter?.discard() else finishDraft()
                 if (discardOnFinish) segmenter?.discard() else segmenter?.finish()
                 timeline?.finished(discardOnFinish)
                 controller.level(0f)

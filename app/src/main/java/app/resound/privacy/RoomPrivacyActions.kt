@@ -36,6 +36,8 @@ class RoomPrivacyActions(
     private val archiveFiles: suspend (Long,Long,suspend (List<String>) -> ForgetResult) -> ForgetResult = { _,_,block -> block(emptyList()) },
     private val onErased: suspend () -> Unit = {},
     private val recordingPrivacy: suspend (List<Long>, suspend () -> ForgetResult) -> ForgetResult = { _, block -> block() },
+    private val draftPrivacy: suspend (suspend () -> ForgetResult) -> ForgetResult = { it() },
+    private val dropDrafts: (List<Pair<Long, Long>>) -> Unit = {},
 ) : PrivacyActions, SegmentDeleter {
     private val gate = Mutex()
     private val dao = db.privacy()
@@ -45,22 +47,22 @@ class RoomPrivacyActions(
 
     override suspend fun deleteRecent(minutes: Int): ForgetResult {
         require(minutes > 0)
-        return withContext(Dispatchers.IO + NonCancellable) { gate.withLock {
+        return deleting {
             val until = now()
             val from = PrivacyRules.recentStart(minutes, until)
             discardRecording()
             archiveFiles(from,until) { extra -> recentFiles(from, until) { erase(screenRange = from to until, extraFiles = extra) { dao.recent(from, until) } } }
-        } }
+        }
     }
 
     override suspend fun deleteRange(fromMillis: Long, untilMillis: Long): ForgetResult {
         PrivacyRules.validateRange(fromMillis, untilMillis)
-        return withContext(Dispatchers.IO + NonCancellable) { gate.withLock {
+        return deleting {
             if (PrivacyRules.discardRecording(untilMillis, now())) discardRecording()
             archiveFiles(fromMillis,untilMillis) { extra -> recentFiles(fromMillis, untilMillis) {
                 erase(screenRange = fromMillis to untilMillis, extraFiles = extra) { dao.recent(fromMillis, untilMillis) }
             } }
-        } }
+        }
     }
 
     /** Full local erasure uses the same durable privacy path, including archive-only recordings. */
@@ -88,7 +90,7 @@ class RoomPrivacyActions(
         }
         progress.update { it + (eventId to phase) }
         try {
-            val result = gate.withLock { erase(eventId, onStage = { record(it) }) { dao.eventSegments(eventId) } }
+            val result = deleting { erase(eventId, onStage = { record(it) }) { dao.eventSegments(eventId) } }
             completion.complete(result)
             result
         } catch (e: Throwable) {
@@ -101,15 +103,14 @@ class RoomPrivacyActions(
         }
     }
 
-    override suspend fun forgetSegment(segmentId: Long): ForgetResult = withContext(Dispatchers.IO + NonCancellable) {
-        gate.withLock { erase { listOfNotNull(dao.segment(segmentId)) } }
-    }
+    override suspend fun forgetSegment(segmentId: Long): ForgetResult = deleting { erase { listOfNotNull(dao.segment(segmentId)) } }
 
-    override suspend fun deleteSegments(segmentIds: List<Long>): Int = withContext(Dispatchers.IO + NonCancellable) {
-        gate.withLock {
-            erase(keepEvents = true) { segmentIds.distinct().mapNotNull { dao.segment(it) } }.segments
-        }
-    }
+    override suspend fun deleteSegments(segmentIds: List<Long>): Int = deleting {
+        erase(keepEvents = true) { segmentIds.distinct().mapNotNull { dao.segment(it) } }
+    }.segments
+
+    private suspend fun deleting(block: suspend () -> ForgetResult): ForgetResult =
+        withContext(Dispatchers.IO + NonCancellable) { draftPrivacy { gate.withLock { block() } } }
 
     private suspend fun erase(explicitEvent: Long? = null, keepEvents: Boolean = false,
                               screenRange: Pair<Long, Long>? = null,
@@ -121,10 +122,12 @@ class RoomPrivacyActions(
             val files = mutableListOf<Pair<SegmentEntity, List<TranscriptLineEntity>>>()
             val nightSpeech = mutableListOf<Pair<Long, Long>>()
             val selected = select()
+            var draftRanges = listOfNotNull(screenRange) + selected.map { it.startAt to it.endAt }
             val result = recordingPrivacy(selected.map { it.id }) { db.writeTransaction {
                 onStage(EventDeletionPhase.Records)
                 val segments = selected
                 val explicitRange = explicitEvent?.let { db.memory().event(it) }?.let { it.startAt to it.endAt }
+                draftRanges += listOfNotNull(explicitRange)
                 for (path in extraFiles.distinct()) dao.queueCleanup(PrivacyFileCleanup(path))
                 val events = mutableSetOf<Long>()
                 explicitEvent?.let(events::add)
@@ -200,7 +203,7 @@ class RoomPrivacyActions(
                 (app.resound.AppGraph.night as? app.resound.night.AndroidNight)?.store?.forgetSpeech(nightSpeech)
             }.onFailure { FailureNotes.record("privacy/night-speech", it) }
             try {
-                onErased()
+                try { dropDrafts(draftRanges) } finally { onErased() }
             } finally {
                 onStage(EventDeletionPhase.Files)
                 if (files.isNotEmpty() || extraFiles.isNotEmpty()) runCatching { scheduleCleanup() }.onFailure {

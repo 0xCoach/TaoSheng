@@ -38,6 +38,26 @@ class TranscribePersistenceTest {
     private fun provider(action: suspend (AsrAudio, suspend () -> Unit) -> AsrResult) = object : AsrProvider {
         override suspend fun recognize(audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit) = action(audio, beforeAudio)
     }
+
+    @Test fun draftFinalOnlyEmitsForSavedSpeech() = runBlocking {
+        val done = insert(1000)
+        val empty = insert(6000)
+        val error = insert(11000)
+        val finals = mutableListOf<SegmentEntity>()
+        val runner = TranscribeRunner(dao, provider { audio, _ ->
+            when (audio.file.path) {
+                done.path -> AsrResult(listOf(AsrSentence(0, 500, "原话", null)), 3000, null)
+                empty.path -> AsrResult(emptyList(), 3000, null)
+                else -> throw AsrException(AsrError.Audio)
+            }
+        }, { "key" }, { _, _ -> }, onFinalSaved = { finals += it })
+        runner.run()
+        assertEquals(listOf(done.id), finals.map { it.id })
+        assertEquals("Done", dao.segment(done.id).status)
+        assertEquals("Empty", dao.segment(empty.id).status)
+        assertEquals("Abandoned", dao.segment(error.id).status)
+    }
+
     @Test fun offlineOfficialSegmentCompletesBehindWaitingDoubaoSegment() = runBlocking {
         val doubao = insert(1000)
         val official = insert(2000)

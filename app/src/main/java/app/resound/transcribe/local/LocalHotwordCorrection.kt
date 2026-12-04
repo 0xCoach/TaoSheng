@@ -5,7 +5,7 @@ import app.resound.transcribe.AsrResult
 import app.resound.transcribe.PipelineTimes
 import com.github.promeg.pinyinhelper.Pinyin
 
-/** 只由 LocalAsrProvider 调用，不依赖当前设置推断结果来源。 */
+/** 在主进程纠正本机识别结果，词表不进模型进程。 */
 internal class LocalHotwordCorrection(context: Context, private val hotwords: () -> List<String>) {
     private val app = context.applicationContext
     private val corrector by lazy { HomophoneCorrector(HomophoneLexicon.load(app)) }

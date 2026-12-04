@@ -22,7 +22,10 @@ import app.resound.capture.*
 import app.resound.context.LocalSituationLookup
 import app.resound.context.SituationLookup
 import app.resound.data.CaptureDatabase
+import app.resound.data.SegmentEntity
+import app.resound.data.deleteFailed
 import app.resound.devices.android.DeviceInputs
+import app.resound.diagnostics.FailureNotes
 import app.resound.digest.*
 import app.resound.digest.core.playbackLabels
 import app.resound.importer.ImportTodoMerge
@@ -40,6 +43,7 @@ import app.resound.screentime.ScreenTimeQueries
 import app.resound.screentime.ScreenTimeSettings
 import app.resound.screentime.appLabels
 import app.resound.transcribe.*
+import app.resound.transcribe.local.LocalDraftAsr
 import app.resound.voiceprint.*
 import java.io.File
 import kotlinx.coroutines.*
@@ -86,6 +90,8 @@ class ResoundApp : Application() {
     lateinit var digestRunner: DigestRunner
         private set
     lateinit var voiceprintRepository: LocalVoiceprintRepository
+        private set
+    internal lateinit var liveDraftRecognizer: LiveDraftRecognizer
         private set
     override fun onCreate() {
         super.onCreate()
@@ -189,6 +195,30 @@ class ResoundApp : Application() {
             sampleAudioStore = savedSamples,
         )
         AppGraph.voiceprint = voiceprintRepository
+        val liveDrafts = LiveDraftStore(noBackupFilesDir, settings.liveDraft.value)
+        AppGraph.liveDraftStore = liveDrafts
+        val draftAsr = LocalDraftAsr(this, settings, hotwords::merged)
+        liveDraftRecognizer = LiveDraftRecognizer(liveDrafts, scope, draftAsr::recognize,
+            identify = { sentence, sourceId ->
+                if (sentence.endAt - sentence.startAt >= 1_000 && asrSpeed.effectiveSeparateSpeakers(sentence.startAt))
+                    voiceprintRepository.recognizeDraft(sentence.pcm, sourceId) else null
+            }, record = { PipelineTimes.record(this, it) }, elapsed = android.os.SystemClock::elapsedRealtime)
+        settings.onLiveDraftChanged = liveDraftRecognizer::setEnabled
+        scope.launch {
+            settings.liveDraft.collectLatest { enabled ->
+                do {
+                    try { liveDrafts.trimExpired() }
+                    catch (e: Exception) { FailureNotes.record("capture/live-draft-retention", e) }
+                    if (enabled) delay(60_000)
+                } while (enabled)
+            }
+        }
+        val onFinalSaved: (SegmentEntity) -> Unit = { segment ->
+            if (segment.sourceId !in setOf("import", "voice-input") && !segment.sourceId.startsWith("CardDevice:") && segment.importRecordId == null) {
+                try { liveDrafts.finalSaved(segment.id, segment.startAt, segment.endAt) }
+                catch (e: Exception) { FailureNotes.record("capture/live-draft-final", e) }
+            }
+        }
         val envSound = app.resound.envsound.LocalEnvSoundRepository.create(this, database, scope,
             voiceprintRepository::recognizesMeBeforeTranscribe, scheduler::runNow, sharedPcm, AppGraph.platform.zone, AppGraph.platform.now::now, AppGraph.platform.dispatchers.io)
         AppGraph.envSound = envSound
@@ -222,6 +252,8 @@ class ResoundApp : Application() {
             },
             scheduleCleanup = { PrivacyCleanupWorker.enqueue(this) },
             archiveFiles = ::deleteFromDeviceArchives,
+            draftPrivacy = { liveDraftRecognizer.withDeletion(it) },
+            dropDrafts = liveDrafts::drop,
         )
         PrivacyCleanupWorker.start(this)
         AppGraph.privacy = privacyActions
@@ -230,7 +262,12 @@ class ResoundApp : Application() {
             ExportSpeeds(getSharedPreferences("export-speeds", MODE_PRIVATE))) { PipelineTimes.record(this, it) }
         AppGraph.audioExporter.cleanup()
         AppGraph.exportJobs = AndroidExportJobs(this, AppGraph.audioExporter, scope)
-        val transcripts = RoomTranscriptRepository(this, database.transcribe(), settings, scheduler, scope, AppGraph.platform.zone, AppGraph.platform.now, AppGraph.platform.dispatchers.io)
+        val transcripts = RoomTranscriptRepository(this, speechDao, settings, scheduler, scope, AppGraph.platform.zone, AppGraph.platform.now, AppGraph.platform.dispatchers.io,
+            deleteFailed = { id -> liveDraftRecognizer.withDeletion {
+                val segment = speechDao.findSegment(id)
+                val deleted = speechDao.deleteFailed(id)
+                if (deleted && segment != null) liveDrafts.drop(listOf(segment.startAt to segment.endAt))
+            } })
         val asrChooser = app.resound.redo.AndroidAsrChooser(this, settings, scope) { AppGraph.usage.price.value.asrPerHour }
         val uploadNetwork: () -> Boolean = {
             activeNetwork()?.let { capabilities ->
@@ -248,6 +285,7 @@ class ResoundApp : Application() {
             customFallbackCredential = settings::customFallbackCredential,
             localFallbackReady = { settings.ready(TranscribeSource.Local) },
             onLocalFallback = { source, reason -> app.resound.transcribe.LocalFallbackNotice.record(source, reason) },
+            onFinalSaved = onFinalSaved,
             recordTiming = { PipelineTimes.recordSegment(this, it) },
             defaultSource = { settings.queueSource }, separateSpeakers = asrSpeed::effectiveSeparateSpeakers, topicTraining = database.topics()::trainingAt,
             beforeTranscribe = envSound::beforeTranscribe,
@@ -318,6 +356,7 @@ class ResoundApp : Application() {
             network = sourceNetwork,
             provider = asrProvider,
             situation = situation,
+            onFinalSaved = onFinalSaved,
         )
         AppGraph.redo = app.resound.redo.AndroidRedoService(this, database, asrChooser, redoEngine, scope,
             { app.resound.redo.llmOptions(digestSettings) }, { digestSettings.presetId.value },

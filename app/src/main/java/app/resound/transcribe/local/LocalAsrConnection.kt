@@ -10,10 +10,16 @@ import app.resound.transcribe.*
 import kotlinx.coroutines.*
 import java.util.UUID
 
+internal class DraftAsrTiming {
+    @Volatile var startedAt: Long? = null
+    @Volatile var modelLoadMs: Long = 0
+    @Volatile var recognizeMs: Long = 0
+}
+
 /** 应用进程持有一个共享连接，最后一个请求结束后空闲 [IDLE_MILLIS] 释放绑定（转写进程随之退出）。 */
 internal class LocalAsrConnection(private val context:Context) {
     data class Metrics(val pid:Int,val modelLoads:Int,val timedChunks:Int,val chunks:Int,val language:String="auto",val detectedLanguages:List<String> = emptyList())
-    private data class Pending(val started:CompletableDeferred<Unit>,val result:CompletableDeferred<AsrResult>,val progress:(String)->Unit,val backend:LocalBackend,val timings:SegmentTimings?)
+    private data class Pending(val started:CompletableDeferred<Unit>,val result:CompletableDeferred<AsrResult>,val progress:(String)->Unit,val backend:LocalBackend,val timings:SegmentTimings?,val draft:DraftAsrTiming?)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val pending=linkedMapOf<String,Pending>()
     private var idle:Job?=null
@@ -34,6 +40,10 @@ internal class LocalAsrConnection(private val context:Context) {
         if(message.what in setOf(3,4)) for(part in listOf(AsrPart.Prepare,AsrPart.Diarize,AsrPart.ModelLoad,AsrPart.Recognize)) {
             if(data.containsKey(part.name)) request.timings?.add(part,data.getLong(part.name))
         }
+        if(message.what in setOf(3,4)) request.draft?.let {
+            it.modelLoadMs = data.getLong("ModelLoad")
+            it.recognizeMs = data.getLong("Recognize")
+        }
         when(message.what){
             8 -> {
                 val reason=data.getString("reason")?.takeIf { it in setOf("resume-start","progress-corrupt","progress-invalidated","progress-read-failed") } ?: "other"
@@ -47,7 +57,10 @@ internal class LocalAsrConnection(private val context:Context) {
                     else "${if(request.backend==LocalBackend.Npu) "NPU" else "CPU"} 识别文字 · 第 $done/$total 小段")
             }
             5->if(data.getInt("position")>1)request.progress("等待前面的本地转写 · 队列 ${data.getInt("position")}")
-            6->request.started.complete(Unit)
+            6->{
+                request.draft?.startedAt = data.getLong("startedAt", SystemClock.elapsedRealtime())
+                request.started.complete(Unit)
+            }
             3->{
                 runCatching {
                     val texts=data.getStringArrayList("texts").orEmpty();val starts=requireNotNull(data.getLongArray("starts"));val ends=requireNotNull(data.getLongArray(
@@ -126,15 +139,28 @@ internal class LocalAsrConnection(private val context:Context) {
         if(binding===ready)broken()
         throw AsrException(AsrError.LocalEngine)
     }
-    suspend fun recognize(audio:AsrAudio,backend:LocalBackend,language:LocalAsrLanguage=LocalAsrLanguage.Auto,progress:(String)->Unit):AsrResult=withContext(Dispatchers.Main.immediate){
+    suspend fun recognize(audio:AsrAudio,backend:LocalBackend,language:LocalAsrLanguage=LocalAsrLanguage.Auto,progress:(String)->Unit):AsrResult =
+        recognize(audio, backend, language, null, progress)
+
+    suspend fun recognizeDraft(audio: AsrAudio, backend: LocalBackend, language: LocalAsrLanguage, timing: DraftAsrTiming): AsrResult =
+        recognize(audio, backend, language, timing) {}
+
+    private suspend fun recognize(audio:AsrAudio,backend:LocalBackend,language:LocalAsrLanguage,draft:DraftAsrTiming?,progress:(String)->Unit):AsrResult=withContext(Dispatchers.Main.immediate){
         idle?.cancel();idle=null
         val id=UUID.randomUUID().toString()
-        val request=Pending(CompletableDeferred(),CompletableDeferred(),progress,backend,currentCoroutineContext()[SegmentTimings])
+        val request=Pending(CompletableDeferred(),CompletableDeferred(),progress,backend,
+            if (draft == null) currentCoroutineContext()[SegmentTimings] else null,draft)
         pending[id]=request
         var messenger:Messenger?=null
         try {
             messenger=connect()
-            messenger.send(Message.obtain(null,1).apply{replyTo=receiver;data=Bundle().apply{putString("id",id);putString("segment", request.timings?.segmentId?.let { "segment:$it" } ?: "audio:${LocalResumeFiles.hash(audio.file.path.toByteArray())}");putString("hotwords", currentCoroutineContext()[LocalResumeRequest]?.hotwords ?: "");putString("path",audio.file.path);putString("pcmPath",
+            val hotwords = if (draft == null) currentCoroutineContext()[LocalResumeRequest]?.hotwords else null
+            messenger.send(Message.obtain(null,1).apply{replyTo=receiver;data=Bundle().apply{putString("id",id)
+                if (draft != null) putBoolean("draft", true) else {
+                    putString("segment", request.timings?.segmentId?.let { "segment:$it" } ?: "audio:${LocalResumeFiles.hash(audio.file.path.toByteArray())}")
+                    putString("hotwords", hotwords ?: "")
+                }
+                putString("path",audio.file.path);putString("pcmPath",
                 audio.pcmFile?.path);putString("backend",backend.name);putString("language",language.code);putBoolean("separateSpeakers",audio.separateSpeakers);putInt(
                 "speakerCount", audio.speakerCount ?: -1);putLong("timeoutMillis",InferenceWakeLock.timeoutMillis(audio.durationMillis))}})
             // 排队期间不消耗模型执行超时，调用方取消仍会立即生效。

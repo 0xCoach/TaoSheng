@@ -40,6 +40,7 @@ class TranscribeRunner(
     /** 本机模型是否可用；可用时云端服务出错改用本机转写。 */
     private val localFallbackReady: () -> Boolean = { false },
     private val onLocalFallback: (TranscribeSource, String) -> Unit = { _, _ -> },
+    private val onFinalSaved: (SegmentEntity) -> Unit = {},
 ) {
     internal var localResume: app.resound.transcribe.local.LocalResumeQueue? = null
 
@@ -177,7 +178,8 @@ class TranscribeRunner(
                             endAt = candidate.startAt + line.endMillis, text = line.text, speakerTag = candidate.importChannel?.takeIf { !distinguish && candidate.speakerCount != 0 }?.let { "channel:$it" } ?: line.speakerTag.takeIf { distinguish }, originalText = line.originalText)
                     }
                     dao.findSegment(candidate.id)?.let { current -> val completed = current.copy(status = outcome, completedAt = now(), error = null, nextRetryAt = null, logId = logId, voiceprintProcessedAt = if (distinguish || (candidate.importChannel != null && candidate.speakerCount != 0)) null else now(), firstFailedAt = null)
-                        if (current.redoPending) dao.completeRedo(completed, lines, now()) else dao.complete(completed, lines)
+                        val saved = if (current.redoPending) dao.completeRedo(completed, lines, now()) else dao.complete(completed, lines)
+                        if (saved && completed.status == "Done") onFinalSaved(completed)
                         if (usedLocal || selected == TranscribeSource.OfficialCloud) localResume?.success(candidate.id)
                         if (lines.isNotEmpty()) producedLines = true }
                     fellBack?.let { cloudError -> selected?.let { onLocalFallback(it, cloudError.detail?.takeIf { d -> d != cloudError.type.human } ?: when (cloudError.type) {

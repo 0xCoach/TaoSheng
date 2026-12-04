@@ -195,6 +195,28 @@ class LocalVoiceprintRepository(
         }
     }
     suspend fun isReady(): Boolean = dao.allSamples().groupBy { it.personId }.values.any(::ready)
+
+    /** 草稿使用同样的分窗、模板与投票，只返回名字。 */
+    internal suspend fun recognizeDraft(pcm: ShortArray, sourceId: String): String? {
+        if (pcm.size < VoiceprintAudio.MIN_SAMPLES || !rounds.tryLock()) return null
+        try {
+            val round = snapshotRound()
+            val candidates = identityCandidates(round, sourceId)
+            if (candidates.isEmpty()) return null
+            val line = TranscriptLineEntity(segmentId = 0, startAt = 0, endAt = pcm.size / 16L, text = "", speakerTag = null)
+            val windows = WindowedVoiceprint.windows(line.startAt, line.endAt, listOf(line))
+            val match = engine { embedding ->
+                val observations = windows.map { window ->
+                    currentCoroutineContext().ensureActive()
+                    WindowedVoiceprint.Observation(window, identifyWindow(pcm, line.startAt, window) { embedding })
+                }
+                val improved = improveOwner(candidates)
+                WindowedVoiceprint.votePrepared(line, WindowedVoiceprint.prepare(observations, candidates, improved), candidates, improved)
+            }
+            return gate.withLock { match.name.takeIf { revision == round.revision } }
+        } finally { rounds.unlock() }
+    }
+
     private fun ready(samples: List<VoiceprintSampleEntity>): Boolean {
         val trusted = WindowedVoiceprint.trusted(samples)
         return trusted.size >= 3 && trusted.sumOf { it.durationMillis } >= 30_000
@@ -390,6 +412,30 @@ class LocalVoiceprintRepository(
     }
 
     private data class Round(val samples: List<VoiceprintSampleEntity>, val revision: Long, val generation: Long, val people: List<VoiceprintPersonEntity>, val inputs: Map<Long, String?>)
+    private suspend fun snapshotRound() = gate.withLock {
+        Round(dao.allSamples(), revision, resetGeneration, dao.people(), dao.sampleInputs().associate { it.sampleId to it.sourceId })
+    }
+
+    private fun identityCandidates(round: Round, sourceId: String, segmentId: Long? = null) =
+        round.samples.filter { segmentId == null || it.segmentId != segmentId }.groupBy { it.personId }
+            .mapValues { (id, samples) -> if (id == 0L) WindowedVoiceprint.forInput(samples, sourceId, round.inputs) else samples }
+            .filterValues(::ready).mapNotNull { (id, samples) ->
+                val name = if (id == 0L) "我" else round.people.find { it.id == id }?.name ?: return@mapNotNull null
+                SpeakerIdentity.Candidate(id, name, representative(samples),
+                    WindowedVoiceprint.trusted(samples).map { VoiceprintMath.decode(it.vector) }, WindowedVoiceprint.SURE)
+            }
+
+    private fun improveOwner(candidates: List<SpeakerIdentity.Candidate>) = candidates.any { it.id == 0L } &&
+        candidates.sumOf { if (it.id == 0L) 0 else it.templates.size } >= 5
+
+    private fun identifyWindow(pcm: ShortArray, startAt: Long, window: WindowedVoiceprint.Window,
+                               engine: () -> SpeakerEmbedding): VoiceprintFeatureCache.Feature {
+        val from = ((window.start - startAt) * 16).coerceIn(0, pcm.size.toLong()).toInt()
+        val to = ((window.end - startAt) * 16).coerceIn(from.toLong(), pcm.size.toLong()).toInt()
+        val speech = VoiceprintAudio.trimSilence(pcm.copyOfRange(from, to))
+        val vector = if (speech.size < VoiceprintAudio.MIN_SAMPLES) null else VoiceprintMath.unit(engine().compute(speech))
+        return VoiceprintFeatureCache.Feature(vector, speech.size / 16L)
+    }
     private data class SegmentInput(val lines: List<TranscriptLineEntity>, val excluded: Set<String>, val groups: List<Group>)
 
     /** 返回 true 表示仍需重试。并发 worker 串行；每轮自动补样本只在下一轮参与平均。 */
@@ -432,7 +478,7 @@ class LocalVoiceprintRepository(
     private suspend fun process(selected: List<SegmentEntity>? = null, train: Boolean = true, onProgress: (Int, Int) -> Unit = { _, _ -> }): Boolean {
         val candidates = (selected ?: dao.pending()).filter { it.separateSpeakers != false || (it.importChannel != null && it.speakerCount != 0) }
         if (candidates.isEmpty()) return false
-        val round = gate.withLock { Round(dao.allSamples(), revision, resetGeneration, dao.people(), dao.sampleInputs().associate { it.sampleId to it.sourceId }) }
+        val round = snapshotRound()
         val canIdentify = round.samples.groupBy { it.personId }.values.any(::ready)
         // 导入音频转写后就删除；即使还没有注册声纹，也先缓存特征供日后从原话补样本。
         val pending = candidates.filter { canIdentify || it.sourceId == "import" }
@@ -457,14 +503,7 @@ class LocalVoiceprintRepository(
                 }
                 try {
                     // 同段样本不参与自己判定；自动样本不进中心。
-                    val candidates = round.samples.filter { it.segmentId != segment.id }.groupBy { it.personId }
-                        .mapValues { (id, samples) -> if (id == 0L)
-                            WindowedVoiceprint.forInput(samples, segment.sourceId, round.inputs) else samples }
-                        .filterValues(::ready).mapNotNull { (id, samples) ->
-                            val name = if (id == 0L) "我" else round.people.find { it.id == id }?.name ?: return@mapNotNull null
-                            SpeakerIdentity.Candidate(id, name, representative(samples),
-                                WindowedVoiceprint.trusted(samples).map { VoiceprintMath.decode(it.vector) }, WindowedVoiceprint.SURE)
-                        }
+                    val candidates = identityCandidates(round, segment.sourceId, segment.id)
                     // 音频过期时只保留结果，不用旧混合向量冒充窗口向量。
                     if (!File(segment.path).isFile) {
                         gate.withLock {
@@ -481,16 +520,8 @@ class LocalVoiceprintRepository(
                     } }
                     val pcm = if (saved.values.any { it == null }) readPcm(File(segment.path)) else null
                     val features = layout.mapValues { (_, windows) -> windows.map { window ->
-                        val feature = saved[window] ?: run {
-                            val audio = requireNotNull(pcm)
-                            val from = ((window.start - segment.startAt) * 16).coerceIn(0, audio.size.toLong()).toInt()
-                            val to = ((window.end - segment.startAt) * 16).coerceIn(from.toLong(), audio.size.toLong()).toInt()
-                            val speech = VoiceprintAudio.trimSilence(audio.copyOfRange(from, to))
-                            val vector = if (speech.size < VoiceprintAudio.MIN_SAMPLES) null else {
-                                val activeModel = model ?: createEngine().also { model = it }
-                                VoiceprintMath.unit(activeModel.compute(speech))
-                            }
-                            VoiceprintFeatureCache.Feature(vector, speech.size / 16L)
+                        val feature = saved[window] ?: identifyWindow(requireNotNull(pcm), segment.startAt, window) {
+                            model ?: createEngine().also { model = it }
                         }
                         WindowedVoiceprint.Observation(window, feature)
                     } }
@@ -519,8 +550,7 @@ class LocalVoiceprintRepository(
                                 for ((group, observations) in features) {
                                     val allowed = candidates.filter { it.id != 0L || group.key !in input.excluded }
                                     // 本机通用判定，不受官方策略控制。两项组合只在有足够他人参照时验证过；单人注册沿用整句投票。
-                                    val improved = allowed.any { it.id == 0L } &&
-                                        allowed.sumOf { if (it.id == 0L) 0 else it.templates.size } >= 5
+                                    val improved = improveOwner(allowed)
                                     val uncertain = group.lines.first().speakerTag?.startsWith("uncertain:") == true
                                     val scored = if (uncertain) emptyList() else WindowedVoiceprint.prepare(observations, allowed, improved)
                                     for (line in group.lines) {

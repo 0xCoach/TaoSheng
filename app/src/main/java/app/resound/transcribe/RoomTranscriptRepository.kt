@@ -17,6 +17,7 @@ class RoomTranscriptRepository private constructor(private val store: Transcript
     constructor(context: Context, dao: TranscribeDao, settings: TranscribeSettings,
         scheduler: TranscribeScheduler, scope: CoroutineScope, zoneProvider: ZoneProvider,
         now: NowMillis, io: CoroutineDispatcher,
+        deleteFailed: suspend (Long) -> Unit = { dao.deleteFailed(it) },
     ) : this(context.getSharedPreferences("transcribe-queue", Context.MODE_PRIVATE).let { prefs ->
         TranscriptStoreRepository(dao, settings, scope, zoneProvider, now, io,
             calendarChanges(context), scheduler.observe().map { work ->
@@ -25,7 +26,7 @@ class RoomTranscriptRepository private constructor(private val store: Transcript
             prefs.getLong("lastRunAt", 0).takeIf { it > 0 } to prefs.getString("lastError", null),
             { at, error -> check(prefs.edit().putLong("lastRunAt", at ?: 0).putString("lastError", error).commit()) },
             { File(it.id).isFile }, VoiceInputMetadata::read, scheduler::runDigestNow,
-            { dao.deleteFailed(it) })
+            deleteFailed)
     })
     internal val clock get() = store.clock
     fun updateProgress(total: Int, done: Int) = store.updateProgress(total, done)

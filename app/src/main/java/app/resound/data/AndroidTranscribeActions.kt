@@ -29,20 +29,23 @@ suspend fun TranscribeDao.completeRedo(row: SegmentEntity, fresh: List<Transcrip
             match?.let { used += it.id }
             line.copy(id = match?.id ?: 0, eventId = match?.eventId, digestedAt = match?.digestedAt ?: at)
         }
-        complete(row.copy(redoPending = false), mapped)
+        val savedLines = complete(row.copy(redoPending = false), mapped)
         val saved = linesForRedo(row.id)
         for (line in old) if (saved.none { it.id == line.id }) {
             val replacement = saved.maxByOrNull { (minOf(it.endAt, line.endAt) - maxOf(it.startAt, line.startAt)).coerceAtLeast(0) }?.id
             remapItemLine(line.id, replacement); remapHintLine(line.id, replacement)
         }
+        savedLines
     }
 
 suspend fun TranscribeDao.complete(row: SegmentEntity, lines: List<TranscriptLineEntity>) = transaction {
-        if (findSegment(row.id) == null) return@transaction
+        if (findSegment(row.id) == null) return@transaction false
         deleteLines(row.id)
         // 语音输入那条已经记下的话（带上下文），录音转写里不再重复记；重转时同样过一遍
         val voice = if (lines.isEmpty()) emptyList() else voiceInputs(lines.minOf { it.startAt } - VoiceInputDedup.MIC_AFTER_MS,
             lines.maxOf { it.startAt } + VoiceInputDedup.MIC_BEFORE_MS)
-        insertLines(lines.filter { line -> voice.none { VoiceInputDedup.heardByMic(it.startAt, it.text, line.startAt, line.text, line.speakerName) } })
+        val saved = lines.filter { line -> voice.none { VoiceInputDedup.heardByMic(it.startAt, it.text, line.startAt, line.text, line.speakerName) } }
+        insertLines(saved)
         update(row)
+        saved.isNotEmpty()
     }

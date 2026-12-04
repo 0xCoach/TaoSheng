@@ -70,6 +70,23 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     )
     private val localPrefs = context.getSharedPreferences("local-asr", Context.MODE_PRIVATE)
     private val prefs = context.getSharedPreferences("transcribe", Context.MODE_PRIVATE)
+    private val draftEnabled = MutableStateFlow(prefs.getBoolean("liveDraft", false))
+    val liveDraft = draftEnabled.asStateFlow()
+    private val draftAvailable = MutableStateFlow(false)
+    val canEnableLiveDraft = draftAvailable.asStateFlow()
+    internal var onLiveDraftChanged: (Boolean) -> Unit = {}
+
+    @Synchronized fun setLiveDraft(on: Boolean) {
+        if (on == draftEnabled.value) return
+        if (on) check(draftAvailable.value) { "请先下载可用的本机模型" }
+        check(prefs.edit().putBoolean("liveDraft", on).commit()) { "实时草稿设置保存失败" }
+        try { onLiveDraftChanged(on) } finally { draftEnabled.value = on }
+    }
+
+    /** 沿用正式转写的选型顺序，草稿只允许已通过检查的 NPU。 */
+    internal fun liveDraftBackend(facts: LocalFacts = localFacts()): LocalBackend? =
+        LocalEngine.choose(facts.copy(npuReady = facts.npuReady && facts.npuCheck == true))
+
     /** #52：豆包接入方式。true = 火山方舟 Agent Plan（套餐专属地址与 Key），Key 与普通 API 分开存 */
     private val _plan = MutableStateFlow(prefs.getBoolean("doubaoPlan", false))
     val doubaoPlan = _plan.asStateFlow()
@@ -258,6 +275,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     fun credential() = if(source.value==TranscribeSource.Local) "local-model" else readKey()
     private fun keyField() = keyFieldFor(source.value)
     private fun refreshLocal(facts: LocalFacts) {
+        draftAvailable.value = liveDraftBackend(facts) != null
         if (source.value == TranscribeSource.Local) _ready.value = LocalEngine.choose(facts) != null
         val idle = LocalEngine.status(facts)
         status.update { it.copy(idle = idle) }

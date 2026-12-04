@@ -44,6 +44,23 @@ class RoomPrivacyActionsTest {
     private fun item(id: Long, event: Long, line: Long?) = MemoryItemEntity(id, event, "Memo", null, "条目", null, null, null, line, "Pending", now)
     private fun count(table: String): Int = db.testSql.query("SELECT COUNT(*) FROM $table").use { it.moveToFirst(); it.getInt(0) }
 
+    @Test fun draftDeletionCoversRequestedAndErasedSegmentRanges() = runBlocking {
+        val ranges = mutableListOf<Pair<Long, Long>>()
+        var inside = false
+        val actions = RoomPrivacyActions(db, now = { now },
+            draftPrivacy = { block -> inside = true; try { block() } finally { inside = false } },
+            dropDrafts = { dropped -> assertTrue(inside); ranges += dropped })
+        segment(1, 100)
+        actions.forgetSegment(1)
+        assertEquals(listOf(100L to 1100L), ranges)
+        ranges.clear()
+        actions.deleteRange(4000, 5000)
+        assertEquals(listOf(4000L to 5000L), ranges)
+        ranges.clear()
+        actions.deleteAll()
+        assertEquals(listOf(Long.MIN_VALUE to Long.MAX_VALUE), ranges)
+    }
+
     @Test fun card214JournalsIdsBeforeDatabaseErasureForAllEntryPoints() = runBlocking {
         val seen = mutableListOf<Long>()
         val actions = RoomPrivacyActions(db, now = { now }, recordingPrivacy = { ids, block ->

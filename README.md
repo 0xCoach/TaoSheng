@@ -23,7 +23,7 @@
 ![On-device](https://img.shields.io/badge/声纹%20%2F%20人声检测-本机运行-F07B2E)
 [![Stars](https://img.shields.io/github/stars/0xCoach/TaoSheng?style=social)](https://github.com/0xCoach/TaoSheng/stargazers)
 
-[![下载 APK](https://img.shields.io/badge/下载安装包-v0.7.3-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.7.3/TaoSheng-v0.7.3-arm64.apk)
+[![下载 APK](https://img.shields.io/badge/下载安装包-v0.8.0-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.0/TaoSheng-v0.8.0-arm64.apk)
 
 简体中文 | [English](README_EN.md)
 
@@ -119,7 +119,8 @@
 **🔍 AI 问问 + 全局搜索，每条答案附原话**
 
 - 直接问“上周在公司答应老王什么了”“充电宝借给谁了”“下午在刷什么”
-- 可按地点和时间反查，每条答案都能点回原话
+- 睡眠、足迹、屏幕使用、电量、人物、通话录音也能问；问“这周都做了什么”会给出清单和统计
+- 可按人物、地点和时间反查，每条答案都能点回出处；资料不够时自动补查
 - 放大镜跨所有日期搜原话、事件、待办、寻物、专题和回顾
 - 反复提到的灵感自动合并计数
 
@@ -257,7 +258,8 @@ PushPlus · 企业微信机器人 · Server 酱 · 飞书 · 钉钉 · Telegram 
 
 | 版本 | 发布日期 | 下载 | 说明 |
 | --- | --- | --- | --- |
-| **v0.7.3**（最新） | 2026-12-02 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.7.3/TaoSheng-v0.7.3-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.7.3-arm64.apk) | 我的整理规则：在官方规则上补充自己的口径；记忆里每一类内容都能删，支持多选和右滑；体验点领到就能直接整理和问问。[详细更新日志](CHANGELOG.md#073--2026-12-02) |
+| **v0.8.0**（最新） | 2026-12-04 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.0/TaoSheng-v0.8.0-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.8.0-arm64.apk) | 大版本更新。**问问全面重做**：睡眠、电量、足迹、屏幕使用、人物、通话等都能问，能给完整清单和统计，资料不够会自动补查，出处更可靠；**整理**更贴近原话、不再切碎，保存失败能自动恢复；**认人**更容易认出你，不再拖住转写；**推送**只发新增和有变化的日子，可只推昨天；历史再长也不变慢，备份只处理改动的日子；适配系统大字体。数据库升级，不能直接降级。[详细更新日志](CHANGELOG.md#080--2026-12-04) |
+| **v0.7.3** | 2026-12-02 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.7.3/TaoSheng-v0.7.3-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.7.3-arm64.apk) | 我的整理规则：在官方规则上补充自己的口径；记忆里每一类内容都能删，支持多选和右滑；体验点领到就能直接整理和问问。[详细更新日志](CHANGELOG.md#073--2026-12-02) |
 | **v0.7.2** | 2026-12-01 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.7.2/TaoSheng-v0.7.2-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.7.2-arm64.apk) | 整理结果都能改：人名、待办、技能卡都能自己改，重复待办可合并；整理不再越切越碎；技能可设推送时段，新增课堂笔记。[详细更新日志](CHANGELOG.md#072--2026-12-01) |
 | **v0.7.1** | 2026-12-01 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.7.1/TaoSheng-v0.7.1-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.7.1-arm64.apk) | 待办更准：“整理前先思考”改回默认打开，官方整理也先思考；新增待办去重；购买页改版，点数一眼对比。[详细更新日志](CHANGELOG.md#071--2026-12-01) |
 | **v0.7.0** | 2026-11-30 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.7.0/TaoSheng-v0.7.0-arm64.apk) | 官方服务上线：不用自己申请密钥，也能用整理、问问和云端转写，按点数扣费，云端转写仍默认关闭；“整理前先思考”默认关；问问回答可复制；卡片原话引用可点；推送新增腾讯 ima；停录时段不再定位更省电。数据库小升级，不能直接降级。[详细更新日志](CHANGELOG.md#070--2026-11-30) |

@@ -1,5 +1,11 @@
 package app.resound.data
 
+import app.resound.ask.AskCatalog267Test
+import app.resound.ask.core.AskRange
+import app.resound.ask.sources.SourceDatabase
+import app.resound.capture.recordingCoverage
+import app.resound.importer.imports
+import app.resound.voiceprint.people
 import app.resound.ask.AskTools
 import app.resound.search.ExpandedSearchRequest
 import app.resound.search.ExpandedSearchRules
@@ -193,6 +199,23 @@ class HistoryScale266Test {
         }
     }
 
+    /** 第二批模块用游标读取区间。把实际执行的 SQL 加入已有查询计划审计。 */
+    private fun askSourceReads() = kotlinx.coroutines.runBlocking {
+        val trace = AskCatalog267Test.Trace()
+        val room = androidx.room.Room.inMemoryDatabaseBuilder(org.robolectric.RuntimeEnvironment.getApplication(),
+            CaptureDatabase::class.java).setDriver(trace).configureCapture().build()
+        try {
+            room.readSql("SELECT 1") { it.step() }
+            val sources = SourceDatabase(room,kotlinx.datetime.TimeZone.UTC)
+            listOf(sources.recordingCoverage(),sources.imports(),sources.people()).flatMap { source ->
+                trace.queries.clear()
+                trace.measuring = true
+                source.query(AskRange("2024-01-15","2024-01-16"),emptyList(),1)
+                trace.queries.mapIndexed { i,sql -> JSONObject().put("key","AskSource.${source.info.id}.$i").put("sql",sql) }
+            }
+        } finally { room.close() }
+    }
+
     @Test fun daoQueryPlans() {
         if (baseline) return
         val allowed = JSONObject(File("src/test/resources/scale266/plan-exceptions.json").readText())
@@ -212,7 +235,7 @@ class HistoryScale266Test {
                 val where = if (column=="day") "$column=1" else "$column>=1 AND $column<2"
                 JSONObject().put("key","DayVolumeRows.$table").put("sql","SELECT * FROM $table WHERE $where ORDER BY $pk")
             }
-            for (entry in catalog + dateReads) {
+            for (entry in catalog + dateReads + askSourceReads()) {
                 val key = entry.getString("key")
                 val sql = entry.getString("sql").replace(Regex(""":\w+"""), "1")
                 val aliases = alias.findAll(sql).associate { it.groupValues[2] to it.groupValues[1] }

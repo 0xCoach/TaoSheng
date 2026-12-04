@@ -59,6 +59,8 @@ def prepare(root):
                     if table not in tables:
                         continue
                     values = row["values"]
+                    if table == "import_records" and "importedAt" in row:
+                        values["importedAt"] = row["importedAt"]
                     # 快照只重放原话，排除输入法附带的窗口与前后文。
                     if table == "transcript_lines":
                         values["voiceInputJson"] = None

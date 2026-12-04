@@ -9,7 +9,7 @@ import app.resound.data.SegmentEntity
 import app.resound.data.TranscriptLineEntity
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "import_records", indices = [Index(value = ["pendingId"], unique = true), Index("startAt"), Index("cardId")])
+@Entity(tableName = "import_records", indices = [Index(value = ["pendingId"], unique = true), Index("startAt"), Index("cardId"), Index("importedAt")])
 data class ImportRecordRow(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val pendingId: String, val fileName: String, val kind: String,
@@ -18,6 +18,7 @@ data class ImportRecordRow(
     val ingestComplete: Boolean = false, val revision: Long = 0,
     /** 区分“转写失败后自动恢复”和“纪要失败，等待用户重试”。 */
     val summaryRequested: Boolean = true, val speakersReady: Boolean = false,
+    val importedAt: Long? = null,
 )
 
 data class ImportRecordWithSegments(@Embedded val row: ImportRecordRow,

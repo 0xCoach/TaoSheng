@@ -2,7 +2,7 @@ package app.resound.devices
 
 import androidx.room.*
 
-@Entity(tableName = "device_transfers")
+@Entity(tableName = "device_transfers", indices = [Index("phoneStart")])
 data class DeviceTransfer(
     @PrimaryKey val key: String, val device: String, val fileId: String, val name: String,
     val size: Long?, val startedAt: Long?, val duration: Long?, val format: String,

@@ -5,6 +5,11 @@ import androidx.room.Room
 import androidx.sqlite.*
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import app.resound.ask.core.*
+import app.resound.ask.sources.SourceDatabase
+import app.resound.capture.battery
+import app.resound.capture.recordingCoverage
+import app.resound.importer.imports
+import app.resound.voiceprint.people
 import app.resound.ask.sources.androidSourceCatalog
 import app.resound.context.PlaceAt
 import app.resound.data.*
@@ -35,7 +40,7 @@ class AskCatalog267Test {
     private val day = 86_400_000L
     private val epoch = AskTime.timestamp("2024-01-01",false,zone)
 
-    private class Trace(private val actual: SQLiteDriver = AndroidSQLiteDriver()) : SQLiteDriver by actual {
+    internal class Trace(private val actual: SQLiteDriver = AndroidSQLiteDriver()) : SQLiteDriver by actual {
         var measuring = false
         var reads = 0
         val queries = mutableSetOf<String>()
@@ -58,9 +63,19 @@ class AskCatalog267Test {
         val at = "($epoch+n*$day+$day-300000)"
         val date = "date($at/1000,'unixepoch')"
         val tables = linkedMapOf(
+            "battery" to mapOf("percent" to "75","charging" to "1"),
+            "app_power" to mapOf("charging" to "0"),
+            "heartbeats" to mapOf("intervalStart" to at,"at" to "$at+600000","running" to "1"),
+            "watchdog" to mapOf("type" to "'Killed'","gapStart" to at,"gapEnd" to "$at+600000"),
+            "import_records" to mapOf("pendingId" to "'import-'||n","fileName" to "'合成录音'","kind" to "'Normal'"),
+            "folder_recordings" to mapOf("documentUri" to "'fixture/'||n","importRecordId" to "n+1"),
+            "device_transfers" to mapOf("key" to "'device-'||n","phoneStart" to at,"imported" to "1"),
+            "ask_conversations" to mapOf("title" to "'合成问题'"),
+            "ask_messages" to mapOf("conversationId" to "n+1","role" to "'User'","text" to "'合成问题'"),
+            "voiceprint_people" to mapOf("name" to "'合成人物'||n"),
             "segments" to mapOf("path" to "'fixture/'||n","sourceId" to "'mic'"),
             "memory_events" to mapOf("title" to "'合成会议'","summary" to "'合成摘要'"),
-            "transcript_lines" to mapOf("text" to "'合成原话'","segmentId" to "n+1","eventId" to "n+1"),
+            "transcript_lines" to mapOf("text" to "'合成原话'","segmentId" to "n+1","eventId" to "n+1","speakerPersonId" to "n+1"),
             "memory_items" to mapOf("category" to "'待办'","content" to "'合成事项'","sourceText" to "'合成原话'"),
             "embeddings" to mapOf("kind" to "'event'","refId" to "n+1","model" to "'fixture'","vector" to "X'00000000'"),
             "things" to mapOf("name" to "'合成物品'","aliasesJson" to "'[]'"),
@@ -97,6 +112,73 @@ class AskCatalog267Test {
             db.writeSql("""WITH RECURSIVE seq(n) AS (SELECT $first UNION ALL SELECT n+1 FROM seq WHERE n+1<$last)
                 INSERT INTO $table (${values.keys.joinToString()}) SELECT ${values.values.joinToString()} FROM seq""")
         }
+    }
+
+    private fun withSecondBatch(block: suspend SourceDatabase.() -> Unit) = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), CaptureDatabase::class.java)
+            .setDriver(AndroidSQLiteDriver()).configureCapture().allowMainThreadQueries().build()
+        try {
+            seed(db,0,2)
+            SourceDatabase(db,zone).block()
+        } finally { db.close() }
+    }
+
+    @Test fun chargingAndRecordingIntervalsAreClippedAndCountedOnce() = withSecondBatch {
+        val midnight = epoch + day
+        db.writeSql("INSERT INTO battery(at,percent,charging) VALUES(?,80,1),(?,90,1)",
+            arrayOf(midnight,midnight+300000))
+        val range = AskRange("2024-01-01 23:59","2024-01-02 00:03")
+        val power = battery().stats(range).records.single().fields
+        assertEquals(300000L,power.getLong("chargingMs"))
+        assertEquals(1,power.getJSONArray("chargingPeriods").length())
+        assertEquals(80,power.getInt("firstPercent"))
+        assertFalse(power.getBoolean("appRankingAvailable"))
+
+        db.writeSql("INSERT INTO watchdog(at,type,detail) VALUES(?,'Paused','暂停至'),(?,'Resumed','')",
+            arrayOf(midnight-600000,midnight+600000))
+        val coverage = recordingCoverage()
+        val totals = coverage.stats(range).records.single().fields
+        assertEquals(300000L,totals.getLong("recordedMs"))
+        assertEquals(300000L,totals.getLong("serviceRunningMs"))
+        assertEquals(300000L,totals.getLong("interruptedMs"))
+        assertEquals("手动暂停",coverage.query(range,listOf("手动暂停"),1).records.single().source.title)
+    }
+
+    @Test fun importsLinkByIdentityAndKeepBothClocks() = withSecondBatch {
+        val pending = java.util.UUID.nameUUIDFromBytes("device-0".toByteArray()).toString()
+        db.writeSql("DELETE FROM folder_recordings WHERE importRecordId=1")
+        db.writeSql("UPDATE import_records SET importedAt=?,pendingId=? WHERE id=1", arrayOf<Any?>(epoch+10*day,pending))
+        db.writeSql("UPDATE segments SET importRecordId=1,sourceId='import' WHERE id=1")
+        val imports = imports()
+        val range = AskRange("2024-01-11","2024-01-11")
+        val file = imports.query(range,emptyList(),1).records.single()
+        assertEquals("外接设备",file.fields.getString("origin"))
+        assertEquals(1L,file.fields.getLong("lineId"))
+        assertEquals(600000L,file.fields.getLong("durationMs"))
+        assertEquals(epoch+10*day,file.source.at)
+        assertEquals(file.source.id,imports.query(AskRange("2024-01-01","2024-01-01"),emptyList(),1).records.single().source.id)
+        val unrelated = imports.query(AskRange("2024-01-02 23:55","2024-01-02 23:55"),emptyList(),1).records.single()
+        assertEquals("录音文件夹",unrelated.fields.getString("origin"))
+        assertTrue(unrelated.fields.isNull("importedAt"))
+        db.writeSql("UPDATE memory_events SET deleted=1 WHERE id=1")
+        assertTrue(imports.query(range,emptyList(),1).records.single().fields.isNull("lineId"))
+    }
+
+    @Test fun historyExcludesActiveConversationAndPeopleExposeOnlyDerivedEvidence() = withSecondBatch {
+        val all = AskRange(null,null)
+        val history = askHistory { 2L }
+        assertEquals(1L,history.query(all,emptyList(),40).records.single().fields.getLong("conversationId"))
+        db.ask().delete(1)
+        assertEquals(MissingReason.no_coverage,history.status().reason)
+        assertTrue(history.stats(all).records.isEmpty())
+
+        val people = people()
+        val speech = people.query(all,listOf("合成人物0"),40).records.single { it.source.kind == "person_speech" }
+        assertEquals(1L,speech.fields.getLong("eventId"))
+        assertFalse(speech.source.quote.contains("合成原话"))
+        assertEquals(2L,people.stats(all).records.single().fields.getLong("sentenceCount"))
+        db.writeSql("UPDATE memory_events SET deleted=1 WHERE id=1")
+        assertEquals("known_person",people.query(all,listOf("合成人物0"),40).records.single().source.kind)
     }
 
     @Test fun registeredTablesAndIndexedProviderContract() = runBlocking {
@@ -162,7 +244,7 @@ class AskCatalog267Test {
                         }
                     }
                     val afterMidnight = provider.query(AskRange("2024-01-16 00:00","2024-01-16 00:02"), emptyList(), 40)
-                    val intervals = setOf("events","lines","semantic","skills","sleep","topics","environment")
+                    val intervals = setOf("events","lines","semantic","skills","sleep","topics","environment","recording","imports","people")
                     if (id in intervals) assertTrue("$id 跨午夜未命中",afterMidnight.records.any { it.source.id == 15L })
                     else if (id != "reviews") assertTrue("$id 区间外来源",afterMidnight.records.isEmpty())
                     assertTrue(id,page.toString().length <= 6000)

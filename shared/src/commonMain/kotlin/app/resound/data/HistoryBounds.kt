@@ -14,7 +14,7 @@ object HistoryBounds {
     private val askIntervals = mapOf("skill_cards" to ("at" to "endAt"), "night_events" to ("start" to "end"))
     val intervals = mapOf("segments" to ("startAt" to "endAt"), "transcript_lines" to ("startAt" to "endAt"),
         "memory_events" to ("startAt" to "endAt"), "env_sounds" to ("startAt" to "endAt"),
-        "import_records" to ("startAt" to "endAt"), "heartbeats" to ("intervalStart" to "at")) + askIntervals
+        "watchdog" to ("gapStart" to "gapEnd"), "import_records" to ("startAt" to "endAt"), "heartbeats" to ("intervalStart" to "at")) + askIntervals
 
     fun install(execute: (String) -> Unit) = install(intervals, execute)
 
@@ -33,11 +33,12 @@ object HistoryBounds {
     }
     val callback = object : RoomDatabase.Callback() {
         override fun onOpen(connection: SQLiteConnection) {
-            // 47 版旧库已有区间表。仅首次打开时回填新增数据源的最长跨度。
-            connection.prepare("SELECT COUNT(*) FROM history_bounds WHERE source IN ('skill_cards','night_events')").use {
-                if (it.step() && it.getInt(0) == askIntervals.size) return
+            // 迁移库和从备份重建的库都需补齐派生上界，已有的条目保留。
+            val sources = intervals.keys.joinToString(",") { "'$it'" }
+            connection.prepare("SELECT count(*) FROM history_bounds WHERE source IN ($sources)").use {
+                if (it.step() && it.getInt(0) == intervals.size) return
             }
-            install(askIntervals, connection::execSQL)
+            install(connection::execSQL)
         }
         override fun onCreate(connection: SQLiteConnection) = install(connection::execSQL)
     }

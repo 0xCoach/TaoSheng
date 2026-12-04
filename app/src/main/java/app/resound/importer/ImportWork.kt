@@ -54,7 +54,7 @@ class ImportWork(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 var error: String? = null
                 try {
                     if (record == null) {
-                        val row = ImportRecordRow(pendingId = recordKey, fileName = entry.recordName ?: entry.pending.info.displayName,
+                        val row = ImportRecordRow(importedAt = System.currentTimeMillis(), pendingId = recordKey, fileName = entry.recordName ?: entry.pending.info.displayName,
                             kind = (entry.kind ?: ImportKind.Normal).name, startAt = entry.recordStart ?: requireNotNull(entry.startAt),
                             endAt = entry.recordEnd ?: (requireNotNull(entry.startAt) + entry.pending.info.durationMillis), byChannel = false)
                         app.database.imports().insert(row)

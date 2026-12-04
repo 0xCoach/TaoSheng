@@ -79,6 +79,7 @@ fun createAskRepository(
             else -> null
         }
     }
+    val selection = context.getSharedPreferences("ask-selection", Context.MODE_PRIVATE)
     val catalog = androidSourceCatalog(database, TimeZone.of(ZoneId.systemDefault().id),
         { name, args, sources -> Obj(legacy(name, JSONObject(args.toString()), sources).toString()) }, status::read, usageHistory,
         { from, until -> places.placesDuring(from, until) }, accessLocation,
@@ -90,7 +91,8 @@ fun createAskRepository(
                 else -> null
             }
         }, { if (AppGraph.isEnvSoundReady && AppGraph.envSound.settings.value.enabled) null else MissingReason.disabled },
-        { AppGraph.isEnvSoundReady && AppGraph.envSound.settings.value.showInSummaries })
+        { AppGraph.isEnvSoundReady && AppGraph.envSound.settings.value.showInSummaries },
+        currentConversation = { selection.getLong("id",0L).takeIf { it > 0 } })
     val definitions = JSONArray(catalog.definitions())
     val search: suspend (String, JSONObject, MutableList<AskSource>) -> JSONObject = { name, args, sources ->
         JSONObject(catalog.executeTool(name, Obj(args.toString()), sources).toString())
@@ -135,7 +137,6 @@ fun createAskRepository(
             }
         },
     )
-    val selection = context.getSharedPreferences("ask-selection", Context.MODE_PRIVATE)
     val repository = RoomAskRepository(database.ask(), scope,
         { settings.hasKey.value || settings.failover.hasBackup(settings.preset, OfficialFeature.Ask) }, engine = {
         // 一轮问答固定服务和密钥，避免用户切换设置后同一轮混用模型。

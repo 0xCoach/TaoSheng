@@ -112,10 +112,11 @@ internal fun overlap(table: String, start: String, end: String) =
 internal fun SourceDatabase.rows(
     id: String, name: String, description: String, table: String, field: String, sql: String,
     extra: Set<String> = emptySet(), kinds: Set<String> = setOf(id), access: suspend () -> MissingReason? = { null },
+    coverage: suspend () -> String? = { maximum(table, field) },
     decode: (SQLiteStatement, AskRange) -> Observation?,
 ): RecordSource = RecordSource(
     AskSourceInfo(id, name, description, setOf(table) + extra, field, "index_${table}_$field", kinds), zone,
-    access, { maximum(table, field) },
+    access, coverage,
 ) { range, accept ->
     scan(sql, arrayOf(range.start(zone), range.end(zone))) { row -> decode(row, range)?.let(accept) ?: true }
 }

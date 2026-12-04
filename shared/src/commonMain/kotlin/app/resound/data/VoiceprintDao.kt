@@ -13,7 +13,7 @@ data class VoiceprintSampleEntity(
 @Entity(tableName = "voiceprint_exclusions", primaryKeys = ["segmentId", "groupKey"])
 data class VoiceprintExclusionEntity(val segmentId: Long, val groupKey: String, val createdAt: Long)
 
-@Entity(tableName = "voiceprint_people", indices = [Index(value = ["name"], unique = true)])
+@Entity(tableName = "voiceprint_people", indices = [Index(value = ["name"], unique = true), Index("createdAt")])
 data class VoiceprintPersonEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val name: String, val createdAt: Long)
 
 /** 样本列表用：附带来源原话的文字和时间（原话已删则为 null） */

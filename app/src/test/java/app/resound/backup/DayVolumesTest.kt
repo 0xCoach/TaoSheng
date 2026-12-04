@@ -207,7 +207,7 @@ class DayVolumesTest {
                 f.getString("columnName") to f.getString("affinity")
             }
             val current = db.testSql.query("PRAGMA table_info(`$table`)").use { c ->
-                buildMap { while (c.moveToNext()) if (DayVolumeRows.exported(table,c.getString(1))) put(c.getString(1),c.getString(2)) }
+                buildMap { while (c.moveToNext()) if (DayVolumeRows.inRowValues(table,c.getString(1))) put(c.getString(1),c.getString(2)) }
             }
             assertEquals(table,expected,current)
         }
@@ -258,6 +258,8 @@ class DayVolumesTest {
     @Test fun restoresRowsFtsFeaturesAndOmitsEmbeddings() = runBlocking {
         db.capture().segment(app.resound.data.SegmentEntity(1, now, now + 1000, "mic", "/old/audio.ogg", 100, "Done"))
         db.transcribe().insertLines(listOf(app.resound.data.TranscriptLineEntity(segmentId = 1, startAt = now, endAt = now + 1000, text = "hello world", speakerTag = null)))
+        db.imports().insert(app.resound.importer.ImportRecordRow(pendingId="volume-import",fileName="合成录音",kind="Normal",
+            startAt=now,endAt=now+1000,byChannel=false,importedAt=now+86400000))
         val feature = File(context.applicationInfo.dataDir, BackupArchive.FEATURES + "a".repeat(64)).apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
         // 自定义技能和改过的要求也在备份里（原卡 031 的整包往返测试移到这里）
         val skill = File(context.filesDir, "skills/mine/my_meeting/prompt.md").apply { parentFile!!.mkdirs(); writeText("自定义要求") }
@@ -267,6 +269,7 @@ class DayVolumesTest {
         val room = CaptureDatabase.open(context, File(saved, BackupArchive.DATABASE).path)
         try {
             val sql = room.testSql
+            assertEquals(now+86400000,room.imports().byPending("volume-import")?.importedAt)
             sql.query("SELECT text FROM transcript_lines").use { assertTrue(it.moveToFirst()); assertEquals("hello world", it.getString(0)) }
             sql.query("SELECT rowid FROM lines_fts WHERE lines_fts MATCH 'hello'").use { assertTrue(it.moveToFirst()) }
             sql.query("SELECT COUNT(*) FROM embeddings").use { it.moveToFirst(); assertEquals(0, it.getInt(0)) }

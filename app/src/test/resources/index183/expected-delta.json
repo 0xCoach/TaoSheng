@@ -39,25 +39,25 @@
   ],
   "version": {
     "oldLine": "user_version=33",
-    "newLine": "user_version=47",
+    "newLine": "user_version=48",
     "occurrences": 1
   },
   "identity": {
     "table": "room_master_table",
     "columns": "columns=[\"id\",\"identity_hash\"]",
     "oldRow": "[{\"integer\":42},{\"text\":\"c8e25a89cb4bb9cf5903037158d9d8d3\"}]",
-    "newRow": "[{\"integer\":42},{\"text\":\"ceff2aa558c53c5106aebc405f08cf99\"}]",
+    "newRow": "[{\"integer\":42},{\"text\":\"a5b729d6d64c44272402874a0502fbfd\"}]",
     "occurrences": 1
   },
   "oldIdentityHash": "c8e25a89cb4bb9cf5903037158d9d8d3",
-  "newIdentityHash": "ceff2aa558c53c5106aebc405f08cf99",
+  "newIdentityHash": "a5b729d6d64c44272402874a0502fbfd",
   "oldSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
     "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c8e25a89cb4bb9cf5903037158d9d8d3')"
   ],
   "newSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'b523aa46663c2795694c26f9d3daeb1a')"
+    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'a5b729d6d64c44272402874a0502fbfd')"
   ],
   "indices": [
     {
@@ -496,6 +496,82 @@
       "table": "screen_events",
       "row": "[\"index\",\"index_screen_events_pkg\",\"screen_events\",\"CREATE INDEX `index_screen_events_pkg` ON `screen_events` (`pkg`)\"]",
       "occurrences": 1
+    },
+    {
+      "name": "index_device_transfers_phoneStart",
+      "table": "device_transfers",
+      "row": "[\"index\",\"index_device_transfers_phoneStart\",\"device_transfers\",\"CREATE INDEX `index_device_transfers_phoneStart` ON `device_transfers` (`phoneStart`)\"]",
+      "occurrences": 1,
+      "schemaIndex": {
+        "name": "index_device_transfers_phoneStart",
+        "unique": false,
+        "columnNames": [
+          "phoneStart"
+        ],
+        "orders": [],
+        "createSql": "CREATE INDEX IF NOT EXISTS `index_device_transfers_phoneStart` ON `${TABLE_NAME}` (`phoneStart`)"
+      }
+    },
+    {
+      "name": "index_import_records_importedAt",
+      "table": "import_records",
+      "row": "[\"index\",\"index_import_records_importedAt\",\"import_records\",\"CREATE INDEX `index_import_records_importedAt` ON `import_records` (`importedAt`)\"]",
+      "occurrences": 1,
+      "schemaIndex": {
+        "name": "index_import_records_importedAt",
+        "unique": false,
+        "columnNames": [
+          "importedAt"
+        ],
+        "orders": [],
+        "createSql": "CREATE INDEX IF NOT EXISTS `index_import_records_importedAt` ON `${TABLE_NAME}` (`importedAt`)"
+      }
+    },
+    {
+      "name": "index_watchdog_gapStart",
+      "table": "watchdog",
+      "row": "[\"index\",\"index_watchdog_gapStart\",\"watchdog\",\"CREATE INDEX `index_watchdog_gapStart` ON `watchdog` (`gapStart`)\"]",
+      "occurrences": 1,
+      "schemaIndex": {
+        "name": "index_watchdog_gapStart",
+        "unique": false,
+        "columnNames": [
+          "gapStart"
+        ],
+        "orders": [],
+        "createSql": "CREATE INDEX IF NOT EXISTS `index_watchdog_gapStart` ON `${TABLE_NAME}` (`gapStart`)"
+      }
+    },
+    {
+      "name": "index_watchdog_type_at",
+      "table": "watchdog",
+      "row": "[\"index\",\"index_watchdog_type_at\",\"watchdog\",\"CREATE INDEX `index_watchdog_type_at` ON `watchdog` (`type`, `at`)\"]",
+      "occurrences": 1,
+      "schemaIndex": {
+        "name": "index_watchdog_type_at",
+        "unique": false,
+        "columnNames": [
+          "type",
+          "at"
+        ],
+        "orders": [],
+        "createSql": "CREATE INDEX IF NOT EXISTS `index_watchdog_type_at` ON `${TABLE_NAME}` (`type`, `at`)"
+      }
+    },
+    {
+      "name": "index_voiceprint_people_createdAt",
+      "table": "voiceprint_people",
+      "row": "[\"index\",\"index_voiceprint_people_createdAt\",\"voiceprint_people\",\"CREATE INDEX `index_voiceprint_people_createdAt` ON `voiceprint_people` (`createdAt`)\"]",
+      "occurrences": 1,
+      "schemaIndex": {
+        "name": "index_voiceprint_people_createdAt",
+        "unique": false,
+        "columnNames": [
+          "createdAt"
+        ],
+        "orders": [],
+        "createSql": "CREATE INDEX IF NOT EXISTS `index_voiceprint_people_createdAt` ON `${TABLE_NAME}` (`createdAt`)"
+      }
     }
   ],
   "tables": [
@@ -809,7 +885,9 @@
     "[\"trigger\",\"bounds_segments_insert\",\"segments\",\"CREATE TRIGGER bounds_segments_insert AFTER INSERT ON segments WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='segments') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='segments'; END\"]",
     "[\"trigger\",\"bounds_segments_update\",\"segments\",\"CREATE TRIGGER bounds_segments_update AFTER UPDATE OF startAt,endAt ON segments WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='segments') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='segments'; END\"]",
     "[\"trigger\",\"bounds_transcript_lines_insert\",\"transcript_lines\",\"CREATE TRIGGER bounds_transcript_lines_insert AFTER INSERT ON transcript_lines WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='transcript_lines') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='transcript_lines'; END\"]",
-    "[\"trigger\",\"bounds_transcript_lines_update\",\"transcript_lines\",\"CREATE TRIGGER bounds_transcript_lines_update AFTER UPDATE OF startAt,endAt ON transcript_lines WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='transcript_lines') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='transcript_lines'; END\"]"
+    "[\"trigger\",\"bounds_transcript_lines_update\",\"transcript_lines\",\"CREATE TRIGGER bounds_transcript_lines_update AFTER UPDATE OF startAt,endAt ON transcript_lines WHEN NEW.endAt - NEW.startAt > (SELECT duration FROM history_bounds WHERE source='transcript_lines') BEGIN UPDATE history_bounds SET duration=NEW.endAt-NEW.startAt WHERE source='transcript_lines'; END\"]",
+    "[\"trigger\",\"bounds_watchdog_insert\",\"watchdog\",\"CREATE TRIGGER bounds_watchdog_insert AFTER INSERT ON watchdog WHEN NEW.gapEnd - NEW.gapStart > (SELECT duration FROM history_bounds WHERE source='watchdog') BEGIN UPDATE history_bounds SET duration=NEW.gapEnd-NEW.gapStart WHERE source='watchdog'; END\"]",
+    "[\"trigger\",\"bounds_watchdog_update\",\"watchdog\",\"CREATE TRIGGER bounds_watchdog_update AFTER UPDATE OF gapStart,gapEnd ON watchdog WHEN NEW.gapEnd - NEW.gapStart > (SELECT duration FROM history_bounds WHERE source='watchdog') BEGIN UPDATE history_bounds SET duration=NEW.gapEnd-NEW.gapStart WHERE source='watchdog'; END\"]"
   ],
   "columnAddsMore": [
     {
@@ -854,6 +932,14 @@
       "columnsOldLine": "columns=[\"id\",\"skillId\",\"skillVersion\",\"skillName\",\"icon\",\"date\",\"entity\",\"at\",\"endAt\",\"title\",\"summary\",\"fieldsJson\",\"valuesJson\",\"evidenceJson\",\"generatedAt\",\"manual\",\"deletedAt\",\"aliasesJson\"]",
       "columnsNewLine": "columns=[\"id\",\"skillId\",\"skillVersion\",\"skillName\",\"icon\",\"date\",\"entity\",\"at\",\"endAt\",\"title\",\"summary\",\"fieldsJson\",\"valuesJson\",\"evidenceJson\",\"generatedAt\",\"manual\",\"deletedAt\",\"aliasesJson\",\"editedValuesJson\",\"phoneNotificationPending\"]",
       "dataSuffix": ",null,{\"integer\":0}]"
+    },
+    {
+      "table": "import_records",
+      "columnsOldLine": "columns=[\"id\",\"pendingId\",\"fileName\",\"kind\",\"startAt\",\"endAt\",\"byChannel\",\"status\",\"error\",\"cardId\",\"ingestComplete\",\"revision\",\"summaryRequested\",\"speakersReady\"]",
+      "columnsNewLine": "columns=[\"id\",\"pendingId\",\"fileName\",\"kind\",\"startAt\",\"endAt\",\"byChannel\",\"status\",\"error\",\"cardId\",\"ingestComplete\",\"revision\",\"summaryRequested\",\"speakersReady\",\"importedAt\"]",
+      "dataSuffix": ",null]",
+      "insertSql": "ALTER TABLE import_records ADD COLUMN importedAt INTEGER",
+      "masterFreshLine": "[\"table\",\"import_records\",\"import_records\",\"CREATE TABLE `import_records` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `pendingId` TEXT NOT NULL, `fileName` TEXT NOT NULL, `kind` TEXT NOT NULL, `startAt` INTEGER NOT NULL, `endAt` INTEGER NOT NULL, `byChannel` INTEGER NOT NULL, `status` TEXT NOT NULL, `error` TEXT, `cardId` INTEGER, `ingestComplete` INTEGER NOT NULL, `revision` INTEGER NOT NULL, `summaryRequested` INTEGER NOT NULL, `speakersReady` INTEGER NOT NULL, `importedAt` INTEGER)\"]"
     }
   ]
 }

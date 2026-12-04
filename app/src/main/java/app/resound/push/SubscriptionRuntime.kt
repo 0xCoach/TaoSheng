@@ -20,29 +20,98 @@ import java.io.File
 import java.time.*
 import java.util.concurrent.ConcurrentHashMap
 
+internal val PushKind.sendsDocumentMessages: Boolean get() = this == PushKind.Email || this == PushKind.Telegram
+internal fun messageBaselineKey(id: Long) = "message-document-baseline-$id"
+
 /** 每通道串行；失败不推进指纹/触发游标，Worker 自身指数退避。 */
 internal class SubscriptionRuntime(
     private val prefs: SharedPreferences, private val directory: File,
     private val channelById: (Long) -> PushChannel?,
-    private val resolve: (Long) -> Pair<PushChannel, Map<String, String>>?, private val transport: PushTransport,
+    private val resolve: (Long) -> Pair<PushChannel, Map<String, String>>?, private val transport: SubscriptionDelivery,
     private val schedule: (Long, Long, Boolean) -> Unit,
     private val log: (PushChannel, String, Result<Unit>) -> Unit,
     private val now: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
 ) {
-    var dayThreadSource: (suspend (LocalDate, PushSnapshot, PushSubscription, app.resound.platform.ZoneHistory, Boolean) -> DayThreadSource)? = null
+    var dayThreadSource: (suspend (LocalDate, List<app.resound.data.MemoryEventEntity>, PushSubscription, app.resound.platform.ZoneHistory, Boolean) -> DayThreadSource)? = null
     var nightWeekSource: suspend () -> List<app.resound.night.WeeklyReport> = ::currentNightWeeks
     var reminderSettings: () -> AppointmentReminders = { AppointmentReminders() }
     var reviewsEnding: suspend (LocalDate) -> List<LocalDate> = { emptyList() }
     var reminderSource: (suspend () -> PushSnapshot)? = null
     var publicationChanges: PublicationChanges? = null
-    var archiveSource: (suspend (LocalDate, Boolean, Boolean, app.resound.platform.ZoneHistory)->PushSnapshot)? = null
-    var automaticSource: (suspend (LocalDate?, Boolean) -> PushSnapshot)? = null
-    var source: suspend (LocalDate?, Boolean) -> PushSnapshot = { _, _ -> throw PushFailure("记忆数据尚未就绪") }
+    lateinit var publicationDates: suspend (LocalDate?, LocalDate, PushSubscription) -> Set<LocalDate>
+    lateinit var archiveSource: suspend (LocalDate, Boolean, Boolean, app.resound.platform.ZoneHistory) -> PushSnapshot
     var screenTimeMarkdown: suspend (LocalDate) -> String? = { null }
+    suspend fun retryDocument(channel: PushChannel, values: Map<String, String>, date: LocalDate): Boolean =
+        gates.getOrPut(channel.id) { Mutex() }.withLock {
+            val s = channel.subscription
+            val zones = app.resound.platform.HistoricalZones.history()
+            val at = now()
+            val today = day(at, zone())
+            if (channel.kind.sendsDocumentMessages && s.rangeDays == 1 && date != today.minusDays(1)) return@withLock false
+            val days = PublishedDays(s, today, zones, zone()) { d -> archiveSource(d, s.lines != LinesMode.Off, false, zones) }
+            val state = PushSyncState(File(directory, "${channel.id}.json"), indexed = publicationChanges != null, partial = true)
+            seedMessageDocuments(channel, state)
+            state.loadDays(setOf(date))
+            val thread = prepareThreads(days, state, channel, today, at, zones, setOf(date), setOf(date)).singleOrNull()
+            val doc = days.load(date, thread?.section) ?: return@withLock false
+            if (channel.kind in setOf(PushKind.LocalFolder, PushKind.MarkdownFolder)) {
+                val files = mutableMapOf(MemoryFolder.dailyPath(date) to doc.markdown)
+                doc.transcript?.let { files[MemoryFolder.transcriptPath(date)] = it }
+                transport.syncFolder(values, state, files, s.layout == FolderLayout.ByCategory, at, partial = true)
+            } else sendDocuments(channel, values, setOf(date), state, channel.kind.sendsDocumentMessages && s.incremental, at, partial = true) { doc }
+            if (thread != null && state.templates.optString(MemoryFolder.dailyPath(date)) == doc.markdown) acknowledgeDay(state, thread, at)
+            true
+        }
+
+    private suspend fun prepareThreads(days: PublishedDays, state: PushSyncState, channel: PushChannel, today: LocalDate,
+        at: Long, zones: app.resound.platform.ZoneHistory, changed: Set<LocalDate>?, only: Set<LocalDate>? = null): List<PreparedDay> {
+        val loader = dayThreadSource ?: return emptyList()
+        return prepareDayThreads(state, channel, today, Instant.ofEpochMilli(at).atZone(zone()).hour, zones, changed, only) { date, sub, history, frozen ->
+            val input = days.input(date)
+            loader(date, input.timeline, sub, history, frozen)
+        }
+    }
+
     private val gates = ConcurrentHashMap<Long, Mutex>()
     private val states = ConcurrentHashMap<Long, MutableStateFlow<PushChannelStatus>>()
     private val queued = ConcurrentHashMap<Long, Long>()
+
+    suspend fun initializeMessageDocuments(id: Long) {
+        if (!prefs.contains(messageBaselineKey(id))) return
+        gates.getOrPut(id) { Mutex() }.withLock {
+            val channel = channelById(id) ?: return@withLock
+            update(id, true)
+            try {
+                seedMessageDocuments(channel, PushSyncState(File(directory, "$id.json"), indexed = publicationChanges != null, partial = true))
+            } finally { update(id, false) }
+        }
+    }
+
+    private suspend fun seedMessageDocuments(channel: PushChannel, state: PushSyncState) {
+        if (!channel.kind.sendsDocumentMessages) return
+        val key = messageBaselineKey(channel.id)
+        val upgradeAt = prefs.getLong(key, 0)
+        if (upgradeAt == 0L) return
+        if (state.json.optLong("messageBaselineAt") != upgradeAt) {
+            val s = channel.subscription
+            val localZone = zone()
+            val today = day(upgradeAt, localZone)
+            val through = if (s.rangeDays == 1) today.minusDays(1) else today
+            val since = if (state.json.has("since")) state.since(s, today) else null
+            val lower = listOfNotNull(since, s.rangeDays?.let { through.minusDays(it - 1L) }).maxOrNull()
+            val historical = app.resound.platform.HistoricalZones.history()
+            for (date in publicationDates(lower, through, s)) {
+                val days = PublishedDays(s, today, historical, localZone) { archiveSource(it, s.lines != LinesMode.Off, false, historical) }
+                val doc = days.load(date) ?: continue
+                state.files.put(MemoryFolder.dailyPath(date), JSONObject().put("messageHash", sha256(doc.body)))
+            }
+            state.json.put("messageBaselineAt", upgradeAt)
+            state.save()
+        }
+        check(prefs.edit().remove(key).commit())
+    }
+
     private fun meta(id: Long): JSONObject = try { JSONObject(prefs.getString("subscription-$id", "{}")!!) }
     catch (caught: org.json.JSONException) {
         FailureNotes.record("push/SubscriptionRuntime.kt:36", caught)
@@ -53,7 +122,9 @@ internal class SubscriptionRuntime(
         JSONObject()
     }
     @Synchronized private fun change(id: Long, block: (JSONObject) -> Unit) {
-        val j = meta(id); block(j)
+        val j = meta(id)
+        j.remove("repairAt") // 清理旧版任务时间
+        block(j)
         check(prefs.edit().putString("subscription-$id", j.toString()).commit())
     }
     fun status(id: Long): StateFlow<PushChannelStatus> = states.getOrPut(id) {
@@ -74,7 +145,7 @@ internal class SubscriptionRuntime(
     fun forget(id: Long) {
         File(directory, "$id.json").delete()
         android.database.sqlite.SQLiteDatabase.deleteDatabase(File(directory,"$id.receipts"))
-        prefs.edit().remove("subscription-$id").commit()
+        prefs.edit().remove("subscription-$id").remove(messageBaselineKey(id)).commit()
         queued.remove(id); states.remove(id); gates.remove(id)
     }
     private fun reminderLedger(id:Long) = if (publicationChanges==null) null else ReminderLedger(File(directory,"$id.receipts"))
@@ -112,6 +183,7 @@ internal class SubscriptionRuntime(
         // 改目的地不能把旧目录的拥有权带到新目录。旧远端文件保留，不跨账号删除。
         File(directory, "$id.json").delete()
         android.database.sqlite.SQLiteDatabase.deleteDatabase(File(directory,"$id.receipts"))
+        prefs.edit().remove(messageBaselineKey(id)).commit()
         change(id) { it.remove("batchAt"); it.remove("changeAt"); it.remove("lastPushAt") }
     }
     private fun hasRecords(s: PushSubscription) = SubscriptionPlan.hasRecords(s)
@@ -171,6 +243,9 @@ internal class SubscriptionRuntime(
                 if (!hasRecords(s) && !s.summaries && !s.reminders) throw PushFailure("请先选择要推送的内容")
                 val indexed=publicationChanges!=null
                 val state=PushSyncState(File(directory,"$id.json"),indexed,partial=indexed)
+                seedMessageDocuments(channel, state)
+                val messageChannel = channel.kind.sendsDocumentMessages
+                val incrementalMessages = messageChannel && s.incremental && !rebuild
                 var partialDay=dayFinal && indexed && !rebuild && !state.json.optBoolean("rebuilding")
                 val identity = sha256(channel.kind.name + canonical(JSONObject(values.filterKeys { it in setOf("account", "url", "folder", "treeUri", "databaseId", "chatId", "to", "cloudKind", "s3") })))
                 if (state.json.has("destination") && state.json.getString("destination") != identity) {
@@ -183,29 +258,27 @@ internal class SubscriptionRuntime(
                 }
                 state.json.put("destination", identity); state.save()
                 val today = day(started, zone())
-                val since = state.since(s, today, rebuild)
+                val through = if (messageChannel && s.rangeDays == 1) today.minusDays(1) else today
+                val since = state.since(s, today, rebuild && !messageChannel).takeUnless { messageChannel && rebuild }
                 if (rebuild && channel.kind in setOf(PushKind.MarkdownFolder, PushKind.LocalFolder)) { state.json.put("rebuilding", true); state.save() }
                 val summaryOnly = !dayFinal && !manual && !state.json.optBoolean("rebuilding") && (due.optBoolean("summaryBatch") || !due.has("batchAt") && due.optLong("summaryAt")
                     .let { it > 0 && it <= started } &&
                     listOf("scheduleAt", "fullAt", "changeAt", "batchAt").none { due.optLong(it).let { at -> at > 0 && at <= started } })
-                val archived = state.json.optJSONObject("dayThreads")?.length()?.let { it > 0 } == true ||
-                    dayThreadSource != null && DayThreadPolicy.eligible(channel.kind, s)
                 val historical = app.resound.platform.HistoricalZones.history()
-                val archiveLoader = archiveSource
-                val settingsKey = manual.toString() + s.toString() +
+                val settingsKey = "calendar-day-v1/" + manual.toString() + s.toString() +
                     (if (app.resound.AppGraph.isEnvSoundReady) app.resound.AppGraph.envSound.settings.value.toString() else "") + historical.changes.toString() + historical.zoneAt(0).id +
                     (if (app.resound.AppGraph.isNightReady) app.resound.AppGraph.night.settings.value.toString() else "")
                 val full = !s.incremental || rebuild || due.optLong("fullAt").let { it > 0 && it <= started }
-                val replay = if (indexed && !dayFinal && !manual && !rebuild &&
-                    (channel.kind in setOf(PushKind.Telegram,PushKind.Email) ||
-                     !summaryOnly && (channel.kind==PushKind.Webhook && full || channel.kind==PushKind.Notion && !s.incremental)))
+                val replay = if (indexed && !dayFinal && !summaryOnly && !manual && !rebuild &&
+                    (messageChannel && !s.incremental && s.rangeDays != 1 ||
+                     (channel.kind==PushKind.Webhook && full || channel.kind==PushKind.Notion && !s.incremental)))
                     ReplayDocuments(File(directory,"$id.receipts")) else null
                 val cursorKey=when { dayFinal -> "dayFinalCursor"; summaryOnly -> "summaryCursor"; replay!=null -> "replayCursor"; else -> "archiveCursor" }
                 val configKey=when { dayFinal -> "dayFinalConfig"; summaryOnly -> "summaryConfig"; replay!=null -> "replayConfig"; else -> "archiveConfig" }
                 if (channel.kind in setOf(PushKind.MarkdownFolder,PushKind.LocalFolder,PushKind.Webhook)) refreshPublishedWeeks()
-                val archiveWindow = if(archiveLoader!=null) publicationChanges?.seal(
+                val archiveWindow = publicationChanges?.seal(
                     state.json.optString(cursorKey).takeIf { state.json.optString(configKey)==settingsKey && !rebuild },
-                    zone()) else null
+                    zone())
                 val changed = archiveWindow?.days?.flatMapTo(mutableSetOf()) { listOf(it.minusDays(1),it,it.plusDays(1)) }
                 // 同日、同订阅的成功增量轮次若无写入，只复核最近三个可变日和周报。
                 // 分通道保留显式全量、定时全量、不可去重的发送，以及尚未完成的分批同步。
@@ -219,8 +292,7 @@ internal class SubscriptionRuntime(
                 val dueDates=DayThreadPolicy.dates(today.toKotlinLocalDate(),Instant.ofEpochMilli(started).atZone(zone()).hour,
                     !state.json.optBoolean("dayThreadInitialized")).map { LocalDate.parse(it.toString()) }
                 val summaryPatch = !dayWorkOnly && summaryOnly && changed!=null && (reminderSource != null || !s.reminders) &&
-                    (channel.kind in setOf(PushKind.LocalFolder,PushKind.MarkdownFolder,PushKind.Notion,PushKind.Ima) ||
-                        replay!=null && state.json.optBoolean("replayReady"))
+                    channel.kind in setOf(PushKind.LocalFolder, PushKind.MarkdownFolder, PushKind.Notion, PushKind.Ima, PushKind.Email, PushKind.Telegram)
                 val lastDay=state.json.optString(cursorKey+"Date")
                 val folderChannel = channel.kind in setOf(PushKind.LocalFolder,PushKind.MarkdownFolder)
                 val categories = if (folderChannel && indexed && s.layout == FolderLayout.ByCategory)
@@ -229,7 +301,7 @@ internal class SubscriptionRuntime(
                     state.json.optString(configKey)==settingsKey &&
                     lastDay.isNotEmpty() &&
                     (replay!=null || folderChannel || channel.kind in setOf(PushKind.Notion,PushKind.Ima) || due.optLong("fullAt").let { it<=0 || it>started }) &&
-                    (replay!=null || channel.kind in setOf(PushKind.Notion,PushKind.Ima) || folderChannel && state.json.has("generatedCount") &&
+                    (replay!=null || incrementalMessages || channel.kind in setOf(PushKind.Notion,PushKind.Ima) || folderChannel && state.json.has("generatedCount") &&
                         (categories == null || state.json.optBoolean("categoryRowsReady")))
                 val recordPatch = replay==null && !dayWorkOnly && !manual && channel.kind==PushKind.Webhook && (s.incremental || summaryOnly) &&
                     (reminderSource != null || !s.reminders) && changed!=null && (state.json.optBoolean("recordDatesReady") || summaryOnly && state.json.optBoolean("summaryDatesReady")) &&
@@ -238,7 +310,7 @@ internal class SubscriptionRuntime(
                 val archivedData = mutableMapOf<LocalDate,PushSnapshot>()
                 suspend fun forDay(date: LocalDate): PushSnapshot {
                     return archivedData.getOrPut(date) {
-                        requireNotNull(archiveLoader)(date, s.lines != LinesMode.Off && (since==null || date>=since), manual, historical)
+                        archiveSource(date, s.lines != LinesMode.Off, manual, historical)
                     }
                 }
                 val workDates = changed.orEmpty().toMutableSet()
@@ -283,30 +355,48 @@ internal class SubscriptionRuntime(
                     if(recordPatch)state.loadRecordDates(workDates)
                     if(replay!=null && changedDocs && channel.kind==PushKind.Webhook)state.loadRecordDates(summaryDates)
                 }
-                val lower = if (archived && archiveLoader==null) null else listOfNotNull(since, s.rangeDays?.let { today.minusDays(it-1L) }).maxOrNull()
+                val lower = listOfNotNull(since, s.rangeDays?.let { through.minusDays(it-1L) }).maxOrNull()
+                val threadDates = if (dayThreadSource != null && DayThreadPolicy.eligible(channel.kind, s))
+                    publicationThreadDates(dueDates, state.json.optJSONObject("dayThreads"), changed, today) else emptyList()
+                val catalog = if (!dayWorkOnly && !summaryPatch && !changedDocs && !recordPatch)
+                    publicationDates(lower, through, s) else null
+                val datesOnly = indexed && catalog != null && !folderChannel && channel.kind != PushKind.Webhook && !summaryOnly
                 val loaded = when {
-                    partialDay -> PushSnapshot()
+                    dayWorkOnly -> mergePublicationDays(threadDates.map { forDay(it) })
                     summaryPatch || changedDocs -> mergePublicationDays(summaryDates.map { forDay(it) })
                     recordPatch -> mergePublicationDays(workDates.map { forDay(it) })
-                    else -> (if (manual) source else automaticSource ?: source)(lower,s.lines!=LinesMode.Off)
+                    datesOnly -> PushSnapshot() // 目录只决定日期。日文档在投递时按日读取。
+                    else -> mergePublicationDays(requireNotNull(catalog).map { forDay(it) })
                 }
-                val raw = if (archived && since != null) loaded.copy(lines=loaded.lines.filter { day(it.startAt, zone()) >= since }) else loaded
+                val raw = loaded
                 val reminderDue = !dayFinal && !manual && due.optLong("reminderAt").let { it > 0 && it <= started }
-                val reminderData = if (s.reminders && !dayFinal && indexed) reminderSource?.invoke() ?: raw else raw
+                val reminderData = if (s.reminders && !dayFinal) reminderSource?.invoke() ?: raw else raw
                 val reminders = if (reminderDue) reminders(channel,reminderData,due,started).filter { it.at <= started } else emptyList()
                 val reminderOnly = !dayFinal && reminderDue && listOf("scheduleAt", "fullAt", "changeAt", "summaryAt", "batchAt").none { due.optLong(it).let { at -> at > 0 && at <= started } }
-                if (reminders.isNotEmpty()) {
-                    sendReminders(channel, values, reminders, state, started)
-                    val sentDaily = state.templates.optString(MemoryFolder.dailyPath(today))
-                    val reachedDocument = channel.kind !in setOf(PushKind.MarkdownFolder, PushKind.LocalFolder, PushKind.Notion) ||
-                        reminders.all { it.text in sentDaily }
-                    if (reachedDocument) change(id) { j ->
-                        acknowledgeReminder(id,j,reminders.flatMap { it.keys },started)
-                    }
-                }
-                val data = raw.select(s, since, today, zone())
+                val data = if (through == today) raw.select(s, since, today, zone())
+                    else raw.select(s.copy(rangeDays = null), lower, today, zone())
                 val generator = MemoryFolder(today, zone())
-                val files = (if (summaryOnly) summaryFiles(data, s, state, generator) else generator.generate(data, s)).toMutableMap()
+                val inventory = generator.catalog(data, s)
+                val files = inventory.files.toMutableMap()
+                val dayPaths = inventory.dayPaths.toMutableSet()
+                val days = PublishedDays(s, today, historical, zone(), ::forDay)
+                val preparedDays = prepareThreads(days, state, channel, today, started, historical, changed)
+                val threads = preparedDays.associateBy { it.date }.toMutableMap()
+                val attachReminder = channel.kind in setOf(PushKind.LocalFolder, PushKind.MarkdownFolder, PushKind.Notion)
+                suspend fun document(date: LocalDate): PublishedDay? {
+                    if (date !in threads && state.json.optJSONObject("dayThreads")?.has(date.toString()) == true) {
+                        prepareThreads(days, state, channel, today, started, historical, setOf(date), setOf(date))
+                            .singleOrNull()?.let { threads[date] = it }
+                    }
+                    val section = threads[date]?.section
+                    val notes = if (attachReminder && date == today) reminders.map { it.text } else emptyList()
+                    return days.load(date, section, notes)
+                }
+                if (reminders.isNotEmpty() && !attachReminder) for (reminder in reminders) {
+                    transport.send(channel.kind, channel.format, values,
+                        PushMessage("待办提醒", reminder.text, PushTopic.TodoReminder, null, started)).getOrThrow()
+                    change(id) { acknowledgeReminder(id, it, reminder.keys, started) }
+                }
                 val generated=state.json.optJSONObject("generatedPaths")
                 var rememberPaths: Set<String>?=null
                 var generatedCount=0
@@ -318,7 +408,7 @@ internal class SubscriptionRuntime(
                     if (changedDocs) state.loadPaths(categoryDirty + "recent-days-index.md")
                 }
                 if(folderChannel && !dayWorkOnly && !summaryOnly && !changedDocs && generated!=null) {
-                    rememberPaths=files.keys-"README.md"
+                    rememberPaths=(files.keys - "README.md") + dayPaths
                     generatedCount=rememberPaths.size
                 }
                 if(changedDocs) {
@@ -327,6 +417,7 @@ internal class SubscriptionRuntime(
                     val readme=files.getValue("README.md")
                     val recent=files["recent-days-index.md"]
                     files.keys.retainAll(allowedPaths)
+                    dayPaths.retainAll(allowedPaths)
                     if (categories != null && recent != null) {
                         for (path in categoryDirty) {
                             val parts = categories.body(path)
@@ -342,38 +433,36 @@ internal class SubscriptionRuntime(
                     }
                     if(folderChannel && generated!=null) {
                         val saved=generated.keys().asSequence().toSet()
-                        rememberPaths=files.keys.toSet()
+                        rememberPaths=files.keys + dayPaths
                         generatedCount=state.json.getInt("generatedCount") - saved.size + rememberPaths.size
                         files["README.md"]=readme.replace(Regex("(?m)^条数: [0-9]+$"), "条数: $generatedCount")
                     }
                 }
-                // 封存日仍使用完整来源清理正文，不因订阅滚动范围丢掉旧线索或恢复旧事件。
-                val saved = state.json.optJSONObject("dayThreads")
-                if (saved!=null) {
-                    val archive = if(archiveLoader==null) generator.generate(raw.select(s.copy(rangeDays=null),null,today,zone()),s) else emptyMap()
-                    saved.keys().forEach { key ->
-                        val date=LocalDate.parse(key)
-                        val path=MemoryFolder.dailyPath(date)
-                        if(path !in files) {
-                            val body = when {
-                                archiveLoader==null -> archive[path]
-                                changed!=null && date !in changed && !DayThreadPolicy.mutable(kotlinx.datetime.LocalDate.parse(key),kotlinx.datetime.LocalDate.parse(today.toString())) ->
-                                    state.templates.optString(path).takeIf(String::isNotBlank)
-                                else -> generator.generate(forDay(date).select(s.copy(rangeDays=null),null,today,zone()),s)[path]
-                            }
-                            if(body!=null)files[path]=body
-                        }
+                val candidateDates = dayPaths.filter { it.startsWith("daily/") }
+                    .mapTo(sortedSetOf()) { LocalDate.parse(it.substringAfterLast('/').take(10)) }
+                if (datesOnly) candidateDates.addAll(requireNotNull(catalog))
+                val reportDates = data.reviews.map { LocalDate.parse(it.startDate) } + data.cards.map { LocalDate.ofEpochDay(it.date) }
+                if (summaryOnly) candidateDates.retainAll(reportDates.toSet())
+                if (dayWorkOnly) candidateDates.clear()
+                candidateDates.addAll(threads.keys)
+                if (!folderChannel && !dayWorkOnly) candidateDates.addAll(reportDates.filter { date ->
+                    (lower == null || date >= lower) && (!changedDocs || date in summaryDates)
+                })
+                val yesterday = today.minusDays(1)
+                if (!dayWorkOnly && !summaryOnly && (since == null || yesterday >= since) &&
+                    (lastDay == yesterday.toString() || state.files.has(MemoryFolder.dailyPath(yesterday))) &&
+                    (channel.kind in setOf(PushKind.Email, PushKind.Telegram, PushKind.Ima) || channel.kind == PushKind.Webhook && full))
+                    candidateDates.add(yesterday)
+                if (!dayWorkOnly && !summaryOnly && !reminderOnly) {
+                    state.files.keys().asSequence().filter { it.startsWith("daily/") }.forEach { path ->
+                        val date = LocalDate.parse(path.substringAfterLast('/').take(10))
+                        if ((lower == null || date >= lower) && date <= today && (!changedDocs || date in summaryDates))
+                            candidateDates.add(date)
                     }
                 }
-                if(partialDay || summaryPatch) for(date in dueDates) {
-                    val path=MemoryFolder.dailyPath(date)
-                    if(path !in files)generator.generate(forDay(date).select(s,since,today,zone()),s)[path]?.let { files[path]=it }
-                }
-                val preparedDays = dayThreadSource?.let { loader -> prepareDayThreads(files,state,channel,raw,today,
-                    Instant.ofEpochMilli(started).atZone(zone()).hour,historical,changed) { date,_,sub,zones,frozen ->
-                    loader(date,if(archiveLoader==null) raw else forDay(date),sub,zones,frozen)
-                } }.orEmpty()
-                if (dayThreadSource == null) applyScreenTime(files, s, today)
+                if (reminderOnly) candidateDates.clear()
+                if (attachReminder && reminders.isNotEmpty()) candidateDates.add(today)
+                if (messageChannel) candidateDates.removeAll { it > through || (lower != null && it < lower) }
                 val nightWeeks = when {
                     channel.kind !in setOf(PushKind.MarkdownFolder,PushKind.LocalFolder,PushKind.Webhook) -> emptyList()
                     changed==null -> nightWeekSource()
@@ -393,28 +482,25 @@ internal class SubscriptionRuntime(
                 weekFiles.forEach { (path,body) -> files[path]=body }
                 removedWeeks.forEach { start -> files[app.resound.night.NightWeeks.path(kotlinx.datetime.LocalDate.parse(start))]="" }
 
-                if (dayWorkOnly) {
-                    val finalized = preparedDays.map { MemoryFolder.dailyPath(it.date) }.toSet() + weekFiles.keys + removedWeeks.map { app.resound.night.NightWeeks.path(kotlinx.datetime.LocalDate.parse(it)) }
-                    val output = if(partialDay) mutableMapOf<String,String>() else state.templates.keys().asSequence().associateWith { state.templates.getString(it) }.toMutableMap()
-                    if(partialDay) {
-                        for(day in preparedDays) {
-                            val path=MemoryFolder.transcriptPath(day.date)
-                            state.templates.optString(path).takeIf(String::isNotEmpty)?.let { output[path]=it }
-                        }
-                        state.templates.optString("README.md").takeIf(String::isNotEmpty)?.let { files["README.md"]=it }
+                if (dayWorkOnly) files.keys.retainAll(weekFiles.keys + removedWeeks.map {
+                    app.resound.night.NightWeeks.path(kotlinx.datetime.LocalDate.parse(it)) })
+                if (reminderOnly) files.keys.retainAll(setOf("README.md"))
+                if (folderChannel) {
+                    // 部分更新只触碰已重新取数的日期，其他日文件交由远端保留。
+                    for (date in candidateDates) {
+                        val doc = document(date) ?: continue
+                        files[MemoryFolder.dailyPath(date)] = doc.markdown
+                        doc.transcript?.let { files[MemoryFolder.transcriptPath(date)] = it }
                     }
-                    files.filterKeys { it in finalized || it == "README.md" }.forEach { (path, body) -> output[path] = body }
-                    files.clear(); files.putAll(output)
                 }
                 val current = RecordDelta.records(data, s)
                 if (!reminderOnly && !dayFinal && nightWeeks.isEmpty() && removedWeeks.isEmpty() && oldWeeks.length()==0) trace.requireContent(if (summaryOnly) current.keys.count { it.startsWith("card:") || it.startsWith("review:") } else current.size)
                 val description = when {
                     dayWorkOnly && channel.kind == PushKind.Webhook -> "已检查每日线索"
-                    reminderOnly -> "推了 ${reminders.size} 条提醒"
+                    reminderOnly && !attachReminder -> "推了 ${reminders.size} 条提醒"
                     channel.kind in setOf(PushKind.MarkdownFolder, PushKind.LocalFolder) -> {
-                        // 摘要即时推只刷新已有记录中的摘要，不提前发送尚未到触发点的整理结果。
                         val outgoing = files
-                        val batch = transport.syncFolder(values, state, outgoing, s.layout == FolderLayout.ByCategory, started, if (reminders.isNotEmpty()) 18 else 20,partialDay || summaryPatch)
+                        val batch = transport.syncFolder(values, state, outgoing, s.layout == FolderLayout.ByCategory, started, if (reminders.isNotEmpty()) 18 else 20,dayWorkOnly || summaryOnly || reminderOnly)
                         more = batch.more; batch.description
                     }
                     channel.kind == PushKind.Webhook -> {
@@ -432,7 +518,7 @@ internal class SubscriptionRuntime(
                             if (summaryOnly) state.json.put("summaryDatesReady",true) else state.json.put("recordDatesReady",true)
                             "推了 $count 条变化"
                         } else {
-                            sendDocuments(channel, values, data, s, files, state, false, started, scopedDays=if(changedDocs) summaryDates else null, replay=replay).also {
+                            sendDocuments(channel, values, candidateDates, state, false, started, scopedDays=if(changedDocs) summaryDates else null, replay=replay, load=::document).also {
                                 val acknowledged=if(changedDocs) current.filterValues { state.recordDate(it,zone()) in summaryDates } else current
                                 state.acknowledgeRecords(acknowledged,zone())
                                 state.json.put("recordDatesReady",true)
@@ -440,10 +526,15 @@ internal class SubscriptionRuntime(
                         }
                     }
                     // ima 只能追加，没有“整篇重发”可言，始终按天比对。
-                    channel.kind in setOf(PushKind.Notion, PushKind.Ima, PushKind.Telegram, PushKind.Email) -> sendDocuments(channel, values, if (dayWorkOnly) PushSnapshot() else data, s, files, state,
-                        channel.kind == PushKind.Ima || channel.kind == PushKind.Notion && (dayFinal || s.incremental && !rebuild), started, summaryOnly,partialDay || summaryPatch, if(changedDocs || summaryPatch && replay!=null) summaryDates else null,replay)
+                    channel.kind in setOf(PushKind.Notion, PushKind.Ima, PushKind.Telegram, PushKind.Email) -> sendDocuments(channel, values, candidateDates, state,
+                        incrementalMessages || channel.kind == PushKind.Ima || channel.kind == PushKind.Notion && (dayFinal || reminderOnly || s.incremental && !rebuild),
+                        started, dayWorkOnly || summaryOnly || reminderOnly,
+                        if (reminderOnly) setOf(today) else if (changedDocs || summaryPatch) summaryDates + candidateDates else null,
+                        if (reminderOnly) null else replay, ::document)
                     else -> throw PushFailure("这个通道只支持摘要和提醒")
                 }
+                if (attachReminder && reminders.isNotEmpty() && reminders.all { it.text in state.templates.optString(MemoryFolder.dailyPath(today)) })
+                    change(id) { acknowledgeReminder(id, it, reminders.flatMap { r -> r.keys }, started) }
                 if(channel.kind==PushKind.Webhook) {
                     for(report in nightWeeks) {
                         val key=report.weekStart.toString();val payload=nightWeekPayload(report);val hash=sha256(payload.toString())
@@ -479,17 +570,9 @@ internal class SubscriptionRuntime(
                     j.applyTimes(SubscriptionPlan.completed(s, j.times(), due.times(), started, more, summaryOnly, reminderOnly, NowMillis(now)) { zone().id })
                     if (more) j.put("summaryBatch", summaryOnly) else j.remove("summaryBatch")
                 }
-                val summaryCounts = state.json.optJSONObject("summaryCounts") ?: JSONObject()
-                data.cards.map { LocalDate.ofEpochDay(it.date) }.plus(data.reviews.filter { it.type == "daily" }.map { LocalDate.parse(it.startDate) }).distinct().forEach { date ->
-                    val path = MemoryFolder.dailyPath(date)
-                    if (state.templates.optString(path) == files[path]) summaryCounts.put(path, data.cards.count { LocalDate.ofEpochDay(it.date) == date } + data.reviews
-                        .count { it.type == "daily" && it.startDate == date.toString() })
-                }
-                state.json.put("summaryCounts", summaryCounts); state.save()
                 if (!dayFinal) reminderSchedule(channel, reminderData)
                 if (dayFinal && more) throw PushFailure("每日线索尚有文件待写，稍后继续")
                 if (!more && !reminderOnly && archiveWindow!=null) {
-                    if (replay!=null) state.json.put("replayReady",true)
                     rememberPaths?.let { next ->
                         generated!!.keys().asSequence().toList().filter { it !in next }.forEach(generated::remove)
                         next.forEach { generated.put(it,true) }
@@ -518,128 +601,77 @@ internal class SubscriptionRuntime(
           }
         }
     }
-    private suspend fun sendReminders(channel: PushChannel, values: Map<String, String>, reminders: List<SubscriptionReminder>, state: PushSyncState, at: Long) {
-        val body = reminders.joinToString("\n") { "- ${it.text}" }
-        if (channel.kind !in setOf(PushKind.MarkdownFolder, PushKind.LocalFolder, PushKind.Notion)) {
-            for (reminder in reminders) {
-                transport.send(channel.kind, channel.format, values,
-                    PushMessage("待办提醒", reminder.text, PushTopic.TodoReminder, null, at)).getOrThrow()
-                change(channel.id) { j ->
-                    acknowledgeReminder(channel.id,j,reminder.keys,at)
-                }
-            }
-            return
-        }
-        val date = day(at, zone()); val path = MemoryFolder.dailyPath(date)
-        val files = state.templates.keys().asSequence().associateWith { state.templates.getString(it) }.toMutableMap()
-        val base = files[path] ?: MemoryFolder.card("每日记录", "$date", "提醒", "$date · 提醒", reminders.size, "")
-        files[path] = base
-        // 提醒仅追加当天正文，已定稿的历史线索原样保留。
-        files.keys.toList().filter { it.startsWith("daily/") }.forEach { files[it] = replaceScreenTimeSection(files.getValue(it), null) }
-        files[path] = files.getValue(path).substringBefore("<!-- resound:reminders -->").trimEnd() +
-            "\n\n<!-- resound:reminders -->\n## 提醒\n$body\n"
-        if (channel.kind in setOf(PushKind.MarkdownFolder, PushKind.LocalFolder)) {
-            if ("README.md" !in files) files["README.md"] = MemoryFolder(date, zone()).generate(PushSnapshot(), channel.subscription).getValue("README.md")
-            // 这里只改当天一份文件，其余模板原样保留。
-            transport.syncFolder(values, state, files, channel.subscription.layout == FolderLayout.ByCategory, at)
-        } else sendDocuments(channel, values, PushSnapshot(), channel.subscription, files, state, true, at)
-    }
-    private suspend fun summaryFiles(data: PushSnapshot, s: PushSubscription, state: PushSyncState, generator: MemoryFolder): Map<String, String> {
-        val fresh = generator.generate(data.copy(events = emptyList(), items = emptyList(), lines = emptyList()), s.copy(records = emptySet(), lines = LinesMode.Off))
-        val old = state.json.optJSONObject("summaryCounts") ?: JSONObject()
-        val dates = data.cards.map { LocalDate.ofEpochDay(it.date).toString() } + data.reviews.filter { it.type == "daily" }.map { it.startDate }
-        return SummaryTemplates.merge(fresh, state.templates.keys().asSequence().associateWith { state.templates.getString(it) },
-            old.keys().asSequence().associateWith { old.optInt(it) }, dates.groupingBy { it }.eachCount())
-    }
-    private suspend fun sendDocuments(channel: PushChannel, values: Map<String, String>, data: PushSnapshot, s: PushSubscription,
-        files: Map<String, String>, state: PushSyncState, incremental: Boolean, at: Long, summariesOnly: Boolean = false,partial:Boolean=false,
-        scopedDays:Set<LocalDate>?=null, replay:ReplayDocuments?=null): String {
-        val documents = dayDocuments(data, files)
-        if(scopedDays!=null)documents.keys.retainAll(scopedDays.map(MemoryFolder::dailyPath).toSet())
-        val present = documents.keys.toSet()
-        if (channel.kind == PushKind.Webhook) state.files.keys().asSequence().toList().filter { PushTrace.current()?.skipped.isNullOrEmpty() && it.startsWith("daily/") &&
-            it !in documents }.forEach { path ->
-            documents[path] = MemoryFolder.card("每日记录", path.substringAfterLast('/').take(10), "已删除或移出范围", "当天已无记录", 0, "")
-        }
-        val rowsByDate = RecordDelta.records(data,s).entries.groupBy { state.recordDate(it.value,zone()).toString() }
+    private suspend fun sendDocuments(channel: PushChannel, values: Map<String, String>, dates: Set<LocalDate>,
+        state: PushSyncState, incremental: Boolean, at: Long, partial: Boolean = false,
+        scopedDays: Set<LocalDate>? = null, replay: ReplayDocuments? = null,
+        load: suspend (LocalDate) -> PublishedDay?): String {
+        val messageChannel = channel.kind.sendsDocumentMessages
+        val hashField = if (messageChannel) "messageHash" else "sourceHash"
+        val candidates = dates.filterTo(sortedSetOf()) { scopedDays == null || it in scopedDays }
+        val previouslySent = state.files.keys().asSequence().filter { it.startsWith("daily/") }
+            .map { LocalDate.parse(it.substringAfterLast('/').take(10)) }.toSet()
+        val removals = if (partial || !PushTrace.current()?.skipped.isNullOrEmpty()) emptySet() else
+            previouslySent.filter { it !in candidates && (scopedDays == null || it in scopedDays) }.toSet()
         var count = 0
-        val replayRows=mutableListOf<ReplayDocuments.Entry>()
-        suspend fun sendDay(date:String,payload:JSONObject) {
-            transport.send(channel.kind,channel.format,values,PushMessage("每日记忆文档 · $date","$date 的记忆文档",
-                PushTopic.DailyMemory,null,at,memory=payload)).getOrThrow()
-        }
-        for ((path, markdown) in documents) {
-            val date = path.substringAfterLast('/').take(10)
-            val transcript = files[MemoryFolder.transcriptPath(LocalDate.parse(date))].orEmpty()
-            val body = markdown + if (transcript.isNotEmpty()) "\n$transcript" else ""
-            val hash = sha256(body)
-            if (incremental && state.files.optJSONObject(path)?.optString("sourceHash") == hash) continue
-            val records = rowsByDate[date].orEmpty().associate { it.key to it.value }
-            val ima = if (channel.kind == PushKind.Ima) ImaAppend.build(data, s, records, state.files.optJSONObject(path), summariesOnly, LocalDate.parse(date), at, zone()) else null
-            // ima 的标题取自一级标题，要固定下来才搜得到；文件头是给智能体看的，不带。
-            val payload = JSONObject().put("type", "daily_memory").put("version", 1).put("app", "resound").put("date", date).put("generatedAt", at)
-                .put("utcOffset", app.resound.platform.HistoricalZones.history().let { h -> h.offset(h.zonesOn(kotlinx.datetime.LocalDate.parse(date)).first().from) })
-                .put("markdown", if (ima == null) body.replace(MemoryFolder.UPDATED, MemoryFolder.updatedText(at)) else "# 每日记忆文档 · $date\n\n" + imaBody(markdown, transcript))
-                .put("data", JSONObject().apply {
-                    listOf("event" to "events", "item" to "items", "card" to "cards", "review" to "reviews", "line" to "lines").forEach { (kind, key) ->
-                        if (kind != "line" || s.lines != LinesMode.Off) put(key, JSONArray(records.filterKeys { it.startsWith("$kind:") }.values.toList()))
-                    }
-                    put("review", records.filterKeys { it.startsWith("review:") }.values.firstOrNull() ?: JSONObject.NULL)
-                })
-            ima?.let { append ->
-                append.markdown?.let { payload.put("imaAppend", it) }
-                state.files.optJSONObject(path)?.optString("noteId")?.takeIf(String::isNotBlank)?.let { payload.put("imaNoteId", it) }
+        val outgoing = (candidates + removals).toSortedSet()
+        replay?.replace(scopedDays, outgoing)
+        val deliveries = replay?.deliveries() ?: outgoing.asSequence().map { ReplayDocuments.Delivery(it, null) }
+        for ((date, packet) in deliveries) {
+            val path = MemoryFolder.dailyPath(date)
+            val transcript = MemoryFolder.transcriptPath(date)
+            suspend fun deliver(payload: JSONObject, updated: Boolean = false) {
+                val prefix = if (updated) "更新 · " else ""
+                transport.send(channel.kind, channel.format, values, PushMessage("${prefix}每日记忆文档 · $date",
+                    "$prefix$date 的记忆文档", PushTopic.DailyMemory, null, at, memory = payload)).getOrThrow()
             }
-            if (replay != null) {
-                replayRows.add(ReplayDocuments.Entry(date,body,payload.put("markdown",""),channel.kind==PushKind.Webhook && path !in present))
+            if (packet != null) {
+                deliver(packet)
+                count++
                 continue
             }
-            sendDay(date,payload)
-            val fingerprint = JSONObject().put("sourceHash", hash)
-            // 记下已写进笔记的记录指纹和笔记编号，下次只追加变化；笔记编号由发送层写回。
-            ima?.let { fingerprint.put("records", JSONObject(it.hashes)); payload.optString("imaNoteId").takeIf(String::isNotBlank)?.let { id -> fingerprint.put("noteId", id) } }
-            state.files.put(path, fingerprint)
-            state.templates.put(path, files[path] ?: markdown)
-            files.filterKeys { it.startsWith("weekly/") }.forEach { (key, value) -> state.templates.put(key, value) }
-            if (transcript.isNotEmpty()) state.templates.put(MemoryFolder.transcriptPath(LocalDate.parse(date)), transcript)
-            if (channel.kind == PushKind.Webhook && path !in files) { state.files.remove(path); state.templates.remove(path) }
-            state.save(); count++
-        }
-        if (replay != null) {
-            replay.replace(scopedDays,replayRows)
-            val touched=replayRows.mapTo(hashSetOf()) { it.date }
-            count=replay.publish { row ->
-                val payload=row.payload.put("generatedAt",at).put("markdown",row.body.replace(MemoryFolder.UPDATED,MemoryFolder.updatedText(at)))
-                sendDay(row.date,payload)
-                if(row.date in touched) {
-                    val date=LocalDate.parse(row.date)
-                    val path=MemoryFolder.dailyPath(date)
-                    if(row.removed || channel.kind==PushKind.Webhook && path !in files) {
-                        state.files.remove(path)
-                        state.templates.remove(path)
-                    } else {
-                        state.files.put(path,JSONObject().put("sourceHash",sha256(row.body)))
-                        state.templates.put(path,files[path] ?: documents.getValue(path))
-                        files[MemoryFolder.transcriptPath(date)]?.let { state.templates.put(MemoryFolder.transcriptPath(date),it) }
+            val doc = if (date in removals) null else load(date)
+            if (doc == null) {
+                replay?.acknowledge(date, null)
+                if (date !in previouslySent) continue
+                when (channel.kind) {
+                    PushKind.Notion -> transport.deleteNotionDay(values, date.toString())
+                    PushKind.Webhook -> {
+                        val removed = JSONObject().put("type", "daily_memory_removed").put("date", date).put("deleted", true)
+                            .put("version", 1).put("app", "resound").put("markdown", "当天已无记录或已移出订阅范围")
+                        transport.send(channel.kind, channel.format, values, PushMessage("移除每日记忆 · $date", "",
+                            PushTopic.DailyMemory, null, at, memory = removed)).getOrThrow()
                     }
-                    state.save()
+                    else -> continue
                 }
+                for (key in listOf(path, transcript)) { state.files.remove(key); state.templates.remove(key) }
+            } else {
+                val previous = state.files.optJSONObject(path)
+                val hash = if (messageChannel) sha256(doc.body) else doc.fingerprint()
+                val previousHash = previous?.optString(hashField)?.takeIf(String::isNotEmpty)
+                val unchanged = previousHash?.let { it == hash } ?: (messageChannel && previous != null &&
+                    previous.optString("sourceHash") == doc.fingerprint())
+                if (incremental && unchanged) continue
+                val payload = doc.payload(at, channel.kind == PushKind.Ima)
+                val fingerprint = JSONObject().put(hashField, hash)
+                if (channel.kind == PushKind.Ima) {
+                    val append = ImaAppend.build(doc.source, channel.subscription, doc.records, previous, date, at, zone())
+                    append.markdown?.let { payload.put("imaAppend", it) }
+                    previous?.optString("noteId")?.takeIf(String::isNotBlank)?.let { payload.put("imaNoteId", it) }
+                    fingerprint.put("records", JSONObject(append.hashes))
+                }
+                deliver(payload, updated = messageChannel && previous != null && !unchanged)
+                replay?.acknowledge(date, payload)
+                payload.optString("imaNoteId").takeIf(String::isNotBlank)?.let { fingerprint.put("noteId", it) }
+                state.files.put(path, fingerprint)
+                state.templates.put(path, doc.markdown)
+                if (doc.transcript == null) state.templates.remove(transcript) else state.templates.put(transcript, doc.transcript)
             }
-            files.filterKeys { it.startsWith("weekly/") }.forEach { (path,body) -> state.templates.put(path,body) }
             state.save()
-        }
-        if (channel.kind == PushKind.Notion && !partial) state.files.keys().asSequence().toList().filter { PushTrace.current()?.skipped.isNullOrEmpty() && it.startsWith("daily/") &&
-            it !in documents }.forEach { path ->
-            transport.deleteNotionDay(values, path.substringAfterLast('/').take(10))
-            state.files.remove(path); state.templates.remove(path); state.save(); count++
+            count++
         }
         return "更新 $count 天的文档"
     }
-    private suspend fun applyScreenTime(files: MutableMap<String, String>, s: PushSubscription, today: LocalDate) {
-        files.keys.toList().filter { it.startsWith("daily/") }.forEach { path ->
-            files[path] = replaceScreenTimeSection(files.getValue(path), null)
-        }
-    }
+
 }
 
 internal const val SCREEN_TIME_MARKER = "<!-- resound:screen-time -->"

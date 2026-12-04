@@ -23,12 +23,12 @@ internal fun canonical(value: Any?): String = when (value) {
     else -> value.toString()
 }
 
-/** 保存本通道的指纹与已发布模板；模板用于摘要即时刷新时保留尚未触发更新的记录。绝不存凭据。 */
+/** 保存本通道的指纹与已发布模板；模板记录上次成功投递的内容。绝不存凭据。 */
 internal class PushSyncState(private val file: File, indexed: Boolean=false, partial: Boolean=false) {
-    private val groups=listOf("records","recordDates","generatedPaths","files","templates","dayThreads","nightWeeks","summaryCounts")
+    private val groups=listOf("records","recordDates","generatedPaths","files","templates","dayThreads","nightWeeks")
     private fun readLegacy(file: File): JSONObject = try {
         (if (file.exists()) JSONObject(file.readText()) else JSONObject()).also { j ->
-            listOf("files", "records", "templates", "summaryCounts").forEach { if (j.has(it)) j.getJSONObject(it) }
+            listOf("files", "records", "templates").forEach { if (j.has(it)) j.getJSONObject(it) }
             if (j.has("since") && !j.isNull("since")) LocalDate.parse(j.getString("since"))
             j.optJSONObject("records")?.let { records -> records.keys().forEach { key ->
                 require(key.matches(Regex("(event|item|card|review|line):[0-9]+"))); records.getString(key)
@@ -52,7 +52,6 @@ internal class PushSyncState(private val file: File, indexed: Boolean=false, par
             app.resound.night.NightWeeks.path(kotlinx.datetime.LocalDate.parse(it.toString()))) }+"README.md"
         index?.keys("templates",paths)
         index?.keys("files",paths)
-        index?.keys("summaryCounts",paths)
         index?.keys("generatedPaths",paths)
     }
     fun loadPaths(paths: Collection<String>) {
@@ -80,6 +79,13 @@ internal class PushSyncState(private val file: File, indexed: Boolean=false, par
     val files: JSONObject = json.optJSONObject("files") ?: JSONObject().also { json.put("files", it) }
     val records: JSONObject = json.optJSONObject("records") ?: JSONObject().also { json.put("records", it) }
     val templates: JSONObject = json.optJSONObject("templates") ?: JSONObject().also { json.put("templates", it) }
+    init {
+        if (json.has("deferredDays") || json.has("repairDay") || json.has("deferralCounts")) {
+            for (key in listOf("deferredDays", "repairDay", "deferralCounts")) json.remove(key)
+            index?.discardDeferrals()
+            save()
+        }
+    }
     fun save() {
         if(index!=null)return index.save()
         file.parentFile!!.mkdirs()
@@ -189,9 +195,13 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
 }
 
 internal object RecordDelta {
-    suspend fun records(input: PushSnapshot, s: PushSubscription): Map<String, JSONObject> = buildMap {
+    suspend fun records(input: PushSnapshot, s: PushSubscription): Map<String, JSONObject> {
         val data = input.validated()
-        data.events.filter { RecordKind.Timeline in s.records || (RecordKind.Starred in s.records && it.starred) }.forEach { e ->
+        return selectedRecords(data, s, data.documentEvents(s))
+    }
+
+    fun selectedRecords(data: PushSnapshot, s: PushSubscription, timeline: List<app.resound.data.MemoryEventEntity>): Map<String, JSONObject> = buildMap {
+        timeline.forEach { e ->
             put("event:${e.id}", JSONObject().put("id", e.id).put("start", e.startAt).put("end", e.endAt).put("title", e.title).put("summary", e.summary)
                 .put("points", JSONArray(e.pointsJson)).put("people", JSONArray(e.peopleJson)).put("scene", e.scene).put("important", e.important).put("starred", e
                     .starred).put("starredAt", e.starredAt ?: JSONObject.NULL))

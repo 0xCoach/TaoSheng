@@ -58,7 +58,7 @@ class DigestAudit087Test {
                 })
             // 每次关闭、重开数据库并重建 runner，不能依靠内存缓存。
             repeat(DigestRunner.MAX_FORMAT_FAILURES + 1) {
-                assertEquals(it < 2, runner().run(force = true))
+                assertTrue(runner().run(force = true))
                 db.close(); db = CaptureDatabase.open(context, file.path)
             }
             assertEquals(1, requests)

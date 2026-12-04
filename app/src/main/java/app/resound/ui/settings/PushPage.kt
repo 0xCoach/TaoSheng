@@ -647,7 +647,9 @@ private fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, fo
     Block("范围") {
     SubLabel("只推最近")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        listOf<Int?>(7, 30, 90, 365, null).forEach { d -> Choice(d?.let { "$it 天" } ?: "不限", sub.rangeDays == d) { onChange(sub.copy(rangeDays = d)) } }
+        // 邮件和 Telegram 按天发文档，可以只推昨天；其他通道按范围同步。
+        (if (kind == PushKind.Email || kind == PushKind.Telegram) listOf<Int?>(1, 7, 30, 90, 365, null) else listOf<Int?>(7, 30, 90, 365, null))
+            .forEach { d -> Choice(when (d) { null -> "不限"; 1 -> "只推昨天"; else -> "$d 天" }, sub.rangeDays == d) { onChange(sub.copy(rangeDays = d)) } }
     }
     ToggleRow("排除电视、视频等媒体", "外放的剧、视频不推", sub.excludeMedia) { onChange(sub.copy(excludeMedia = it)) }
     if (isNew) {

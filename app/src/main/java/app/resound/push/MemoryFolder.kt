@@ -16,7 +16,8 @@ import java.time.temporal.TemporalAdjusters
 import java.util.Locale
 
 /** 纯内容生成；更新时间由上传器在内容改变时填入，空跑不会让所有指纹失效。 */
-internal class MemoryFolder(private val today: LocalDate, private val zone: ZoneId = ZoneId.systemDefault()) {
+internal class MemoryFolder(private val today: LocalDate, private val zone: ZoneId = ZoneId.systemDefault(),
+    private val historical: app.resound.platform.ZoneHistory = app.resound.platform.HistoricalZones.history()) {
     companion object {
         const val UPDATED = "{{RESOUND_UPDATED}}"
 
@@ -33,8 +34,7 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
     private fun statusText(status: Any): String = when (status.toString()) {
         "Pending" -> "待确认"; "Accepted" -> "进行中"; "Done" -> "已完成"; "Ignored" -> "已忽略"; else -> status.toString()
     }
-    private val historical get() = app.resound.platform.HistoricalZones.history()
-    private fun date(at: Long) = day(at, ZoneId.of(historical.zoneAt(at).id))
+    private fun date(at: Long) = historical.documentDate(at)
     private val outputTime = OutputTime(zone, today, { at -> ZoneId.of(historical.zoneAt(at).id) })
     private fun time(at: Long) = outputTime.moment(at)
     private fun cn(date: LocalDate) = date.format(DateTimeFormatter.ofPattern("yyyy年M月d日 EEEE", Locale.CHINESE))
@@ -73,61 +73,18 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
             }
         }
     }
-    suspend fun generate(input: PushSnapshot, s: PushSubscription): Map<String, String> =
+    data class Catalog(val files: Map<String, String>, val dayPaths: Set<String>)
+
+    suspend fun catalog(input: PushSnapshot, s: PushSubscription): Catalog =
         EnvSoundPresentation.prefetched(input.events) { generateFiles(input, s) }
-    private suspend fun generateFiles(input: PushSnapshot, s: PushSubscription): Map<String, String> {
+    private suspend fun generateFiles(input: PushSnapshot, s: PushSubscription): Catalog {
         val data = input.validated()
         val files = sortedMapOf<String, String>()
-        val events = data.events.filter { RecordKind.Timeline in s.records || (RecordKind.Starred in s.records && it.starred) }
-        val days = (events.map { date(it.startAt) } + data.items.flatMap { listOfNotNull(date(it.createdAt), it.doneAt?.let(::date), it.dueAt?.let(::date)) } +
-            data.cards.map { LocalDate.ofEpochDay(it.date) } + data.reviews.filter { it.type == "daily" }.map { LocalDate.parse(it.startDate) } + data.lines.map { date(it
-                .startAt) }).filter { it <= today && (data.startDate == null || it >= data.startDate) }.toSortedSet()
-        days.forEach { d ->
-            val es = events.filter { date(it.startAt) == d }
-            val lines = data.lines.filter { date(it.startAt) == d }
-            val rs = data.reviews.filter { it.type == "daily" && it.startDate == d.toString() }
-            val cs = data.cards.filter { LocalDate.ofEpochDay(it.date) == d }
-            val items = data.items.filter { date(it.createdAt) == d || it.dueAt?.let(::date) == d || it.doneAt?.let(::date) == d }
-            val title = "${cn(d)} · ${es.maxByOrNull { if (it.starred) 2 else if (it.important) 1 else 0 }?.title ?: rs.firstOrNull()?.brief?.lineSequence()?.firstOrNull() ?: "当日记录"}等 ${es.size} 件事"
-            val body = buildString {
-                appendLine("本文时间为 ${historical.caption(d.toKotlinLocalDate())}\n")
-                appendLine("<!-- resound:reviews:start -->")
-                rs.forEach { appendLine("## 当天回顾\n${review(it)}") }
-                appendLine("<!-- resound:reviews:end -->")
-                if (es.isNotEmpty()) appendLine("## 时间线")
-                es.forEach { e ->
-                    appendLine("<a id=\"E${e.id}\"></a>\n### E${e.id} · ${outputTime.event(e.startAt, e.endAt)} ${if (e.starred) "★ 重点 · " else ""}${e.title}${if (e.important) " · 要紧" else ""}")
-                    appendLine("场景：${e.scene} · 参与人：${JSONArray(e.peopleJson).strings().joinToString("、")}")
-                    appendLine(e.summary); EnvSoundPresentation.line(e.id).takeIf { it.isNotBlank() }?.let { appendLine(it) }; JSONArray(e.pointsJson).strings().forEach { appendLine("- $it") }
-                    data.items.filter { it.eventId == e.id }.forEach { appendLine(item(it, data)) }
-                }
-                val sources = items.map { it.eventId }.distinct().filter { id -> es.none { it.id == id } }
-                sources.mapNotNull { id -> data.events.find { it.id == id && date(it.startAt) == d } }.forEach { e ->
-                    appendLine("<a id=\"E${e.id}\"></a>\n### E${e.id} · 来源：${e.title}")
-                }
-                if (items.isNotEmpty()) {
-                    appendLine("## 当天待办与提取项")
-                    items.forEach { i ->
-                        val tags = buildList { if (date(i.createdAt) == d) add("新提"); if (i.dueAt?.let(::date) == d) add("到期"); if (i.doneAt?.let(::date) == d) add("完成") }
-                        appendLine(item(i, data) + " · " + tags.joinToString(" / "))
-                    }
-                }
-                if (RecordKind.Starred in s.records) es.filter { it.starred }.forEach { appendLine(progress(it, data)) }
-                appendLine("<!-- resound:cards:start -->")
-                if (cs.isNotEmpty()) { appendLine("## 技能卡片"); cs.forEach { appendLine(skill(it)) } }
-                appendLine("<!-- resound:cards:end -->")
-                if (lines.isNotEmpty()) appendLine("\n原话：[[${transcriptPath(d)}]]")
-            }
-            files[dailyPath(d)] = card("每日记录", "$d", "回顾、时间线、当天条目、技能卡片", title, es.size + items.size + cs.size + rs.size, body)
-            if (lines.isNotEmpty()) files[transcriptPath(d)] = card("原话", "$d", "按时间排列的原话", "${cn(d)} · 原话", lines.size,
-                lines.joinToString("\n\n") { "### L${it.id} · ${time(it.startAt)} · ${it.speakerName ?: it.speakerTag ?: "某人"}\n${it.text}${VoiceInputMetadata.markdown(it
-                    .voiceInputJson, s.lineContext)}" })
-        }
-        data.reviews.filter { it.type != "daily" }.groupBy { weekPath(LocalDate.parse(it.startDate)) }.forEach { (path, rows) ->
-            val monday = LocalDate.parse(rows.first().startDate).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)); val end = monday.plusDays(6)
-            val title = "${monday.get(IsoFields.WEEK_BASED_YEAR)}年第${monday.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)}周（${monday.monthValue}月${monday.dayOfMonth}日—${end.monthValue}月${end.dayOfMonth}日）"
-            files[path] = card("每周回顾", "$monday—$end", "每周回顾", title, rows.size, rows.map { review(it) }.joinToString("\n"))
-        }
+        val events = data.documentEvents(s)
+        val days = dates(data, s)
+        val dayPaths = days.mapTo(mutableSetOf(), ::dailyPath)
+        data.lines.map { date(it.startAt) }.filter { it in days }.forEach { dayPaths.add(transcriptPath(it)) }
+        files.putAll(weekly(data.reviews.filter { it.type != "daily" }))
         if (s.layout == FolderLayout.ByCategory) {
             files["recent-days-index.md"] = card("索引", "最近30天", "每天一行", "最近 30 天", 30, (0L..29L).map { today.minusDays(it) }.joinToString("\n") { d ->
                 val es = events.filter { date(it.startAt) == d }
@@ -140,7 +97,7 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
                 files[path] = categoryDocument(path, parts[path].orEmpty().map { it.body })
             }
         }
-        files["README.md"] = card("使用说明", "订阅范围", "文件与智能体使用方法", "记忆 · Resound-Memory", files.size, """
+        files["README.md"] = card("使用说明", "订阅范围", "文件与智能体使用方法", "记忆 · Resound-Memory", files.size + dayPaths.size, """
             | 文件 / 文件夹 | 内容 | 更新 |
             | --- | --- | --- |
             | daily/ | 每日回顾、时间线、条目、卡片 | 按订阅触发 |
@@ -169,8 +126,75 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
             - 通过 WebDAV 只读访问：只用 GET（和列目录用的 PROPFIND），不要 PUT、DELETE、MOVE、MKCOL。内容只用来回答用户本人，不要转发或上传到别处。
             - 本说明随涛声更新，以这里写的为准。
         """.lines().joinToString("\n") { it.trimStart() }.trim())
-        return files
+        return Catalog(files, dayPaths)
     }
+    suspend fun weekly(reviews: List<ReviewEntity>): Map<String, String> = buildMap {
+        reviews.groupBy { weekPath(LocalDate.parse(it.startDate)) }.forEach { (path, rows) ->
+            val monday = LocalDate.parse(rows.first().startDate).with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)); val end = monday.plusDays(6)
+            val title = "${monday.get(IsoFields.WEEK_BASED_YEAR)}年第${monday.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR)}周（${monday.monthValue}月${monday.dayOfMonth}日—${end.monthValue}月${end.dayOfMonth}日）"
+            put(path, card("每周回顾", "$monday—$end", "每周回顾", title, rows.size, rows.map { review(it) }.joinToString("\n")))
+        }
+    }
+
+    fun dates(data: PushSnapshot, s: PushSubscription): Set<LocalDate> =
+        (data.documentEvents(s).map { date(it.startAt) } + data.items.flatMap { listOfNotNull(date(it.createdAt), it.doneAt?.let(::date), it.dueAt?.let(::date)) } +
+            data.cards.map { LocalDate.ofEpochDay(it.date) } + data.reviews.filter { it.type == "daily" }.map { LocalDate.parse(it.startDate) } + data.lines.map { date(it
+                .startAt) }).filter { it <= today && (data.startDate == null || it >= data.startDate) }.toSortedSet()
+
+    data class Sections(val title: String, val count: Int, val body: String, val transcript: String?)
+
+    suspend fun render(date: LocalDate, data: PushSnapshot, s: PushSubscription, timeline: List<MemoryEventEntity>): Map<String, String> {
+        val parts = sections(date, data, s, timeline)
+        return buildMap {
+            put(dailyPath(date), card("每日记录", "$date", "回顾、时间线、当天条目、技能卡片", parts.title, parts.count, parts.body))
+            parts.transcript?.let { put(transcriptPath(date), it) }
+        }
+    }
+
+    suspend fun sections(d: LocalDate, data: PushSnapshot, s: PushSubscription, es: List<MemoryEventEntity>): Sections =
+        EnvSoundPresentation.prefetched(data.events) { recordSections(d, data, s, es) }
+
+    private suspend fun recordSections(d: LocalDate, data: PushSnapshot, s: PushSubscription, es: List<MemoryEventEntity>): Sections {
+        val lines = data.lines.filter { date(it.startAt) == d }
+        val rs = data.reviews.filter { it.type == "daily" && it.startDate == d.toString() }
+        val cs = data.cards.filter { LocalDate.ofEpochDay(it.date) == d }
+        val items = data.items.filter { date(it.createdAt) == d || it.dueAt?.let(::date) == d || it.doneAt?.let(::date) == d }
+        val title = "${cn(d)} · ${es.maxByOrNull { if (it.starred) 2 else if (it.important) 1 else 0 }?.title ?: rs.firstOrNull()?.brief?.lineSequence()?.firstOrNull() ?: "当日记录"}等 ${es.size} 件事"
+        val body = buildString {
+            appendLine("本文时间为 ${historical.caption(d.toKotlinLocalDate())}\n")
+            appendLine("<!-- resound:reviews:start -->")
+            rs.forEach { appendLine("## 当天回顾\n${review(it)}") }
+            appendLine("<!-- resound:reviews:end -->")
+            if (es.isNotEmpty()) appendLine("## 时间线")
+            es.forEach { e ->
+                appendLine("<a id=\"E${e.id}\"></a>\n### E${e.id} · ${outputTime.event(e.startAt, e.endAt)} ${if (e.starred) "★ 重点 · " else ""}${e.title}${if (e.important) " · 要紧" else ""}")
+                appendLine("场景：${e.scene} · 参与人：${JSONArray(e.peopleJson).strings().joinToString("、")}")
+                appendLine(e.summary); EnvSoundPresentation.line(e.id).takeIf { it.isNotBlank() }?.let { appendLine(it) }; JSONArray(e.pointsJson).strings().forEach { appendLine("- $it") }
+                data.items.filter { it.eventId == e.id }.forEach { appendLine(item(it, data)) }
+            }
+            val sources = items.map { it.eventId }.distinct().filter { id -> es.none { it.id == id } }
+            sources.mapNotNull { id -> data.events.find { it.id == id && date(it.startAt) == d } }.forEach { e ->
+                appendLine("<a id=\"E${e.id}\"></a>\n### 来源 · E${e.id} ${e.title}")
+            }
+            if (items.isNotEmpty()) {
+                appendLine("## 当天待办与提取项")
+                items.forEach { i ->
+                    val tags = buildList { if (date(i.createdAt) == d) add("新提"); if (i.dueAt?.let(::date) == d) add("到期"); if (i.doneAt?.let(::date) == d) add("完成") }
+                    appendLine(item(i, data) + " · " + tags.joinToString(" / "))
+                }
+            }
+            if (RecordKind.Starred in s.records) es.filter { it.starred }.forEach { appendLine(progress(it, data)) }
+            appendLine("<!-- resound:cards:start -->")
+            if (cs.isNotEmpty()) { appendLine("## 技能卡片"); cs.forEach { appendLine(skill(it)) } }
+            appendLine("<!-- resound:cards:end -->")
+            if (lines.isNotEmpty()) appendLine("\n原话：[[${transcriptPath(d)}]]")
+        }
+        val transcript = if (lines.isEmpty()) null else card("原话", "$d", "按时间排列的原话", "${cn(d)} · 原话", lines.size,
+            lines.joinToString("\n\n") { "### L${it.id} · ${time(it.startAt)} · ${it.speakerName ?: it.speakerTag ?: "某人"}\n${it.text}${VoiceInputMetadata.markdown(it
+                .voiceInputJson, s.lineContext)}" })
+        return Sections(title, es.size + items.size + cs.size + rs.size, body, transcript)
+    }
+
     data class CategoryRow(val path: String, val date: LocalDate, val at: Long, val id: Long, val body: String)
 
     fun categoryPaths(s: PushSubscription): Set<String> = buildSet {

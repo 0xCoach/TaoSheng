@@ -36,9 +36,9 @@ internal class NotionPush(private val http: PushHttp) {
         }
         val daily = message.memory
         val title = if (daily == null) truncate(message.title, 2000) else "${daily.getString("date")} 的记忆文档"
+        val oldPages = mutableListOf<String>()
         if (daily != null) {
             var cursor: String? = null
-            val oldPages = mutableListOf<String>()
             do {
                 val query = JSONObject().put("page_size", 10).put("filter", JSONObject().put("property", property).put("title", JSONObject().put("equals", title)))
                 cursor?.let { query.put("start_cursor", it) }
@@ -49,9 +49,9 @@ internal class NotionPush(private val http: PushHttp) {
                 if (result.optBoolean("has_more") && (next == null || next == cursor)) throw PushFailure(PushErrors.INVALID_RESPONSE)
                 cursor = next
             } while (cursor != null)
-            oldPages.forEach { call("pages/$it", "PATCH", JSONObject().put("archived", true)) }
         }
-        if (archiveOnly) return
+        fun archiveOldPages() = oldPages.forEach { call("pages/$it", "PATCH", JSONObject().put("archived", true)) }
+        if (archiveOnly) return archiveOldPages()
         val blocks = if (daily != null) blocks(daily.getString("markdown"), true) else blocks(message.rendered(if (format == PushFormat.Text) format else PushFormat.Markdown), false).take(90)
         val page = call("pages", "POST", JSONObject().put("parent", JSONObject().put("database_id", database))
             .put("properties", JSONObject().put(property, JSONObject().put("title", rich(title))))
@@ -60,6 +60,7 @@ internal class NotionPush(private val http: PushHttp) {
             val id = responseJson { page.getString("id") }
             blocks.drop(90).chunked(90).forEach { call("blocks/$id/children", "PATCH", JSONObject().put("children", JSONArray(it))) }
         }
+        archiveOldPages() // 新页面的全部内容写入成功后，再替换上次的完整页面。
     }
     companion object {
         private fun rich(text: String) = JSONArray().put(JSONObject().put("type", "text").put("text", JSONObject().put("content", text)))
@@ -115,18 +116,6 @@ internal class MarkdownFolderPush(private val http: PushHttp) {
     }
 }
 
-/** 要发出去的按天文档：每日记录，周回顾接在它起始那天的文档后面。 */
-internal fun dayDocuments(data: PushSnapshot, files: Map<String, String>): MutableMap<String, String> {
-    val documents = files.filterKeys { it.startsWith("daily/") }.toSortedMap()
-    data.reviews.filter { it.type != "daily" }.forEach { review ->
-        val date = LocalDate.parse(review.startDate)
-        val path = MemoryFolder.dailyPath(date)
-        val week = files[MemoryFolder.weekPath(date)] ?: return@forEach
-        documents[path] = (documents[path] ?: MemoryFolder.card("每日记录", "$date", "每周回顾", "$date · 每周回顾", 1, "")) + "\n" + week
-    }
-    return documents
-}
-
 /** ima 笔记正文：去掉文件头，原话另起一节接在后面（文件夹里原话是单独的文件）。 */
 internal fun imaBody(daily: String, transcript: String?): String = PushBodyRules.noteBody(daily) +
     (transcript?.takeIf(String::isNotBlank)?.let { "\n\n## 原话\n\n" + PushBodyRules.noteBody(it) } ?: "")
@@ -134,21 +123,21 @@ internal fun imaBody(daily: String, transcript: String?): String = PushBodyRules
 /** ima 笔记只能往后追加：对比这一天已写入的记录指纹，只把新出现或有变化的记录排成一段。 */
 internal class ImaAppend(val hashes: Map<String, String>, val markdown: String?) {
     companion object {
-        suspend fun build(data: PushSnapshot, s: PushSubscription, records: Map<String, JSONObject>, previous: JSONObject?, summariesOnly: Boolean,
+        suspend fun build(data: PushSnapshot, s: PushSubscription, records: Map<String, JSONObject>, previous: JSONObject?,
                           date: LocalDate, at: Long, zone: ZoneId): ImaAppend {
-            // 摘要单独推时只认回顾和卡片；整理结果原来的指纹留着，等它自己的触发点。
-            val selected = if (summariesOnly) records.filterKeys { it.startsWith("card:") || it.startsWith("review:") } else records
             val sent = previous?.optJSONObject("records") ?: JSONObject()
-            val kept = if (summariesOnly) sent.keys().asSequence().filterNot { it.startsWith("card:") || it.startsWith("review:") }.associateWith { sent.optString(it) } else emptyMap()
-            val hashes = kept + selected.mapValues { sha256(canonical(it.value)) }
+            val hashes = records.mapValues { sha256(canonical(it.value)) }
             // shortcut: 只追加新增和有变化的记录，涛声里删掉的不会从笔记里消失（ima 接口没有修改和删除）；ima 提供修改接口后再改成整篇替换。
-            val changed = selected.keys.filter { sent.optString(it) != hashes[it] }.toSet()
+            val changed = records.keys.filter { sent.optString(it) != hashes[it] }.toSet()
             if (changed.isEmpty()) return ImaAppend(hashes, null)
             val part = data.copy(events = data.events.filter { "event:${it.id}" in changed }, items = data.items.filter { "item:${it.id}" in changed },
                 cards = data.cards.filter { "card:${it.id}" in changed }, reviews = data.reviews.filter { "review:${it.id}" in changed },
                 lines = data.lines.filter { "line:${it.id}" in changed })
-            val files = MemoryFolder(day(at, zone), zone).generate(part, s)
-            val body = imaBody(dayDocuments(part, files)[MemoryFolder.dailyPath(date)].orEmpty(), files[MemoryFolder.transcriptPath(date)])
+            val folder = MemoryFolder(day(at, zone), zone)
+            val parts = folder.sections(date, part, s, part.events)
+            val weekly = folder.weekly(part.reviews.filter { it.type != "daily" && it.startDate == date.toString() })
+            val body = listOfNotNull(PushBodyRules.noteBody(parts.title + "\n\n" + parts.body.trimEnd()), weekly[MemoryFolder.weekPath(date)]?.let(PushBodyRules::noteBody),
+                parts.transcript?.let { "## 原话\n\n" + PushBodyRules.noteBody(it) }).joinToString("\n\n")
             return ImaAppend(hashes, body.takeIf(String::isNotBlank)?.let { "\n\n---\n\n**追加于 ${MemoryFolder.updatedText(at)}**\n\n$it" })
         }
     }

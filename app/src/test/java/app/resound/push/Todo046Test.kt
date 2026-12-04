@@ -277,7 +277,7 @@ class Todo046Test {
         val values = mapOf("url" to "https://example.test/hook", "signSecret" to "synthetic")
         val runtime = SubscriptionRuntime(prefs(), File(root, "push"), { channel }, { channel to values },
             PushTransport(client), { _, _, _ -> }, { _, _, _ -> }, { clock }, { zone })
-        runtime.source = { _, _ -> snapshot() }
+        runtime.withFixtureSource { _, _ -> snapshot() }
         runtime.reminderSettings = { AppointmentReminders(eveningBefore = false) }
         runtime.configure(channel, true)
         assertTrue(runtime.scheduled(1)) // 第一条成功、第二条失败，交给 Worker 重试。

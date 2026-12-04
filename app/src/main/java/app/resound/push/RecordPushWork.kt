@@ -32,35 +32,41 @@ internal class RecordPushScheduler(private val context: Context) {
     }
 }
 
-@OptIn(FlowPreview::class)
-internal fun AndroidPushChannels.attachSubscriptions(context: Context, database: CaptureDatabase, backup: AndroidBackupRepository, scope: CoroutineScope) {
-    linkedCredentials = backup::pushCredentials
-    linkedAccount = backup.state.map { if (it.hasPassword) it.account else null }.distinctUntilChanged()
-    subscriptions.source = { since, lines -> database.push().snapshot(since?.atStartOfDay(ZoneId.systemDefault())?.toInstant()?.toEpochMilli() ?: Long.MIN_VALUE, lines) }
-    suspend fun automatic(start: Long, lines: Boolean, date: java.time.LocalDate?=null, end:Long=Long.MAX_VALUE): PushSnapshot {
-        val today = java.time.LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+internal fun SubscriptionRuntime.attachPublicationSources(database: CaptureDatabase, startOfToday: () -> Long = {
+    java.time.LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+}) {
+    suspend fun automatic(start: Long, lines: Boolean, date: java.time.LocalDate?=null, end:Long=Long.MAX_VALUE): PushSnapshot = database.push().transaction {
+        val today = startOfToday()
         val raw=database.push().snapshot(start,lines,archived=date,end=end)
         val folder=database.folderRecordings()
         val references=(raw.lines.map { it.id } + raw.items.mapNotNull { it.lineId } + raw.lineOrigins.keys).distinct()
         val hidden=references.chunked(400).flatMap { folder.quietLines(today,it) }.toSet()
         val events=raw.events.map { it.id }.chunked(400).flatMap { folder.quietEvents(today,it) }.toSet()
         val cards=raw.cards.map { it.id }.chunked(400).flatMap { folder.quietCards(today,it) }.toSet()
-        return raw.copy(events=raw.events.filter { it.id !in events }, items=raw.items.filter { it.lineId !in hidden && it.eventId !in events },
+        raw.copy(events=raw.events.filter { it.id !in events }, items=raw.items.filter { it.lineId !in hidden && it.eventId !in events },
             cards=raw.cards.filter { it.id !in cards }, lines=raw.lines.filter { it.id !in hidden },
             lineOrigins=raw.lineOrigins.filterKeys { it !in hidden }, repeats=raw.items.filter { it.lineId !in hidden && it.eventId !in events }.groupingBy { it.mergedInto ?: it.id }.eachCount())
     }
-    subscriptions.automaticSource = { since, lines -> automatic(since?.atStartOfDay(ZoneId.systemDefault())?.toInstant()?.toEpochMilli() ?: Long.MIN_VALUE, lines) }
-    subscriptions.publicationChanges = PublicationChanges(database)
-    subscriptions.archiveSource = { date,lines,manual,zones ->
-        val spans=zones.zonesOn(kotlinx.datetime.LocalDate.parse(date.toString()))
-        if(manual)database.push().snapshot(spans.first().from,lines,archived=date,end=spans.last().until)
-        else automatic(spans.first().from,lines,date,spans.last().until)
+    publicationDates = database::publicationDates
+    publicationChanges = PublicationChanges(database)
+    archiveSource = { date,lines,manual,zones ->
+        val (start, end) = zones.documentBounds(date)
+        if(manual)database.push().snapshot(start,lines,archived=date,end=end)
+        else automatic(start,lines,date,end)
     }
-    subscriptions.reviewsEnding = { day -> database.push().reviewsEnding(day.toString()).mapNotNull { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } }
-    subscriptions.reminderSource = { automatic(Long.MAX_VALUE, false) }
+    reviewsEnding = { day -> database.push().reviewsEnding(day.toString()).mapNotNull { runCatching { java.time.LocalDate.parse(it) }.getOrNull() } }
+    reminderSource = { automatic(Long.MAX_VALUE, false) }
+}
+
+
+@OptIn(FlowPreview::class)
+internal fun AndroidPushChannels.attachSubscriptions(context: Context, database: CaptureDatabase, backup: AndroidBackupRepository, scope: CoroutineScope) {
+    linkedCredentials = backup::pushCredentials
+    linkedAccount = backup.state.map { if (it.hasPassword) it.account else null }.distinctUntilChanged()
+    subscriptions.attachPublicationSources(database)
     subscriptions.reminderSettings = { AppGraph.memory.appointmentReminders.value }
     phoneReminders = PhoneReminders(context.getSharedPreferences("phone-reminders", Context.MODE_PRIVATE),
-        { automatic(Long.MAX_VALUE, false) }, subscriptions.reminderSettings, LocalNotifier(context), { at, continuation -> schedulePhoneReminder(context, at, continuation) },
+        requireNotNull(subscriptions.reminderSource), subscriptions.reminderSettings, LocalNotifier(context), { at, continuation -> schedulePhoneReminder(context, at, continuation) },
         strongNotifier = StrongReminderNotifier(context),
         ledger = ReminderLedger(java.io.File(context.filesDir,"phone-reminders.receipts")),
         onRefresh = { snapshot -> StrongReminders.sweep(context, snapshot) })

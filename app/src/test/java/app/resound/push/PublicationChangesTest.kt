@@ -76,7 +76,7 @@ class PublicationChangesTest {
             val runtime=SubscriptionRuntime(context.getSharedPreferences("category-run",0),directory,{ channel },{ channel to values },
                 PushTransport(client),{ _,_,_-> },{ _,_,_-> },{ at },{ zone })
             var fullReads=0
-            runtime.source={ _,lines -> fullReads++; database.push().snapshot(Long.MIN_VALUE,lines) }
+            runtime.publicationDates = { from, through, sub -> fullReads++; database.publicationDates(from, through, sub) }
             runtime.archiveSource={ date,lines,_,_ ->
                 val start=date.atStartOfDay(zone).toInstant().toEpochMilli()
                 database.push().snapshot(start,lines,archived=date,end=start+86_400_000L)
@@ -126,7 +126,7 @@ class PublicationChangesTest {
                 { channel to mapOf("url" to "https://example.test/hook") },PushTransport(client),{ _,_,_-> },{ _,_,_-> },
                 { today.atStartOfDay(zone).toInstant().toEpochMilli() },{ zone })
             var fullReads=0
-            runtime.source={ _,lines -> fullReads++;database.push().snapshot(Long.MIN_VALUE,lines) }
+            runtime.publicationDates = { from, through, sub -> fullReads++; database.publicationDates(from, through, sub) }
             runtime.archiveSource={ date,lines,_,_ ->
                 val start=date.atStartOfDay(zone).toInstant().toEpochMilli()
                 database.push().snapshot(start,lines,archived=date,end=start+86_400_000L)

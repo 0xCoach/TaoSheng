@@ -252,15 +252,7 @@ class ResoundApp : Application() {
             defaultSource = { settings.queueSource }, separateSpeakers = asrSpeed::effectiveSeparateSpeakers, topicTraining = database.topics()::trainingAt,
             beforeTranscribe = envSound::beforeTranscribe,
             beginBatch = { envSound.beginBatch() }, endBatch = { envSound.endBatch() }, sharedPcm = sharedPcm,
-            afterSegment = { segment ->
-                app.resound.topic.TopicWork.enqueue(this)
-                if (database.transcribe().segment(segment.id).let { it.separateSpeakers != false || (it.importChannel != null && it.speakerCount != 0) }) {
-                    PipelineProgress.stage(PipelineProgress.Stage.Voiceprint)
-                    try { voiceprintRepository.runSegment(segment.id) }
-                    finally { PipelineProgress.stage(PipelineProgress.Stage.Transcribe) }
-                }
-            },
-            afterImport = { voiceprintRepository.cleanupAudio() },
+            afterSegment = { app.resound.topic.TopicWork.enqueue(this) },
             updateProgress = { total, done -> transcripts.updateProgress(total, done); if (total > 0) PipelineProgress.progress(done, total) },
             identity = settings::queueIdentity, ready = { settings.queueReady }, networkAllowed = { sourceNetwork(settings.queueSource) })
         transcribeRunner.localResume = app.resound.transcribe.local.LocalResumeQueue(this)
@@ -304,7 +296,6 @@ class ResoundApp : Application() {
             unseparated = speechDao::unseparated,
             playbackMillis = speechDao::playbackMillis,
             isMedia = database.envSound()::media,
-            voiceprintReady = voiceprintRepository::isReady,
             hotwords = hotwords::merged,
             afterDigest = { manual ->
                 ImportTodoMerge.all(database)
@@ -315,7 +306,7 @@ class ResoundApp : Application() {
             AppGraph.importer as app.resound.importer.AndroidAudioImporter, scope, digestSettings, llm,
             app.resound.importer.ImportSpeakers(database, pcmReader::readPcm, { CampPlusEmbedding(this) }),
             idle = { block -> transcribeRunner.withIdleAudio { voiceprintRepository.withStableResults { block() } } },
-            transcribe = scheduler::runNow, ready = { scheduler.runDigestNow(); voiceprintRepository.cleanupAudio() })
+            transcribe = scheduler::runNow, ready = { scheduler.runNow(); voiceprintRepository.cleanupAudio() })
         topics = app.resound.topic.TopicFeature.create(this, database, digestSettings, llm, hotwords::merged)
         AppGraph.topics = topics.repository
         val redoEngine = app.resound.redo.createRedoEngine(
@@ -396,8 +387,6 @@ class ResoundApp : Application() {
         AppGraph.review = reviews
         AppGraph.diary = app.resound.diary.LocalDiaryRepository(this, AppGraph.memory, reviews, database.memory(), AppGraph.platform.zone, AppGraph.platform.dispatchers.io,
             cards = { date -> skillRepository.cards(date).first() })
-        val dailyMemory = app.resound.push.DailyMemorySource(this, AppGraph.memory, reviews, database.memory(), database.review(), database.skills())
-        pushChannels.memoryDocument = dailyMemory::load
         reviewScheduler.schedule(reviews.state.value.dailyAtMinutes)
         AppGraph.ask = app.resound.ask.createAskRepository(this, database, llm, digestSettings, scope, AppGraph.platform.now)
         AppGraph.transcripts = transcripts

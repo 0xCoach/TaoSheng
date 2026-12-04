@@ -339,10 +339,12 @@ private fun ColumnScope.LiveCard(
         )
         }
         if (hasKey) {
+            // 整理出错或暂停时，转写等后台处理中也能重试整理；正常处理中仍显示进度。
+            val retry = err != null && !digest.running
             Spacer(Modifier.width(8.dp))
             Row(
                 Modifier.clip(CircleShape).background(ink.primary).springClick {
-                    if (busy) Toast.makeText(context, "正在后台处理，请稍等", Toast.LENGTH_SHORT).show() else memory.runNow()
+                    if (busy && !retry) Toast.makeText(context, "正在后台处理，请稍等", Toast.LENGTH_SHORT).show() else memory.runNow()
                 }.padding(horizontal = 12.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -359,6 +361,7 @@ private fun ColumnScope.LiveCard(
                 }
                 Text(
                     when {
+                        retry -> "重试整理"
                         stage == Stage.Queued -> "排队中"
                         stage == Stage.Transcribe -> runLabel(if (pipeline.total > 0) pipeline.done else queue.runDone,
                             if (pipeline.total > 0) pipeline.total else queue.runTotal, "转写")

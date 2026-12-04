@@ -1,5 +1,6 @@
 package app.resound.diary
 
+import app.resound.push.generate
 import kotlinx.datetime.toKotlinLocalDate
 import app.resound.data.testSql
 import android.app.Application

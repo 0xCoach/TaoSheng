@@ -33,22 +33,29 @@ internal fun dayThreadPayload(thread: DayThread, zones: ZoneHistory): JSONObject
 }
 
 internal data class PreparedDay(val date: LocalDate, val thread: DayThread, val section: String, val hash: String, val segments: Set<Long>, val recordingRanges: Map<Long, RecordingSpan> = emptyMap())
+internal fun publicationThreadDates(due: List<LocalDate>, saved: JSONObject?, changed: Set<LocalDate>?, today: LocalDate): List<LocalDate> {
+    val archived = if (changed == null) saved?.keys()?.asSequence()?.map(LocalDate::parse)?.toList().orEmpty()
+        else changed.filter { saved?.has(it.toString()) == true }
+    return (due + archived).distinct().filter { it < today }
+}
+
 internal suspend fun prepareDayThreads(
-    files: MutableMap<String, String>, state: PushSyncState, channel: PushChannel, raw: PushSnapshot,
+    state: PushSyncState, channel: PushChannel,
     today: LocalDate, hour: Int, zones: ZoneHistory,
     changed: Set<LocalDate>? = null,
-    source: suspend (LocalDate, PushSnapshot, PushSubscription, ZoneHistory, Boolean) -> DayThreadSource,
+    only: Set<LocalDate>? = null,
+    source: suspend (LocalDate, PushSubscription, ZoneHistory, Boolean) -> DayThreadSource,
 ): List<PreparedDay> {
     val saved = state.json.optJSONObject("dayThreads") ?: JSONObject()
     val eligible = DayThreadPolicy.eligible(channel.kind, channel.subscription)
-    val dates = if (eligible) (DayThreadPolicy.dates(today.toKotlinLocalDate(), hour, !state.json.optBoolean("dayThreadInitialized"))
-        .map { LocalDate.parse(it.toString()) } + (changed?.filter { saved.has(it.toString()) } ?: saved.keys().asSequence().map(LocalDate::parse).toList())).distinct() else emptyList()
+    val due = DayThreadPolicy.dates(today.toKotlinLocalDate(), hour, !state.json.optBoolean("dayThreadInitialized"))
+        .map { LocalDate.parse(it.toString()) }
     val prepared = mutableListOf<PreparedDay>()
-    for (date in dates) {
-        if (date >= today) continue
+    for (date in if (eligible) publicationThreadDates(due, saved, changed, today) else emptyList()) {
+        if (only != null && date !in only) continue
         val previous = saved.optJSONObject(date.toString())
         val frozen = previous != null && !DayThreadPolicy.mutable(date.toKotlinLocalDate(), today.toKotlinLocalDate())
-        val input = source(date, raw, channel.subscription, zones, frozen)
+        val input = source(date, channel.subscription, zones, frozen)
         val old = previous?.optString("thread")?.takeIf { it.isNotEmpty() }?.let { Json.decodeFromString<DayThread>(it) }
         val thread = if (frozen && old != null) {
             val live = input.input.events.map { it.id }.toSet()
@@ -59,23 +66,18 @@ internal suspend fun prepareDayThreads(
                 val range = ranges.getJSONArray(key); RecordingSpan(range.getLong(0), range.getLong(1))
             }?.toList().orEmpty()
             val retained = if (removed) DayThreads.redact(old, live, removedRanges).let { it.copy(overview = it.overview.copy(speechMillis = input.input.speechMillis)) } else old
-            // 关掉订阅时连历史整类也移除，不能在封存内容中泄露。
-            DayThreads.restrict(retained, channel.subscription.footprint, channel.subscription.screenTime).copy(night = input.input.night)
+            // 旧日只冻结已过保留期的传感器线索；事件仍可迟到、编辑、删除。
+            val restricted = DayThreads.restrict(retained, channel.subscription.footprint, channel.subscription.screenTime)
+            val fresh = DayThreads.build(input.input, zones)
+            val oldEvents = restricted.entries.filter { it.kind == ThreadKind.Event }.associateBy { it.eventIds }
+            val events = fresh.entries.filter { it.kind == ThreadKind.Event }.map { row ->
+                oldEvents[row.eventIds]?.takeIf { it.eventTitle == row.eventTitle && it.start == row.start && it.end == row.end } ?: row
+            }
+            restricted.copy(entries = (restricted.entries.filter { it.kind != ThreadKind.Event } + events)
+                .sortedWith(compareBy({ it.start }, { it.kind.ordinal })), overview = restricted.overview.copy(events = events.size), night = input.input.night)
         } else DayThreads.build(input.input, zones)
         val section = "$DAY_THREAD_MARKER\n本文时间为 ${zones.caption(date.toKotlinLocalDate())}\n\n${DayThreads.markdown(thread, zones)}\n$DAY_THREAD_END"
-        val path = MemoryFolder.dailyPath(date)
-        val base = files[path] ?: state.templates.optString(path).takeIf { it.isNotBlank() }?.let {
-            // 没有当前正文时不能恢复已删除事件的旧正文。
-            MemoryFolder.card("每日记录", "$date", "一天的线索", "$date · 一天的线索", 0, "")
-        } ?: MemoryFolder.card("每日记录", "$date", "一天的线索", "$date · 一天的线索", 0, "")
-        files[path] = replaceDayThread(base, section)
         prepared += PreparedDay(date, thread, section, sha256(dayThreadPayload(thread, zones).toString()), input.segmentIds, input.recordingRanges)
-    }
-    // 普通事件重写也保留已定稿节，同时清理旧版屏幕时间块。
-    for (path in files.keys.toList().filter { it.startsWith("daily/") }) {
-        val existing = files.getValue(path)
-        val oldSection = if (eligible) dayThreadSection(existing) ?: dayThreadSection(state.templates.optString(path)) else null
-        files[path] = replaceDayThread(existing, oldSection)
     }
     return prepared
 }

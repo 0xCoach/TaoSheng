@@ -26,7 +26,7 @@ class Night203PushTest {
             val ch=PushChannel(1,PushKind.Webhook,"测试",true,emptySet(),PushFormat.Json,"",subscription=PushSubscription(records=setOf(RecordKind.Timeline)))
             val context=RuntimeEnvironment.getApplication()
             val runtime=SubscriptionRuntime(context.getSharedPreferences("night203-push",0),dir,{ch},{ch to mapOf("url" to "https://example.test/hook")},PushTransport(client),{_,_,_->},{_,_,_->},{1794906000000L},{ZoneId.of("UTC")})
-            runtime.source={_,_->PushSnapshot()}
+            runtime.withFixtureSource {_,_->PushSnapshot()}
             var reports=listOf(WeeklyReport(LocalDate(2026,11,9),3,"规则周报",null,"侧睡试试",false,0))
             runtime.nightWeekSource={reports}
             server.enqueue(MockResponse().setResponseCode(204))

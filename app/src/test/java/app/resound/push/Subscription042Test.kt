@@ -150,7 +150,7 @@ class Subscription042Test {
             assertEquals("这个文件夹已经给“资料”通道用了，换个名字", r.saveWithSubscription(null, PushKind.MarkdownFolder, "重复", folder, sub, PushFormat.Markdown, false).exceptionOrNull()?.message)
             credentials = credentials + ("password" to "changed-secret"); accounts.value = "new@example.test"
             assertEquals("new@example.test", r.linkedNutstoreAccount.first())
-            r.subscriptions.source = { _, _ -> fixture() }
+            r.subscriptions.withFixtureSource { _, _ -> fixture() }
             r.pushNow(id).getOrThrow()
             assertTrue(f.originals.all { it.header("Authorization") == Credentials.basic(credentials.getValue("account"), "changed-secret", Charsets.UTF_8) })
             r.linkedCredentials = { null }
@@ -251,7 +251,7 @@ class Subscription042Test {
         assertEquals(NetworkType.CONNECTED, work.workSpec.constraints.requiredNetworkType); assertEquals(BackoffPolicy.EXPONENTIAL, work.workSpec.backoffPolicy)
         Server().use { f ->
             var clock = at; val queue = mutableListOf<Long>(); val c = channel(sub = subscription.copy(trigger = RecordTrigger.OnChange(5)))
-            val r = runtime(f, c, { clock }, queue); r.source = { _, _ -> fixture() }
+            val r = runtime(f, c, { clock }, queue); r.withFixtureSource { _, _ -> fixture() }
             r.configure(c, true); r.scheduled(1); queue.clear()
             clock += 1000; r.changed(c); assertEquals(at + 300_000, queue.last())
             clock += 1000; r.changed(c); assertEquals(1, queue.size)
@@ -262,7 +262,7 @@ class Subscription042Test {
             val remindQueue = mutableListOf<Long>(); clock = at
             val rr = runtime(f, reminder, { clock }, remindQueue)
             val dueData = fixture().copy(items = listOf(item(2, "待办").copy(dueAt = at + 60_000)))
-            rr.source = { _, _ -> dueData }; rr.configure(reminder, true); rr.scheduled(1)
+            rr.withFixtureSource { _, _ -> dueData }; rr.configure(reminder, true); rr.scheduled(1)
             assertEquals(at + 60_000, remindQueue.last())
             clock += 60_000; rr.scheduled(1)
             assertEquals("todo_reminder", JSONObject(f.requests.last().body.clone().readUtf8()).getString("type"))
@@ -273,7 +273,7 @@ class Subscription042Test {
             val progress = dueData.copy(items = listOf(dueData.items.single().copy(doneAt = at + 1000, statusChangedAt = at + 1000, status = "Done")))
             assertTrue(SubscriptionReminders.candidates(progress, reminder.subscription, JSONObject()).isEmpty())
             val folderReminder = reminder.copy(kind = PushKind.MarkdownFolder)
-            val fr = runtime(f, folderReminder, { clock }); fr.source = { _, _ -> dueData }
+            val fr = runtime(f, folderReminder, { clock }); fr.withFixtureSource { _, _ -> dueData }
             val puts = f.puts(); fr.configure(folderReminder, true); assertFalse(fr.scheduled(1))
             assertTrue(f.files.containsKey("/dav/Resound-Memory/README.md")); assertEquals(2, f.puts() - puts)
         }
@@ -281,7 +281,7 @@ class Subscription042Test {
     @Test fun webhookDeltaSignsUpsertsDeletesAndTracksFailureStatus() = runBlocking {
         Server().use { f ->
             var snapshot = fixture()
-            val r = runtime(f, channel()); r.source = { _, _ -> assertTrue(r.status(1).value.running); snapshot }
+            val r = runtime(f, channel()); r.withFixtureSource { _, _ -> assertTrue(r.status(1).value.running); snapshot }
             assertTrue(r.run(1).isSuccess)
             val first = JSONObject(f.requests.last().body.clone().readUtf8()); assertEquals("records_delta", first.getString("type")); assertEquals(1, first.getInt("version"))
             assertTrue(first.getJSONArray("changes").objects().all { it.getString("op") == "upsert" })
@@ -297,7 +297,7 @@ class Subscription042Test {
     @Test fun notionOnlyUpdatesChangedDayAndArchivesDeletedDay() = runBlocking {
         Server().use { f ->
             var snapshot = PushSnapshot(events = listOf(event(), event(2, at - 86_400_000)))
-            val r = runtime(f, channel(PushKind.Notion)); r.source = { _, _ -> snapshot }
+            val r = runtime(f, channel(PushKind.Notion)); r.withFixtureSource { _, _ -> snapshot }
             r.run(1).getOrThrow(); assertEquals(2, f.requests.count { it.path == "/v1/pages" })
             val count = f.requests.size; r.run(1).getOrThrow(); assertEquals(count, f.requests.size)
             snapshot = snapshot.copy(events = listOf(event(title = "变化"), event(2, at - 86_400_000)))
@@ -309,18 +309,18 @@ class Subscription042Test {
             assertFalse(requests.any { it.path == "/v1/pages" })
         }
     }
-    @Test fun summaryDoesNotBypassManualRecordsAndRebuildBackfills() = runBlocking {
+    @Test fun summaryRefreshesTheCompleteDayAndRebuildBackfills() = runBlocking {
         Server().use { f ->
             var snapshot = fixture(); var clock = at
             val c = channel(PushKind.MarkdownFolder, subscription.copy(trigger = RecordTrigger.Manual))
             val queue = mutableListOf<Long>(); val r = runtime(f, c, { clock }, queue)
-            r.source = { _, _ -> snapshot }
+            r.withFixtureSource { _, _ -> snapshot }
             r.configure(c, true); r.run(1).getOrThrow()
             snapshot = snapshot.copy(events = listOf(event(title = "尚未手动推送的新标题")), reviews = listOf(snapshot.reviews.first().copy(brief = "新回顾")))
             // 卡 210：摘要按间隔合并（手动触发至少隔 15 分钟），到点后同步
             clock += 15 * 60_000 + 1000; r.changed(c, summary = true); assertFalse(r.scheduled(1))
             val body = f.files.getValue("/dav/Resound-Memory/${MemoryFolder.dailyPath(date)}")
-            assertTrue(body.contains("新回顾")); assertFalse(body.contains("尚未手动推送的新标题")); assertTrue(body.contains("讨论测试方案"))
+            assertTrue(body.contains("新回顾")); assertTrue(body.contains("尚未手动推送的新标题")); assertFalse(body.contains("讨论测试方案"))
             r.run(1, rebuild = true).getOrThrow()
             assertTrue(f.files.getValue("/dav/Resound-Memory/${MemoryFolder.dailyPath(date)}").contains("尚未手动推送的新标题"))
             val state = PushSyncState(File(temp.newFolder(), "state.json"))
@@ -348,7 +348,7 @@ class Subscription042Test {
     @Test fun fullWebhookAndTelegramUseDailyMemoryWithMarkdownAttachment() = runBlocking {
         Server().use { f ->
             val r = runtime(f, channel(sub = subscription.copy(incremental = false)))
-            r.source = { _, _ -> fixture() }; r.run(1).getOrThrow()
+            r.withFixtureSource { _, _ -> fixture() }; r.run(1).getOrThrow()
             val payload = JSONObject(f.requests.last().body.clone().readUtf8())
             assertEquals("daily_memory", payload.getString("type")); assertTrue(payload.getJSONObject("data").has("review"))
             assertFalse(payload.getJSONObject("data").has("lines"))

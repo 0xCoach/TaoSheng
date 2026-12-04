@@ -1,44 +1,55 @@
 package app.resound.push
 
 import android.database.sqlite.SQLiteDatabase
+import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
-import org.json.JSONObject
 
-/** 全量通道按既有协议逐日发送。按水位更新本机的日文档，依日期分页取出要发送的内容。 */
+/** 已生成的完整投递包。只有发布日志证明该日未变时才可原包重投，包内字段不能用来拼新文档。 */
 internal class ReplayDocuments(private val database: File) {
-    data class Entry(val date: String, val body: String, val payload: JSONObject, val removed: Boolean)
     private fun <T> use(block: (SQLiteDatabase) -> T): T = SQLiteDatabase.openOrCreateDatabase(database, null).use(block)
 
-    fun replace(days: Set<LocalDate>?, entries: List<Entry>) = use { db ->
+    fun replace(scope: Set<LocalDate>?, dates: Set<LocalDate>) = use { db ->
         db.beginTransaction()
         try {
-            db.execSQL("CREATE TABLE IF NOT EXISTS replay_day(day TEXT PRIMARY KEY, body TEXT, payload TEXT, removed INTEGER)")
-            if (days == null) db.execSQL("DELETE FROM replay_day")
-            else for (day in days) db.execSQL("DELETE FROM replay_day WHERE day=?",arrayOf(day.toString()))
-            for (entry in entries) db.execSQL("INSERT OR REPLACE INTO replay_day VALUES(?,?,?,?)",
-                arrayOf<Any>(entry.date,entry.body,entry.payload.toString(),if (entry.removed) 1 else 0))
+            db.execSQL("CREATE TABLE IF NOT EXISTS day_delivery(day TEXT PRIMARY KEY, packet TEXT, digest TEXT)")
+            // 旧缓存将正文和 JSON 分开保存，没有同源保证。首次按新配置建账时作废。
+            db.execSQL("DROP TABLE IF EXISTS replay_day")
+            if (scope == null) db.execSQL("DELETE FROM day_delivery")
+            else for (date in scope) db.execSQL("DELETE FROM day_delivery WHERE day=?", arrayOf(date.toString()))
+            for (date in dates) db.execSQL("INSERT OR REPLACE INTO day_delivery(day) VALUES(?)", arrayOf(date.toString()))
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
 
-    suspend fun publish(send: suspend (Entry) -> Unit): Int {
+    data class Delivery(val date: LocalDate, val packet: JSONObject?)
+
+    fun deliveries(): Sequence<Delivery> = sequence {
         var after = ""
-        var count = 0
         while (true) {
-            currentCoroutineContext().ensureActive()
-            val page = use { db -> db.rawQuery("SELECT day,body,payload,removed FROM replay_day WHERE day>? ORDER BY day LIMIT 8",arrayOf(after)).use { c ->
-                buildList { while (c.moveToNext()) add(Entry(c.getString(0),c.getString(1),JSONObject(c.getString(2)),c.getInt(3)!=0)) }
-            } }
-            if (page.isEmpty()) return count
-            for (entry in page) {
-                send(entry)
-                if (entry.removed) use { it.execSQL("DELETE FROM replay_day WHERE day=?",arrayOf(entry.date)) }
-                after=entry.date
-                count++
+            val page = use { db ->
+                db.rawQuery("SELECT day,packet,digest FROM day_delivery WHERE day>? ORDER BY day LIMIT 8", arrayOf(after)).use { c ->
+                    buildList {
+                        while (c.moveToNext()) {
+                            val date = c.getString(0)
+                            val packet = c.getString(1)?.takeIf { sha256(it) == c.getString(2) }
+                                ?.let(::JSONObject)?.takeIf { it.optString("date") == date }
+                            add(Delivery(LocalDate.parse(date), packet))
+                        }
+                    }
+                }
             }
+            if (page.isEmpty()) break
+            yieldAll(page)
+            after = page.last().date.toString()
+        }
+    }
+
+    fun acknowledge(date: LocalDate, payload: JSONObject?) = use { db ->
+        if (payload == null) db.execSQL("DELETE FROM day_delivery WHERE day=?", arrayOf(date.toString()))
+        else {
+            val packet = payload.toString()
+            db.execSQL("UPDATE day_delivery SET packet=?,digest=? WHERE day=?", arrayOf(packet, sha256(packet), date.toString()))
         }
     }
 }

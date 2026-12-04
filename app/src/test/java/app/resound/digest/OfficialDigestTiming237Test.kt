@@ -112,7 +112,7 @@ class OfficialDigestTiming237Test {
             settings.setIncludeSituation(true)
             respond = { preset, system, _ ->
                 prompts += system
-                if (preset.id == OfficialLlmProvider.ID) throw LlmException(LlmError.TooSlow, silent = true)
+                if (preset.id == OfficialLlmProvider.ID) throw LlmException(LlmError.Server, 503)
             }
             line(1, 0, 1_000)
             assertEquals(DigestOutcome.Done, runner().runOutcome(force = true))
@@ -121,7 +121,7 @@ class OfficialDigestTiming237Test {
             assertFalse(prompts[0].contains(SituationPrompt.RULE))
             assertTrue(prompts[1].startsWith("测试"))
             assertTrue(prompts[1].contains(SituationPrompt.RULE))
-            assertEquals(listOf("timeout"), outcomes)
+            assertEquals(listOf("upstream_error"), outcomes)
         } finally { AppGraph.strategyProvider = previous }
     }
 
@@ -241,7 +241,7 @@ class OfficialDigestTiming237Test {
 
         assertTrue(runner.shouldOrganizeOnForeground())
         assertTrue(runner.runOutcome(foreground = true) is DigestOutcome.NeedsUser)
-        assertTrue(prefs.contains("inflight"))
+        assertTrue(prefs.all.keys.any { it.startsWith("held/") })
         assertTrue(requested.isEmpty())
         assertEquals(DigestOutcome.Done, runner.runOutcome(force = true, manual = true))
         assertFalse(prefs.contains("inflight"))

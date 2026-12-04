@@ -138,7 +138,7 @@ internal class PublicationStateFile(
         db.rawQuery("SELECT section,k,data FROM receipt WHERE $where",args).use { c ->
             while (c.moveToNext()) {
                 val section=c.getString(0);val key=c.getString(1);val value=c.getString(2)
-                if (original.putIfAbsent(section to key,value)!=null) continue
+                if (section !in sections || original.putIfAbsent(section to key,value)!=null) continue
                 if(section=="history") {
                     val history=json.optJSONArray(section) ?: org.json.JSONArray().also { json.put(section,it) }
                     history.put(key.toInt(),JSONObject(value))
@@ -146,6 +146,7 @@ internal class PublicationStateFile(
             }
         }
     }
+    fun discardDeferrals() = use { db -> db.execSQL("DELETE FROM receipt WHERE section='deferralCounts'") }
     fun all() = load("1",emptyArray())
     fun dates(days: Set<String>) {
         for (batch in days.chunked(200)) {

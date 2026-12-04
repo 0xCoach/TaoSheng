@@ -6,6 +6,7 @@ import android.os.BatteryManager
 import androidx.work.*
 import app.resound.PipelineProgress
 import app.resound.capture.CaptureTuning
+import app.resound.diagnostics.FailureNotes
 import app.resound.digest.*
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -44,18 +45,33 @@ class TranscribeScheduler(private val context: Context, private val settings: Tr
     fun runNow() = enqueueNow(manualDigest = false)
     fun runDigestNow() = enqueueNow(manualDigest = true)
     private fun enqueueNow(manualDigest: Boolean) {
-        PipelineProgress.queued(waitingReason() ?: "马上开始…")
+        PipelineProgress.queued(if (manualDigest) "马上开始…" else waitingReason() ?: "马上开始…")
         Thread {
-            val running = runCatching {
-                manager.getWorkInfosForUniqueWork(IMMEDIATE).get().any { it.state == WorkInfo.State.RUNNING }
-            }.getOrDefault(false)
-            manager.enqueueUniqueWork(IMMEDIATE, if (running) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE,
-                OneTimeWorkRequestBuilder<TranscribeWork>().setConstraints(constraints()).addTag(TAG)
-                    .apply { if (manualDigest) addTag(TranscribeWork.MANUAL_DIGEST) }
-                    .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES).build())
+            try {
+                synchronized(immediateLock) {
+                    val work = manager.getWorkInfosForUniqueWork(IMMEDIATE).get()
+                    // 补处理也走 full，但不能因此替换用户已经排队的重试意图。
+                    if (!manualDigest && work.any { !it.state.isFinished && TranscribeWork.MANUAL_DIGEST in it.tags &&
+                            it.state != WorkInfo.State.RUNNING }) return@synchronized
+                    val running = work.any { it.state == WorkInfo.State.RUNNING }
+                    manager.enqueueUniqueWork(IMMEDIATE, if (running) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE,
+                        immediateRequest(manualDigest)).result.get()
+                }
+            } catch (e: Exception) {
+                FailureNotes.record("pipeline/立即任务入队", e)
+                PipelineProgress.queued("未能排队，请点重试整理")
+            }
         }.start()
     }
+
+    private fun immediateRequest(manual: Boolean, id: java.util.UUID? = null) =
+        OneTimeWorkRequestBuilder<TranscribeWork>().addTag(TAG).apply {
+            if (id != null) setId(id)
+            // 手动重放缓存可离线执行。转写和新整理请求各自在发出前检查网络条件。
+            if (manual) addTag(TranscribeWork.MANUAL_DIGEST) else setConstraints(constraints())
+        }.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES).build()
+
     /** 点了马上跑但条件不满足时，给人看的原因；满足返回 null */
     private fun waitingReason(): String? {
         if (advanced?.queueCanRunOffline == true) return null
@@ -72,11 +88,7 @@ class TranscribeScheduler(private val context: Context, private val settings: Tr
         scope.launch(Dispatchers.IO) {
             // 已排队的立即任务同步新网络约束，不取消正在上传的片段。
             manager.getWorkInfosForUniqueWork(IMMEDIATE).get().filter { it.state == WorkInfo.State.ENQUEUED }.forEach {
-                manager.updateWork(OneTimeWorkRequestBuilder<TranscribeWork>().setId(it.id)
-                    .setConstraints(constraints()).addTag(TAG)
-                    .apply { if (TranscribeWork.MANUAL_DIGEST in it.tags) addTag(TranscribeWork.MANUAL_DIGEST) }
-                    .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES).build()).get()
+                manager.updateWork(immediateRequest(TranscribeWork.MANUAL_DIGEST in it.tags, it.id)).get()
             }
         }
     }
@@ -137,6 +149,7 @@ class TranscribeScheduler(private val context: Context, private val settings: Tr
     }
     fun observe() = manager.getWorkInfosByTagFlow(TAG)
     companion object {
+        private val immediateLock = Any()
         private val earlyMutex = Mutex()
         internal const val BATCH_TAG = "transcribe-early-batch"
         internal fun earlyRequest(constraints: Constraints, batch: Boolean = false,

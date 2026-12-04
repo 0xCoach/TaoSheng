@@ -14,7 +14,7 @@ import kotlin.math.roundToLong
 import org.json.JSONObject
 
 internal fun SourceDatabase.sleep(access: () -> MissingReason?): AskSourceProvider {
-    val info = AskSourceInfo("sleep","睡眠","提供睡眠时间、卧室里的夜间事件、记梦与周报",
+    val info = AskSourceInfo("sleep","睡眠","每晚的入睡、起床时间和时长，夜里的鼾声、梦话等声音，记梦和睡眠周报；一晚记在醒来那天",
         setOf("nights","night_events","night_dreams","night_weeks","night_tag_links","night_tags"),"start","index_nights_start",CollectionMode.Continuous, setOf("night","night_event","night_week","dream"))
     val visit: Visit = { range, accept ->
         // 计划与预查将完整自然日展开为首尾分钟。

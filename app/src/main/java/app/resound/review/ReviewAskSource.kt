@@ -7,7 +7,7 @@ import org.json.JSONArray
 import java.time.LocalDate
 
 internal fun SourceDatabase.reviews(): AskSourceProvider {
-    val info = AskSourceInfo("reviews", "每日与每周回顾", "提供按日期与类型保存的回顾正文摘要",
+    val info = AskSourceInfo("reviews", "每日与每周回顾", "每日和每周回顾的正文",
         setOf("reviews"), "endDate", "index_reviews_endDate",CollectionMode.OnDemand, setOf("review"))
     val records = RecordSource(info, zone, { null }, { null }) { range, accept ->
         val from = range.from?.take(10) ?: "0001-01-01"

@@ -33,7 +33,7 @@ internal fun SourceDatabase.recordingCoverage(): AskSourceProvider {
             WHERE w.type IN ($interruptions) AND w.at>=coalesce(${boundary(true)},?1) AND w.at<?2
         ) WHERE start>=?1 OR nextAt>?1
         ORDER BY 3 DESC,2 DESC,1 DESC"""
-    val info = AskSourceInfo("recording", "录音覆盖", "提供保留的录音时长、服务运行时段及有记录的停录原因",
+    val info = AskSourceInfo("recording", "录音覆盖", "保留的录音时长、连续录音的时段、没录上的时段及原因",
         setOf("segments","watchdog","heartbeats"), "startAt", "index_segments_startAt",
         CollectionMode.Continuous, setOf("recorded_segment","capture_heartbeat","capture_gap"))
     val coverage: suspend () -> String? = {

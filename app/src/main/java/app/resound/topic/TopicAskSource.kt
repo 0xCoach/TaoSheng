@@ -5,7 +5,7 @@ import app.resound.ask.core.*
 import app.resound.ask.sources.*
 
 internal fun SourceDatabase.topics(): RecordSource {
-    val info = AskSourceInfo("topics", "专题", "提供专题名称、进行时段和最近进展",
+    val info = AskSourceInfo("topics", "专题", "用户跟进的专题名称、进行时段和最近进展",
         setOf("topics","topic_spans","topic_marks"), "startAt", "index_topic_spans_startAt", CollectionMode.OnDemand, setOf("topic","topic_span","topic_mark"))
     return RecordSource(info, zone, { null }, { null }) { range, accept ->
         val end = "COALESCE(s.endAt,t.plannedEndAt,(SELECT MIN(initial.startAt)+14400000 FROM topic_spans initial WHERE initial.topicId=t.id))"

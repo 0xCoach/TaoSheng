@@ -132,11 +132,11 @@ internal fun SourceDatabase.memorySources(search: LegacySearch, status: suspend 
                 else if (s.coverageUntil == null) MissingReason.no_coverage else null, s.coverageUntil)
         }
     }
-    register(AskDataSource.events,"事件","提供事件概况","memory_events","startAt",setOf("events_fts"),event,"event")
-    register(AskDataSource.lines,"原话","提供原话","transcript_lines","startAt",setOf("lines_fts"),line,"line")
-    register(AskDataSource.items,"提取项","提供提取的事项","memory_items","createdAt",setOf("items_fts"),items,"item")
+    register(AskDataSource.events,"事件","按时间整理的每段经历，含标题、摘要、要点、参与者和原话摘录；统计给条数、重点条数和主要标题","memory_events","startAt",setOf("events_fts"),event,"event")
+    register(AskDataSource.lines,"原话","录音转写的逐句原文，按关键词检索，用于核对说法和细节","transcript_lines","startAt",setOf("lines_fts"),line,"line")
+    register(AskDataSource.items,"提取项","从原话整理出的待办、约定、备忘、灵感、关键信息、决定和知识，含状态和期限","memory_items","createdAt",setOf("items_fts"),items,"item")
     val semantic = """SELECT d.id,d.startAt,d.title, 'event' FROM ($event) d WHERE EXISTS (SELECT 1 FROM embeddings v WHERE v.kind='event' AND v.refId=d.id)
         UNION ALL SELECT d.*, 'item' FROM ($items) d WHERE EXISTS (SELECT 1 FROM embeddings v WHERE v.kind='item' AND v.refId=d.id)"""
-    register(AskDataSource.semantic,"语义检索","用于相近概念","memory_events","startAt",setOf("embeddings"),semantic,"semantic")
+    register(AskDataSource.semantic,"语义检索","按意思找相近的事件，关键词对不上时用；意思相近不代表是同一件事","memory_events","startAt",setOf("embeddings"),semantic,"semantic")
     return sources
 }

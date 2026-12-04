@@ -26,7 +26,7 @@ internal fun SourceDatabase.battery(): AskSourceProvider {
     val sql = """SELECT b.id,b.at,b.percent,b.charging,n.at,n.percent,n.charging FROM battery b
         LEFT JOIN battery n ON n.id=(SELECT id FROM battery WHERE at>b.at ORDER BY at,id LIMIT 1)
         WHERE b.at>=?1-$sampleGap AND b.at<?2 ORDER BY b.at,b.id"""
-    val info = AskSourceInfo("battery", "电量与耗电", "提供整机电量变化、充电采样时段和涛声自身的耗电估算",
+    val info = AskSourceInfo("battery", "电量与耗电", "整机电量变化、充电时段和涛声自身的耗电估算；没有其他 App 的耗电数据",
         setOf("battery","app_power"), "at", "index_battery_at", CollectionMode.Continuous, setOf("battery_sample","battery_charge","power_sample"))
     suspend fun window(range: AskRange): BatteryWindow {
         val from = range.start(zone)

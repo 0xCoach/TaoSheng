@@ -177,7 +177,7 @@ object BuiltinPromptTemplates {
             |近期已找到的事件（可能不完整）：
             |{{RECENT_EVENTS}}
             """.trimMargin(), "TODAY", "RECENT_EVENTS"),
-        template("ask.tools_exhausted_system", "本轮工具额度已用完。现在只根据已有原话出处给最终回答；没查到就说没找到。不再调用工具，不输出工具标记。"),
+        template("ask.tools_exhausted_system", "本轮不能再查询。只根据已给的资料作答，资料里没有的就说没找到。不要输出 JSON 或工具调用。"),
         template("ask.citation_repair_system",
             "刚才的回答有无效或缺失出处。请只根据本轮已提供的资料重新作答，核对每条原话和 ref。当前有效 ref 为 {{VALID_REFS}}；数据库 id 不是 ref。不得猜测编号或仅为通过校验添加引用，不能证实的结论请删去；与本题无关的上一轮记录不能引用；没有本题依据就回答没找到。这是最后一次出处修复，不再调用工具，不发起或重复数据修改。", "VALID_REFS"),
         template("ask.supplement_system",
@@ -204,10 +204,27 @@ object BuiltinPromptTemplates {
         template("ask.tools_exhausted_reply", "工具次数已用完，请根据已有出处回答；没有就说没找到"),
         template("ask.proposal_notice", "尚未修改数据，必须由用户在卡片上确认"),
         template("ask.invalid_tool_arguments", "参数无效，请检查日期与工具参数"),
-        template("ask.query_plan", "按 needsLookup、followUp 和 queries 给出理解结果，queries 中每项采用此结构：{{FORMAT}}。", "FORMAT"),
-        template("ask.query_tools", "需要查询时调用 query_source，可在回复正文用 JSON 的 needsLookup 和 followUp 表达判断。本轮格式为 {{FORMAT}}。", "FORMAT"),
-        template("ask.query_answer", "可以直接回答，也可以按此结构给出答复、查询或待确认的改动：{{FORMAT}}。", "FORMAT"),
-        template("ask.plan", "请结合今天的日期 {{TODAY}} 和可用来源 {{SOURCES}} 理解本轮问题。", "TODAY", "SOURCES"),
+        template("ask.query_plan", "每条查询的字段：{{FORMAT}}。", "FORMAT"),
+        template("ask.query_tools", "要查记录时调用工具，每次调用是一条查询，可以同时调用几条，不要把查询写进正文。已有资料足以回答时直接作答，不再调用。格式：{{FORMAT}}。", "FORMAT"),
+        template("ask.query_answer",
+            """
+            |回复只能是下面三种之一：
+            |- 资料足以回答：直接写答案正文，不用 JSON。
+            |- 还缺回答所需的关键资料：只输出查询的 JSON，不写其他文字。只在补查可能改变答案时使用；状态为 not_found、disabled、privacy_off、no_permission 的查询不要原样再查。
+            |- 用户明确要求修改记录：只输出待确认改动的 JSON，不写其他文字。
+            |格式：{{FORMAT}}。
+            """.trimMargin(), "FORMAT"),
+        template("ask.plan",
+            """
+            |今天是 {{TODAY}}。根据 question 判断本轮要不要查用户的记录，并给出第一批查询。只输出一个 JSON 对象：{"needsLookup":布尔值,"followUp":布尔值,"queries":[查询]}。
+            |- needsLookup：答案取决于用户自己的经历、数据或设置时为 true，即使可能查不到也是 true。寒暄、致谢和与用户记录无关的常识为 false，此时 queries 为空数组。
+            |- followUp：本轮离开前文就无法理解时为 true，比如省略了对象、时间，或沿用上一问的条件；独立的新问题为 false。
+            |- 时间：用 calendarRanges 里的本地范围，首尾都包含。追问没说时间时，沿用 previousCalendarRanges。问题里没有时间线索时，不写 from 和 to。
+            |- 来源：{{SOURCES}}。按要核实的事实选最直接的来源，不选 sources 里不可用的来源。一个问题涉及几类事实时，可以给几条查询；同一来源、同一时间范围不重复查。
+            |- mode：问多少、多久、几次、平均、最早或最晚这类数量问题，用 stats；要看具体内容，用 details。stats 不能带关键词和筛选。需要按条件计数时用 details，结果里的 total 就是总数。
+            |- 关键词：取能在原文里直接出现的短实义词或专名，长词拆短。不写问句成分、泛词和时间词。synonyms 只放意思相同的其他说法。靠时间或筛选就能定位，或来源本身不按词检索时，keywords 留空。
+            |- filters：只用来源说明里列出的条件。用户说的“重点”指自己标的重点，用 starred_only；问哪段时间标的，再加 time_basis 为 marked。
+            """.trimMargin(), "TODAY", "SOURCES"),
         template("ask.plan_no_lookup",
             "用简体中文直接回应寒暄或回答通用问题，只输出答复正文。涉及个人经历而缺少证据时，说明无法核实。不要推测个人事实、添加出处或输出内部标记。"),
         template("ask.adaptive_system",

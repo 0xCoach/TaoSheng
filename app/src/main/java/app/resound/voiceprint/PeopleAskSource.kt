@@ -6,7 +6,7 @@ import app.resound.ask.sources.*
 import app.resound.net.Obj
 
 internal fun SourceDatabase.people(): AskSourceProvider {
-    val records = rows("people", "人物", "提供已登记的名字、各人的发言句数、最近发言时段及关联事件",
+    val records = rows("people", "人物", "用户登记的人，各人说话的句数、时段和一起出现的事件",
         "transcript_lines", "startAt", """
             SELECT p.id,p.createdAt,p.createdAt,p.name,NULL,NULL,0,0,p.createdAt,NULL,NULL,p.createdAt FROM voiceprint_people p
             WHERE p.createdAt>=?1 AND p.createdAt<?2

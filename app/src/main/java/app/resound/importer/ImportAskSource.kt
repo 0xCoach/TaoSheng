@@ -7,7 +7,7 @@ import app.resound.net.Obj
 import java.util.UUID
 
 internal fun SourceDatabase.imports(): AskSourceProvider {
-    val records = rows("imports", "导入录音", "提供导入来源、导入与录音时间、录音时长和关联原话",
+    val records = rows("imports", "导入录音", "导入的录音文件，含来源、录音时间、时长和关联原话",
         "import_records", "startAt", """
             SELECT r.id,r.startAt,r.endAt,r.importedAt,substr(r.fileName,1,160),r.kind,r.pendingId,
                 EXISTS(SELECT 1 FROM folder_recordings f WHERE f.importRecordId=r.id),

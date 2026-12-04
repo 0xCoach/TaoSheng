@@ -5,7 +5,7 @@ import app.resound.ask.core.*
 import app.resound.ask.sources.*
 
 internal fun SourceDatabase.environment(access: () -> MissingReason?) = rows("environment", "环境声音",
-    "提供已识别的声音类别、出现次数和时段", "env_sounds", "startAt",
+    "识别出的环境声音类别、次数和时段", "env_sounds", "startAt",
     """SELECT segmentId,startAt,endAt,tags,sounds,reason FROM env_sounds
         WHERE ${overlap("env_sounds", "startAt", "endAt")} AND reportedWrong=0 ORDER BY startAt DESC""", CollectionMode.Continuous, kinds = setOf("sound"), access = access) { c, range ->
     val labels = names<EnvTag>(c.text(3)).map { it.title } + names<SpecialSound>(c.text(4)).map { it.title }

@@ -8,7 +8,7 @@ internal fun SourceDatabase.askHistory(currentConversation: () -> Long?): AskSou
     // 只有已保存的消息才能进入历史；空标题会话和流式中间态均不产生出处。
     val visible = """FROM ask_messages m JOIN ask_conversations c ON c.id=m.conversationId
         WHERE m.conversationId IS NOT ?1 AND m.role IN ('User','Assistant') AND trim(m.text)<>''"""
-    return RecordSource(AskSourceInfo("ask_history", "问问历史", "提供已保存对话中的问题和回答摘要",
+    return RecordSource(AskSourceInfo("ask_history", "问问历史", "用户以前在问问里提的问题和得到的回答摘要",
         setOf("ask_messages", "ask_conversations"), "at", "index_ask_messages_at", CollectionMode.OnDemand, setOf("ask_message")), zone,
         { null }, { null }, includeInOverview = false) { range, accept ->
         scan("""SELECT m.id,m.at,m.role,substr(m.text,1,650),substr(c.title,1,80),c.id $visible

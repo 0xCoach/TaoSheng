@@ -4,7 +4,7 @@ import app.resound.ask.AskSource
 import app.resound.ask.core.*
 import app.resound.ask.sources.*
 
-internal fun SourceDatabase.marks() = rows("marks", "手动标记", "提供标记的时间、内容及关联原话", "marks", "at",
+internal fun SourceDatabase.marks() = rows("marks", "手动标记", "用户手动标记的时间点、备注和关联原话", "marks", "at",
     """SELECT m.id,m.at,m.label,(SELECT group_concat(text,' ') FROM (SELECT substr(l.text,1,300) text FROM transcript_lines l
         WHERE l.startAt >= m.at-m.beforeMillis-COALESCE((SELECT duration FROM history_bounds WHERE source='transcript_lines'),1e25)
         AND l.startAt<=m.at+m.afterMillis AND l.endAt>=m.at-m.beforeMillis

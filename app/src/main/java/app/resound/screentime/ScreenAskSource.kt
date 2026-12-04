@@ -8,7 +8,7 @@ import app.resound.data.readSql
 internal fun SourceDatabase.screenSource(
     screen: AskScreenToolsCore, status: suspend (AskDataSource) -> AskPlanningStatus,
 ): AskSourceProvider {
-    val info = AskSourceInfo("screen","手机使用","提供设备使用和播放记录",
+    val info = AskSourceInfo("screen","手机使用","各 App 的使用时段与时长，以及播放过的内容",
         setOf("screen_events","screen_app_names","screen_pull_state","screen_coverage_gaps","playback_rows"),
         "at","index_screen_events_at_pkg_type_cls",CollectionMode.Continuous, setOf("screen","playback"))
     return RecordSource(info, zone, {

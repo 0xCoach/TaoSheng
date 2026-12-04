@@ -8,7 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal fun SourceDatabase.skillCards(): AskSourceProvider {
-    val records = rows("skills", "技能卡片", "提供按技能名称与时间保存的卡片内容",
+    val records = rows("skills", "技能卡片", "各技能按时间生成的卡片内容",
         "skill_cards", "at", """SELECT id,at,skillName,title,summary,COALESCE(editedValuesJson,valuesJson),fieldsJson,endAt
             FROM skill_cards WHERE ${overlap("skill_cards", "at", "endAt")} AND deletedAt IS NULL ORDER BY at DESC,id DESC""", CollectionMode.OnDemand, kinds = setOf("skill")) { c, _ ->
         val fields = SkillJson.fields(JSONArray(c.text(6).ifBlank { "[]" }))

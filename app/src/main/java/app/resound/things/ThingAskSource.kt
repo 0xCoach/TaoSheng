@@ -7,7 +7,7 @@ import app.resound.net.Arr
 import app.resound.net.Obj
 
 internal fun SourceDatabase.things(): AskSourceProvider {
-    val history = rows("things","寻物","提供物品位置、借还和确认状态","thing_records","at",
+    val history = rows("things","寻物","物品放在哪、借给谁、是否归还，以及是否已确认","thing_records","at",
     """SELECT r.id,r.at,COALESCE(t.name,r.name),r.action,r.status,r.place,r.who,r.sourceText,t.aliasesJson,l.id,l.text,r.sameAsId,l.startAt
         FROM thing_records r INDEXED BY index_thing_records_at LEFT JOIN things t ON t.id=r.thingId LEFT JOIN transcript_lines l ON l.id=r.sourceLineId
         AND (l.eventId IS NULL OR EXISTS(SELECT 1 FROM memory_events e WHERE e.id=l.eventId AND e.deleted=0))

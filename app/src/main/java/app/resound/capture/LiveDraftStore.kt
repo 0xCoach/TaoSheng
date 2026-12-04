@@ -87,19 +87,20 @@ class LiveDraftStore internal constructor(
             return
         }
         val at = now()
-        // 只擦到此刻：删除区间可能延伸到未来（如删今天全天），不能挡住删除之后新说的话。
-        val drops = ranges.distinct().map { (start, end) -> start to minOf(end, at) }
-            .filter { (start, end) -> start < end }
+        // 已发布的草稿按完整区间擦（采样时钟可能比墙钟略快，草稿时间会落在「此刻」之后）；
+        // 拦后续发布的标记只到此刻，删「今天全天」这类区间不能挡住删除之后新说的话。
+        val erased = ranges.distinct().filter { (start, end) -> start < end }
             .map { (start, end) -> Marker(start, end, at, true) }
-        if (drops.isEmpty()) return
+        if (erased.isEmpty()) return
+        val drops = erased.filter { it.start < at }.map { it.copy(end = minOf(it.end, at)) }
         try {
             load()
             val kept = readRows().filter { row ->
                 row.getLong("at") >= at - RETENTION && (row.getString("type") != "draft" ||
-                    drops.none { it.overlaps(row.getLong("startAt"), row.getLong("endAt")) })
+                    erased.none { it.overlaps(row.getLong("startAt"), row.getLong("endAt")) })
             }
             replace(kept + drops.map { row("drop", it.start, it.end, at) })
-            recent.value = recent.value.filter { draft -> drops.none { it.overlaps(draft.startAt, draft.endAt) } }
+            recent.value = recent.value.filter { draft -> erased.none { it.overlaps(draft.startAt, draft.endAt) } }
         } catch (_: Exception) {
             // 替换失败时整份擦除，避免留下已删除区间的文字。
             clear()

@@ -78,8 +78,12 @@ class LiveDraftStoreTest {
         assertFalse(file.exists())
         val store = LiveDraftStore(temp.root, true) { 5000 }
         val ticket = requireNotNull(store.generation)
+        // 采样时钟比墙钟略快时，已发布草稿的时间会落在「此刻」之后，也要擦掉。
+        store.publish(ticket, 5100, 5600, "时钟略快的草稿", null)
         // 删「今天全天」这类延伸到未来的区间，不能挡住删除之后新说的话。
         store.drop(listOf(4000L to 86_400_000L))
+        assertTrue(store.drafts.value.isEmpty())
+        assertFalse(file.readText().contains("时钟略快"))
         assertEquals("privacy", store.publish(ticket, 4500, 4900, "删除前切出的", null))
         assertNull(store.publish(ticket, 5000, 6000, "删除后新说的", null))
     }

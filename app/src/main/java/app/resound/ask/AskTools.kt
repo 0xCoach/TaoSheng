@@ -28,9 +28,9 @@ class AskTools(
     data class Query(val sql: String, val args: List<Any>, val kind: String)
     internal val core = AskToolsCore(object : AskToolStore {
         override suspend fun read(query: AskToolsCore.Query) = read(Query(query.sql, query.args, query.kind)).map { it.toString() }
-        override suspend fun visitTimes(query: AskToolsCore.Query, accept: (Long?) -> Unit) =
+        override suspend fun visitTitles(query: AskToolsCore.Query, accept: (Long, String, Long?) -> Unit) =
             db.readSql(query.sql, query.args.toTypedArray()) { clock ->
-                while (clock.step()) accept(if (clock.isNull(0)) null else clock.getLong(0))
+                while (clock.step()) accept(clock.getLong(0),clock.getText(1),if (clock.isNull(2)) null else clock.getLong(2))
             }
         override fun terms(words: List<String>) = SearchTokens.terms(words)
         override suspend fun semantic(names: List<String>, args: String, text: String, stays: List<PlaceAt>?) = semantic(names, JSONObject(args), text, stays)

@@ -94,11 +94,13 @@ internal class RecordSource(
         val groups = mutableMapOf<String, Long>()
         val times = mutableMapOf<String, Long>()
         val metrics = mutableMapOf<String, Long>()
+        val entries = if (filters.length() > 0) mutableListOf<Obj>() else null
         val latestByGroup = mutableMapOf<String, Observation>()
         visit(range) { observation ->
             if (!matches(observation, filters)) return@visit true
             val source = observation.record
             count++
+            entries?.add(Obj().put("time",AskTime.format(source.at,zone)).put("title",source.title))
             earliest = minOf(earliest, source.at)
             if (latest == null || source.at > latest!!.record.at) latest = observation
             if (observation.fields.keys().isNotEmpty() && source.at > (latestByGroup[observation.group]?.record?.at ?: Long.MIN_VALUE))
@@ -112,7 +114,7 @@ internal class RecordSource(
             for ((key, value) in observation.counts) metrics[key] = metrics.getOrElse(key) { 0L } + value
             true
         }
-        val last = latest ?: return AskPage(emptyList(), metadata = Obj().put("count", 0))
+        val last = latest ?: return AskPage(emptyList(), metadata = Obj().put("count", 0), listing = entries)
         val sample = last.record
         val ordered = groups.entries.sortedByDescending { it.value }
         val fields = Obj().put("count", count).put("earliest", AskTime.format(earliest, zone))
@@ -132,7 +134,7 @@ internal class RecordSource(
             })
             append("。最近：${sample.quote}")
         }
-        return AskPage(listOf(AskRecord(sample.copy(quote = summary.take(900)), fields)), ordered.size > 12)
+        return AskPage(listOf(AskRecord(sample.copy(quote = summary.take(900)), fields)), ordered.size > 12, listing = entries?.sortedByDescending { it.optString("time") })
     }
 }
 

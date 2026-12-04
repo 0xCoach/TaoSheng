@@ -23,43 +23,56 @@ private data class BatteryWindow(
 internal fun SourceDatabase.battery(): AskSourceProvider {
     val sampleGap = CaptureTuning.BATTERY_MS * 2
     val localZone = ZoneId.of(zone.id)
-    val sql = """SELECT b.id,b.at,b.percent,b.charging,n.at,n.percent,n.charging FROM battery b
-        LEFT JOIN battery n ON n.id=(SELECT id FROM battery WHERE at>b.at ORDER BY at,id LIMIT 1)
-        WHERE b.at>=?1-$sampleGap AND b.at<?2 ORDER BY b.at,b.id"""
-    val info = AskSourceInfo("battery", "电量与耗电", "整机电量变化、充电时段和涛声自身的耗电估算；没有其他 App 的耗电数据",
+    // 窗口两侧各取一个相邻采样，以便在跨日、长间隔和相同时间戳处保持同一分段。
+    val sql = """SELECT id,at,percent,charging FROM (
+        SELECT * FROM (SELECT id,at,percent,charging FROM battery WHERE at<?1 ORDER BY at DESC,id DESC LIMIT 1)
+        UNION ALL SELECT id,at,percent,charging FROM battery WHERE at>=?1 AND at<?2
+        UNION ALL SELECT * FROM (SELECT id,at,percent,charging FROM battery WHERE at>=?2 ORDER BY at,id LIMIT 1)
+        ) ORDER BY at,id"""
+    val info = AskSourceInfo("battery", "电量与耗电", "整机电量变化、由插电状态或电量上升推断的充电时段和涛声自身的耗电估算；没有其他 App 的耗电数据",
         setOf("battery","app_power"), "at", "index_battery_at", CollectionMode.Continuous, setOf("battery_sample","battery_charge","power_sample"))
     suspend fun window(range: AskRange): BatteryWindow {
         val from = range.start(zone)
         val until = range.end(zone)
         val result = BatteryWindow()
+        var previous: BatteryPeriod? = null
+        fun charge(left: BatteryPeriod, right: BatteryPeriod) {
+            if (left.start >= until || right.start < from || right.start == from && left.start < from) return
+            val start = maxOf(left.start, from)
+            val stop = minOf(right.start, until)
+            val last = result.charges.lastOrNull()
+            if (last != null && last.lastSample == left.start) {
+                last.end = stop
+                last.lastSample = right.start
+                last.last = right.first
+            } else result.charges += BatteryPeriod(left.id,start,stop,left.first,right.first,
+                charging = true,firstSample = left.start,lastSample = right.start)
+        }
         scan(sql, arrayOf(from,until)) { c ->
             val id = c.getLong(0)
             val at = c.getLong(1)
             val level = c.getInt(2)
-            if (at >= from) {
+            val sample = BatteryPeriod(id,at,at,level,level,charging = c.getInt(3) == 1)
+            if (at >= from && at < until) {
                 val hour = Instant.ofEpochMilli(at).atZone(localZone).truncatedTo(ChronoUnit.HOURS).toInstant().toEpochMilli()
                 val trend = result.hours.getOrPut(hour) { BatteryPeriod(id,at,at,level,level) }
                 trend.end = at
                 trend.lastSample = at
                 trend.last = level
             }
-            val next = c.getLong(4)
-            if (c.getInt(3) == 1 && c.getInt(6) == 1 && next-at in 1..sampleGap && next > from) {
-                val start = maxOf(at,from)
-                val stop = minOf(next,until)
-                val last = result.charges.lastOrNull()
-                if (last != null && last.end == start) {
-                    last.end = stop
-                    last.lastSample = next
-                    last.last = c.getInt(5)
-                } else result.charges += BatteryPeriod(id,start,stop,level,c.getInt(5),charging = true,firstSample = at,lastSample = next)
+            previous?.let { left ->
+                if (level > left.first || left.charging && sample.charging && at - left.start <= sampleGap)
+                    charge(left, sample)
             }
+            // 只有一次插电观测时保留这个时刻，无法推断拔线时间。
+            if (sample.charging) charge(sample, sample)
+            previous = sample
             true
         }
         return result
     }
     fun record(period: BatteryPeriod, title: String): Observation {
-        val fields = Obj().put("from",time(period.start)).put("to",time(period.end))
+        val fields = Obj().put("startMillis",period.start).put("endMillis",period.end)
             .put("firstPercent",period.first).put("lastPercent",period.last)
         val clipped = period.firstSample != period.start || period.lastSample != period.end
         if (clipped) fields.put("sampleFrom",time(period.firstSample)).put("sampleTo",time(period.lastSample))
@@ -97,7 +110,7 @@ internal fun SourceDatabase.battery(): AskSourceProvider {
                 .put("ownPercentPerHour",rate?.toDouble()).put("appRankingAvailable",false)
             val quote = buildString {
                 if (first != null) append("电量 ${first}% 至 ${last}%，")
-                append("连续充电采样合计 ${chargingMs / 60000} 分钟。")
+                append("充电采样覆盖约 ${chargingMs / 60000} 分钟。")
                 append(rate?.let { String.format(Locale.ROOT,"涛声自身估算 %.2f%%/小时。",it) } ?: "自身有效耗电样本不足。")
                 append("未记录其他应用耗电，无法排名。")
             }

@@ -43,7 +43,7 @@ internal class MemorySource(
                 }
             }
             val sample = first.source.copy(quote = "${info.name}共 ${count} 条。")
-            return AskPage(listOf(AskRecord(sample, fields)), metadata = page.metadata)
+            return AskPage(listOf(AskRecord(sample, fields)), metadata = page.metadata, listing = page.listing)
         }
         val page = records.stats(range)
         if (type != AskDataSource.events) return page
@@ -94,10 +94,14 @@ internal class MemorySource(
             raw.put("reason",MissingReason.not_found.name).put("registeredSpeakers",Arr(names))
                 .put("notice","此条件下没有该说话人的记录。通话对象可在 imports 按 contact 查找。")
         }
+        val titles = raw.remove("list") as? Arr
+        val listing = titles?.let { List(it.length(),it::getJSONObject) } ?: if (stats && type == AskDataSource.semantic)
+            List(list.length()) { i -> list.getJSONObject(i).let { Obj().put("title",it.optString("summary",it.getString("title"))).put("time",it.getString("time")) } }
+                .sortedByDescending { it.getString("time") } else null
         raw.remove("results")
         if (!raw.has("matchedCount") && !raw.optBoolean("truncated") && !filters.has("cursor"))
             raw.put("matchedCount",list.length())
-        return AskPage(rows, raw.optBoolean("truncated") || list.length() > limit, raw)
+        return AskPage(rows, raw.optBoolean("truncated") || list.length() > limit, raw, listing)
     }
 }
 
@@ -160,7 +164,7 @@ internal fun SourceDatabase.memorySources(search: LegacySearch, status: suspend 
                 else if (s.coverageUntil == null) MissingReason.no_coverage else null, s.coverageUntil)
         }
     }
-    register(AskDataSource.events,"事件","按时间整理的每段经历，含标题、摘要、要点、参与者和原话摘录；统计给条数、重点条数和主要标题","memory_events","startAt",setOf("events_fts"),event,"event")
+    register(AskDataSource.events,"事件","按时间整理的每段经历，含标题、摘要、要点、参与者和原话摘录；统计给条数、重点条数，带筛选时附标题和时间清单","memory_events","startAt",setOf("events_fts"),event,"event")
     register(AskDataSource.lines,"原话","录音转写的逐句原文，按关键词检索，用于核对说法和细节","transcript_lines","startAt",setOf("lines_fts"),line,"line")
     register(AskDataSource.items,"提取项","从原话整理出的待办、约定、备忘、灵感、关键信息、决定和知识，含状态和期限","memory_items","createdAt",setOf("items_fts"),items,"item")
     val semantic = """SELECT d.id,d.startAt,d.title, 'event' FROM ($event) d WHERE EXISTS (SELECT 1 FROM embeddings v WHERE v.kind='event' AND v.refId=d.id)

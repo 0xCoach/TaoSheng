@@ -116,7 +116,7 @@ internal class AskPlanExecution(
     private fun inheritRange(query: AskQuery, fallback: List<AskQuestionTime.Window>): List<AskQuery> {
         if (fallback.isEmpty()) return listOf(query)
         if (query.range.from != null || query.range.to != null) {
-            val window = fallback.find { it.sourceRange("") == query.range }
+            val window = fallback.find { query.source == "sleep" && it.matches(query.range) }
             return listOf(if (window == null) query else query.copy(range = window.sourceRange(query.source)))
         }
         return fallback.map { query.copy(range = it.sourceRange(query.source)) }

@@ -25,6 +25,16 @@ class AskQuestionTime241Test {
         assertEquals("2026-12-01 22:00",AskQuestionTime.parse("昨晚十点",today).windows.single().sourceRange("sleep").from)
     }
 
+    @Test fun onlyRollingWholeNightsEndYesterday() {
+        for ((question, bounds) in mapOf("最近一周" to ("2026-11-25" to "2026-12-01"),
+            "最近三天" to ("2026-11-29" to "2026-12-01"), "这周" to ("2026-11-30" to "2026-12-06"),
+            "昨晚" to ("2026-12-01" to "2026-12-01"), "11月18日晚上" to ("2026-11-18" to "2026-11-18"))) {
+            val window = AskQuestionTime.parse(question,today).windows.single()
+            val range = window.sourceRange("sleep")
+            assertEquals(question,bounds,range.from to range.to)
+        }
+    }
+
     @Test fun relativeDatesAndAliasesUseMondayAndCalendarBoundaries() {
         val cases = listOf(
             Triple("今天", "2026-12-02", "2026-12-02"),

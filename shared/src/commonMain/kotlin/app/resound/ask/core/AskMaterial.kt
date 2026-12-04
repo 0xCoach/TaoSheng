@@ -4,7 +4,7 @@ import app.resound.net.Arr
 import app.resound.net.Obj
 import kotlinx.datetime.TimeZone
 
-private val namedGroups = setOf("groups", "eventCounts", "byReasonMs")
+private val namedGroups = setOf("groups", "eventCounts", "byReasonMs", "bySkill")
 private val linkedIds = setOf("conversationId","eventId","lineId","sourceLineId")
 
 /** 只转换资料副本。数据库主键、毫秒和完整出处仍由 AskSource 保存。 */
@@ -68,7 +68,7 @@ internal fun fitQuotes(rows: List<Obj>, available: Int) {
 
 /** 清单覆盖整个时间范围，篇幅预算包含转义与分隔符。 */
 private fun Obj.listTime(): Long? {
-    val value = (opt("start") ?: optJSONArray("dates")?.optString(0) ?: opt("lastSeen")) as? String ?: return null
+    val value = (opt("time") ?: opt("start") ?: opt("night") ?: optJSONArray("dates")?.optString(0) ?: opt("lastSeen")) as? String ?: return null
     return AskTime.timestamp(value,false,TimeZone.UTC)
 }
 

@@ -115,7 +115,8 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         if (!provider.status().enabled) return null
         val minute = AskTime.format(source.at, zone)
         val filters = if (source.kind == "person_speech") Obj().put("name",source.title) else Obj()
-        val row = provider.query(AskRange(minute,minute), emptyList(),40,filters).records.find {
+        val keywords = if (source.kind == "night_week") listOf("周报") else emptyList()
+        val row = provider.query(AskRange(minute,minute), keywords,40,filters).records.find {
             it.source.kind == source.kind && it.source.id == source.id
         } ?: return null
         val current = row.source
@@ -182,19 +183,19 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         // 预留外壳、引用、游标和重点标题的空间，真实长度仍在提交前校验。
         val titles = Arr()
         if (starredList && (missing == null || missing == "not_found")) result.put("list", titles).put("listComplete", false)
-        var rosterSpace = 0
+        var fullListSpace = 0
         page.listing?.let { entries ->
             val list = Arr(entries.map { materialFields(it, zone) })
             result.put("list",list).put("listComplete",true)
             // 先给一条可引用明细留位，剩余空间优先保留跨时段的清单。
             val reserve = rows.firstOrNull()?.let { Obj(it.toString()).put("quote", it.optString("quote").take(24)).toString().length } ?: 0
-            if (id == "people") {
-                // 登记名册是完整目录。只有名册本身挤不下时，为名册及一条出处保留必要空间。
-                rosterSpace = (result.toString().length + reserve + 90 - 6000).coerceIn(0,list.toString().length)
+            if (query.keepFullList) {
+                // 完整清单挤不下时，为清单和一条出处保留必要空间。
+                fullListSpace = (result.toString().length + reserve + 90 - 6000).coerceIn(0,list.toString().length)
             } else fitSourceList(result, 6000 - result.toString().length + list.toString().length - reserve - 90)
             if (!result.getBoolean("listComplete")) truncated = true
         }
-        val available = 6000 + rosterSpace - result.toString().length - 60
+        val available = 6000 + fullListSpace - result.toString().length - 60
         fun reservedSize(row: Obj): Int {
             val quote = row.opt("quote") as? String
             row.put("quote",quote?.take(24))

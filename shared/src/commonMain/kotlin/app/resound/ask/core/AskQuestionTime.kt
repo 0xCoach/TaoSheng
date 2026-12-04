@@ -25,12 +25,16 @@ internal object AskQuestionTime {
     private val weekdays = "一二三四五六日"
 
     // 工具接受首尾都包含的分钟，内部也沿用同一口径。
-    data class Window(val from: LocalDateTime, val to: LocalDateTime, val wholeNight: Boolean = false) {
+    data class Window(val from: LocalDateTime, val to: LocalDateTime, val wholeNight: Boolean = false, val rolling: Boolean = false) {
         val days: Int get() = from.date.daysUntil(to.date) + 1
         private fun LocalDateTime.stamp() =
             "$date ${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}"
+        fun evening(date: LocalDate) = if (rolling && wholeNight) date.minus(1, DateTimeUnit.DAY) else date
         fun sourceRange(source: String): AskRange = if (source == "sleep" && wholeNight)
-            AskRange(from.date.toString(),to.date.toString()) else AskRange(from.stamp(),to.stamp())
+            AskRange(evening(from.date).toString(),evening(to.date).toString()) else AskRange(from.stamp(),to.stamp())
+
+        fun matches(range: AskRange) = sourceRange("") == range ||
+            wholeNight && range == AskRange(from.date.toString(), to.date.toString())
         fun filters(): Obj = Obj().put("from", from.stamp()).put("to", to.stamp())
     }
 
@@ -119,15 +123,16 @@ internal object AskQuestionTime {
             val lastDay = dates.second.minus(1, DateTimeUnit.DAY)
             val last = lastDay.atMinute(span.last)
             val wholeNight = clockText.isEmpty() && period in setOf("","晚上","夜里")
+            val rolling = recent.matches(date)
             if (connected && first >= requireNotNull(previous).from) {
-                windows[windows.lastIndex] = Window(previous.from, maxOf(previous.to, last), previous.wholeNight && wholeNight)
+                windows[windows.lastIndex] = Window(previous.from, maxOf(previous.to, last), previous.wholeNight && wholeNight, previous.rolling && rolling)
             } else {
                 remaining.append(between)
-                if (period.isEmpty() && clockText.isEmpty()) windows += Window(first, last, wholeNight)
+                if (period.isEmpty() && clockText.isEmpty()) windows += Window(first, last, wholeNight, rolling)
                 else {
                     var day = dates.first
                     while (day <= lastDay) {
-                        windows += Window(day.atMinute(span.first), day.atMinute(span.last),wholeNight)
+                        windows += Window(day.atMinute(span.first), day.atMinute(span.last),wholeNight,rolling)
                         day = day.plus(1, DateTimeUnit.DAY)
                     }
                 }
@@ -140,7 +145,7 @@ internal object AskQuestionTime {
         for (window in windows.sortedBy { it.from }) {
             val last = merged.lastOrNull()
             if (last != null && window.from <= last.to) {
-                merged[merged.lastIndex] = Window(last.from, maxOf(last.to, window.to),last.wholeNight && window.wholeNight)
+                merged[merged.lastIndex] = Window(last.from, maxOf(last.to, window.to),last.wholeNight && window.wholeNight,last.rolling && window.rolling)
             } else merged.add(window)
         }
         return Parsed(merged, remaining.toString())

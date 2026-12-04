@@ -31,14 +31,18 @@ internal suspend fun AskSourceCatalog.overview(
     for ((index, period) in periods.withIndex()) {
         val (start, end) = period
         val summaries = enabled.mapNotNull { provider ->
-            val row = if (weekly) provider.stats(AskRange(start.toString(), end.toString())).records.firstOrNull()
-                else provider.daySummary(start)
-            row?.let { provider.info.id to it }
+            val windows = parsed.windows.filter { it.from.date <= end && it.to.date >= start }
+            val nightWindow = windows.firstOrNull()?.takeIf { provider.info.id == "sleep" && windows.all { w -> w.rolling && w.wholeNight } }
+            val from = nightWindow?.evening(start) ?: start
+            val to = nightWindow?.evening(end) ?: end
+            val row = if (weekly) provider.stats(AskRange(from.toString(), to.toString())).records.firstOrNull()
+                else provider.daySummary(from)
+            row?.let { Triple(provider.info.id, it, AskRange(from.toString(),to.toString())) }
         }
         if (summaries.isEmpty()) continue
         val available = (minOf(budget, 3600) - batch.rows.toString().length - 1) / (periods.size - index)
-        val rows = summaries.map { (id, record) ->
-            val detail = Obj().put("start","$start 00:00").put("end","$end 23:59")
+        val rows = summaries.map { (id, record, range) ->
+            val detail = Obj().put("start","${range.from} 00:00").put("end","${range.to} 23:59")
                 .put("quote", record.source.quote.take(160)).put("ref", sources.size + summaries.size)
             queryResult(id, "found", Arr(listOf(detail)), 1,
                 record.fields.takeIf { it.has("count") }?.getLong("count"))

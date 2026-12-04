@@ -14,9 +14,9 @@ import kotlin.math.roundToLong
 import org.json.JSONObject
 
 internal fun SourceDatabase.sleep(access: () -> MissingReason?): AskSourceProvider {
-    val info = AskSourceInfo("sleep","睡眠","每晚的入睡、起床时间和时长，夜里的鼾声、梦话等声音，记梦和睡眠周报；一晚用入睡那个晚上的日期，过了零点才睡也算前一晚；给出钟点的范围按时间相交",
+    val info = AskSourceInfo("sleep","睡眠","每晚的入睡、起床时间和时长，夜里的鼾声、梦话等声音，记梦和睡眠周报；一晚用入睡那个晚上的日期，过了零点才睡也算前一晚；最近若干晚截至昨晚，固定日期按晚上查，钟点范围按时间相交",
         setOf("nights","night_events","night_dreams","night_weeks","night_tag_links","night_tags"),"start","index_nights_start",CollectionMode.Continuous, setOf("night","night_event","night_week","dream"))
-    val visit: Visit = { range, accept ->
+    suspend fun visit(range: AskRange, weekLookup: Boolean, accept: (Observation) -> Boolean) {
         val byDate = range.nightDates()
         val args: Array<out Any?> = if (byDate) arrayOf(range.from ?: "", range.to ?: "9999-12-31")
             else arrayOf(range.start(zone), range.end(zone))
@@ -42,7 +42,8 @@ internal fun SourceDatabase.sleep(access: () -> MissingReason?): AskSourceProvid
                     .put("sleepMs",duration).put("talkCount",p.optInt("talkCount"))))
             more
         }
-        if (more) scan("""SELECT id,start,end,kind,payload FROM night_events WHERE ${childWindow("night_events","start","end")}
+        val parentNight = "(SELECT date(n.date,'-1 day') FROM nights n WHERE n.id=nightId AND n.kind<>'nap')"
+        if (more) scan("""SELECT id,start,end,kind,payload,$parentNight FROM night_events WHERE ${childWindow("night_events","start","end")}
             AND vetoed=0 ORDER BY start DESC""", args) { c ->
             val p = JSONObject(c.text(4))
             if (p.optString("feedback") != "No") {
@@ -59,29 +60,69 @@ internal fun SourceDatabase.sleep(access: () -> MissingReason?): AskSourceProvid
                     else -> raw
                 }
                 more = accept(Observation(AskSource("night_event",c.getLong(0),c.getLong(1),kind,
-                    "${time(c.getLong(1))} 至 ${time(c.getLong(2))} $kind ${(p.opt("text") as? String).orEmpty()}".take(900)), counts = mapOf(kind to 1L), fields = interval(c.getLong(1),c.getLong(2))))
+                    "${time(c.getLong(1))} 至 ${time(c.getLong(2))} $kind ${(p.opt("text") as? String).orEmpty()}".take(900)), counts = mapOf(kind to 1L), fields = interval(c.getLong(1),c.getLong(2)).put("night",c.text(5).ifBlank { null })))
             }
             more
         }
-        if (more) scan("""SELECT id,at,payload FROM night_dreams WHERE ${childWindow("night_dreams","at","until")} ORDER BY at DESC""",args) { c ->
-            more = accept(Observation(AskSource("dream", c.getLong(0), c.getLong(1), "记梦", ((JSONObject(c.text(2)).opt("text") as? String) ?: "记梦记录").take(900))))
+        if (more) scan("""SELECT id,at,payload,$parentNight FROM night_dreams WHERE ${childWindow("night_dreams","at","until")} ORDER BY at DESC""",args) { c ->
+            more = accept(Observation(AskSource("dream", c.getLong(0), c.getLong(1), "记梦", ((JSONObject(c.text(2)).opt("text") as? String) ?: "记梦记录").take(900)),fields = Obj().put("night",c.text(3).ifBlank { null })))
             more
         }
-        if (more) scan("SELECT weekStart,payload FROM night_weeks WHERE weekStart BETWEEN ? AND ? ORDER BY weekStart DESC",
-            arrayOf(range.from?.let { LocalDate.parse(it.take(10)).minusDays(6).toString() } ?: "", range.to?.take(10) ?: "9999-12-31")) { c ->
-            val at = AskTime.timestamp(c.text(0), false, zone)
-            accept(Observation(AskSource("night_week",at,at,"睡眠周报",(JSONObject(c.text(1)).opt("markdown") as? String).orEmpty().take(900))))
+        if (more) visitWeekReports(range,weekLookup,accept)
+    }
+    fun records(weekLookup: Boolean = false, nights: MutableList<Obj>? = null) = RecordSource(info, zone, access, {
+        db.readSql("SELECT max(day) FROM (SELECT date(max(date),'-1 day') day FROM nights WHERE kind='night' UNION ALL SELECT max(date) FROM nights WHERE kind='nap')") { if (it.step()) it.text(0).ifBlank { null } else null }
+    }) { range, accept ->
+        visit(range, weekLookup) { row ->
+            if (nights != null && row.record.kind == "night" && row.fields.has("night")) nights.add(row.fields)
+            accept(row)
         }
     }
-    val records = RecordSource(info, zone, access, {
-        db.readSql("SELECT max(day) FROM (SELECT date(max(date),'-1 day') day FROM nights WHERE kind='night' UNION ALL SELECT max(date) FROM nights WHERE kind='nap')") { if (it.step()) it.text(0).ifBlank { null } else null }
-    }, visit = visit)
-    return object : AskSourceProvider by records {
-        override suspend fun stats(range: AskRange, filters: Obj): AskPage = sleepStats(visit, range)
+    return object : AskSourceProvider by records() {
+        override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage {
+            val nights = if (range.nightDates() && (range.from != null || range.to != null)) mutableListOf<Obj>() else null
+            val page = records(keywords.any { "周报" in it }, nights).query(range,keywords,limit,filters)
+            if (nights == null) return page
+            val calendar = missingCalendar(range,nights.map { it.getString("night") }.toSortedSet())
+            for (key in calendar.keys()) page.metadata.put(key,calendar.get(key))
+            return page.copy(listing = nights)
+        }
+        override suspend fun stats(range: AskRange, filters: Obj): AskPage = sleepStats({ window, accept -> visit(window,false,accept) }, range)
         override suspend fun daySummary(day: kotlinx.datetime.LocalDate) =
             stats(AskRange(day.toString(),day.toString())).records.firstOrNull()?.let {
                 it.copy(source = it.source.copy(quote = it.source.quote.take(160)))
             }
+    }
+}
+
+private suspend fun SourceDatabase.visitWeekReports(range: AskRange, weekLookup: Boolean, accept: (Observation) -> Boolean) {
+    // 周报的存储键是该周首个醒来日。只从当前的逐晚记录重建资料。
+    val from = range.from?.take(10)?.let(LocalDate::parse)
+    val to = range.to?.take(10)?.let(LocalDate::parse)
+    val firstKey = from?.plusDays(if (weekLookup) -5 else 1)
+    val lastKey = to?.plusDays(if (weekLookup) 1 else -5)
+    val weeks = mutableListOf<String>()
+    scan("SELECT weekStart FROM night_weeks WHERE weekStart BETWEEN ? AND ? ORDER BY weekStart DESC",
+        arrayOf(firstKey?.toString() ?: "",lastKey?.toString() ?: "9999-12-31")) { c ->
+        weeks += c.text(0)
+        true
+    }
+    for (key in weeks) {
+        val start = LocalDate.parse(key)
+        val lines = mutableListOf<String>()
+        scan("SELECT date,payload FROM nights WHERE date BETWEEN ? AND ? AND kind='night' ORDER BY date,start",
+            arrayOf(key,start.plusDays(6).toString())) { c ->
+            val night = LocalDate.parse(c.text(0)).minusDays(1)
+            val data = JSONObject(c.text(1))
+            val times = data.optJSONObject("times")
+            lines += listOfNotNull("$night 晚", times?.let { "入睡 ${time(it.getLong("onset"))}，起床 ${time(it.getLong("wake"))}" },
+                data.optLong("sleepMillis").takeUnless { data.isNull("sleepMillis") }?.let { "睡眠 ${it / 60000} 分钟" }).joinToString("，")
+            true
+        }
+        val at = AskTime.timestamp(start.minusDays(1).toString(),false,zone)
+        val period = "${start.minusDays(1)} 晚至 ${start.plusDays(5)} 晚"
+        if (!accept(Observation(AskSource("night_week",AskTime.timestamp(key,false,zone),at,"睡眠周报",
+                (listOf(period) + lines).joinToString("\n"))))) break
     }
 }
 
@@ -109,11 +150,11 @@ private class NightMetric {
         }
     }
 
-    fun fields(format: (Long) -> Any): Obj? {
+    fun fields(low: String, high: String, format: (Long) -> Any): Obj? {
         if (count == 0) return null
         return Obj().put("average",format((sum.toDouble() / count).roundToLong()))
-            .put("min",format(min)).put("minNight",minNight)
-            .put("max",format(max)).put("maxNight",maxNight)
+            .put(low,format(min)).put("${low}Night",minNight)
+            .put(high,format(max)).put("${high}Night",maxNight)
     }
 }
 
@@ -156,6 +197,33 @@ private suspend fun sleepStats(visit: Visit, range: AskRange): AskPage {
         }
         true
     }
+    val calendar = missingCalendar(range,present)
+    val ref = first ?: return AskPage(emptyList(),metadata = calendar)
+    val fields = calendar.put("count",count).put("nightCount",nightCount).put("napCount",naps).put("nights",nights)
+        .put("talkCount",talkCount).put("eventCounts",Obj().apply { events.forEach { (kind,n) -> put(kind,n) } })
+    fun clock(minute: Long) = LocalTime.ofSecondOfDay(Math.floorMod(minute,1440L) * 60).toString()
+    fields.put("onsetStats",onset.fields("earliestOnset","latestOnset",::clock)).put("wakeStats",wake.fields("earliestWake","latestWake",::clock))
+        .put("durationStatsMs",duration.fields("shortest","longest") { it })
+    val summary = buildList {
+        add("睡眠 ${nightCount} 晚")
+        if (nightCount == 1) {
+            val night = nights.getJSONObject(0)
+            add("${night.getString("night")} 晚")
+            for ((key,label) in listOf("onset" to "入睡","wake" to "起床"))
+                (night.opt(key) as? String)?.let { add("$label $it") }
+            if (duration.count > 0) add("睡眠 ${duration.sum / 60000} 分钟")
+        } else if (nightCount > 1) {
+            fields.optJSONObject("onsetStats")?.let { add("平均入睡 ${it.getString("average")}") }
+            fields.optJSONObject("wakeStats")?.let { add("平均起床 ${it.getString("average")}") }
+            if (duration.count > 0) add("平均时长 ${duration.sum / duration.count / 60000} 分钟")
+        }
+        if (naps > 0) add("小睡 $naps 次")
+        events.forEach { (kind,n) -> add("$kind $n 次") }
+    }.joinToString("，")
+    return AskPage(listOf(AskRecord(ref.copy(quote = summary), fields)), nightCount > nights.length() || calendar.has("missingNightsComplete") && !calendar.getBoolean("missingNightsComplete"))
+}
+
+private fun missingCalendar(range: AskRange, present: java.util.SortedSet<String>): Obj {
     val missing = Arr()
     var missingCount = 0
     if (range.nightDates()) {
@@ -173,27 +241,5 @@ private suspend fun sleepStats(visit: Visit, range: AskRange): AskPage {
     val calendar = Obj()
     if (range.nightDates()) calendar.put("missingNights",missing).put("missingNightCount",missingCount)
         .put("missingNightsComplete",missingCount == missing.length())
-    val ref = first ?: return AskPage(emptyList(),metadata = calendar)
-    val fields = calendar.put("count",count).put("nightCount",nightCount).put("napCount",naps).put("nights",nights)
-        .put("talkCount",talkCount).put("eventCounts",Obj().apply { events.forEach { (kind,n) -> put(kind,n) } })
-    fun clock(minute: Long) = LocalTime.ofSecondOfDay(Math.floorMod(minute,1440L) * 60).toString()
-    fields.put("onsetStats",onset.fields(::clock)).put("wakeStats",wake.fields(::clock))
-        .put("durationStatsMs",duration.fields { it })
-    val summary = buildList {
-        add("睡眠 ${nightCount} 晚")
-        if (nightCount == 1) {
-            val night = nights.getJSONObject(0)
-            add("${night.getString("night")} 晚")
-            for ((key,label) in listOf("onset" to "入睡","wake" to "起床"))
-                (night.opt(key) as? String)?.let { add("$label $it") }
-            if (duration.count > 0) add("睡眠 ${duration.sum / 60000} 分钟")
-        } else if (nightCount > 1) {
-            fields.optJSONObject("onsetStats")?.let { add("平均入睡 ${it.getString("average")}") }
-            fields.optJSONObject("wakeStats")?.let { add("平均起床 ${it.getString("average")}") }
-            if (duration.count > 0) add("平均时长 ${duration.sum / duration.count / 60000} 分钟")
-        }
-        if (naps > 0) add("小睡 $naps 次")
-        events.forEach { (kind,n) -> add("$kind $n 次") }
-    }.joinToString("，")
-    return AskPage(listOf(AskRecord(ref.copy(quote = summary), fields)), nightCount > nights.length() || missingCount > missing.length())
+    return calendar
 }

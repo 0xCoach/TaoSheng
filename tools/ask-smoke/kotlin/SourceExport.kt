@@ -1,5 +1,6 @@
 package app.resound.smoke
 
+import app.resound.ask.core.AskPrefetchCore
 import app.resound.ask.core.AskRange
 import app.resound.net.Obj
 import app.resound.data.readSql
@@ -29,9 +30,14 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
                 val brief = provider.daySummary(SummaryDate.parse(day.toString()))?.source?.quote
                 row.put("daySummary",brief)
             }
-            if (id in setOf("sleep","battery","recording","footprints")) {
+            if (id in setOf("sleep","battery","recording","footprints","skills")) {
                 val args = AskRange(day.toString(),day.toString()).fields().put("source",id).put("limit",5)
                 row.put("details",JSONObject(catalog.execute(args,mutableListOf()).toString()))
+            }
+            if (id == "events") {
+                val args = AskRange(day.toString(),day.toString()).fields().put("source",id).put("mode","stats")
+                    .put("starred_only",true).put("time_basis","event")
+                row.put("filtered",JSONObject(catalog.execute(args,mutableListOf()).toString()))
             }
             daily.put(row)
             day = day.plusDays(1)
@@ -49,6 +55,21 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
                 .put("coverageUntil",state.coverageUntil))
             .put("daily",daily).put("weekly",weekly).put("details",read(date.minusDays(6),date,"details")))
     }
+    verifyChargingCoverage(first,date)
+    val week = db.readSql("SELECT max(weekStart) FROM night_weeks") { if (it.step() && !it.isNull(0)) it.getText(0) else null }
+    if (week != null) {
+        val start = LocalDate.parse(week).minusDays(1)
+        val args = AskRange(start.toString(),start.plusDays(6).toString()).fields().put("source","sleep")
+            .put("keywords",app.resound.net.Arr(listOf("周报")))
+        sources.getJSONObject("sleep").put("report",JSONObject(catalog.execute(args,mutableListOf()).toString()))
+    }
+    val rolling = JSONObject()
+    for (question in listOf("最近一周","最近三天","这周","昨晚")) {
+        val args = Obj(AskPrefetchCore.timeRange(question,SummaryDate.parse(date.toString()),"sleep"))
+        rolling.put(question,JSONObject().put("range",JSONObject(args.toString())).put("result",
+            JSONObject(catalog.execute(args.put("source","sleep"),mutableListOf()).toString())))
+    }
+    sources.getJSONObject("sleep").put("calendar",rolling)
     // 使用查询工具给出的续页，覆盖整个快照，包括统计日期之前的重点。
     val starred = JSONArray()
     var cursor: String? = null
@@ -97,4 +118,38 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
     }
     output.writeText(JSONObject().put("zone",zone.id).put("through",date.toString()).put("days",days)
         .put("sources",sources).toString(2))
+}
+
+/** 从独立的原始时间序列检查区间包含关系，保留毫秒，覆盖跨午夜的上升和单次插电。 */
+private suspend fun SmokeSources.verifyChargingCoverage(first: LocalDate, last: LocalDate) {
+    val observed = mutableMapOf<LocalDate, MutableList<LongRange>>()
+    db.readSql("SELECT at,percent,charging FROM battery ORDER BY at,id") { cursor ->
+        var previousAt = 0L
+        var previousLevel: Int? = null
+        while (cursor.step()) {
+            val at = cursor.getLong(0)
+            val level = cursor.getInt(1)
+            val day = java.time.Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
+            if (previousLevel?.let { level > it } == true) {
+                var d = maxOf(first,java.time.Instant.ofEpochMilli(previousAt).atZone(zone).toLocalDate())
+                while (d <= minOf(day,last)) {
+                    val start = maxOf(previousAt,d.atStartOfDay(zone).toInstant().toEpochMilli())
+                    val stop = minOf(at,d.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli())
+                    if (start < stop || previousAt == at) observed.getOrPut(d) { mutableListOf() }.add(start..stop)
+                    d = d.plusDays(1)
+                }
+            }
+            if (day in first..last && cursor.getInt(2) != 0) observed.getOrPut(day) { mutableListOf() }.add(at..at)
+            previousAt = at
+            previousLevel = level
+        }
+    }
+    val battery = catalog.provider("battery")
+    for ((day,intervals) in observed) {
+        val rows = battery.query(AskRange(day.toString(),day.toString()), emptyList(),1).listing.orEmpty()
+        val segments = rows.map { it.getLong("startMillis")..it.getLong("endMillis") }
+        check(intervals.all { span -> segments.any { span.first in it && span.last in it } }) {
+            "有电量上升或插电采样未被当天充电段覆盖"
+        }
+    }
 }

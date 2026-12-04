@@ -120,8 +120,8 @@ class AskPrefetchCore(
         internal val listingWords = setOf("有","有哪","事件","记录","的事件","的记录","有哪些","清单","列表")
         private val locationHints = Regex("足迹|位置记录|去了哪|去过哪|在哪里|在哪儿|在哪个地方|在家")
 
-        fun timeRange(question: String, today: LocalDate): String {
-            val filters = AskQuestionTime.parse(question, today).windows.map { it.filters() }
+        fun timeRange(question: String, today: LocalDate, source: String = ""): String {
+            val filters = AskQuestionTime.parse(question, today).windows.map { it.sourceRange(source).fields() }
             return when (filters.size) {
                 0 -> "{}"
                 1 -> filters.single().toString()

@@ -9,6 +9,9 @@ data class AskQuery(
     val source: String, val range: AskRange, val keywords: List<String>, val synonyms: List<String>,
     val filters: Obj, val mode: String, val limit: Int,
 ) {
+    internal val keepFullList get() = source == "skills" ||
+        source == "sleep" && range.from != null && range.to != null ||
+        source == "people" && (mode == "details" || !filters.has("name"))
     internal val searchWords get() = (keywords + synonyms).distinct().take(8)
 
     fun json() = range.fields().put("source", source).put("keywords", Arr(keywords))

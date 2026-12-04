@@ -58,6 +58,17 @@ class AskSmoke247Test {
         else snapshotDb
         val db = Room.databaseBuilder(context, CaptureDatabase::class.java, working.absolutePath)
             .allowMainThreadQueries().setDriver(AndroidSQLiteDriver()).addMigrations(*CaptureDatabase.MIGRATIONS).addCallback(HistoryBounds.callback).build()
+        // JVM 卡在编译代码的安全点时，协程超时和同进程的线程栈采集也可能一起停住。
+        val timeout = config.optInt("questionTimeoutSeconds",180).also { require(it > 0) }
+        val monitor = if (exporting) null else ProcessBuilder("python3",
+            File("../tools/ask-smoke/watchdog.py").canonicalPath,dir.path,timeout.toString(),
+            File(System.getProperty("java.home"),"bin/jcmd").path).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        val phases = monitor?.outputStream?.bufferedWriter()
+        if (phases != null) Runtime.getRuntime().addShutdownHook(Thread { phases.close() })
+        fun phase(name: String) {
+            phases?.apply { write(name); newLine(); flush() }
+        }
+        phase("初始化")
         try {
             runBlocking {
                 // 日卷不含派生的全文索引，用 App 的建索引 SQL 恢复，否则带关键词的题会全空。
@@ -77,6 +88,7 @@ class AskSmoke247Test {
                     val byId = questions.associateBy { it.getString("id") }
                     val rows = JSONArray()
                     for (case in questions.filter { it.optBoolean("replay", true) }) {
+                        phase("本地资料 ${case.getString("id")}")
                         val question = case.getString("question")
                         val previous = byId[case.optString("followUpTo")]?.getString("question")
                         val evidence = if (previous == null) data.prefetch.read(question,null)
@@ -113,13 +125,7 @@ class AskSmoke247Test {
                     lock.writeText(dir.name + "\n")
                 }
                 for (case in suite.getJSONArray("ask").objects()) {
-                    // 单题超过 3 分钟时记下各线程调用栈，便于定位卡住的位置；不打断运行。
-                    val watchdog = Thread {
-                        try { Thread.sleep(180_000) } catch (_: InterruptedException) { return@Thread }
-                        File(dir, "stuck-${case.getString("id")}.txt").writeText(Thread.getAllStackTraces().entries
-                            .joinToString("\n\n") { (t, st) -> "${t.name} ${t.state}\n" + st.joinToString("\n") { "  at $it" } })
-                    }.apply { isDaemon = true; start() }
-                    try {
+                    phase("问问 ${case.getString("id")}")
                     val parent = case.optString("after")
                     val history = if (parent.isEmpty()) emptyList() else histories.getValue(parent)
                     val question = case.getString("question")
@@ -226,9 +232,9 @@ class AskSmoke247Test {
                         .put("requestIds", JSONArray(ids)).put("metrics", metrics).put("localOutcome", outcome)
                         .put("report", label ?: JSONObject.NULL).put("error", answer.error ?: JSONObject.NULL)
                     output.appendText(row.toString() + "\n")
-                    } finally { watchdog.interrupt() }
                 }
                 for (case in suite.getJSONArray("digest").objects()) {
+                    phase("整理 ${case.getString("id")}")
                     requireNotNull(service)
                     val used = mutableListOf<String>()
                     val attempt = FeatureStrategy(service.provider.pin(), { false }) { _, v -> used += v }
@@ -258,9 +264,11 @@ class AskSmoke247Test {
                     check(used.single() == config.getString("digestVersion") && used.single() == report.getString("version"))
                     output.appendText(row.put("report", report).put("answer", content).toString() + "\n")
                 }
+                phase("保存结果")
                 service?.flush()
             }
         } finally {
+            phase("关闭数据库与测试执行器")
             db.close()
             java.util.TimeZone.setDefault(oldZone)
             if (working != snapshotDb) working.delete()

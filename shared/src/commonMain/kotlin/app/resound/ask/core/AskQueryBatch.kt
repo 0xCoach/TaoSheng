@@ -28,9 +28,9 @@ internal class AskQueryBatch(
     val catalog = requireNotNull(reader.catalog)
     val calendar = AskQuestionTime.parse(question,reader.today())
     private val ids = catalog.providers.map { it.info.id }.toSet()
-    // 名册必须完整。只把名册超出普通资料预算的实际字符带到后续补查。
-    private var rosterSpace = 0
-    private val materialBudget get() = profile.evidenceChars + rosterSpace
+    // 为完整清单保留实际所需的额外字符，后续补查沿用同一预算。
+    private var fullListSpace = 0
+    private val materialBudget get() = profile.evidenceChars + fullListSpace
     private var overviewSent = false
     private val counts = mutableMapOf<String,Int>()
     private data class QueryKey(
@@ -55,7 +55,9 @@ internal class AskQueryBatch(
     fun parse(input: Obj): AskQuery? {
         val raw = catalog.queryInput(input) ?: return null
         val id = raw.optString("source",raw.optString("type"))
-        return AskQuery.parse(raw,ids,reader.zone,catalog.providers.find { it.info.id == id }?.info,dropped)
+        val query = AskQuery.parse(raw,ids,reader.zone,catalog.providers.find { it.info.id == id }?.info,dropped) ?: return null
+        val window = calendar.windows.find { it.matches(query.range) }
+        return if (id == "sleep" && window != null) query.copy(range = window.sourceRange(id)) else query
     }
 
     suspend fun program(previous: String? = null): List<AskQuery> {
@@ -85,7 +87,7 @@ internal class AskQueryBatch(
         return ranges.flatMapIndexed { index,range -> selected.mapNotNull { (id,filters,words) ->
             val raw = (windows.getOrNull(index)?.sourceRange(id)?.fields() ?: Obj(range.toString())).put("source",id).put("filters",filters)
             if (id == "screen") raw.put("mode","stats") else raw.put("keywords",Arr(words))
-            parse(raw)
+            AskQuery.parse(raw,ids,reader.zone,catalog.provider(id).info,dropped)
         } }
     }
 
@@ -203,11 +205,11 @@ internal class AskQueryBatch(
             val detail = rows.filter { it.has("ref") }
             // 先保留明细所需空间，再从清单尾部收短；完整清单可以与截断的明细并存。
             val titles = block.optJSONArray("list")
-            if (titles != null && query.source in setOf("footprints","battery","recording","people")) {
+            if (titles != null && (query.source != "events" || query.mode == "stats")) {
                 val first = detail.firstOrNull()
                 val reserve = first?.let { Obj(it.toString()).put("quote",it.optString("quote").take(24)).toString().length + 12 } ?: 0
-                if (query.source == "people") {
-                    rosterSpace += (candidate().text.length + reserve + 20 - materialBudget).coerceIn(0,titles.toString().length)
+                if (query.keepFullList) {
+                    fullListSpace += (candidate().text.length + reserve + 20 - materialBudget).coerceIn(0,titles.toString().length)
                 } else fitSourceList(block, materialBudget - candidate().text.length + titles.toString().length - reserve)
                 if (!block.getBoolean("listComplete")) state = "truncated"
             } else if (titles != null) {
@@ -237,7 +239,7 @@ internal class AskQueryBatch(
                 }
             }
             val shown = output.length() - notes.size
-            if (shown < detail.size && query.source == "events" && titles != null) {
+            if (shown < detail.size && query.source == "events" && query.mode == "details" && titles != null) {
                 // 本轮预算可能在原页中途用尽。续页必须从最后展示的明细之后开始。
                 val cursor = if (shown == 0) null else catalog.execute(query.arguments().put("limit",shown),
                     mutableListOf()).opt("nextCursor")

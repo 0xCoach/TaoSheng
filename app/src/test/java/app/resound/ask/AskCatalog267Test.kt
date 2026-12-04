@@ -156,6 +156,26 @@ class AskCatalog267Test {
         assertEquals("手动暂停",coverage.query(range,listOf("手动暂停"),1).records.single().source.title)
     }
 
+    @Test fun everyBatteryRiseIsCoveredOnBothSidesOfMidnight() = withSecondBatch {
+        db.writeSql("DELETE FROM battery")
+        val samples = listOf(-17 to 31, -5 to 36, 9 to 61, 80 to 70, 90 to 65, 92 to 65, 110 to 60)
+        val midnight = epoch + day
+        for ((minute,percent) in samples) db.writeSql("INSERT INTO battery(at,percent,charging) VALUES(?,?,?)",
+            arrayOf(midnight + minute * 60000,percent,if (minute == 92) 1 else 0))
+        for (date in listOf("2024-01-01","2024-01-02")) {
+            val range = AskRange(date,date)
+            val periods = requireNotNull(battery().query(range,emptyList(),1).listing)
+            for ((left,right) in samples.zipWithNext().filter { (a,b) -> b.second > a.second }) {
+                val start = maxOf(range.start(zone),midnight + left.first * 60000)
+                val end = minOf(range.end(zone),midnight + right.first * 60000)
+                if (start < end) assertTrue(periods.any { it.getLong("startMillis") <= start && it.getLong("endMillis") >= end })
+            }
+            if (date == "2024-01-02") assertTrue(periods.any {
+                it.getLong("startMillis") == midnight + 92 * 60000 && it.getLong("endMillis") == it.getLong("startMillis")
+            })
+        }
+    }
+
     @Test fun nightOwnsChildrenAcrossMidnightAndMinuteSearchKeepsOverlap() = withSecondBatch {
         db.writeSql("""UPDATE night_events SET kind='Loud',payload='{"text":null}'""")
         val source = sleep { null }
@@ -180,13 +200,44 @@ class AskCatalog267Test {
         val stats = source.stats(range).records.single().fields
         val onset = stats.getJSONObject("onsetStats")
         assertEquals("00:00",onset.getString("average"))
-        assertEquals("2024-01-01",onset.getString("minNight"))
-        assertEquals("2024-01-02",onset.getString("maxNight"))
+        assertEquals("2024-01-01",onset.getString("earliestOnsetNight"))
+        assertEquals("2024-01-02",onset.getString("latestOnsetNight"))
         assertEquals("06:30",stats.getJSONObject("wakeStats").getString("average"))
         assertEquals(23400000L,stats.getJSONObject("durationStatsMs").getLong("average"))
         assertEquals("2024-01-03",stats.getJSONArray("missingNights").getString(0))
         assertEquals(setOf(1L,2L),source.query(AskRange("2024-01-02 00:00","2024-01-02 23:59"),emptyList(),40)
             .records.filter { it.source.kind == "night" }.map { it.source.id }.toSet())
+    }
+
+    @Test fun dailySleepAndReportUseEveningDatesEvenWithoutDetails() = withSecondBatch {
+        val catalog = filterFixture()
+        val week = "2024-01-01"
+        db.writeSql("INSERT INTO night_weeks(weekStart,payload,pushState) VALUES(?,'{}','')",arrayOf(week))
+        fun args(from: String,to: String) = AskRange(from,to).fields().put("source","sleep").put("limit",1)
+        val empty = catalog.execute(args("2024-01-03","2024-01-03"), mutableListOf())
+        assertEquals(0,empty.getInt("shown"))
+        assertEquals("2024-01-03",empty.getJSONArray("results").getJSONObject(0).getJSONArray("missingNights").getString(0))
+        val details = catalog.execute(args("2024-01-01","2024-01-03"),mutableListOf())
+        assertEquals(2,details.getJSONArray("list").length())
+        assertEquals(1,details.getInt("shown"))
+        val reportQuery = args("2023-12-31","2024-01-06").put("keywords",Arr(listOf("周报")))
+        val report = catalog.execute(reportQuery,mutableListOf()).getJSONArray("results")
+        val quote = report.getJSONObject(report.length()-1).getString("quote")
+        assertTrue("2024-01-01 晚" in quote && "2024-01-02 晚" in quote)
+    }
+
+    @Test fun skillsListSurvivesDetailLimitAndExcludesDeletedCards() = withSecondBatch {
+        seed(db,2,9)
+        db.writeSql("UPDATE skill_cards SET deletedAt=at WHERE id=2")
+        val catalog = filterFixture()
+        for (mode in listOf("stats","details")) {
+            val page = catalog.execute(Obj().put("source","skills").put("mode",mode).put("limit",1),mutableListOf())
+            assertTrue(page.getBoolean("listComplete"))
+            assertEquals(8,page.getJSONArray("list").length())
+            val card = page.getJSONArray("list").getJSONObject(0)
+            assertEquals(setOf("time","skillName","title"),card.keys())
+            if (mode == "stats") assertEquals(8,page.getJSONArray("results").getJSONObject(0).getJSONObject("bySkill").getInt("自建技能"))
+        }
     }
 
     @Test fun rosterAndRecentSkillsReflectVisibleRecords() = withSecondBatch {
@@ -328,6 +379,8 @@ class AskCatalog267Test {
             catalog.executeTool(AskSourceCatalog.TOOL,args,expected)
             assertEquals("$source/$key",setOf(1L),expected.map { it.id }.toSet())
             val stats = catalog.execute(Obj(args.toString()).put("mode","stats").put("limit",1), mutableListOf())
+            assertTrue("$source/$key",stats.getBoolean("listComplete"))
+            assertEquals("$source/$key",expected.size,stats.getJSONArray("list").length())
             assertEquals("$source/$key",expected.size,stats.getInt("total"))
             assertEquals("$source/$key",expected.size,stats.getJSONArray("results").getJSONObject(0).getInt("count"))
             val supplied = Obj().put(key,value).put("unknown",true)
@@ -394,6 +447,21 @@ class AskCatalog267Test {
         assertEquals(9,report.getInt("total"))
         assertTrue(report.getBoolean("listComplete"))
         assertTrue(material.currentSources.size <= 5)
+    }
+
+    @Test fun filteredStatisticsSampleAcrossTheWholeTimeline() = withSecondBatch {
+        val catalog = filterFixture()
+        seed(db,2,80)
+        db.writeSql("UPDATE memory_events SET starred=1,title=printf('%0180d',id)")
+        val page = catalog.execute(Obj().put("source","events").put("starred_only",true)
+            .put("mode","stats").put("limit",1),mutableListOf())
+        val titles = page.getJSONArray("list")
+        assertFalse(page.getBoolean("listComplete"))
+        assertEquals(80,page.getInt("total"))
+        val ids = (0 until titles.length()).map { titles.getJSONObject(it).getString("title").takeLast(3).toInt() }
+        assertEquals(80,ids.first())
+        assertEquals(1,ids.last())
+        assertTrue(ids.zipWithNext().all { (new,old) -> new - old in 1..8 })
     }
 
     @Test fun nightLookupDependsOnlyOnTheNightSwitch() = withSecondBatch {
@@ -493,7 +561,7 @@ class AskCatalog267Test {
                     val args = range.fields().put("source",id)
                     if (days == 30) {
                         // 每日各一种记录，部分来源每日产生多种派生记录。明细截到两行仍须计入全部日期。
-                        val perDay = when (id) { "recording" -> 3; "sleep" -> 2; else -> 1 }
+                        val perDay = when (id) { "recording" -> 3; "sleep", "battery" -> 2; else -> 1 }
                         val all = Obj().put("source",id).put("limit",2)
                         val refs = mutableListOf<AskSource>()
                         trace.queries.clear()

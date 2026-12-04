@@ -11,7 +11,7 @@ import kotlinx.datetime.TimeZone
 /** 数据库、FTS 分词和本地向量推理由平台实现。JSON 行字段沿用旧 SQL 投影。 */
 interface AskToolStore {
     suspend fun read(query: AskToolsCore.Query): List<String>
-    suspend fun visitTimes(query: AskToolsCore.Query, accept: (Long?) -> Unit)
+    suspend fun visitTitles(query: AskToolsCore.Query, accept: (time: Long, title: String, marked: Long?) -> Unit)
     fun terms(words: List<String>): List<String>
     suspend fun semantic(names: List<String>, args: String, text: String, stays: List<PlaceAt>?): Map<String, List<Pair<Long, Double>>>
     fun merge(keyword: List<Long>, semantic: List<Long>): List<Long>
@@ -23,7 +23,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
     suspend fun execute(name: String, args: String, sources: MutableList<AskSource>, stays: List<PlaceAt>? = null): String = execute(name, JSONObject(args), sources, stays).toString()
     private suspend fun read(query: Query) = store.read(query).map(::JSONObject)
     data class Query(val sql: String, val args: List<Any>, val kind: String)
-    internal enum class Projection { Details, Sample, Count, StarTimes }
+    internal enum class Projection { Details, Sample, Count, Titles }
     internal fun query(name: String, input: JSONObject, ids: List<Long>? = null, stays: List<PlaceAt>? = null,
         forCatalog: Boolean = false, projection: Projection = Projection.Details, extraMatches: List<Long> = emptyList()): Query {
         require(name in setOf("search_lines", "search_events", "list_items", "get_day"))
@@ -156,7 +156,11 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
         }
         val selection = when (projection) {
             Projection.Count -> "COUNT(*) AS matchedCount"
-            Projection.StarTimes -> (if (markingTime) "e.starredAt" else "e.startAt") + " AS at"
+            Projection.Titles -> s.getString("time") + " AS at, " + when (name) {
+                "search_events" -> "e.title,e.starredAt"
+                "list_items" -> "substr(i.content,1,120),NULL"
+                else -> "substr(l.text,1,120),NULL"
+            }
             Projection.Sample -> "$prefix.id, ${s.getString("time")} AS at, " + when (name) {
                 "search_events" -> "e.title"
                 "list_items" -> "i.category"
@@ -166,6 +170,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
         }
         val tail = when (projection) {
             Projection.Details -> " ORDER BY $order DESC, $prefix.id DESC LIMIT 41"
+            Projection.Titles -> " ORDER BY at DESC, $prefix.id DESC"
             Projection.Sample -> " ORDER BY $order DESC, $prefix.id DESC LIMIT 1"
             else -> ""
         }
@@ -231,14 +236,23 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
                     read(query(name, conditions, stays = stays, forCatalog = true,
                         projection = Projection.Count, extraMatches = semanticIds)).single().getLong("matchedCount")
                 metadata.put("matchedCount", total)
-                if (stats && name == "search_events" && (args.optBoolean("starred_only") || args.optString("time_basis") == "marked")) {
+                if (stats) {
+                    val titles = JSONArray()
                     val days = JSONObject()
-                    val times = query(name, conditions, stays = stays, forCatalog = true, projection = Projection.StarTimes)
-                    store.visitTimes(times) { at ->
-                        val day = at?.let { AskTime.format(it, zone).take(10) } ?: "unknown"
-                        days.put(day, days.optLong(day) + 1)
+                    val marked = args.optString("time_basis") == "marked"
+                    val grouped = name == "search_events" && (args.optBoolean("starred_only") || marked)
+                    val listing = query(name, conditions, stays = stays, forCatalog = true, projection = Projection.Titles)
+                    store.visitTitles(listing) { at, title, markedAt ->
+                        val time = AskTime.format(at,zone)
+                        titles.put(JSONObject().put("title",title).put("time",time)
+                            .put("starred_time",markedAt?.let { AskTime.format(it,zone) }))
+                        if (grouped) {
+                            val day = if (marked) markedAt?.let { AskTime.format(it,zone).take(10) } ?: "unknown" else time.take(10)
+                            days.put(day,days.optLong(day) + 1)
+                        }
                     }
-                    metadata.put("byDay", days)
+                    metadata.put("list",titles)
+                    if (grouped) metadata.put("byDay",days)
                 }
             }
         }

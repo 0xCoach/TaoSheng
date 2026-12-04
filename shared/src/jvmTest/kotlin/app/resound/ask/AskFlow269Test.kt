@@ -26,7 +26,7 @@ class AskFlow269Test {
             val record = AskSource(id,7,0,"合成条目",id)
             return AskPage(listOf(AskRecord(record)))
         }
-        override suspend fun stats(range: AskRange) = AskPage(emptyList())
+        override suspend fun stats(range: AskRange, filters: Obj) = AskPage(emptyList())
     }
     private val catalog = AskSourceCatalog(listOf(provider("alpha"),provider("beta")),TimeZone.UTC)
     private val lookup: suspend (String,String,MutableList<AskSource>) -> String =
@@ -77,6 +77,22 @@ class AskFlow269Test {
             val dropped=trace.getJSONArray("dropped")
             assertEquals(if (newFormat) 3 else 1,dropped.length())
         }
+    }
+
+    @Test fun statsWithSearchTermsKeepFiltersAndReportTheExecutedMode() = runTest {
+        var calls = 0
+        val plan = """{"needsLookup":true,"followUp":false,"queries":[{"source":"alpha","mode":"stats","synonyms":["乙"],"filters":{"speaker":"甲"}}]}"""
+        val result = run(AskModelProfile(), AskModel { messages,_,_,_ ->
+            if (calls++ == 0) reply(plan,emptyList()) else {
+                assertTrue("total" in messages)
+                reply("条目[^1]",emptyList())
+            }
+        })
+        assertNull(result.error)
+        val query = trace.getJSONArray("rounds").getJSONObject(0).getJSONArray("queries").getJSONObject(0).getJSONObject("query")
+        assertEquals("details",query.getString("mode"))
+        assertEquals("甲",query.getJSONObject("filters").getString("speaker"))
+        assertTrue("stats_to_details" in trace.getJSONArray("dropped").toString())
     }
 
     @Test fun boundedSupplementsAndConstrainedTransport() = runTest {

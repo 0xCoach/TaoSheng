@@ -26,7 +26,25 @@ internal class MemorySource(
         }
         return main.firstOrNull()?.let { AskRecord(it.copy(quote = main.joinToString("；") { event -> event.quote }.take(160))) }
     }
-    override suspend fun stats(range: AskRange): AskPage {
+    override suspend fun stats(range: AskRange, filters: Obj): AskPage {
+        if (filters.length() > 0) {
+            val page = lookup(range, emptyList(), 1, filters, stats = true)
+            val first = page.records.firstOrNull() ?: return page
+            val count = page.metadata.getLong("matchedCount")
+            val fields = Obj().put("count", count)
+            val daily = page.metadata.remove("byDay") as? Obj
+            if (daily != null) {
+                // 长历史按月或年汇总，避免分布字段撑满整页后连同摘要一起被裁掉。
+                val monthly = if (daily.length() > 180) regroupDates(daily, 7) else null
+                when {
+                    monthly == null -> fields.put("byDay", daily)
+                    monthly.length() <= 180 -> fields.put("byMonth", monthly)
+                    else -> fields.put("byYear", regroupDates(monthly, 4))
+                }
+            }
+            val sample = first.source.copy(quote = "${info.name}共 ${count} 条。")
+            return AskPage(listOf(AskRecord(sample, fields)), metadata = page.metadata)
+        }
         val page = records.stats(range)
         if (type != AskDataSource.events) return page
         if (page.records.isEmpty()) return page.copy(metadata = page.metadata.put("starredCount",0))
@@ -36,8 +54,20 @@ internal class MemorySource(
             row.copy(source = row.source.copy(quote = "共 $total 件事件，其中 $starred 件已标为重点。"))
         })
     }
+    private fun regroupDates(counts: Obj, length: Int): Obj {
+        val result = Obj()
+        for (key in counts.keys()) {
+            val period = if (key == "unknown") key else key.take(length)
+            result.put(period, result.optLong(period) + counts.getLong(key))
+        }
+        return result
+    }
+
     override suspend fun status() = availability()
-    override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage {
+    override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage =
+        lookup(range, keywords, limit, filters, stats = false)
+
+    private suspend fun lookup(range: AskRange, keywords: List<String>, limit: Int, filters: Obj, stats: Boolean): AskPage {
         if (type == AskDataSource.lines && filters.keys() == setOf("relaxed") && filters.getBoolean("relaxed")) {
             return store.relaxedLines(range,keywords,limit)
         }
@@ -47,6 +77,7 @@ internal class MemorySource(
             if (!args.has("query")) args.put("query", keywords.joinToString(" "))
             if (args.optString("query").isBlank()) return records.query(range, emptyList(), limit)
         } else args.put("keywords", Arr(keywords))
+        if (stats) args.put("mode", "stats")
         val found = mutableListOf<AskSource>()
         val raw = search(type.tool, args, found)
         val list = raw.getJSONArray("results")
@@ -55,21 +86,8 @@ internal class MemorySource(
             AskRecord(found[row.getInt("ref")-1], row)
         }
         raw.remove("results")
-        if (!raw.optBoolean("truncated") && !filters.has("cursor")) raw.put("matchedCount",list.length())
-
-        if (type == AskDataSource.events && filters.opt("starred_only") == true && keywords.isEmpty() &&
-            filters.keys().all { it in setOf("starred_only","time_basis") }) {
-            val marked = filters.optString("time_basis") == "marked"
-            val window = if (marked)
-                "(?1 IS NULL OR starredAt >= ?1) AND (?2 IS NULL OR starredAt < ?2)"
-            else overlap("memory_events","startAt","endAt")
-            val bounds = arrayOf(range.start(store.zone).takeUnless { marked && range.from == null },
-                range.end(store.zone).takeUnless { marked && range.to == null })
-            store.scan("SELECT count(*) FROM memory_events WHERE deleted=0 AND starred=1 AND $window",bounds) { c ->
-                raw.put("matchedCount",c.getLong(0))
-                false
-            }
-        }
+        if (!raw.has("matchedCount") && !raw.optBoolean("truncated") && !filters.has("cursor"))
+            raw.put("matchedCount",list.length())
         return AskPage(rows, raw.optBoolean("truncated") || list.length() > limit, raw)
     }
 }
@@ -97,7 +115,7 @@ private suspend fun SourceDatabase.relaxedLines(range: AskRange, words: List<Str
         true
     }
     val top = candidates.sortedByDescending { c -> c.hits.sumOf { (i, frequency) -> frequency.toDouble() / counts[i] } }.take(limit)
-    return AskPage(top.map { AskRecord(it.source) }, candidates.size > limit, Obj().put("ranked",true))
+    return AskPage(top.map { AskRecord(it.source) }, candidates.size > limit, Obj().put("ranked",true).put("matchedCount", candidates.size))
 }
 
 internal fun SourceDatabase.memorySources(search: LegacySearch, status: suspend (AskDataSource) -> AskPlanningStatus): List<AskSourceProvider> {
@@ -122,7 +140,8 @@ internal fun SourceDatabase.memorySources(search: LegacySearch, status: suspend 
             AskDataSource.semantic -> listOf(AskFilter("query",AskFilterType.Text,"完整检索意图","检索意图",maxLength = 1000))
             else -> emptyList()
         }
-        val records = rows(type.name, name, description, table, field, sql, CollectionMode.Continuous, extra, kinds = setOf(kind), filters = filters) { c, _ ->
+        val records = rows(type.name, name, description, table, field, sql, CollectionMode.Continuous, extra, kinds = setOf(kind), filters = filters,
+            orderByTime = if (type == AskDataSource.semantic) "2 DESC,1 DESC" else null) { c, _ ->
             Observation(AskSource(if (kind == "semantic") c.text(3) else kind, c.getLong(0), c.getLong(1), name, c.text(2).take(900)),
                 counts = if (type == AskDataSource.events) mapOf("starredCount" to c.getLong(3)) else emptyMap())
         }

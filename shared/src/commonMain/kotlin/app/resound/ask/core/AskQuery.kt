@@ -3,7 +3,8 @@ package app.resound.ask.core
 import app.resound.net.Arr
 import app.resound.net.Obj
 
-/** 区间两端均包含。旧工具的平铺筛选和旧计划的 type 仅在入口转换。 */
+/** 区间两端均包含。省略 from、to 表示全部可见历史，明细按时间倒序，total 为筛选后的总数。
+ * limit 只限制展示。stats 使用同一组筛选；带关键词或同义词时按 details 执行。 */
 data class AskQuery(
     val source: String, val range: AskRange, val keywords: List<String>, val synonyms: List<String>,
     val filters: Obj, val mode: String, val limit: Int,
@@ -48,10 +49,12 @@ data class AskQuery(
             }
             val keywords = words("keywords")
             val synonyms = words("synonyms")
-            val mode = if (raw.isNull("mode")) "details" else raw.getString("mode")
+            var mode = if (raw.isNull("mode")) "details" else raw.getString("mode")
             if (mode !in setOf("stats","details")) return reject("mode")
-            // 范围统计不接受关键词/筛选，禁止悄悄扩大为全范围统计。
-            if (mode == "stats" && (filters.length() > 0 || keywords.isNotEmpty() || synonyms.isNotEmpty())) return reject("stats")
+            if (mode == "stats" && (keywords.isNotEmpty() || synonyms.isNotEmpty())) {
+                dropped(id, "stats_to_details")
+                mode = "details"
+            }
             val limit = (if (raw.isNull("limit")) 40 else raw.optString("limit").toIntOrNull())?.takeIf { it in 1..40 } ?: return reject("limit")
             return AskQuery(id,range,keywords,synonyms,filters,mode,limit)
         }

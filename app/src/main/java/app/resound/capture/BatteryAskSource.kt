@@ -78,7 +78,7 @@ internal fun SourceDatabase.battery(): AskSourceProvider {
         }
     }
     return object : AskSourceProvider by records {
-        override suspend fun stats(range: AskRange): AskPage {
+        override suspend fun stats(range: AskRange, filters: Obj): AskPage {
             val data = window(range)
             val start = range.start(zone)
             val end = range.end(zone)

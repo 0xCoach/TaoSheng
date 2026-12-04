@@ -62,6 +62,12 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
         if (page.has("total") && cursor == null) check(seen.size.toLong() == page.getLong("total")) { "重点清单缺少续页" }
     } while (cursor != null)
     sources.getJSONObject("events").put("starredDetails",starred)
+    val month = date.withDayOfMonth(1)
+    val marked = AskRange(month.minusMonths(1).toString(), month.minusDays(1).toString()).fields()
+        .put("source", "events").put("mode", "stats").put("starred_only", true).put("time_basis", "marked")
+    sources.getJSONObject("events").put("previousMonthMarked", JSONObject(catalog.execute(marked, mutableListOf()).toString()))
+    val pending = Obj().put("source", "items").put("status", "Pending").put("category", "待办")
+    sources.getJSONObject("items").put("allPendingTodos", JSONObject(catalog.execute(pending, mutableListOf()).toString()))
     output.writeText(JSONObject().put("zone",zone.id).put("through",date.toString()).put("days",days)
         .put("sources",sources).toString(2))
 }

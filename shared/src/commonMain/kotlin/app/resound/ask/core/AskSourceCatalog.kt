@@ -35,7 +35,7 @@ interface AskSourceProvider {
     val info: AskSourceInfo
     suspend fun status(): SourceStatus
     suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj = Obj()): AskPage
-    suspend fun stats(range: AskRange): AskPage
+    suspend fun stats(range: AskRange, filters: Obj = Obj()): AskPage
     val includeInOverview: Boolean get() = true
     suspend fun daySummary(day: LocalDate): AskRecord? = stats(AskRange(day.toString(), day.toString()))
         .records.firstOrNull()?.let { it.copy(source = it.source.copy(quote = it.source.quote.take(160))) }
@@ -55,7 +55,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
             }
             override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj) =
                 denied() ?: source.query(range, keywords, limit, filters)
-            override suspend fun stats(range: AskRange) = denied() ?: source.stats(range)
+            override suspend fun stats(range: AskRange, filters: Obj) = denied() ?: source.stats(range, filters)
             override suspend fun daySummary(day: LocalDate) =
                 if (source.status().enabled) source.daySummary(day) else null
         }
@@ -147,7 +147,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         if (args.opt("relaxed") == true && id == "lines") filters.put("relaxed",true)
         if (id == "events" && filters.opt("starred_only") == true && words.isEmpty())
             filters.put("cursor", (args.opt("cursor") as? String)?.let(::legacyCursor))
-        val page = if (mode == "stats") provider.stats(range) else provider.query(range, words, limit, filters)
+        val page = if (mode == "stats") provider.stats(range, filters) else provider.query(range, words, limit, filters)
         val starredList = id == "events" && filters.optBoolean("starred_only") && words.isEmpty() && mode == "details"
         val records = page.records.take(limit)
         var truncated = page.truncated || page.records.size > limit
@@ -226,7 +226,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
             result.put("listComplete", !truncated && !args.has("cursor"))
             if (truncated && shown > 0) {
                 val last = records[shown - 1]
-                result.put("nextCursor", starCursor(last))
+                result.put("nextCursor", starCursor(last, filters.optString("time_basis") == "event"))
             }
         }
         return result.put("shown",shown).put("status", missing ?: if (truncated || shortened) "truncated" else "found")
@@ -255,8 +255,8 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         return Arr(listOf(queryTool(),proposalTool)).toString()
     }
 
-    private fun starCursor(record: AskRecord): String {
-        val marked = record.fields.opt("starred_at")?.takeUnless { it == Obj.NULL }?.toString()?.toLong()
+    private fun starCursor(record: AskRecord, eventTime: Boolean): String {
+        val marked = if (eventTime) record.source.at else record.fields.opt("starred_at")?.takeUnless { it == Obj.NULL }?.toString()?.toLong()
         return "v1.${marked?.toString(36).orEmpty()}.${record.source.id.toString(36)}"
     }
 

@@ -20,7 +20,10 @@ internal typealias Visit = suspend (AskRange, (Observation) -> Boolean) -> Unit
 internal class RecordSource(
     override val info: AskSourceInfo, private val zone: TimeZone,
     private val access: suspend () -> MissingReason?, private val coverage: suspend () -> String?,
-    override val includeInOverview: Boolean = true, private val visit: Visit,
+    override val includeInOverview: Boolean = true,
+    private val matches: (Observation, Obj) -> Boolean = { _, filters -> require(filters.length() == 0); true },
+    private val orderedCount: (suspend (AskRange) -> Long)? = null,
+    private val visit: Visit,
 ) : AskSourceProvider {
     override suspend fun status(): SourceStatus {
         access()?.let { return SourceStatus(it) }
@@ -30,21 +33,29 @@ internal class RecordSource(
     }
 
     override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage {
-        require(limit in 1..40 && filters.keys().isEmpty())
-        return matching(range, keywords, limit) { true }
-    }
-
-    suspend fun matching(range: AskRange, keywords: List<String>, limit: Int, include: (Observation) -> Boolean): AskPage {
+        require(limit in 1..40)
+        // 普通行源可以只计数并读取一页。派生来源需先合并时段或解码，流式计数并保留最新的 limit 条。
+        val known = if (keywords.isEmpty() && filters.length() == 0) orderedCount?.invoke(range) else null
+        val allHistory = range.from == null && range.to == null
+        val byTime = compareBy<AskRecord> { it.source.at }.thenBy { it.source.id }.thenBy { it.source.kind }
+        val newest = java.util.PriorityQueue(limit, byTime)
         val rows = mutableListOf<AskRecord>()
-        var truncated = false
+        var count = 0L
         visit(range) { observation ->
             val source = observation.record
-            if (include(observation) && (keywords.isEmpty() || keywords.any { source.title.contains(it, true) || source.quote.contains(it, true) })) {
-                if (rows.size == limit) truncated = true else rows += AskRecord(source,observation.fields)
+            if (matches(observation, filters) && (keywords.isEmpty() || keywords.any { source.title.contains(it, true) || source.quote.contains(it, true) })) {
+                count++
+                val row = AskRecord(source, observation.fields)
+                if (allHistory && known == null) {
+                    newest.add(row)
+                    if (newest.size > limit) newest.remove()
+                } else if (rows.size < limit) rows += row
             }
-            !truncated
+            known == null || rows.size < limit
         }
-        return AskPage(rows, truncated)
+        val total = known ?: count
+        return AskPage(if (allHistory && known == null) newest.sortedWith(byTime.reversed()) else rows,
+            total > limit, Obj().put("matchedCount", total))
     }
 
     suspend fun firstBrief(day: kotlinx.datetime.LocalDate): AskRecord? {
@@ -57,7 +68,7 @@ internal class RecordSource(
         return result
     }
 
-    override suspend fun stats(range: AskRange): AskPage {
+    override suspend fun stats(range: AskRange, filters: Obj): AskPage {
         var count = 0L
         var earliest = Long.MAX_VALUE
         var latest: Observation? = null
@@ -68,6 +79,7 @@ internal class RecordSource(
         val metrics = mutableMapOf<String, Long>()
         val latestByGroup = mutableMapOf<String, Observation>()
         visit(range) { observation ->
+            if (!matches(observation, filters)) return@visit true
             val source = observation.record
             count++
             earliest = minOf(earliest, source.at)
@@ -134,10 +146,20 @@ internal fun SourceDatabase.rows(
     id: String, name: String, description: String, table: String, field: String, sql: String,
     collectionMode: CollectionMode, extra: Set<String> = emptySet(), kinds: Set<String> = setOf(id), access: suspend () -> MissingReason? = { null },
     filters: List<AskFilter> = emptyList(), coverage: suspend () -> String? = { maximum(table, field) },
+    matches: (Observation, Obj) -> Boolean = { _, supplied -> require(supplied.length() == 0); true },
+    // SQL 已按出处时间倒序排列，且每一行都产生一条明细时可用。
+    orderByTime: String? = null,
     decode: (SQLiteStatement, AskRange) -> Observation?,
 ): RecordSource = RecordSource(
     AskSourceInfo(id, name, description, setOf(table) + extra, field, "index_${table}_$field", collectionMode, kinds, filters), zone,
-    access, coverage,
+    access, coverage, matches = matches,
+    orderedCount = if (orderByTime == null) null else { range ->
+        db.readSql("SELECT COUNT(*) FROM ($sql)", arrayOf(range.start(zone), range.end(zone))) { c ->
+            check(c.step())
+            c.getLong(0)
+        }
+    },
 ) { range, accept ->
-    scan(sql, arrayOf(range.start(zone), range.end(zone))) { row -> decode(row, range)?.let(accept) ?: true }
+    val ordered = if (orderByTime == null) sql else "$sql ORDER BY $orderByTime"
+    scan(ordered, arrayOf(range.start(zone), range.end(zone))) { row -> decode(row, range)?.let(accept) ?: true }
 }

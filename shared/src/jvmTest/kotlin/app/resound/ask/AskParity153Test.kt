@@ -16,6 +16,7 @@ class AskParity153Test {
     private val source = AskSource("line", 42, 1000, "我", "方案/一\n第二行")
     private fun tools(rows: List<String> = emptyList()) = AskToolsCore(object : AskToolStore {
         override suspend fun read(query: AskToolsCore.Query) = rows
+        override suspend fun visitTimes(query: AskToolsCore.Query, accept: (Long?) -> Unit) = error("旧工具不使用目录统计")
         override fun terms(words: List<String>) = words.map { "\"$it\"" }
         override suspend fun semantic(names: List<String>, args: String, text: String, stays: List<app.resound.context.PlaceAt>?) = emptyMap<String,List<Pair<Long,Double>>>()
         override fun merge(keyword: List<Long>, semantic: List<Long>) = (keyword + semantic).distinct().take(10)

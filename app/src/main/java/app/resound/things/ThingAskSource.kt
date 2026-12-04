@@ -11,9 +11,16 @@ internal fun SourceDatabase.things(): AskSourceProvider {
     """SELECT r.id,r.at,COALESCE(t.name,r.name),r.action,r.status,r.place,r.who,r.sourceText,t.aliasesJson,l.id,l.text,r.sameAsId,l.startAt
         FROM thing_records r INDEXED BY index_thing_records_at LEFT JOIN things t ON t.id=r.thingId LEFT JOIN transcript_lines l ON l.id=r.sourceLineId
         AND (l.eventId IS NULL OR EXISTS(SELECT 1 FROM memory_events e WHERE e.id=l.eventId AND e.deleted=0))
-        WHERE r.at>=?1 AND r.at<?2 AND r.status IN ('Accepted','Pending') AND COALESCE(t.deleted,0)=0 ORDER BY r.at DESC""", CollectionMode.OnDemand,
+        WHERE r.at>=?1 AND r.at<?2 AND r.status IN ('Accepted','Pending') AND COALESCE(t.deleted,0)=0""", CollectionMode.OnDemand,
     setOf("things"), kinds = setOf("thing_record"), filters = listOf(
-        AskFilter("query",AskFilterType.Text,"物品名称或别名","物品"),AskFilter.Place)) { c, _ ->
+        AskFilter("query",AskFilterType.Text,"物品名称或别名","物品"),AskFilter.Place), orderByTime = "r.at DESC", matches = { row, filters ->
+        val place = filters.opt("place") as? String
+        val item = filters.opt("query") as? String
+        (place == null || row.fields.optString("place").contains(place,true)) &&
+            (item == null || row.record.title.contains(item,true) || row.fields.getJSONArray("aliases").let { aliases ->
+                (0 until aliases.length()).any { aliases.optString(it).contains(item,true) }
+            })
+    }) { c, _ ->
     val label = c.text(2)
     val status = if (c.text(4) == "Pending") "未确认" else "已确认"
     val action = when (val raw = c.text(3)) {
@@ -30,17 +37,5 @@ internal fun SourceDatabase.things(): AskSourceProvider {
         .put("aliases",aliases).put("sameAsUncertain",!c.isNull(11)).put("sourceLineId", if (c.isNull(9)) null else c.getLong(9))
     Observation(AskSource("thing_record",c.getLong(0),c.getLong(1),label,quote),fields = fields)
     }
-    return object : AskSourceProvider by history {
-        override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage {
-            require(filters.keys().all { it == "place" || it == "query" })
-            val item = filters.opt("query") as? String
-            val place = filters.opt("place") as? String
-            return history.matching(range, keywords, limit) { row ->
-                (place == null || row.fields.optString("place").contains(place,true)) &&
-                    (item == null || row.record.title.contains(item,true) || row.fields.getJSONArray("aliases").let { aliases ->
-                        (0 until aliases.length()).any { aliases.optString(it).contains(item,true) }
-                    })
-            }
-        }
-    }
+    return history
 }

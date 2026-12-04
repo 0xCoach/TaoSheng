@@ -62,8 +62,7 @@ internal class AskQueryBatch(
             listOfNotNull(screen.takeIf { asksScreen }) + candidates.filter { it.first in setOf("events","lines","items","semantic") }
         }
         return ranges.flatMap { range -> selected.mapNotNull { (id,filters,words) ->
-            val bounds = if (id == "screen" && range.length() == 0) screenRange else range
-            val raw = Obj(bounds.toString()).put("source",id).put("filters",filters)
+            val raw = Obj(range.toString()).put("source",id).put("filters",filters)
             if (id == "screen") raw.put("mode","stats") else raw.put("keywords",Arr(words))
             parse(raw)
         } }

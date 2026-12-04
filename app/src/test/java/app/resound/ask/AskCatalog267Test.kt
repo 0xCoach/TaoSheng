@@ -233,7 +233,7 @@ class AskCatalog267Test {
             { name,_,_ -> listOf(place).filter { it.name == name } }, { _,_ -> listOf(place) }, ZoneOffset.UTC)
         val screen = AskScreenToolsCore({ error("未选择屏幕") },zone)
         return androidSourceCatalog(db,zone,{ name,args,refs ->
-            Obj(tools.execute(name,JSONObject(args.toString()),refs).toString())
+            Obj(tools.execute(name,JSONObject(args.toString()),refs,forCatalog = true).toString())
         }, { AskPlanningStatus(coverageUntil="2024-01-05") },screen,{ _,_ -> emptyList() },{ null },{ null },{ null })
     }
 
@@ -266,6 +266,9 @@ class AskCatalog267Test {
             val expected = mutableListOf<AskSource>()
             catalog.executeTool(AskSourceCatalog.TOOL,args,expected)
             assertEquals("$source/$key",setOf(1L),expected.map { it.id }.toSet())
+            val stats = catalog.execute(Obj(args.toString()).put("mode","stats").put("limit",1), mutableListOf())
+            assertEquals("$source/$key",expected.size,stats.getInt("total"))
+            assertEquals("$source/$key",expected.size,stats.getJSONArray("results").getJSONObject(0).getInt("count"))
             val supplied = Obj().put(key,value).put("unknown",true)
             if (key == "speaker") supplied.put("place",false)
             val ranges = date?.let { """[{"from":"$it 00:00","to":"$it 23:59"}]""" } ?: "[]"
@@ -304,6 +307,14 @@ class AskCatalog267Test {
         // 老数据可能只有重点标记，没有标记时间。第一页的计数应包含这些记录。
         db.writeSql("UPDATE memory_events SET starred=1,starredAt=NULL WHERE id=2")
         val args = Obj().put("source","events").put("starred_only",true).put("limit",1)
+        for ((basis, dates) in mapOf("marked" to setOf("2024-01-05","unknown"), "event" to setOf("2024-01-01","2024-01-02"))) {
+            val query = Obj(args.toString()).put("mode","stats").put("time_basis",basis)
+            val stats = catalog.execute(query,mutableListOf())
+            val days = stats.getJSONArray("results").getJSONObject(0).getJSONObject("byDay")
+            assertEquals(2,stats.getInt("total"))
+            assertEquals(dates,days.keys())
+            assertTrue(dates.all { days.getInt(it) == 1 })
+        }
         val first = catalog.execute(args,mutableListOf())
         assertEquals(2,first.getInt("total"))
         assertEquals(1L,first.getJSONArray("results").getJSONObject(0).getLong("id"))
@@ -362,6 +373,19 @@ class AskCatalog267Test {
         inspect(page)
     }
 
+    private fun assertIndexed(path: File, trace: Trace, provider: AskSourceProvider, allHistory: Boolean = false) {
+        val id = provider.info.id
+        val plans = android.database.sqlite.SQLiteDatabase.openDatabase(path.path,null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { inspect ->
+            trace.queries.joinToString("\n") { sql ->
+                inspect.rawQuery("EXPLAIN QUERY PLAN $sql",null).use { c ->
+                    buildList { while (c.moveToNext()) add(c.getString(3)) }.joinToString("\n")
+                }
+            }
+        }
+        val index = if (allHistory && id == "sleep") "index_nights_date_kind" else provider.info.index
+        assertTrue("$id 缺少索引 $index：$plans",index in plans)
+    }
+
     @Test fun registeredTablesAndIndexedProviderContract() = runBlocking {
         val trace = Trace()
         val context = RuntimeEnvironment.getApplication()
@@ -369,14 +393,15 @@ class AskCatalog267Test {
         val db = Room.databaseBuilder(context,CaptureDatabase::class.java,path.absolutePath)
             .setDriver(trace).configureCapture().allowMainThreadQueries().build()
         try {
-            val legacy = AskTools(db,JSONObject(File("src/main/assets/prompts/ask-sql.json").readText()),ZoneOffset.UTC)
+            val legacy = AskPlaceTools(AskTools(db,JSONObject(File("src/main/assets/prompts/ask-sql.json").readText()),ZoneOffset.UTC),
+                { true }, { _,_,_ -> emptyList() }, { _,_ -> emptyList() }, ZoneOffset.UTC)
             var blocked: MissingReason? = null
             val status: suspend (AskDataSource) -> AskPlanningStatus = { AskPlanningStatus(blocked == null,blocked?.name,"2024-12-31") }
             val screen = AskScreenToolsCore({ ScreenTimeReader { from, until ->
                 val sessions = db.screenTime().events(from,until).map { NamedAppSession(it.pkg,it.pkg,it.at,it.at+60_000) }
                 ScreenTimeResult(true,sessions,epoch + 365*day,emptyList())
             } }, zone)
-            val catalog = androidSourceCatalog(db,zone,{ name,args,refs -> Obj(legacy.execute(name,JSONObject(args.toString()),refs).toString()) },
+            val catalog = androidSourceCatalog(db,zone,{ name,args,refs -> Obj(legacy.execute(name,JSONObject(args.toString()),refs,forCatalog = true).toString()) },
                 status,screen,{ from,until -> db.location().betweenNow(from,until).map { PlaceAt("合成地点",true,it.at,it.at+60_000) } },
                 { blocked },{ blocked },{ blocked })
             val covered = catalog.providers.flatMap { it.info.tables }.toSet()
@@ -391,6 +416,7 @@ class AskCatalog267Test {
             assertEquals(setOf("lines","semantic","ask_history"),catalog.providers.filterNot { it.includeInOverview }.map { it.info.id }.toSet())
             for (source in catalog.providers.filter { it.info.id in onDemand }) assertEquals(SourceStatus(),source.status())
 
+            assertEquals(18, catalog.providers.size)
             val baseline = mutableMapOf<String,Pair<Int,Long>>()
             for (days in listOf(30,365)) {
                 seed(db, if (days == 30) 0 else 30, days)
@@ -398,6 +424,24 @@ class AskCatalog267Test {
                     val id = provider.info.id
                     val range = AskRange("2024-01-15 23:54","2024-01-16 00:06")
                     val args = range.fields().put("source",id)
+                    if (days == 30) {
+                        // 每日各一种记录，部分来源每日产生多种派生记录。明细截到两行仍须计入全部日期。
+                        val perDay = when (id) { "recording" -> 3; "people","sleep" -> 2; else -> 1 }
+                        val all = Obj().put("source",id).put("limit",2)
+                        val refs = mutableListOf<AskSource>()
+                        trace.queries.clear()
+                        trace.measuring = true
+                        val details = catalog.execute(all,refs)
+                        assertEquals(id,days * perDay,details.getInt("total"))
+                        assertEquals(id,2,details.getInt("shown"))
+                        val times = refs.map { it.at }
+                        assertEquals(id,times.sortedDescending(),times)
+                        val newest = if (id == "reviews") epoch + (days-1)*day else epoch + days*day - 300000L
+                        assertEquals(id,newest,times.first())
+                        assertEquals(id,days * perDay,catalog.execute(all.put("mode","stats"),mutableListOf()).getInt("total"))
+                        trace.measuring = false
+                        assertIndexed(path,trace,provider,allHistory = true)
+                    }
                     trace.queries.clear()
                     trace.reads = 0
                     trace.measuring = true
@@ -443,14 +487,7 @@ class AskCatalog267Test {
                     assertEquals(id,expected.name,empty.getString("status"))
                     if (id in onDemand) assertEquals(id,0,empty.getInt("total"))
                     assertTrue(id,page.toString().length <= 6000)
-                    val plans = android.database.sqlite.SQLiteDatabase.openDatabase(path.path,null,android.database.sqlite.SQLiteDatabase.OPEN_READONLY).use { inspect ->
-                        trace.queries.joinToString("\n") { sql ->
-                            inspect.rawQuery("EXPLAIN QUERY PLAN $sql",null).use { c ->
-                                buildList { while (c.moveToNext()) add(c.getString(3)) }.joinToString("\n")
-                            }
-                        }
-                    }
-                    assertTrue("$id 缺少声明的索引：$plans",provider.info.index in plans)
+                    assertIndexed(path, trace, provider)
                     if (days == 30) baseline[id] = trace.reads to elapsed else {
                         val (reads,ms) = baseline.getValue(id)
                         assertEquals("$id 读取行数随历史增长",reads,trace.reads)
@@ -465,6 +502,14 @@ class AskCatalog267Test {
                     assertTrue(id,provider.daySummary(kotlinx.datetime.LocalDate(2020,1,1)) == null)
                 }
             }
+            // 超过旧工具的 40 行上限，关键词降级的明细和结构化筛选均给出全部匹配数。
+            for ((id, term) in mapOf("items" to "事项", "lines" to "原话", "events" to "会议")) {
+                val query = Obj().put("source",id).put("keywords",Arr(listOf(term))).put("mode","stats").put("limit",1)
+                val refs = mutableListOf<AskSource>()
+                val page = catalog.execute(query,refs)
+                assertEquals(id,365,page.getInt("total"))
+                assertEquals(id,365L,refs.single().id)
+            }
             for (reason in listOf(MissingReason.disabled, MissingReason.no_permission, MissingReason.privacy_off)) {
                 blocked = reason
                 val guarded = AskSourceCatalog(catalog.providers.map { source ->
@@ -472,7 +517,7 @@ class AskCatalog267Test {
                         override suspend fun status() = SourceStatus(reason)
                         override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage =
                             error("关闭后仍读取 ${info.id}")
-                        override suspend fun stats(range: AskRange): AskPage = error("关闭后仍统计 ${info.id}")
+                        override suspend fun stats(range: AskRange, filters: Obj): AskPage = error("关闭后仍统计 ${info.id}")
                     }
                 }, zone)
                 for (source in guarded.providers) {

@@ -19,8 +19,8 @@ internal fun SourceDatabase.imports(): AskSourceProvider {
                     SELECT 1 FROM memory_events e WHERE e.id=t.eventId AND e.deleted=0))
                 ORDER BY t.startAt,t.id LIMIT 1)
             WHERE (${overlap("import_records","r.startAt","r.endAt")}) OR (r.importedAt>=?1 AND r.importedAt<?2)
-            ORDER BY coalesce(r.importedAt,r.startAt) DESC,r.id DESC""", CollectionMode.OnDemand,
-        setOf("device_transfers","folder_recordings","segments","transcript_lines"), setOf("import_record")) { c, range ->
+           """, CollectionMode.OnDemand,
+        setOf("device_transfers","folder_recordings","segments","transcript_lines"), setOf("import_record"), orderByTime = "coalesce(r.importedAt,r.startAt) DESC,r.id DESC") { c, range ->
         val start = c.getLong(1)
         val end = c.getLong(2)
         val imported = if (c.isNull(3)) null else c.getLong(3)
@@ -46,7 +46,7 @@ internal fun SourceDatabase.imports(): AskSourceProvider {
         Observation(AskSource("import_record", c.getLong(0), at, c.text(4), quote), origin, duration, counts = mapOf("missingImportTime" to if (imported == null) 1L else 0L), fields = fields)
     }
     return object : AskSourceProvider by records {
-        override suspend fun stats(range: AskRange): AskPage {
+        override suspend fun stats(range: AskRange, filters: Obj): AskPage {
             val page = records.stats(range)
             return page.copy(records = page.records.map { row ->
                 val missing = row.fields.getLong("missingImportTime")

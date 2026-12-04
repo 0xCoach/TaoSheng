@@ -94,7 +94,7 @@ internal fun SourceDatabase.recordingCoverage(): AskSourceProvider {
     }
     val records = RecordSource(info,zone,{ null },coverage,visit = visit)
     return object : AskSourceProvider by records {
-        override suspend fun stats(range: AskRange): AskPage {
+        override suspend fun stats(range: AskRange, filters: Obj): AskPage {
             var count = 0
             var ref: AskSource? = null
             val totals = mutableMapOf<String,Long>()

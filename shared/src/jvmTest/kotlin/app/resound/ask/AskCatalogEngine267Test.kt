@@ -39,7 +39,7 @@ class AskCatalogEngine267Test {
                 reads++
                 return AskPage(listOf(AskRecord(record)))
             }
-            override suspend fun stats(range: AskRange): AskPage {
+            override suspend fun stats(range: AskRange, filters: Obj): AskPage {
                 reads++
                 return AskPage(listOf(AskRecord(record.copy(quote="合计一条"))))
             }

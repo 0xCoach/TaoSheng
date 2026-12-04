@@ -22,7 +22,10 @@ internal fun SourceDatabase.people(): AskSourceProvider {
                 GROUP BY speaker,e.id,CASE WHEN e.id IS NULL THEN l.segmentId END
             ) g JOIN transcript_lines anchor ON anchor.id=g.lineId ORDER BY 9 DESC,7 DESC,1 DESC""", CollectionMode.OnDemand,
         setOf("voiceprint_people","memory_events"), setOf("known_person","person_speech"),
-        filters = listOf(AskFilter("name",AskFilterType.Text,"按人物姓名查找","人名"))) { c, _ ->
+        filters = listOf(AskFilter("name",AskFilterType.Text,"按人物姓名查找","人名")), matches = { row, filters ->
+            val name = filters.opt("name") as? String
+            name == null || row.record.title.equals(name,true)
+        }) { c, _ ->
         val at = c.getLong(1)
         val name = c.text(3).take(80)
         val speech = c.getInt(6) == 1
@@ -38,10 +41,5 @@ internal fun SourceDatabase.people(): AskSourceProvider {
         Observation(AskSource(if (speech) "person_speech" else "known_person", c.getLong(0), c.getLong(11), name, quote),
             group, groupCount = if (speech) sentences else 1L, counts = mapOf("sentenceCount" to sentences), fields = fields)
     }
-    return object : AskSourceProvider by records {
-        override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage {
-            val name = filters.opt("name") as? String
-            return records.matching(range,keywords,limit) { name == null || it.record.title.equals(name,true) }
-        }
-    }
+    return records
 }

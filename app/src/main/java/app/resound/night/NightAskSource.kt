@@ -75,7 +75,7 @@ internal fun SourceDatabase.sleep(access: () -> MissingReason?): AskSourceProvid
         db.readSql("SELECT MAX(date) FROM nights") { if (it.step()) it.text(0).ifBlank { null } else null }
     }, visit = visit)
     return object : AskSourceProvider by records {
-        override suspend fun stats(range: AskRange): AskPage = sleepStats(visit, range)
+        override suspend fun stats(range: AskRange, filters: Obj): AskPage = sleepStats(visit, range)
         override suspend fun daySummary(day: kotlinx.datetime.LocalDate) =
             stats(AskRange(day.toString(),day.toString())).records.firstOrNull()?.let {
                 it.copy(source = it.source.copy(quote = it.source.quote.take(160)))

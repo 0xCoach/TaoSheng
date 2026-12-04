@@ -11,6 +11,7 @@ import kotlinx.datetime.TimeZone
 /** 数据库、FTS 分词和本地向量推理由平台实现。JSON 行字段沿用旧 SQL 投影。 */
 interface AskToolStore {
     suspend fun read(query: AskToolsCore.Query): List<String>
+    suspend fun visitTimes(query: AskToolsCore.Query, accept: (Long?) -> Unit)
     fun terms(words: List<String>): List<String>
     suspend fun semantic(names: List<String>, args: String, text: String, stays: List<PlaceAt>?): Map<String, List<Pair<Long, Double>>>
     fun merge(keyword: List<Long>, semantic: List<Long>): List<Long>
@@ -22,7 +23,9 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
     suspend fun execute(name: String, args: String, sources: MutableList<AskSource>, stays: List<PlaceAt>? = null): String = execute(name, JSONObject(args), sources, stays).toString()
     private suspend fun read(query: Query) = store.read(query).map(::JSONObject)
     data class Query(val sql: String, val args: List<Any>, val kind: String)
-    internal fun query(name: String, input: JSONObject, ids: List<Long>? = null, stays: List<PlaceAt>? = null, forCatalog: Boolean = false): Query {
+    internal enum class Projection { Details, Sample, Count, StarTimes }
+    internal fun query(name: String, input: JSONObject, ids: List<Long>? = null, stays: List<PlaceAt>? = null,
+        forCatalog: Boolean = false, projection: Projection = Projection.Details, extraMatches: List<Long> = emptyList()): Query {
         require(name in setOf("search_lines", "search_events", "list_items", "get_day"))
         val s = spec.getJSONObject(name)
         val allowed = when (name) {
@@ -44,13 +47,15 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
         val markingTime = a.optString("time_basis","event") == "marked"
         require(a.optString("time_basis","event") in setOf("event","marked"))
         if (markingTime) where += "e.starred = 1"
+        val eventCursor = forCatalog && a.optString("time_basis") == "event"
+        val cursorTime = if (eventCursor) "e.startAt" else "e.starredAt"
         if (a.has("cursor")) {
             require(starredOnly && (a.optJSONArray("keywords")?.length() ?: 0) == 0)
             val parts = a.getString("cursor").split('/')
             require(parts.size == 2)
-            if (parts[0].isEmpty()) where += "(e.starredAt IS NULL AND e.id < ?)"
+            if (parts[0].isEmpty()) where += "($cursorTime IS NULL AND e.id < ?)"
             else {
-                where += "(e.starredAt IS NULL OR e.starredAt < ? OR (e.starredAt = ? AND e.id < ?))"
+                where += "($cursorTime IS NULL OR $cursorTime < ? OR ($cursorTime = ? AND e.id < ?))"
                 val markedAt = parts[0].toLong()
                 args.addAll(listOf(markedAt,markedAt))
             }
@@ -107,12 +112,13 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
             val single = if (name == "search_lines" && a.has("from") && a.has("to"))
                 words.filter { it.length == 1 && it[0] in '㐀'..'鿿' } else emptyList()
             val terms = store.terms(words - single.toSet())
-            if (terms.isEmpty() && single.isEmpty()) where += "0" else {
-                where += (terms.map { "$prefix.id IN (SELECT rowid FROM $fts WHERE $fts MATCH ?)" } +
-                    single.map { "instr(l.text, ?) > 0" }).joinToString(" OR ", "(", ")")
-                args.addAll(terms)
-                args.addAll(single)
-            }
+            val alternatives = terms.map { "$prefix.id IN (SELECT rowid FROM $fts WHERE $fts MATCH ?)" } +
+                single.map { "instr(l.text, ?) > 0" } +
+                listOfNotNull(extraMatches.takeIf { it.isNotEmpty() }?.let { "$prefix.id IN (${it.joinToString { "?" }})" })
+            where += if (alternatives.isEmpty()) "0" else alternatives.joinToString(" OR ", "(", ")")
+            args.addAll(terms)
+            args.addAll(single)
+            args.addAll(extraMatches)
         }
         if (ids != null) {
             if (ids.isEmpty()) where += "0" else {
@@ -132,14 +138,31 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
                 ?: listOf(s.getString(field))
             where += columns.joinToString(" OR ", "(", ")") { "$it=?" }; columns.forEach { args += value }
         }
-        val order = if (starredOnly && words.isEmpty()) "e.starredAt" else s.getString("time")
+        val order = if ((starredOnly || forCatalog && markingTime) && words.isEmpty() && !eventCursor) "e.starredAt" else s.getString("time")
         val table = s.getString("table").let {
-            if (a.has("from") || a.has("to")) it.removeSuffix(" NOT INDEXED") else it
+            if (forCatalog || a.has("from") || a.has("to")) it.removeSuffix(" NOT INDEXED") else it
         }
         val endField = if (forCatalog && name in setOf("search_lines","search_events","get_day"))
             ", $prefix.endAt AS endMillis" else ""
-        return Query(
-            "SELECT ${s.getString("select")}$endField${if (name == "search_lines") ", l.voiceInputJson" else ""} FROM $table WHERE ${where.joinToString(" AND ")} ORDER BY $order DESC, $prefix.id DESC LIMIT 41", args, s.getString("kind"))
+        if (forCatalog && !a.has("from") && !a.has("to") && name in setOf("search_events","search_lines")) {
+            where += "$prefix.startAt >= -9223372036854775808"
+        }
+        val selection = when (projection) {
+            Projection.Count -> "COUNT(*) AS matchedCount"
+            Projection.StarTimes -> (if (markingTime) "e.starredAt" else "e.startAt") + " AS at"
+            Projection.Sample -> "$prefix.id, ${s.getString("time")} AS at, " + when (name) {
+                "search_events" -> "e.title"
+                "list_items" -> "i.category"
+                else -> "COALESCE(l.speakerName,l.speakerTag,'某人')"
+            } + " AS title, '' AS quote"
+            Projection.Details -> s.getString("select") + endField + if (name == "search_lines") ", l.voiceInputJson" else ""
+        }
+        val tail = when (projection) {
+            Projection.Details -> " ORDER BY $order DESC, $prefix.id DESC LIMIT 41"
+            Projection.Sample -> " ORDER BY $order DESC, $prefix.id DESC LIMIT 1"
+            else -> ""
+        }
+        return Query("SELECT $selection FROM $table WHERE ${where.joinToString(" AND ")}$tail", args, s.getString("kind"))
     }
 
     private fun withoutKeywords(args: JSONObject) = JSONObject(args.toString()).apply { remove("keywords") }
@@ -150,10 +173,12 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
     internal suspend fun execute(name: String, args: JSONObject, sources: MutableList<AskSource>): JSONObject =
         execute(name, args, sources, null)
 
-    internal suspend fun execute(name: String, args: JSONObject, sources: MutableList<AskSource>, stays: List<PlaceAt>?, forCatalog: Boolean = false): JSONObject {
+    internal suspend fun execute(name: String, args: JSONObject, sources: MutableList<AskSource>, stays: List<PlaceAt>?, forCatalog: Boolean = false, stats: Boolean = false): JSONObject {
         if (name == "find_things") return JSONObject(store.findThings(args.toString(), sources))
         val rows: List<JSONObject>
         var truncated = false
+        val metadata = JSONObject()
+        val allHistory = !args.has("from") && !args.has("to")
         if (name == "semantic_search") {
             require(args.keys().asSequence().all { it in setOf("query", "from", "to") })
             val text = args.getString("query").trim(); require(text.length in 1..1000)
@@ -163,25 +188,52 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
             val hits = semantic(listOf("search_events", "list_items"), filters, text)
             val ranked = hits.flatMap { (tool, ids) -> ids.map { Triple(tool, it.first, it.second) } }
                 .sortedByDescending { it.third }
-            val top = ranked.take(10)
+            val top = if (forCatalog) ranked else ranked.take(10)
             val found = top.groupBy { it.first }.flatMap { (tool, values) ->
                 read(query(tool, filters, values.map { it.second }, forCatalog = forCatalog)).map { (tool to it.getLong("id")) to it }
             }.toMap()
-            rows = top.mapNotNull { found[it.first to it.second] }
-            truncated = ranked.size > 10
+            val matched = top.mapNotNull { found[it.first to it.second] }
+            rows = if (forCatalog && allHistory) matched.sortedByDescending { it.getLong("at") } else matched
+            if (forCatalog) metadata.put("matchedCount", matched.size)
+            truncated = !forCatalog && ranked.size > 10
         } else {
-            val q = query(name, args, stays = stays, forCatalog = forCatalog)
-            val keyword = read(q)
             val words = args.optJSONArray("keywords")
-            if (name in setOf("search_events", "list_items") && words != null && words.length() > 0) {
-                val text = (0 until words.length()).joinToString(" ") { words.getString(it) }
-                val semantic = semantic(listOf(name), args, text, stays)[name].orEmpty().map { it.first }
+            val hybrid = name in setOf("search_events", "list_items") && words != null && words.length() > 0
+            val semanticIds = if (hybrid) {
+                val text = (0 until words!!.length()).joinToString(" ") { words.getString(it) }
+                semantic(listOf(name), args, text, stays)[name].orEmpty().map { it.first }.distinct()
+            } else emptyList()
+            val chronological = forCatalog && allHistory
+            val query = query(name, args, stays = stays, forCatalog = forCatalog,
+                projection = if (stats) Projection.Sample else Projection.Details,
+                extraMatches = if (chronological) semanticIds else emptyList())
+            val keyword = read(query)
+            if (hybrid && !chronological) {
                 val first = keyword.take(20)
-                val ids = store.merge(first.map { it.getLong("id") }, semantic)
-                val found = (first + read(query(name, withoutKeywords(args), semantic, stays, forCatalog))).associateBy { it.getLong("id") }
+                val ids = store.merge(first.map { it.getLong("id") }, semanticIds)
+                val found = (first + read(query(name, withoutKeywords(args), semanticIds, stays, forCatalog))).associateBy { it.getLong("id") }
                 rows = ids.mapNotNull { found[it] }
-                truncated = (keyword.map { it.getLong("id") } + semantic).distinct().size > rows.size
-            } else { rows = keyword.take(40); truncated = keyword.size > 40 }
+                truncated = (keyword.map { it.getLong("id") } + semanticIds).distinct().size > rows.size
+            } else {
+                rows = keyword.take(40)
+                truncated = keyword.size > 40
+            }
+            if (forCatalog) {
+                val conditions = JSONObject(args.toString()).apply { remove("cursor") }
+                val total = if (!stats && !truncated && !args.has("cursor")) rows.size.toLong() else
+                    read(query(name, conditions, stays = stays, forCatalog = true,
+                        projection = Projection.Count, extraMatches = semanticIds)).single().getLong("matchedCount")
+                metadata.put("matchedCount", total)
+                if (stats && name == "search_events" && (args.optBoolean("starred_only") || args.optString("time_basis") == "marked")) {
+                    val days = JSONObject()
+                    val times = query(name, conditions, stays = stays, forCatalog = true, projection = Projection.StarTimes)
+                    store.visitTimes(times) { at ->
+                        val day = at?.let { AskTime.format(it, zone).take(10) } ?: "unknown"
+                        days.put(day, days.optLong(day) + 1)
+                    }
+                    metadata.put("byDay", days)
+                }
+            }
         }
         val results = JSONArray()
         for (row in rows) {
@@ -201,7 +253,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
             }
             if (existing < 0) sources += source
         }
-        return JSONObject().put("results", results).put("truncated", truncated)
+        return metadata.put("results", results).put("truncated", truncated)
     }
 
     companion object {

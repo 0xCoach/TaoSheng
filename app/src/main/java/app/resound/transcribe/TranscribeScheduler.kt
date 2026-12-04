@@ -120,14 +120,19 @@ class TranscribeScheduler(private val context: Context, private val settings: Tr
             mayRunLocally = advanced?.queueCanRunOffline == true))
     }
 
-    private fun enqueueEarly(batch: Boolean) {
-        val infos = manager.getWorkInfosForUniqueWork(EARLY_WORK).get()
+    // 单独排队，云端任务退避时也能按时开始本机批次。
+    internal suspend fun enqueueDeferredBatch() = earlyMutex.withLock {
+        enqueueEarly(batch = true, name = BATCH_TAG)
+    }
+
+    private fun enqueueEarly(batch: Boolean, name: String = EARLY_WORK) {
+        val infos = manager.getWorkInfosForUniqueWork(name).get()
         val running = infos.any { it.state == WorkInfo.State.RUNNING }
         val waitingBatch = infos.any { BATCH_TAG in it.tags &&
             it.state in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED) }
         // 正在跑时仍补一轮，但已有等待批次就合并进去，避免每段追加一个空批次。
         val append = running && !(batch && waitingBatch)
-        manager.enqueueUniqueWork(EARLY_WORK, if (append) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
+        manager.enqueueUniqueWork(name, if (append) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
             earlyRequest(constraints(), batch)).result.get()
     }
 
@@ -135,17 +140,17 @@ class TranscribeScheduler(private val context: Context, private val settings: Tr
     suspend fun resumeWaitingBatch(action: String?) = earlyMutex.withLock {
         if (action != android.content.Intent.ACTION_SCREEN_ON && action != android.content.Intent.ACTION_POWER_CONNECTED) return@withLock
         if (!realtime || !queueReady) return@withLock
-        val infos = manager.getWorkInfosForUniqueWork(EARLY_WORK).get()
-        val waiting = infos.filter { BATCH_TAG in it.tags &&
-            it.state in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED) }
-        if (waiting.isEmpty()) return@withLock
-        // 原位替换等待任务的请求参数，去掉延迟并加急。即使查询后它刚开始运行，
-        // updateWork 也不会取消该轮推理；BLOCKED 任务保留父依赖，父轮结束即可接上。
-        waiting.forEach { info ->
-            val updated = runCatching { manager.updateWork(earlyRequest(constraints(), id = info.id)).get() }
-            // 个别系统不允许原位改成加急：还在排队的就替换成立即执行（正在跑的不动，避免取消推理）
-            if (updated.isFailure && info.state == WorkInfo.State.ENQUEUED)
-                manager.enqueueUniqueWork(EARLY_WORK, ExistingWorkPolicy.REPLACE, earlyRequest(constraints()))
+        for (name in listOf(EARLY_WORK, BATCH_TAG)) {
+            val waiting = manager.getWorkInfosForUniqueWork(name).get().filter { BATCH_TAG in it.tags &&
+                it.state in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED) }
+            // 原位替换等待任务的请求参数，去掉延迟并加急。即使查询后它刚开始运行，
+            // updateWork 也不会取消该轮推理；BLOCKED 任务保留父依赖，父轮结束即可接上。
+            waiting.forEach { info ->
+                val updated = runCatching { manager.updateWork(earlyRequest(constraints(), id = info.id)).get() }
+                // 个别系统不允许原位改成加急：还在排队的就替换成立即执行（正在跑的不动，避免取消推理）
+                if (updated.isFailure && info.state == WorkInfo.State.ENQUEUED)
+                    manager.enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE, earlyRequest(constraints()))
+            }
         }
     }
     fun observe() = manager.getWorkInfosByTagFlow(TAG)

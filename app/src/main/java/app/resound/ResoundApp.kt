@@ -66,7 +66,8 @@ class ResoundApp : Application() {
     val segmentFiles by lazy { SegmentFiles(this, database.capture(), scope, AppGraph.playbackSettings,
         { from, until -> app.resound.screentime.PlaybackQueries(database.screenTime()).duringCapture(from, until, System.currentTimeMillis()) }, { at -> playbackSession.remembers(at) }) }
     internal lateinit var topics: app.resound.topic.TopicFeature
-    private lateinit var transcribeScheduler: TranscribeScheduler
+    internal lateinit var transcribeScheduler: TranscribeScheduler
+        private set
     fun rescheduleDigest(changed: Boolean = false) {
         if (changed) transcribeScheduler.timingChanged() else transcribeScheduler.scheduleDigest()
     }

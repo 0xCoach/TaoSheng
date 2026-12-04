@@ -5,13 +5,22 @@ import android.content.Context
 import android.content.Intent
 import android.os.BatteryManager
 import android.os.PowerManager
+import androidx.room.Room
+import androidx.sqlite.driver.AndroidSQLiteDriver
 import androidx.work.*
 import androidx.work.impl.WorkManagerImpl
 import androidx.work.testing.SynchronousExecutor
+import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
+import app.resound.AppGraph
+import app.resound.ResoundApp
 import app.resound.capture.CaptureTuning
+import app.resound.data.CaptureDatabase
+import app.resound.data.SegmentEntity
 import app.resound.transcribe.local.InferenceWakeLock
+import app.resound.transcribe.local.LocalModels
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
@@ -21,6 +30,10 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.robolectric.util.ReflectionHelpers
+import org.robolectric.util.ReflectionHelpers.ClassParameter
+import java.io.File
+import java.io.RandomAccessFile
 import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneId
@@ -100,6 +113,131 @@ class ScreenOffBatch126Test {
         assertTrue("自定义云端录完应排加急任务", work.expedited)
         assertEquals(0L, work.initialDelay)
         assertFalse(work.input.getBoolean(TranscribeWork.BATCHED, true))
+    }
+
+    @Test fun screenOffCloudFailureDefersLocalFallbackToBatch() = runBlocking {
+        withWorkerRunner(AsrError.Protocol) { app, calls ->
+            val dao = app.database.transcribe()
+            insert(app.database, id = 1)
+            scheduler.segmentSaved(1000)
+            assertEquals(ListenableWorker.Result.success(), runWorker(app, infos().single()))
+            assertEquals(listOf(TranscribeSource.Custom), calls)
+            val pending = dao.segment(1)
+            assertEquals("Pending", pending.status)
+            assertNull(pending.nextRetryAt)
+            assertEquals(listOf(AsrError.Protocol.name), dao.recentAttempts().map { it.errorType })
+
+            val batch = waitingBatch()
+            ShadowSystemClock.advanceBy(Duration.ofMinutes(10))
+            assertEquals(ListenableWorker.Result.success(), runWorker(app, batch))
+            assertEquals(1, calls.count { it == TranscribeSource.Local })
+            assertEquals("Done", dao.segment(1).status)
+            assertEquals("已转写", dao.linesForRedo(1).single().text)
+        }
+    }
+
+    @Test fun screenOffCloudRoundLeavesPinnedLocalImportForBatch() = runBlocking {
+        withWorkerRunner(cloudError = null) { app, calls ->
+            val dao = app.database.transcribe()
+            insert(app.database, id = 1, source = TranscribeSource.Local)
+            insert(app.database, id = 2)
+            scheduler.segmentSaved(2000)
+            assertEquals(ListenableWorker.Result.success(), runWorker(app, infos().single()))
+            assertEquals(listOf(TranscribeSource.Custom), calls)
+            assertEquals("Pending", dao.segment(1).status)
+            assertEquals(0, dao.segment(1).attempts)
+            assertEquals("Done", dao.segment(2).status)
+
+            val batch = waitingBatch()
+            ShadowSystemClock.advanceBy(Duration.ofMinutes(10))
+            assertEquals(ListenableWorker.Result.success(), runWorker(app, batch))
+            assertEquals(listOf(TranscribeSource.Custom, TranscribeSource.Local), calls)
+            assertEquals("Done", dao.segment(1).status)
+        }
+    }
+
+    @Test fun screenOffLocalDefaultEnqueuesDelayedNonExpeditedBatch() = runBlocking {
+        installLocalModel()
+        settings.setSource(TranscribeSource.Local)
+        assertTrue(settings.ready.value)
+        scheduler.segmentSaved(1000)
+        assertEquals(infos().single().id, waitingBatch().id)
+    }
+
+    @Test fun screenOnCloudFailureFallsBackInSameRound() = runBlocking {
+        power(true, false)
+        withWorkerRunner(AsrError.Protocol) { app, calls ->
+            insert(app.database, id = 1)
+            scheduler.segmentSaved(1000)
+            assertEquals(ListenableWorker.Result.success(), runWorker(app, infos().single()))
+            assertEquals(listOf(TranscribeSource.Custom, TranscribeSource.Local), calls)
+            assertEquals("Done", app.database.transcribe().segment(1).status)
+            assertTrue(manager.getWorkInfosByTag(TranscribeScheduler.BATCH_TAG).get().isEmpty())
+        }
+    }
+
+    private fun installLocalModel() {
+        val model = LocalModels.cpu
+        val dir = LocalModels.directory(context, model).apply { mkdirs() }
+        RandomAccessFile(File(dir, model.modelName), "rw").use { it.setLength(model.modelBytes) }
+        File(dir, "tokens.txt").writeText("test")
+        File(dir, "verified").writeText(model.modelHash)
+    }
+
+    private suspend fun withWorkerRunner(cloudError: AsrError?,
+                                         check: suspend (ResoundApp, List<TranscribeSource>) -> Unit) {
+        settings.setSource(TranscribeSource.Custom)
+        settings.saveCustom("https://example.com/v1", "test-model")
+        installLocalModel()
+        assertTrue(settings.ready(TranscribeSource.Local))
+        val calls = mutableListOf<TranscribeSource>()
+        val provider = object : SourceAsrProvider {
+            override suspend fun recognize(audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit): AsrResult =
+                error("必须按来源调用转写")
+
+            override suspend fun recognize(source: TranscribeSource, audio: AsrAudio, key: String,
+                                           beforeAudio: suspend () -> Unit): AsrResult {
+                calls += source
+                if (source == TranscribeSource.Custom) {
+                    beforeAudio()
+                    if (cloudError != null) throw AsrException(cloudError)
+                }
+                return AsrResult(listOf(AsrSentence(0, 1000, "已转写", null)), 1000, null)
+            }
+        }
+        val database = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java)
+            .setDriver(AndroidSQLiteDriver()).allowMainThreadQueries().build()
+        // 运行真实 Worker 和流水线，只替换数据库与转写服务，避免启动录音等无关组件。
+        val app = ResoundApp()
+        ReflectionHelpers.callInstanceMethod<Unit>(app, "attachBaseContext", ClassParameter.from(Context::class.java, context))
+        ReflectionHelpers.setField(app, "captureDatabase", lazyOf(database))
+        ReflectionHelpers.setField(app, "transcribeScheduler", scheduler)
+        ReflectionHelpers.setField(app, "transcribeRunner", TranscribeRunner(database.transcribe(), provider, { "test-key" }, { _, _ -> },
+            defaultSource = { settings.queueSource }, localFallbackReady = { settings.ready(TranscribeSource.Local) }))
+        AppGraph.transcribeSettings = settings
+        try { check(app, calls) }
+        finally { app.scope.cancel(); database.close() }
+    }
+
+    private suspend fun insert(database: CaptureDatabase, id: Long, source: TranscribeSource? = null) {
+        val audio = File.createTempFile("batch126", ".ogg", context.cacheDir)
+        database.capture().segment(SegmentEntity(id = id, startAt = id * 1000, endAt = id * 1000 + 1000,
+            sourceId = if (source == null) "mic" else "import", path = audio.path, sizeBytes = 0, asrSource = source?.name))
+    }
+
+    private suspend fun runWorker(app: ResoundApp, info: WorkInfo): ListenableWorker.Result {
+        specs.setState(WorkInfo.State.RUNNING, info.id.toString())
+        return TestListenableWorkerBuilder<TranscribeWork>(app).setId(info.id).setInputData(spec(info.id).input)
+            .setTags(info.tags.toList()).build().doWork()
+    }
+
+    private fun waitingBatch(): WorkInfo {
+        val batch = manager.getWorkInfosByTag(TranscribeScheduler.BATCH_TAG).get().single { !it.state.isFinished }
+        val work = spec(batch.id)
+        assertFalse(work.expedited)
+        assertEquals(CaptureTuning.BATCH_DELAY_MS, work.initialDelay)
+        assertTrue(work.input.getBoolean(TranscribeWork.BATCHED, false))
+        return batch
     }
 
     @Test fun screenOnEnqueuesImmediately() = runBlocking {

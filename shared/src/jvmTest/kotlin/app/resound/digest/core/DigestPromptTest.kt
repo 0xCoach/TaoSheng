@@ -55,13 +55,16 @@ class DigestPromptTest {
         assertEquals("某人", DigestPrompt.speaker(lines[0]))
     }
 
-    @Test fun attributionDefaultsToCertainForOldAndUnknownValues() {
-        val (_, items) = parse("""{"events":[{"from":1,"to":4}],"items":[
-            {"line":1,"category":"决定","content":"甲","attribution":"明确"},
+    @Test fun attributionFollowsEvidenceLineNotModelClaim() {
+        val mixed = lines.mapIndexed { i, line ->
+            when (i) { 0 -> line.copy(speakerName = "我"); 1 -> line.copy(voiceInputJson = "{}"); else -> line }
+        }
+        val (_, items) = DigestPrompt.parse("""{"events":[{"from":1,"to":4}],"items":[
+            {"line":1,"category":"决定","content":"甲","attribution":"不确定"},
             {"line":2,"category":"灵感","content":"乙","attribution":"不确定"},
-            {"line":3,"category":"知识","content":"丙"},
-            {"line":4,"category":"关键信息","content":"丁","attribution":"未知"}]}""")
-        assertEquals(listOf(false, true, false, false), items.map { it.attributionUncertain })
+            {"line":3,"category":"知识","content":"丙","attribution":"明确"},
+            {"line":4,"category":"关键信息","content":"丁"}]}""", mixed, zone)
+        assertEquals(listOf(false, false, true, true), items.map { it.attributionUncertain })
     }
 
     @Test fun normalJsonMapsIdsAndUsesFirstStartAndMaximumEnd() {
@@ -83,7 +86,7 @@ class DigestPromptTest {
         assertEquals(listOf(DigestPrompt.ParsedItem(
             eventIndex = 0, category = "待办", kind = "行动", content = "提交方案",
             dueText = "2026-10-28 14:00", dueAt = Instant.parse("2026-10-28T06:00:00Z").toEpochMilli(),
-            who = "小王", lineId = 114L,
+            who = "小王", lineId = 114L, attributionUncertain = true,
         )), items)
     }
 

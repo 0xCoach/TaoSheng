@@ -130,7 +130,7 @@ class OfficialDigestTiming237Test {
         val template = java.io.File("src/main/assets/prompts/digest.md").readText()
         val fingerprint = java.security.MessageDigest.getInstance("SHA-256").digest(template.toByteArray()).toHexString()
         // 内置模板的规则和 JSON 示例一起校验。
-        assertEquals("da814b2fbe8ed3aa7a9ce0fac203435afcd8e0a588a074965d2d05b915f2905a", fingerprint)
+        assertEquals("de117e5fe91745972c2ba5e36835ddd230adfc31f9b18ef2d25c75050f2d10cf", fingerprint)
         val values = StrategyValues(switches = mapOf("sampling" to kotlinx.serialization.json.JsonPrimitive("deterministic")))
         val policy = StrategyProvider({ StrategyValues() }, {
             mapOf("digest" to StrategyVersion("sampling-test", "rollout", values))

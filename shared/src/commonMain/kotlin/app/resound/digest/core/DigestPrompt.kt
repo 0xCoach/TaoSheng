@@ -128,8 +128,9 @@ object DigestPrompt {
         val attributionUncertain: Boolean = false,
     )
 
-    internal fun attributionUncertain(row: JSONObject, source: TranscriptLineData?): Boolean =
-        row.optString("attribution") == "不确定" && source?.speakerName != "我" && source?.voiceInputJson.isNullOrBlank()
+    /** 归属只看依据行：认出是负责人或来自语音输入才算明确。模型自报的归属不可靠，不采用。 */
+    internal fun attributionUncertain(source: TranscriptLineData?): Boolean =
+        source == null || (source.speakerName != "我" && source.voiceInputJson.isNullOrBlank())
 
     val CATEGORIES = setOf("待办", "约定", "备忘", "灵感", "关键信息", "决定", "知识")
     internal val NO_ITEMS_SCENES = setOf("媒体")
@@ -219,7 +220,7 @@ object DigestPrompt {
                     category == "待办" || !requireEvidence || DigestEvidence.named(name, lines.slice(events[eventIndex].first.let { (it.first - 1) until it.last }), unseparated)
                 },
                 lineId = source?.id,
-                attributionUncertain = attributionUncertain(it, source),
+                attributionUncertain = attributionUncertain(source),
             )
         }
         return parsedEvents to items

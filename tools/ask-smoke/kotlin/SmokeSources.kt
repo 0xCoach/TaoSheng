@@ -3,6 +3,8 @@ package app.resound.smoke
 import android.content.Context
 import app.resound.ask.*
 import app.resound.ask.core.*
+import app.resound.ask.sources.androidSourceCatalog
+import app.resound.net.Obj
 import app.resound.context.LocalSituationLookup
 import app.resound.data.*
 import app.resound.location.LocationSettings
@@ -46,7 +48,7 @@ internal class SmokeSources(
     private val resolver = PlaceResolver(context, db.places(), LocationSettings(context))
     private val situation = LocalSituationLookup(location, db.location()::betweenNow, resolver::cached, db.envSound()::between,
         zone = { zone }, io = Dispatchers.IO, pointBounds = {
-            db.readSql("SELECT MIN(at),MAX(at) FROM location_points") {
+            db.readSql("SELECT (SELECT MIN(at) FROM location_points),(SELECT MAX(at) FROM location_points)") {
                 if (it.step() && !it.isNull(0)) it.getLong(0) to it.getLong(1) else null
             }
         })
@@ -56,17 +58,14 @@ internal class SmokeSources(
     val queries = JSONArray()
     suspend fun search(name: String, args: JSONObject, sources: MutableList<AskSource>): JSONObject {
         val before = sources.size
-        val result = if (name == AskDataSource.screen.tool) JSONObject(usage.execute(args.toString(), sources))
-            else tools.execute(name, args, sources)
+        val result = JSONObject(catalog.executeTool(name,Obj(args.toString()),sources).toString())
         val count = listOf("results", "totals", "sessions", "devicePlayback").sumOf { result.optJSONArray(it)?.length() ?: 0 }
         queries.put(JSONObject().put("tool", name).put("count", count).put("args", args)
             .put("sources", JSONArray(AskCitations.encode(sources.drop(before)))))
         return result
     }
-    val prefetch = AskPrefetch(::search, { question, from, until -> usage.matchesApp(question, from, until) {
-        '.' in question || dao.names().any { it.name.isNotBlank() && question.contains(it.name, true) }
-    } }, location, { type ->
-        if (type != AskDataSource.screen) status.read(type) else {
+    private suspend fun planningStatus(type: AskDataSource): AskPlanningStatus {
+        return if (type != AskDataSource.screen) status.read(type) else {
             val reason = when {
                 !flags.getBoolean("includeAppPlayback") -> "privacy_off"
                 !settings.enabled.value -> "disabled"
@@ -76,5 +75,23 @@ internal class SmokeSources(
                 Instant.ofEpochMilli(it).atZone(zone).toLocalDate().toString()
             })
         }
-    }, { date })
+    }
+    val catalog = androidSourceCatalog(db, TimeZone.of(zone.id),
+        { name, args, refs ->
+            if (name == AskDataSource.screen.tool) Obj(usage.execute(args.toString(),refs))
+            else Obj(tools.execute(name,JSONObject(args.toString()),refs).toString())
+        }, ::planningStatus, usage,
+        situation::dayStays, { if (location()) null else MissingReason.disabled }, {
+            val stored = flags.optJSONObject("night")?.optJSONObject("settings")?.optString("value")
+            val night = stored?.let(::JSONObject)
+            when {
+                night?.optBoolean("enabled") != true -> MissingReason.disabled
+                !night.optBoolean("includeInPush",true) -> MissingReason.privacy_off
+                else -> null
+            }
+        }, { if (flags.optJSONObject("env-sound")?.optJSONObject("enabled")?.optBoolean("value") == true) null else MissingReason.disabled },
+        { flags.optJSONObject("env-sound")?.optJSONObject("showInSummaries")?.optBoolean("value", true) ?: true })
+    val prefetch = AskPrefetch(::search, { question, from, until -> usage.matchesApp(question, from, until) {
+        '.' in question || dao.names().any { it.name.isNotBlank() && question.contains(it.name, true) }
+    } }, location, ::planningStatus, catalog, { date })
 }

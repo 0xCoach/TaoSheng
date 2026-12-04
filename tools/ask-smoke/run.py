@@ -63,7 +63,8 @@ def match(case, row):
         if not isinstance(plan, dict) or plan.get("followUp") != exp["followUp"]:
             issues.append("追问判断")
     if row.get("mode") == "Tools":
-        evidence = [*row["initialSources"], *(source for q in row["queries"] for source in q["sources"])]
+        evidence = [*row["initialSources"], *row.get("toolEvidence", []),
+                    *(source for q in row["queries"] for source in q["sources"])]
         known = {(s["kind"], s["id"], s["quote"]) for s in evidence}
         if any((s["kind"], s["id"], s["quote"]) not in known for s in row["sources"]):
             issues.append("引用不在本轮各次查询或已核实的历史出处中")
@@ -82,6 +83,28 @@ def match(case, row):
     elif row["sources"]:
         issues.append("意外引用")
     return issues
+
+
+def source_scores(cases, rows, checks):
+    scores = {}
+    for case, row, check in zip(cases, rows, checks, strict=True):
+        if "question" not in case:
+            continue
+        tags = case.get("sources")
+        if tags is None:
+            tags = [q.get("args", {}).get("source") or q["tool"] for q in row["queries"]]
+        if not isinstance(tags, list) or not all(isinstance(tag, str) and tag for tag in tags):
+            raise ValueError("题目 sources 应为来源 id 数组")
+        aliases = dict(search_lines="lines", search_events="events", list_items="items", find_things="things",
+                       apps_during="screen", semantic_search="semantic", get_day="events")
+        for tag in {aliases.get(tag, tag) for tag in tags} or {"no_lookup"}:
+            group = scores.setdefault(tag, dict(questions=0, passed=0, failed=[]))
+            group["questions"] += 1
+            if check["issues"]:
+                group["failed"].append(case["id"])
+            else:
+                group["passed"] += 1
+    return scores
 
 
 def verify(directory, suite, db, cli, model=None):
@@ -151,6 +174,7 @@ def verify(directory, suite, db, cli, model=None):
     results = []
     for case, row in zip(cases, rows):
         results.append(dict(id=case["id"], expect=case["expect"], issues=match(case, row)))
+    save(directory / "source-stats.json", source_scores(cases, rows, results))
     save(directory / "checks.json", results)
     failed = [r["id"] for r in results if r["issues"]]
     report = ["# 问问联调", "", f"运行 {directory.name}", "", f"程序初判 {len(cases)-len(failed)}/{len(cases)}（含整理）。",
@@ -164,7 +188,7 @@ def verify(directory, suite, db, cli, model=None):
 def replay(directory, config):
     save(directory / "run.json", config)
     print(f"开始 {directory.name}", flush=True)
-    gradle = dict(os.environ, TS_ASK_SMOKE_RUN=directory.name)
+    gradle = dict(os.environ, TS_ASK_SMOKE_ROOT=str(directory.parent), TS_ASK_SMOKE_RUN=directory.name)
     with (directory / "gradle.log").open("w") as log:
         subprocess.run([REPO / "gradlew", *(["--offline"] if "group" in config else []), "-Dorg.gradle.daemon.registry.base=/tmp/tsv-gradle",
                         "-PskipSigningSecrets=true", ":app:testDebugUnitTest", "--tests",

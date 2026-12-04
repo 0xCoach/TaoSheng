@@ -9,10 +9,7 @@ from contextlib import closing
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PRIVATE = HERE / "private"
-TABLES = {"transcript_lines", "memory_events", "memory_items", "screen_events",
-          "screen_app_names", "screen_pull_state", "screen_coverage_gaps", "playback_rows",
-          "location_points", "location_places"}
+PRIVATE = Path(os.getenv("TS_ASK_SMOKE_ROOT", Path.home() / "Developer/taosheng-testdata/ask-smoke")).resolve()
 
 
 def latest(root):
@@ -28,6 +25,8 @@ def prepare(root):
         raise ValueError("最新恢复点已加密")
     schemas = HERE.parents[1] / "shared/schemas/app.resound.data.CaptureDatabase"
     schema = json.loads(max(schemas.glob("*.json"), key=lambda f: int(f.stem)).read_bytes())["database"]
+    exempt = json.loads((HERE.parents[1] / "app/src/test/resources/ask-source-exempt.json").read_bytes())
+    tables = {e["tableName"] for e in schema["entities"]} - exempt.keys() - {"embeddings", "lines_fts", "items_fts", "events_fts"}
     tmp = PRIVATE / "snapshot.building"
     tmp.unlink(missing_ok=True)
     with closing(sqlite3.connect(tmp)) as db, db:
@@ -52,12 +51,12 @@ def prepare(root):
             with zipfile.ZipFile(path) as archive:
                 if state:
                     settings = json.loads(archive.read("settings.json"))
-                    flags = {group: settings.get(group, {}) for group in ("screen-time", "location", "playback-title")}
+                    flags = {group: settings.get(group, {}) for group in ("screen-time", "location", "playback-title", "env-sound", "night")}
                     flags["includeAppPlayback"] = settings.get("digest", {}).get("includeAppPlayback", {}).get("value", True)
                 for line in archive.open("rows.jsonl"):
                     row = json.loads(line)
                     table = row["table"]
-                    if table not in TABLES:
+                    if table not in tables:
                         continue
                     values = row["values"]
                     # 快照只重放原话，排除输入法附带的窗口与前后文。

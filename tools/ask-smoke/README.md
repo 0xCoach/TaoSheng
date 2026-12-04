@@ -6,7 +6,7 @@
 
 用 `python3 tools/ask-smoke/snapshot.py ~/Developer/taosheng-testdata` 选择时间戳最新的恢复点。脚本核对各对象的 SHA-256，按当前 Room 结构建立查询库，仅解包所需表和开关。运行时使用副本，按 App 的 SQL 重建全文索引，不读取音频、备份密钥和输入法关联窗口。
 
-在已忽略的 `tools/ask-smoke/private/questions.json` 填写 `ask`、`digest` 两个数组。问问题含唯一的 `id`、`question`、`expect`。需要连续对话时，`after` 指向前面一题，运行器载入该会话的真实历史与出处。整理题填 `id`、同一片段的 `lineIds` 和期望标签。选定片段长度应在联调草稿的批次上限以内。
+下文的 `private/` 指私有工作目录，默认为 `~/Developer/taosheng-testdata/ask-smoke/`，可用 `TS_ASK_SMOKE_ROOT` 指向另一份私有副本。在该目录的 `questions.json` 填写 `ask`、`digest` 两个数组。问问题含唯一的 `id`、`question`、`expect`。需要连续对话时，`after` 指向前面一题，运行器载入该会话的真实历史与出处。整理题填 `id`、同一片段的 `lineIds` 和期望标签。选定片段长度应在联调草稿的批次上限以内。
 
 | 期望字段 | 用途 |
 | --- | --- |
@@ -74,3 +74,9 @@ python3 tools/ask-smoke/run.py --group-250 E
 python3 tools/ask-smoke/run.py --group-250 F
 python3 tools/ask-smoke/run.py --group-250 G
 ```
+
+## 按来源核对问问结果
+
+每道问问题可附 `"sources": ["sleep", "footprints"]`，使用目录里的稳定 id。一题涉及多个来源时，每组各记一次。未标注的旧题按实际查询归类，无查询计入 `no_lookup`。每次核验在运行目录生成 `source-stats.json`，列出各组题数、通过数及失败题号。
+
+纯离线排查在私有目录的独立运行子目录中放入 `snapshot.db`、`snapshot.json`、`questions.json` 和内容为 `{"localEvidence":true}` 的 `run.json`。设置 `TS_ASK_SMOKE_ROOT` 指向私有目录，`TS_ASK_SMOKE_RUN` 指向子目录名，运行 `./gradlew --offline :app:testDebugUnitTest --tests '*AskSmoke247Test'`。程序在临时数据库副本上重建索引，输出该题预查资料的出处到 `local-evidence.json`。用 `followUpTo` 指定已知上下文的上题 id，`replay:false` 可将上题仅作为上下文。此模式不创建模型客户端，适合核对检索和出处；问答质量另用冻结留出题验收。

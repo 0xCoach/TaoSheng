@@ -8,6 +8,7 @@ import androidx.sqlite.driver.AndroidSQLiteDriver
 import app.resound.ask.*
 import app.resound.ask.core.*
 import app.resound.data.CaptureDatabase
+import app.resound.data.HistoryBounds
 import app.resound.data.executeSql
 import app.resound.search.SearchIndex
 import app.resound.digest.DigestPrompt
@@ -36,7 +37,8 @@ import java.time.Instant
 @Config(sdk = [29], manifest = Config.NONE, application = Application::class)
 class AskSmoke247Test {
     @Test fun replay() {
-        val root = File("../tools/ask-smoke/private").canonicalFile
+        val root = (System.getenv("TS_ASK_SMOKE_ROOT")?.let(::File)
+            ?: File(System.getProperty("user.home"), "Developer/taosheng-testdata/ask-smoke")).canonicalFile
         val run = System.getenv("TS_ASK_SMOKE_RUN")
         assumeTrue(run != null)
         val dir = File(root, requireNotNull(run)).canonicalFile
@@ -46,9 +48,12 @@ class AskSmoke247Test {
         val context = RuntimeEnvironment.getApplication()
         val oldZone = java.util.TimeZone.getDefault()
         java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(snapshot.getString("zone")))
-        val working = File(dir, "snapshot.db")
+        val snapshotDb = File(dir, "snapshot.db")
+        val working = if (config.optBoolean("localEvidence"))
+            File.createTempFile("evidence-", ".db", dir).also { snapshotDb.copyTo(it, overwrite = true) }
+        else snapshotDb
         val db = Room.databaseBuilder(context, CaptureDatabase::class.java, working.absolutePath)
-            .allowMainThreadQueries().setDriver(AndroidSQLiteDriver()).build()
+            .allowMainThreadQueries().setDriver(AndroidSQLiteDriver()).addMigrations(*CaptureDatabase.MIGRATIONS).addCallback(HistoryBounds.callback).build()
         try {
             runBlocking {
                 // 日卷不含派生的全文索引，用 App 的建索引 SQL 恢复，否则带关键词的题会全空。
@@ -57,12 +62,30 @@ class AskSmoke247Test {
                 db.useWriterConnection { connection ->
                     connection.immediateTransaction { indexSql.forEach { connection.executeSql(it) } }
                 }
+                if (config.optBoolean("localEvidence")) {
+                    val data = SmokeSources(context, db, File("src/main/assets/prompts"),snapshot)
+                    val questions = JSONObject(File(dir,"questions.json").readText()).getJSONArray("ask").objects()
+                    val byId = questions.associateBy { it.getString("id") }
+                    val rows = JSONArray()
+                    for (case in questions.filter { it.optBoolean("replay", true) }) {
+                        val question = case.getString("question")
+                        val previous = byId[case.optString("followUpTo")]?.getString("question")
+                        val evidence = if (previous == null) data.prefetch.read(question,null)
+                            else data.prefetch.core.readFollowing(question,previous,null)
+                        rows.put(JSONObject().put("id",case.getString("id"))
+                            .put("sources",JSONArray(AskCitations.encode(evidence.sources))))
+                    }
+                    File(dir,"local-evidence.json").writeText(rows.toString())
+                    return@runBlocking
+                }
                 val direct = config.getString("strategy") == "deepseek"
                 val service = if (direct) null else SmokeService(config).also { it.start() }
                 val ownClient = if (direct) LlmClient() else null
                 val key = if (direct) File(System.getProperty("user.home"), ".config/resound/deepseek.key").readText().trim() else ""
                 val preset = LlmPreset("deepseek", "DeepSeek", "https://api.deepseek.com", "deepseek-flash")
-                val definitions = AskDefinitions.json()
+                val assets = File("src/main/assets/prompts")
+                val data = SmokeSources(context, db, assets, snapshot)
+                val definitions = data.catalog.definitions()
                 // 用合成消息检查传输，准备失败不占用留出题的唯一运行机会。
                 val ping = JSONArray().put(JSONObject().put("role", "user").put("content", "回复一个好字。"))
                 ownClient?.streamChat(preset, key, ping, JSONArray(), {}, { _, _ -> })
@@ -72,8 +95,6 @@ class AskSmoke247Test {
                     service!!.chat("ask", ping)
                 }
                 var incompatible = false
-                val assets = File("src/main/assets/prompts")
-                val data = SmokeSources(context, db, assets, snapshot)
                 val suite = JSONObject(File(dir, "questions.json").readText())
                 val histories = mutableMapOf<String, List<AskMessage>>()
                 val output = File(dir, "observations.jsonl")
@@ -97,6 +118,7 @@ class AskSmoke247Test {
                     val idsBefore = service?.requestIds?.size ?: 0
                     var modelCalls = 0
                     var toolCalls = 0
+                    var toolEvidence: List<AskSource> = emptyList()
                     var input = 0L
                     var generated = 0L
                     var directPrefetch = incompatible
@@ -117,21 +139,22 @@ class AskSmoke247Test {
                         else replies.put(reply.content)
                         AskReply(reply)
                     }, definitions, { name, args, sources ->
+                        toolEvidence = sources
                         toolCalls++
                         data.search(name, JSONObject(args), sources).toString()
                     }, { p, c -> input += p; generated += c },
                         mode = { if (direct && !incompatible) AskMode.Tools else AskMode.Prefetch },
                         markFallback = { _, actual -> directPrefetch = true; if (actual) incompatible = true },
                         prefetch = data.prefetch::read, adaptivePrefetch = { if (direct) null else data.prefetch.core },
-                        resolveStrategy = { strategy }, planningChanged = { planning = it }, observeOutcome = { outcome = it })
+                        resolveStrategy = { strategy }, planningChanged = { planning = it }, observeOutcome = { outcome = it }, catalogReader = data.prefetch.core)
                     lateinit var answer: AskEngineCore.Update
                     val system = DigestPrompt.system(File(assets, "ask.md").readText(), data.date, "涛声")
-                        .replace("{{TODAY}}", data.date.toString())
+                        .replace("{{SOURCES}}", data.catalog.description).replace("{{TODAY}}", data.date.toString())
                     var initial = emptyList<AskSource>()
                     val start = System.nanoTime()
                     fun elapsed() = (System.nanoTime() - start) / 1_000_000
                     try {
-                        engine.answerWithContext(system, history, question, { AskContextReader(db).followUp(history, it)?.also { ctx -> initial = ctx.sources } }) {
+                        engine.answerWithContext(system, history, question, { AskContextReader(db,data.catalog).followUp(history, it)?.also { ctx -> initial = ctx.sources } }) {
                             if (firstText == null && it.text.isNotBlank()) firstText = elapsed()
                             answer = it
                         }
@@ -158,6 +181,7 @@ class AskSmoke247Test {
                     val row = JSONObject().put("id", id).put("question", question).put("plans", plans)
                         .put("modelReplies", replies)
                         .put("queries", JSONArray(queries)).put("answer", answer.text).put("sources", JSONArray(sources))
+                        .put("toolEvidence", JSONArray(AskCitations.encode(toolEvidence)))
                         .put("mode", answer.mode.name).put("initialSources", JSONArray(AskCitations.encode(initial)))
                         .put("requestIds", JSONArray(ids)).put("metrics", metrics).put("localOutcome", outcome)
                         .put("report", label ?: JSONObject.NULL).put("error", answer.error ?: JSONObject.NULL)

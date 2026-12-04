@@ -67,9 +67,12 @@ suspend fun MemoryDao.saveDigest(
 
 private val knowledgeCategories = setOf("灵感", "关键信息", "决定", "知识")
 
+/** 记录类和备忘彼此去重：同一内容常被同时写成备忘、关键信息和知识。 */
+private val recordGroup = knowledgeCategories + "备忘"
+
 private fun dedupeGroup(category: String) = when (category) {
     "待办", "约定" -> "待办"
-    in knowledgeCategories -> category
+    in recordGroup -> "记录"
     else -> null
 }
 
@@ -77,7 +80,7 @@ private fun dedupeGroup(category: String) = when (category) {
 internal suspend fun MemoryDao.insertDistinctDigestItems(rows: List<MemoryItemEntity>, oldEvents: Set<Long>, at: Long) {
     if (rows.isEmpty()) return
     val groups = rows.mapNotNull { dedupeGroup(it.category) }.toSet()
-    val existing = groups.flatMap { if (it == "待办") unfinishedForDigest() else unfinishedOfCategory(it) } +
+    val existing = groups.flatMap { if (it == "待办") unfinishedForDigest() else recordGroup.flatMap { c -> unfinishedOfCategory(c) } } +
         ignoredForDigest(at - 60L * 86_400_000)
     val kept = distinctDigestItems(rows, existing.filter { it.eventId !in oldEvents }, ::confirmAttribution)
     if (kept.isNotEmpty()) insertItems(kept)
@@ -94,11 +97,14 @@ internal suspend fun distinctDigestItems(
     }
     for (row in existing) index(row)?.add(TodoDedupe.Todo(row.content, row.dueAt), row)
     val confirmed = mutableSetOf<MemoryItemEntity>()
-    val kept = rows.filter { row ->
+    // 备忘与记录类重复时保留记录类：先比记录类，备忘最后比。输出仍按原顺序。
+    val keptIndices = rows.indices.sortedBy { rows[it].category == "备忘" }.filter { i ->
+        val row = rows[i]
         val match = index(row)?.findOrAdd(TodoDedupe.Todo(row.content, row.dueAt), row)
         if (match != null && match.attributionUncertain && !row.attributionUncertain) confirmed += match
         match == null
-    }
+    }.toSet()
+    val kept = rows.filterIndexed { i, _ -> i in keptIndices }
     for (row in existing) if (row in confirmed) confirmExisting(row.id)
     return kept.map { if (it in confirmed) it.copy(attributionUncertain = false) else it }
 }

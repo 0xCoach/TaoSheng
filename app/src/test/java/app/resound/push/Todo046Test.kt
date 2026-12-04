@@ -128,22 +128,23 @@ class Todo046Test {
         assertTrue(dao.itemIncludingDeleted(promise.id)!!.attributionUncertain)
     }
 
-    @Test fun knowledgeDuplicatesCombineAttributionWithinCategoryAndAcrossBatches() = runBlocking {
-        val categories = listOf("灵感", "关键信息", "决定", "知识")
-        val rows = categories.map { category ->
+    @Test fun recordDuplicatesAcrossCategoriesKeepOneAndMemoLosesToRecords() = runBlocking {
+        val categories = listOf("灵感", "关键信息", "决定", "知识", "备忘")
+        val memo = item(0, "备忘", "Pending").copy(content = "沿河修一条步道", attributionUncertain = true)
+        val records = categories.dropLast(1).map { category ->
             item(0, category, "Pending").copy(content = "沿河修一条步道", attributionUncertain = true)
         }
         suspend fun save(batch: List<MemoryItemEntity>) =
             dao.saveDigest(emptyList(), { batch }, emptyList(), at)
-        save(rows + rows + rows.first().copy(attributionUncertain = false))
-        val first = dao.itemsByCategory(categories).first().associateBy { it.category }
-        assertEquals(categories.size, dao.itemsByCategory(categories).first().size)
-        assertFalse(first.getValue("灵感").attributionUncertain)
-        assertTrue(first.getValue("知识").attributionUncertain)
-        save(rows.map { it.copy(attributionUncertain = false) })
+        // 备忘排在最前也让位给记录类；同批里明确的重复项把已保留项确认为明确。
+        save(listOf(memo) + records + records + records.first().copy(attributionUncertain = false))
+        val first = dao.itemsByCategory(categories).first()
+        assertEquals(listOf("灵感"), first.map { it.category })
+        assertFalse(first.single().attributionUncertain)
+        // 跨批次：已有记录类时，新的同内容备忘和其他类别都不再新增。
+        save(listOf(memo.copy(attributionUncertain = false)) + records)
         val after = dao.itemsByCategory(categories).first()
-        assertEquals(first.values.map { it.id }.toSet(), after.map { it.id }.toSet())
-        assertTrue(after.none { it.attributionUncertain })
+        assertEquals(first.map { it.id }, after.map { it.id })
     }
 
     @Test fun redigestAndMergeNeverReviveDeletedOrOverwriteEdits() = runBlocking {

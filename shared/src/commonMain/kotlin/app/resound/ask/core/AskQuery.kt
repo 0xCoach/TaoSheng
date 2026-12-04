@@ -25,8 +25,9 @@ data class AskQuery(
             val id = raw.optString("source", raw.optString("type"))
             fun reject(field: String): Nothing? { dropped(id, field); return null }
             if (id !in ids) return reject("source")
-            fun endpoint(key: String) = if (raw.isNull(key)) null else raw.opt(key) as? String
-                ?: throw IllegalArgumentException(key)
+            // 空字符串与省略相同，表示不限时间。
+            fun endpoint(key: String) = if (raw.isNull(key)) null else (raw.opt(key) as? String
+                ?: throw IllegalArgumentException(key)).trim().ifEmpty { null }
             val range = try {
                 AskRange(endpoint("from"),endpoint("to")).also { require(it.start(zone) < it.end(zone)) }
             } catch (_: IllegalArgumentException) { return reject("range") }

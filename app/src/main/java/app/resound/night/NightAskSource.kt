@@ -70,22 +70,22 @@ internal fun SourceDatabase.sleep(access: () -> MissingReason?): AskSourceProvid
         }
         if (more) visitWeekReports(range,weekLookup,accept)
     }
-    fun records(weekLookup: Boolean = false, nights: MutableList<Obj>? = null) = RecordSource(info, zone, access, {
+    fun records(weekLookup: Boolean = false, listNights: Boolean = false, present: MutableSet<String>? = null) = RecordSource(info, zone, access, {
         db.readSql("SELECT max(day) FROM (SELECT date(max(date),'-1 day') day FROM nights WHERE kind='night' UNION ALL SELECT max(date) FROM nights WHERE kind='nap')") { if (it.step()) it.text(0).ifBlank { null } else null }
-    }) { range, accept ->
+    }, listRows = if (listNights) ({ RecordList { it.fields.takeIf { fields -> it.record.kind == "night" && fields.has("night") } } }) else null) { range, accept ->
         visit(range, weekLookup) { row ->
-            if (nights != null && row.record.kind == "night" && row.fields.has("night")) nights.add(row.fields)
+            if (present != null && row.record.kind == "night" && row.fields.has("night")) present.add(row.fields.getString("night"))
             accept(row)
         }
     }
     return object : AskSourceProvider by records() {
         override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage {
-            val nights = if (range.nightDates() && (range.from != null || range.to != null)) mutableListOf<Obj>() else null
-            val page = records(keywords.any { "周报" in it }, nights).query(range,keywords,limit,filters)
-            if (nights == null) return page
-            val calendar = missingCalendar(range,nights.map { it.getString("night") }.toSortedSet())
+            val present = if (range.nightDates() && (range.from != null || range.to != null)) sortedSetOf<String>() else null
+            val page = records(keywords.any { "周报" in it }, present != null, present).query(range,keywords,limit,filters)
+            if (present == null) return page
+            val calendar = missingCalendar(range,present)
             for (key in calendar.keys()) page.metadata.put(key,calendar.get(key))
-            return page.copy(listing = nights)
+            return page
         }
         override suspend fun stats(range: AskRange, filters: Obj): AskPage = sleepStats({ window, accept -> visit(window,false,accept) }, range)
         override suspend fun daySummary(day: kotlinx.datetime.LocalDate) =

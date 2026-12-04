@@ -53,6 +53,6 @@ private class PlaceList : DetailList {
         place.count++
     }
     override fun rows() = visits.map { (name, visits) ->
-        Obj().put("place",name).put("dates",Arr(visits.dates.toList())).put("count",visits.count)
+        AskListEntry(Obj().put("place",name).put("dates",Arr(visits.dates.toList())).put("count",visits.count))
     }
 }

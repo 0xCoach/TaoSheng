@@ -11,7 +11,8 @@ import kotlinx.coroutines.coroutineScope
  * source 是来源；status 表示找到、截断、未找到、不可用或重复。
  * queryId 标记实际执行的查询；repeated 的 repeatedOf 指向该编号，notice 提示下一步。
  * total 是已知的匹配总数，shown 是实际展示的明细行数（统计摘要算一行，附注不计）。
- * list 是标题清单，listComplete 表示清单是否齐全，与明细是否截断无关。
+ * list 是本次匹配清单。只有 ref 的条目指向 results 中同编号的明细。
+ * listComplete 表示清单是否齐全，与明细是否截断无关。
  * nextCursor 供继续读取明细，results 存放带 ref 的明细/统计及无 ref 的来源附注。
  */
 internal fun queryResult(source: String, status: String, results: Arr = Arr(), shown: Int = 0, total: Long? = null) =
@@ -28,9 +29,7 @@ internal class AskQueryBatch(
     val catalog = requireNotNull(reader.catalog)
     val calendar = AskQuestionTime.parse(question,reader.today())
     private val ids = catalog.providers.map { it.info.id }.toSet()
-    // 为完整清单保留实际所需的额外字符，后续补查沿用同一预算。
-    private var fullListSpace = 0
-    private val materialBudget get() = profile.evidenceChars + fullListSpace
+    private val materialBudget get() = profile.evidenceChars
     private var overviewSent = false
     private val counts = mutableMapOf<String,Int>()
     private data class QueryKey(
@@ -120,18 +119,12 @@ internal class AskQueryBatch(
                 }
             }
         }
-        if (page.data.has("list") && page.data.has("nextCursor")) {
-            val titles = Arr()
-            var length = 2L
-            val complete = collectTitlePages(page.data, "list", { row ->
-                length += row.toString().length + if (titles.length() == 0) 0 else 1
-                (length <= profile.evidenceChars / 2).also { fits -> if (fits) titles.put(row) }
-            }) { cursor -> fetch(Obj(args.toString()).put("cursor", cursor)).data }
-            page.data.put("list", titles).put("listComplete", complete &&
-                (page.data.isNull("total") || titles.length().toLong() == page.data.getLong("total")))
-        }
         return page
     }
+
+    private data class MaterialBlock(
+        val data: Obj, val titles: Arr?, val complete: Boolean, val state: String, val signal: Obj, val key: QueryKey,
+    )
 
     suspend fun collect(stage: String, queries: List<AskQuery>, context: AskContext?, onRead: () -> Unit = {}): AskContext {
         var base = context?.withinBudget(materialBudget) ?: AskContext("",emptyList())
@@ -165,13 +158,19 @@ internal class AskQueryBatch(
             }
             reads.map { it?.await() }
         }
-        // 先用整批可用空间分配摘录，避免多个来源依次追加时首个来源占满预算。
+        // 批量分配摘录时只计算清单外壳，等所有明细安置后再放清单。
         val prepared = pages.filterNotNull()
         val details = prepared.flatMap { page -> page.data.rows("results").filter { it.has("ref") } }
         val overhead = prepared.sumOf { page ->
-            page.data.toString().length - page.data.rows("results").filter { it.has("ref") }.sumOf { it.toString().length } + 10
+            val list = page.data.remove("list")
+            if (list != null) page.data.put("list",Arr())
+            val size = page.data.toString().length
+            page.data.put("list",list)
+            size - page.data.rows("results").filter { it.has("ref") }.sumOf { it.toString().length } + 30
         }
         fitQuotes(details, materialBudget - base.text.length - overhead)
+        val prefix = base.currentText
+        val blocks = mutableListOf<MaterialBlock>()
         val states = mutableListOf<Pair<AskQuery,Obj>>()
         for ((index,query) in selected.withIndex()) {
             val key = keys[index]
@@ -197,37 +196,22 @@ internal class AskQueryBatch(
             val notes = rows.filterNot { it.has("ref") }
             notes.forEach(output::put)
             val detail = rows.filter { it.has("ref") }
-            // 先保留明细所需空间，再从清单尾部收短；完整清单可以与截断的明细并存。
             val titles = block.optJSONArray("list")
-            if (titles != null && (query.source != "events" || query.mode == "stats")) {
-                val first = detail.firstOrNull()
-                val reserve = first?.let { Obj(it.toString()).put("quote",it.optString("quote").take(24)).toString().length + 12 } ?: 0
-                if (query.keepFullList) {
-                    fullListSpace += (candidate().text.length + reserve + 20 - materialBudget).coerceIn(0,titles.toString().length)
-                } else fitSourceList(block, materialBudget - candidate().text.length + titles.toString().length - reserve)
-                if (!block.getBoolean("listComplete")) state = "truncated"
-            } else if (titles != null) {
-                val reserve = detail.sumOf { it.toString().length + 1 }
-                var length = candidate().text.length.toLong() + reserve
-                if (titles.length() > 0 && length > materialBudget) {
-                    if (block.optBoolean("listComplete")) length++ // true 改为 false
-                    block.put("listComplete", false)
-                    state = "truncated"
-                    while (titles.length() > 0 && length > materialBudget) {
-                        length -= titles.remove(titles.length() - 1).toString().length
-                        if (titles.length() > 0) length--
-                    }
-                }
-            }
+            val complete = block.optBoolean("listComplete")
+            if (titles != null) block.put("list",Arr()).put("listComplete",false)
+            if (state == "found") block.put("status","truncated")
             val shellLength = candidate().text.length
             fitQuotes(detail, materialBudget - shellLength - 10)
             val refNumbers = mutableMapOf<AskSource, Int>()
+            val pageRefs = mutableMapOf<Int, Int>()
+            val listedDetails = if (titles == null) emptyMap() else detail.associateBy { it.getInt("ref") }
             refs.forEachIndexed { index, source -> refNumbers.getOrPut(source) { index + 1 } }
             val previousSizeAfterAdding = original.previousSizeAfterAdding()
             var previousSize = original.previousText.length
             var used = shellLength.toLong() - previousSize - if (previousSize == 0) 0 else 2
             for (row in detail) {
-                val source = page.refs.getOrNull(row.optInt("ref") - 1) ?: continue
+                val pageRef = row.optInt("ref")
+                val source = page.refs.getOrNull(pageRef - 1) ?: continue
                 val existing = refNumbers[source]
                 if (existing == null && refs.size - original.currentSources.size >= remaining) break
                 if (existing == null) previousSize = previousSizeAfterAdding(source)
@@ -236,6 +220,7 @@ internal class AskQueryBatch(
                 val suffix = if (previousSize == 0) 0 else previousSize + 2
                 if (used + suffix > materialBudget) break
                 output.put(row)
+                pageRefs[pageRef] = row.getInt("ref")
                 if (existing == null) {
                     refs += source
                     refNumbers[source] = refs.size
@@ -243,26 +228,62 @@ internal class AskQueryBatch(
             }
             val shown = output.length() - notes.size
             if (shown < detail.size) state = "truncated"
-            if (shown < detail.size && query.source == "events" && query.mode == "details" && titles != null) {
+            if (shown < detail.size && titles != null && query.source == "events" &&
+                query.filters.optBoolean("starred_only") && query.searchWords.isEmpty() && query.mode == "details") {
                 // 本轮预算可能在原页中途用尽。续页必须从最后展示的明细之后开始。
                 val cursor = if (shown == 0) null else catalog.execute(query.arguments().put("limit",shown),
                     mutableListOf()).opt("nextCursor")
                 block.put("nextCursor",cursor)
             }
-            block.put("status",state).put("shown",shown)
+            if (titles == null || state != "found") block.put("status",state)
+            block.put("shown",shown)
             val next = candidate()
+            val signal = Obj().put("source",query.source).put("status",state).put("queryId",id)
             if (next.text.length <= materialBudget) {
                 counts[query.source] = profile.maxItemsPerSource - remaining + refs.size - original.currentSources.size
                 base = next
+                val resolved = titles?.let { list ->
+                    val entries = List(list.length(),list::getJSONObject).mapNotNull { entry ->
+                        if (!entry.has("ref")) entry
+                        else {
+                            val pageRef = entry.getInt("ref")
+                            pageRefs[pageRef]?.let { Obj().put("ref",it) }
+                                ?: listedDetails[pageRef]?.let { row ->
+                                    Obj().apply {
+                                        for (field in row.keys() - setOf("ref","quote")) put(field,row.get(field))
+                                    }
+                                }
+                        }
+                    }
+                    Arr(entries)
+                }
+                blocks += MaterialBlock(block,resolved,complete && resolved?.length() == titles?.length(),state,signal,key)
             } else state = "truncated"
             val limit = query.effectiveLimit()
             val previous = executed[key]
             if (previous == null || limit > previous.limit || limit == previous.limit && previous.truncated)
                 executed[key] = Execution(id,limit,state == "truncated")
-            val signal = Obj().put("source",query.source).put("status",state).put("queryId",id)
+            signal.put("status",state)
             signals.put(signal)
             states += query to signal
         }
+        var remainingChars = materialBudget - base.text.length
+        for ((block,titles,complete,state,signal,key) in blocks) {
+            if (titles == null) continue
+            val shellLength = block.toString().length
+            val byRef = block.rows("results").filter { it.has("ref") }.associateBy { it.getInt("ref") }
+            block.put("list",titles).put("listComplete",complete)
+            fitSourceList(block, remainingChars + 2) { ref -> byRef[ref]?.optString("time") }
+            val finalState = if (state == "found" && !block.getBoolean("listComplete")) "truncated" else state
+            block.put("status",finalState)
+            signal.put("status",finalState)
+            val execution = executed[key]
+            if (execution?.id == block.getInt("queryId") && finalState == "truncated")
+                executed[key] = execution.copy(truncated = true)
+            remainingChars -= block.toString().length - shellLength
+        }
+        base = base.withCurrent((listOf(prefix) + blocks.map { it.data.toString() })
+            .filter(String::isNotEmpty).joinToString("\n"),base.currentSources)
         if (supplement && hasReads) supplementRounds++
         observed(stage,states)
         return base

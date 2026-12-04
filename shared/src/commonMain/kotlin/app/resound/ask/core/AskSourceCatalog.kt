@@ -29,7 +29,8 @@ data class AskRange(val from: String?, val to: String?) {
 }
 
 data class AskRecord(val source: AskSource, val fields: Obj = Obj())
-data class AskPage(val records: List<AskRecord>, val truncated: Boolean = false, val metadata: Obj = Obj(), val listing: List<Obj>? = null)
+data class AskListEntry(val fields: Obj, val source: AskSource? = null, val key: Pair<String, Long>? = null)
+data class AskPage(val records: List<AskRecord>, val truncated: Boolean = false, val metadata: Obj = Obj(), val listing: List<AskListEntry>? = null)
 
 interface AskSourceProvider {
     val info: AskSourceInfo
@@ -180,26 +181,14 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
                 .put("at", source.at).put("title", source.title.take(120)).put("quote", source.quote)
             materialFields(fields, zone, mode == "details" && source.kind in setOf("event","item"))
         }
-        // 预留外壳、引用、游标和重点标题的空间，真实长度仍在提交前校验。
-        val titles = Arr()
-        if (starredList && (missing == null || missing == "not_found")) result.put("list", titles).put("listComplete", false)
-        var fullListSpace = 0
-        page.listing?.let { entries ->
-            val list = Arr(entries.map { materialFields(it, zone) })
-            result.put("list",list).put("listComplete",true)
-            // 先给一条可引用明细留位，剩余空间优先保留跨时段的清单。
-            val reserve = rows.firstOrNull()?.let { Obj(it.toString()).put("quote", it.optString("quote").take(24)).toString().length } ?: 0
-            if (query.keepFullList) {
-                // 完整清单挤不下时，为清单和一条出处保留必要空间。
-                fullListSpace = (result.toString().length + reserve + 90 - 6000).coerceIn(0,list.toString().length)
-            } else fitSourceList(result, 6000 - result.toString().length + list.toString().length - reserve - 90)
-            if (!result.getBoolean("listComplete")) truncated = true
-        }
-        val available = 6000 + fullListSpace - result.toString().length - 60
-        fun reservedSize(row: Obj): Int {
+        // 只给清单外壳、最终状态和可能的游标留位，清单内容在明细之后分配。
+        page.listing?.let { result.put("list", Arr()).put("listComplete", false) }
+        val available = 6000 - result.toString().length - 60
+        val quoteReserve = if (rows.size == 1) 900 else 24
+        fun reservedSize(row: Obj, quoteLength: Int = quoteReserve): Int {
             val quote = row.opt("quote") as? String
-            row.put("quote",quote?.take(24))
-            val size = row.toString().length + 12 + (if (starredList) starTitle(row).toString().length + 1 else 0)
+            row.put("quote",quote?.take(quoteLength))
+            val size = row.toString().length + 12
             row.put("quote",quote)
             return size
         }
@@ -217,36 +206,43 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
                     put("notice","附加字段超出本页篇幅，仅展示摘要。")
                 }
                 size = reservedSize(row)
+                if (size > available) size = reservedSize(row,24)
             }
             if (reserved + size > available) break
             shortened = shortened || row !== full
             visible += row
             reserved += size
         }
-        val listSize = if (starredList) visible.sumOf { starTitle(it).toString().length + 1 } else 0
-        fitQuotes(visible, available - visible.size * 12 - listSize)
+        fitQuotes(visible, available - visible.size * 12)
+        val visibleRefs = mutableMapOf<AskSource, Int>()
         var shown = 0
         for ((record, row) in records.zip(visible)) {
             val previous = sources.indexOf(record.source)
-            row.put("ref", if (previous >= 0) previous + 1 else sources.size + 1)
+            val ref = if (previous >= 0) previous + 1 else sources.size + 1
+            row.put("ref", ref)
             output.put(row)
-            if (starredList) titles.put(starTitle(row))
+            visibleRefs[record.source] = ref
             if (previous < 0) sources += record.source
             shown++
         }
         truncated = truncated || shown < records.size
-        if (starredList && result.has("list")) {
-            result.put("listComplete", !truncated && !args.has("cursor"))
-            if (truncated && shown > 0) {
-                val last = records[shown - 1]
-                result.put("nextCursor", starCursor(last, filters.optString("time_basis") == "event"))
-            }
+        if (starredList && truncated && shown > 0) {
+            result.put("nextCursor", starCursor(records[shown - 1], filters.optString("time_basis") == "event"))
         }
-        return result.put("shown",shown).put("status", missing ?: if (truncated || shortened) "truncated" else "found")
-    }
-
-    private fun starTitle(row: Obj) = Obj().apply {
-        for (key in listOf("id","title","time","starred_time")) if (row.has(key)) put(key,row.get(key))
+        result.put("shown",shown).put("status", missing ?: "truncated")
+        page.listing?.let { entries ->
+            val budget = 6000 - result.toString().length + 2
+            val keyedRefs = visibleRefs.entries.associate { (source,ref) -> (source.kind to source.id) to ref }
+            val list = Arr(entries.map { entry ->
+                val ref = if (mode == "details") entry.source?.let(visibleRefs::get) ?: entry.key?.let(keyedRefs::get) else null
+                if (ref != null) Obj().put("ref",ref) else materialFields(entry.fields,zone)
+            })
+            val byRef = visible.associateBy { it.getInt("ref") }
+            result.put("list",list).put("listComplete", !args.has("cursor"))
+            fitSourceList(result, budget) { ref -> byRef[ref]?.optString("time") }
+            truncated = truncated || !args.has("cursor") && !result.getBoolean("listComplete")
+        }
+        return result.put("status", missing ?: if (truncated || shortened) "truncated" else "found")
     }
 
     val querySchema by lazy { AskQuery.schema(providers.map { it.info }) }

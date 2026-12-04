@@ -25,7 +25,9 @@ internal fun SourceDatabase.people(): AskSourceProvider {
         filters = listOf(AskFilter("name",AskFilterType.Text,"按人物姓名查找","人名")), matches = { row, filters ->
             val name = filters.opt("name") as? String
             name == null || row.record.title.equals(name,true)
-        }) { c, _ ->
+        }, listRows = { RecordList { row ->
+            Obj(row.fields.toString()).put("time",time(row.record.at))
+        } }) { c, _ ->
         val at = c.getLong(1)
         val name = c.text(3).take(80)
         val speech = c.getInt(6) == 1
@@ -70,12 +72,12 @@ internal fun SourceDatabase.people(): AskSourceProvider {
     }
     return object : AskSourceProvider by records {
         override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage {
+            if (filters.has("name")) return records.query(range,keywords,limit,filters)
             val people = roster(range)
-            val listing = people.map { it.fields }
-            if (filters.has("name")) return records.query(range,keywords,limit,filters).copy(listing = listing)
             val matches = if (keywords.isEmpty()) people else people.filter { person ->
                 keywords.any { person.source.title.contains(it,true) || person.source.quote.contains(it,true) }
             }
+            val listing = matches.map { AskListEntry(it.fields,it.source) }
             return AskPage(matches.take(limit),matches.size > limit,Obj().put("matchedCount",matches.size),listing)
         }
         override suspend fun stats(range: AskRange, filters: Obj): AskPage {

@@ -95,9 +95,15 @@ internal class MemorySource(
                 .put("notice","此条件下没有该说话人的记录。通话对象可在 imports 按 contact 查找。")
         }
         val titles = raw.remove("list") as? Arr
-        val listing = titles?.let { List(it.length(),it::getJSONObject) } ?: if (stats && type == AskDataSource.semantic)
-            List(list.length()) { i -> list.getJSONObject(i).let { Obj().put("title",it.optString("summary",it.getString("title"))).put("time",it.getString("time")) } }
-                .sortedByDescending { it.getString("time") } else null
+        val listing = titles?.let {
+            List(it.length()) { index ->
+                val fields = it.getJSONObject(index)
+                AskListEntry(fields, key = if (type == AskDataSource.events) "event" to fields.getLong("id") else null)
+            }
+        } ?: if (stats && type == AskDataSource.semantic)
+            List(list.length()) { i -> list.getJSONObject(i).let {
+                AskListEntry(Obj().put("title",it.optString("summary",it.getString("title"))).put("time",it.getString("time")))
+            } }.sortedByDescending { it.fields.getString("time") } else null
         raw.remove("results")
         if (!raw.has("matchedCount") && !raw.optBoolean("truncated") && !filters.has("cursor"))
             raw.put("matchedCount",list.length())

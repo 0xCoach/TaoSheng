@@ -11,7 +11,7 @@ import kotlinx.datetime.TimeZone
 /** 数据库、FTS 分词和本地向量推理由平台实现。JSON 行字段沿用旧 SQL 投影。 */
 interface AskToolStore {
     suspend fun read(query: AskToolsCore.Query): List<String>
-    suspend fun visitTitles(query: AskToolsCore.Query, accept: (time: Long, title: String, marked: Long?) -> Unit)
+    suspend fun visitTitles(query: AskToolsCore.Query, accept: (time: Long, title: String, marked: Long?, id: Long) -> Unit)
     fun terms(words: List<String>): List<String>
     suspend fun semantic(names: List<String>, args: String, text: String, stays: List<PlaceAt>?): Map<String, List<Pair<Long, Double>>>
     fun merge(keyword: List<Long>, semantic: List<Long>): List<Long>
@@ -160,7 +160,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
                 "search_events" -> "e.title,e.starredAt"
                 "list_items" -> "substr(i.content,1,120),NULL"
                 else -> "substr(l.text,1,120),NULL"
-            }
+            } + ", $prefix.id"
             Projection.Sample -> "$prefix.id, ${s.getString("time")} AS at, " + when (name) {
                 "search_events" -> "e.title"
                 "list_items" -> "i.category"
@@ -236,15 +236,17 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
                     read(query(name, conditions, stays = stays, forCatalog = true,
                         projection = Projection.Count, extraMatches = semanticIds)).single().getLong("matchedCount")
                 metadata.put("matchedCount", total)
-                if (stats) {
+                val starredList = name == "search_events" && args.optBoolean("starred_only") && (words?.length() ?: 0) == 0
+                if (stats || starredList) {
                     val titles = JSONArray()
                     val days = JSONObject()
                     val marked = args.optString("time_basis") == "marked"
-                    val grouped = name == "search_events" && (args.optBoolean("starred_only") || marked)
-                    val listing = query(name, conditions, stays = stays, forCatalog = true, projection = Projection.Titles)
-                    store.visitTitles(listing) { at, title, markedAt ->
+                    val grouped = stats && name == "search_events" && (args.optBoolean("starred_only") || marked)
+                    val listing = query(name, args, stays = stays, forCatalog = true, projection = Projection.Titles)
+                    store.visitTitles(listing) { at, title, markedAt, id ->
                         val time = AskTime.format(at,zone)
                         titles.put(JSONObject().put("title",title).put("time",time)
+                            .put("id", id)
                             .put("starred_time",markedAt?.let { AskTime.format(it,zone) }))
                         if (grouped) {
                             val day = if (marked) markedAt?.let { AskTime.format(it,zone).take(10) } ?: "unknown" else time.take(10)

@@ -17,16 +17,19 @@ internal data class Observation(
 
 internal interface DetailList {
     fun add(row: Observation)
-    fun rows(): List<Obj>
+    fun rows(): List<AskListEntry>
 }
 
-internal class PeriodList(private val include: (Observation) -> Boolean) : DetailList {
-    private val periods = mutableListOf<Obj>()
+internal class RecordList(private val fields: (Observation) -> Obj?) : DetailList {
+    private val entries = mutableListOf<AskListEntry>()
     override fun add(row: Observation) {
-        if (include(row)) periods += row.fields
+        fields(row)?.let { entries += AskListEntry(it,row.record) }
     }
-    override fun rows(): List<Obj> = periods
+    override fun rows() = entries
 }
+
+internal fun PeriodList(include: (Observation) -> Boolean) =
+    RecordList { row -> row.fields.takeIf { include(row) } }
 
 internal typealias Visit = suspend (AskRange, (Observation) -> Boolean) -> Unit
 
@@ -94,13 +97,13 @@ internal class RecordSource(
         val groups = mutableMapOf<String, Long>()
         val times = mutableMapOf<String, Long>()
         val metrics = mutableMapOf<String, Long>()
-        val entries = if (filters.length() > 0) mutableListOf<Obj>() else null
+        val entries = if (filters.length() > 0) mutableListOf<AskListEntry>() else null
         val latestByGroup = mutableMapOf<String, Observation>()
         visit(range) { observation ->
             if (!matches(observation, filters)) return@visit true
             val source = observation.record
             count++
-            entries?.add(Obj().put("time",AskTime.format(source.at,zone)).put("title",source.title))
+            entries?.add(AskListEntry(Obj().put("time",AskTime.format(source.at,zone)).put("title",source.title)))
             earliest = minOf(earliest, source.at)
             if (latest == null || source.at > latest!!.record.at) latest = observation
             if (observation.fields.keys().isNotEmpty() && source.at > (latestByGroup[observation.group]?.record?.at ?: Long.MIN_VALUE))
@@ -134,7 +137,8 @@ internal class RecordSource(
             })
             append("。最近：${sample.quote}")
         }
-        return AskPage(listOf(AskRecord(sample.copy(quote = summary.take(900)), fields)), ordered.size > 12, listing = entries?.sortedByDescending { it.optString("time") })
+        return AskPage(listOf(AskRecord(sample.copy(quote = summary.take(900)), fields)), ordered.size > 12,
+            listing = entries?.sortedByDescending { it.fields.optString("time") })
     }
 }
 
@@ -167,12 +171,13 @@ internal fun SourceDatabase.rows(
     collectionMode: CollectionMode, extra: Set<String> = emptySet(), kinds: Set<String> = setOf(id), access: suspend () -> MissingReason? = { null },
     filters: List<AskFilter> = emptyList(), coverage: suspend () -> String? = { maximum(table, field) },
     matches: (Observation, Obj) -> Boolean = { _, supplied -> require(supplied.length() == 0); true },
+    listRows: (() -> DetailList)? = null,
     // SQL 已按出处时间倒序排列，且每一行都产生一条明细时可用。
     orderByTime: String? = null,
     decode: (SQLiteStatement, AskRange) -> Observation?,
 ): RecordSource = RecordSource(
     AskSourceInfo(id, name, description, setOf(table) + extra, field, "index_${table}_$field", collectionMode, kinds, filters), zone,
-    access, coverage, matches = matches,
+    access, coverage, matches = matches, listRows = listRows,
     orderedCount = if (orderByTime == null) null else { range ->
         db.readSql("SELECT COUNT(*) FROM ($sql)", arrayOf(range.start(zone), range.end(zone))) { c ->
             check(c.step())

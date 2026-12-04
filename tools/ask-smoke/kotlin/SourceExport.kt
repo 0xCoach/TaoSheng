@@ -150,7 +150,7 @@ private suspend fun SmokeSources.verifyChargingCoverage(first: LocalDate, last: 
     val battery = catalog.provider("battery")
     for ((day,intervals) in observed) {
         val rows = battery.query(AskRange(day.toString(),day.toString()), emptyList(),1).listing.orEmpty()
-        val segments = rows.map { it.getLong("startMillis")..it.getLong("endMillis") }
+        val segments = rows.map { it.fields.getLong("startMillis")..it.fields.getLong("endMillis") }
         check(intervals.all { span -> segments.any { span.first in it && span.last in it } }) {
             "有电量上升或插电采样未被当天充电段覆盖"
         }

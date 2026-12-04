@@ -164,7 +164,7 @@ class AskCatalog267Test {
             arrayOf(midnight + minute * 60000,percent,if (minute == 92) 1 else 0))
         for (date in listOf("2024-01-01","2024-01-02")) {
             val range = AskRange(date,date)
-            val periods = requireNotNull(battery().query(range,emptyList(),1).listing)
+            val periods = requireNotNull(battery().query(range,emptyList(),1).listing).map { it.fields }
             for ((left,right) in samples.zipWithNext().filter { (a,b) -> b.second > a.second }) {
                 val start = maxOf(range.start(zone),midnight + left.first * 60000)
                 val end = minOf(range.end(zone),midnight + right.first * 60000)
@@ -221,7 +221,9 @@ class AskCatalog267Test {
         assertEquals(2,details.getJSONArray("list").length())
         assertEquals(1,details.getInt("shown"))
         val reportQuery = args("2023-12-31","2024-01-06").put("keywords",Arr(listOf("周报")))
-        val report = catalog.execute(reportQuery,mutableListOf()).getJSONArray("results")
+        val reportPage = catalog.execute(reportQuery,mutableListOf())
+        assertEquals(0,reportPage.getJSONArray("list").length())
+        val report = reportPage.getJSONArray("results")
         val quote = report.getJSONObject(report.length()-1).getString("quote")
         assertTrue("2024-01-01 晚" in quote && "2024-01-02 晚" in quote)
     }
@@ -234,10 +236,30 @@ class AskCatalog267Test {
             val page = catalog.execute(Obj().put("source","skills").put("mode",mode).put("limit",1),mutableListOf())
             assertTrue(page.getBoolean("listComplete"))
             assertEquals(8,page.getJSONArray("list").length())
-            val card = page.getJSONArray("list").getJSONObject(0)
+            val list = page.getJSONArray("list")
+            val card = list.getJSONObject(1)
             assertEquals(setOf("time","skillName","title"),card.keys())
             if (mode == "stats") assertEquals(8,page.getJSONArray("results").getJSONObject(0).getJSONObject("bySkill").getInt("自建技能"))
+            else assertEquals(setOf("ref"),list.getJSONObject(0).keys())
         }
+    }
+
+    @Test fun skillKeywordsAndTimeSelectTheSameCardsForDetailsAndList() = withSecondBatch {
+        seed(db,2,10)
+        val long = "合成正文".repeat(250)
+        db.writeSql("UPDATE skill_cards SET summary=? WHERE id=2",arrayOf(long))
+        db.writeSql("UPDATE skill_cards SET summary='合成正文' WHERE id=1 OR id=3")
+        db.writeSql("UPDATE skill_cards SET deletedAt=at WHERE id=1")
+        val catalog = filterFixture()
+        val page = catalog.execute(AskRange("2024-01-01","2024-01-02").fields().put("source","skills")
+            .put("keywords",Arr(listOf("合成正文"))),mutableListOf())
+        assertEquals(1,page.getInt("total"))
+        assertTrue(page.getBoolean("listComplete"))
+        val detail = page.getJSONArray("results").getJSONObject(0)
+        assertEquals(("合成卡片：" + long).take(900),detail.getString("quote"))
+        val entry = page.getJSONArray("list").getJSONObject(0)
+        assertEquals(setOf("ref"),entry.keys())
+        assertEquals(detail.getInt("ref"),entry.getInt("ref"))
     }
 
     @Test fun rosterAndRecentSkillsReflectVisibleRecords() = withSecondBatch {
@@ -254,6 +276,11 @@ class AskCatalog267Test {
         assertEquals(1,report.getInt("shown"))
         assertEquals(2,report.getJSONArray("list").length())
         assertTrue(report.getBoolean("listComplete"))
+        val people = catalog.provider("people")
+        val matched = people.query(AskRange(null,null),listOf("发言"),1,Obj().put("name","合成人物1"))
+        assertTrue(matched.records.isNotEmpty())
+        assertTrue(requireNotNull(matched.listing).all { it.fields.getString("name") == "合成人物1" &&
+            it.fields.has("sentenceCount") })
         for (source in listOf("events","lines")) {
             val named = catalog.execute(Obj().put("source",source).put("speaker","合成人物1"),mutableListOf())
             assertEquals(1,named.getInt("total"))
@@ -268,14 +295,16 @@ class AskCatalog267Test {
         }
     }
 
-    @Test fun registeredListRemainsCompleteBeyondDetailAndPageLimits() = withSecondBatch {
+    @Test fun registeredListSamplesWhenItExceedsPageBudget() = withSecondBatch {
         val catalog = filterFixture()
         db.writeSql("""WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<200)
             INSERT INTO voiceprint_people(name,createdAt) SELECT '合成名册'||n,? FROM seq""",arrayOf(epoch))
         val report = catalog.execute(Obj().put("source","people").put("limit",1),mutableListOf())
         assertEquals(1,report.getInt("shown"))
-        assertEquals(202,report.getJSONArray("list").length())
-        assertTrue(report.getBoolean("listComplete"))
+        assertEquals(202,report.getInt("total"))
+        assertTrue(report.getJSONArray("list").length() in 1 until 202)
+        assertFalse(report.getBoolean("listComplete"))
+        assertTrue(report.toString().length <= 6000)
     }
 
     @Test fun importsLinkByIdentityAndKeepBothClocks() = withSecondBatch {
@@ -443,7 +472,12 @@ class AskCatalog267Test {
         val material = reader.read("我标的重点有哪些",null)
         val report = JSONObject(material.currentText)
         val titles = report.getJSONArray("list")
-        assertEquals((1L..9L).toSet(),(0 until titles.length()).map { titles.getJSONObject(it).getLong("id") }.toSet())
+        val rows = report.getJSONArray("results")
+        val byRef = (0 until rows.length()).map(rows::getJSONObject).associateBy { it.getInt("ref") }
+        assertEquals((1L..9L).map { "记录$it" }.toSet(),(0 until titles.length()).map {
+            val title = titles.getJSONObject(it)
+            if (title.has("ref")) byRef.getValue(title.getInt("ref")).getString("title") else title.getString("title")
+        }.toSet())
         assertEquals(9,report.getInt("total"))
         assertTrue(report.getBoolean("listComplete"))
         assertTrue(material.currentSources.size <= 5)

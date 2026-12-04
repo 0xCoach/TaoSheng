@@ -1,5 +1,6 @@
 package app.resound.ask
 
+import app.resound.ask.AskSource
 import app.resound.ask.core.*
 import app.resound.net.Arr
 import app.resound.net.Obj
@@ -50,22 +51,22 @@ class AskProgress273Test {
         return AskPrefetchCore(search, { _, _, _ -> false }, TimeZone.UTC, catalog = catalog) { LocalDate(2024,1,1) }
     }
 
-    @Test fun batchDoesNotReadPastAnEmptyContinuation() = runTest {
+    @Test fun batchUsesTheProjectedListWithoutReadingDetailContinuations() = runTest {
         var reads = 0
-        val reader = batchReader { _, raw, _ ->
-            check(++reads <= 2)
-            val ids = if (Obj(raw).has("cursor")) emptyList() else listOf(9L)
-            page(ids, "v1..9", "list").put("total", 10).put("status", "truncated").put("results", Arr()).toString()
+        val reader = batchReader { _, _, _ ->
+            check(++reads == 1)
+            page(listOf(9L, 5L, 1L), "v1..9", "list").put("total", 3).put("status", "truncated")
+                .put("listComplete",true).put("results", Arr()).toString()
         }
         val batch = AskQueryBatch(reader, AskModelProfile(), "", { _,_ -> }, { _,_ -> })
         val query = requireNotNull(batch.parse(Obj().put("source", "events")))
         val result = Obj(batch.collect("initial", listOf(query), null).text)
-        assertEquals(2, reads)
-        assertFalse(result.getBoolean("listComplete"))
-        assertEquals(1, result.getJSONArray("list").length())
+        assertEquals(1, reads)
+        assertTrue(result.getBoolean("listComplete"))
+        assertEquals(3, result.getJSONArray("list").length())
     }
 
-    @Test fun batchTrimsOnlyTheTailOfTheEventList() = runTest {
+    @Test fun batchSamplesEventsAcrossTheTimeline() = runTest {
         val ids = (50L downTo 1).toList()
         val reader = batchReader { _, _, _ ->
             page(ids, null, "list").put("total", 50).put("status", "found").put("listComplete", true)
@@ -78,8 +79,64 @@ class AskProgress273Test {
         val kept = result.rows("list").map { it.getLong("id") }
         assertTrue(text.length <= 350)
         assertTrue(kept.size in 1 until ids.size)
-        assertEquals(ids.take(kept.size), kept)
+        assertEquals(ids.first(), kept.first())
+        assertEquals(ids.last(), kept.last())
         assertFalse(result.getBoolean("listComplete"))
+    }
+
+    @Test fun bothBudgetsKeepTheSingleExcerptBeforeSamplingTheList() = runTest {
+        for (quote in listOf("简短原文", "长摘录\"".repeat(250))) {
+            val source = AskSource("skill", 1, 0, "来源", quote)
+            val entries = (31 downTo 2).map { day ->
+                AskListEntry(Obj().put("title","合成标题".repeat(35))
+                    .put("time","2024-01-${day.toString().padStart(2,'0')}"))
+            } + listOf(
+                AskListEntry(Obj().put("title","来源"),source),
+                AskListEntry(Obj().put("title","另一段"),source.copy(quote = "另一段")),
+            )
+            val provider = object : AskSourceProvider {
+                override val info = AskSourceInfo("skills", "", "", setOf("skills"), "", "", CollectionMode.OnDemand)
+                override suspend fun status() = SourceStatus()
+                override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj) =
+                    AskPage(listOf(AskRecord(source)),truncated = true,listing = entries)
+                override suspend fun stats(range: AskRange, filters: Obj) = error("仅查明细")
+            }
+            val catalog = AskSourceCatalog(listOf(provider),TimeZone.UTC)
+            val input = Obj().put("source","skills")
+            val direct = catalog.execute(input,mutableListOf())
+            assertEquals(quote.take(900),direct.rows("results").single().getString("quote"))
+            assertEquals("另一段",direct.rows("list").last().getString("title"))
+            assertTrue(direct.toString().length <= 6000)
+            val reader = AskPrefetchCore({ name,raw,refs -> catalog.executeTool(name,Obj(raw),refs).toString() },
+                { _,_,_ -> false },TimeZone.UTC,catalog = catalog) { LocalDate(2024,1,1) }
+            val batch = AskQueryBatch(reader,AskModelProfile(evidenceChars = 1600),"",{ _,_ -> },{ _,_ -> })
+            val material = batch.collect("initial",listOf(requireNotNull(batch.parse(input))),null)
+            val page = Obj(material.text)
+            assertEquals(quote.take(900),page.rows("results").single().getString("quote"))
+            assertTrue(material.text.length <= 1600)
+            assertFalse(page.getBoolean("listComplete"))
+            assertTrue(page.rows("list").size < entries.size)
+        }
+    }
+
+    @Test fun listKeepsTheTitleWhenThisBatchCannotShowAnotherDetail() = runTest {
+        val reader = batchReader { _, raw, refs ->
+            val word = Obj(raw).getJSONArray("keywords").getString(0)
+            refs += AskSource("event",if (word == "甲") 1L else 2L,0,word,"合成摘录")
+            val detail = Obj().put("ref",1).put("title",word).put("quote","合成摘录")
+            Obj().put("source","events").put("status","found").put("results",Arr(listOf(detail)))
+                .put("list",Arr(listOf(Obj().put("ref",1)))).put("listComplete",true).toString()
+        }
+        val batch = AskQueryBatch(reader,AskModelProfile(maxItemsPerSource = 1),"",{ _,_ -> },{ _,_ -> })
+        val queries = listOf("甲","乙").map { word ->
+            requireNotNull(batch.parse(Obj().put("source","events").put("keywords",Arr(listOf(word)))))
+        }
+        val material = batch.collect("initial",queries,null)
+        val listOnly = Obj(material.text.lineSequence().last())
+        assertEquals(0,listOnly.getInt("shown"))
+        assertTrue(listOnly.getBoolean("listComplete"))
+        assertEquals(setOf("title"),listOnly.rows("list").single().keys())
+        assertEquals("乙",listOnly.rows("list").single().getString("title"))
     }
 
     @Test fun samplingTiedTimesVisitsEachPositionOnlyABoundedNumberOfTimes() {

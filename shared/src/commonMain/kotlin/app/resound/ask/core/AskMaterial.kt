@@ -73,33 +73,35 @@ internal fun fitQuotes(rows: List<Obj>, available: Int) {
 }
 
 /** 清单覆盖整个时间范围，篇幅预算包含转义与分隔符。 */
-private fun Obj.listTime(): Long? {
-    val value = (opt("time") ?: opt("start") ?: opt("night") ?: optJSONArray("dates")?.optString(0) ?: opt("lastSeen")) as? String ?: return null
-    return AskTime.timestamp(value,false,TimeZone.UTC)
+private fun Obj.listTime(refTime: (Int) -> String?): Long? {
+    val value = (opt("time") ?: opt("start") ?: opt("night") ?: optJSONArray("dates")?.optString(0) ?: opt("lastSeen")
+        ?: refTime(optInt("ref"))) as? String ?: return null
+    return value.takeIf(String::isNotBlank)?.let { AskTime.timestamp(it,false,TimeZone.UTC) }
 }
 
-internal fun fitSourceList(block: Obj, budget: Int) {
+internal fun fitSourceList(block: Obj, budget: Int, refTime: (Int) -> String? = { null }) {
     val list = block.getJSONArray("list")
     if (list.length() == 0) return
     val sizes = LongArray(list.length()) { list.get(it).toString().length.toLong() + 1 }
     val total = 1 + sizes.sum()
     if (total <= budget) return
+    val available = budget - if (block.optBoolean("listComplete")) 1 else 0
     block.put("listComplete", false)
-    val indices = sizes.indices.filter { sizes[it] + 1 <= budget }
-    val times = indices.map { list.getJSONObject(it).listTime() }
+    val indices = sizes.indices.filter { sizes[it] + 1 <= available }
+    val times = indices.map { list.getJSONObject(it).listTime(refTime) }
     val slots = indices.indices.toList()
     val weight = indices.sumOf { sizes[it] }
-    var count = if (weight == 0L) 0 else ((budget - 1L) * indices.size / weight)
+    var count = if (weight == 0L) 0 else ((available - 1L) * indices.size / weight)
         .coerceIn(1, indices.size.toLong()).toInt()
     while (count > 0) {
         val selected = slots.evenlySpaced(count) { times[it] }.map(indices::get)
         val length = 1 + selected.sumOf { sizes[it] }
-        if (length <= budget) {
+        if (length <= available) {
             block.put("list", Arr(selected.map(list::get)))
             return
         }
         // 参差的标题长度会改变取样总长；每次至少减少四分之一，最多 O(log n) 次扫描。
-        count = minOf((count * 3L / 4).toInt(), (count.toLong() * budget / length).toInt())
+        count = minOf((count * 3L / 4).toInt(), (count.toLong() * available / length).toInt())
     }
     block.put("list", Arr())
 }

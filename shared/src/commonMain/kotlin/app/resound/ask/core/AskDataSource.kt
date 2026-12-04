@@ -87,6 +87,7 @@ data class AskDataSource(val name: String, val tool: String) {
 
         val merged = Arr()
         val full = Obj().put("results", merged).put("truncated", true)
+        var fullLength = full.toString().length
         var truncated = slices.any { it.result.optBoolean("truncated") }
         var added = 0
         val longest = slices.maxOf { it.rows.size }
@@ -109,8 +110,14 @@ data class AskDataSource(val name: String, val tool: String) {
                 }
                 batch.add(excerpt)
             } else {
-                merged.put(row.put("type", source.kind).put("ref", ref))
-                batch.fits(full).also { if (!it) merged.remove(merged.length() - 1) }
+                row.put("type", source.kind).put("ref", ref)
+                val length = fullLength + row.toString().length + if (merged.length() == 0) 0 else 1
+                batch.fits(length).also { fits ->
+                    if (fits) {
+                        merged.put(row)
+                        fullLength = length
+                    }
+                }
             }
             if (fits) {
                 if (previous < 0) sources += source
@@ -126,20 +133,14 @@ data class AskDataSource(val name: String, val tool: String) {
     internal suspend fun appendStarredTitles(overview: Obj, first: Obj, budget: Int, next: suspend (String) -> Obj) {
         val entries = Arr()
         overview.put("starredEvents",entries).put("listTruncated",true)
-        var length = overview.toString().length
-        var page = first
-        while (true) {
-            for (row in page.rows("results")) {
-                val item = Obj().put("id",row.getLong("id")).put("title",row.getString("title"))
-                    .put("at",row.getLong("at")).put("starred_at",row.get("starred_at"))
-                length += item.toString().length + 1
-                if (length > budget) return
-                entries.put(item)
-            }
-            val cursor = page.opt("nextCursor") as? String ?: break
-            page = next(cursor)
-        }
-        overview.put("listTruncated",entries.length().toLong() < overview.getLong("matchedCount"))
+        var length = overview.toString().length.toLong()
+        val complete = collectTitlePages(first, "results", { row ->
+            val item = Obj().put("id",row.getLong("id")).put("title",row.getString("title"))
+                .put("at",row.getLong("at")).put("starred_at",row.get("starred_at"))
+            length += item.toString().length + if (entries.length() == 0) 0 else 1
+            (length <= budget).also { fits -> if (fits) entries.put(item) }
+        }, next)
+        overview.put("listTruncated", !complete || entries.length().toLong() < overview.getLong("matchedCount"))
     }
 
     private fun arguments(filters: Obj, query: EvidenceQuery, words: List<String>) = Obj(filters.toString()).apply {
@@ -208,11 +209,12 @@ data class SourceStatus(val reason: MissingReason? = null, val coverageUntil: St
 internal class EvidenceBatch(private val limit: Int) {
     val rows = Arr()
     val missing = mutableListOf<MissingEvidence>()
-    private var length = 2
+    var length = 2
+        private set
     private var screenLength = 0
     private val reasonReserve = minOf(REASON_RESERVE, limit.coerceAtLeast(0) / 8)
     val remaining get() = limit - reasonReserve - length
-    fun fits(row: Obj) = size(row) <= remaining
+    fun fits(chars: Int) = chars <= remaining - if (rows.length() == 0) 0 else 1
 
     fun add(row: Obj, reserve: Int = reasonReserve): Boolean {
         val size = size(row)

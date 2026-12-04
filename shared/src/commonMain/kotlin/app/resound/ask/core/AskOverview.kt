@@ -40,7 +40,7 @@ internal suspend fun AskSourceCatalog.overview(
             row?.let { Triple(provider.info.id, it, AskRange(from.toString(),to.toString())) }
         }
         if (summaries.isEmpty()) continue
-        val available = (minOf(budget, 3600) - batch.rows.toString().length - 1) / (periods.size - index)
+        val available = (minOf(budget, 3600) - batch.length - 1) / (periods.size - index)
         val rows = summaries.map { (id, record, range) ->
             val detail = Obj().put("start","${range.from} 00:00").put("end","${range.to} 23:59")
                 .put("quote", record.source.quote.take(160)).put("ref", sources.size + summaries.size)

@@ -147,7 +147,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         val filters = query.filters
         if (args.opt("relaxed") == true && id == "lines") filters.put("relaxed",true)
         if (id == "events" && filters.opt("starred_only") == true && words.isEmpty())
-            filters.put("cursor", (args.opt("cursor") as? String)?.let(::legacyCursor))
+            filters.put("cursor", (args.opt("cursor") as? String)?.let { requireNotNull(StarCursor.parse(it)).legacy() })
         val page = if (mode == "stats") provider.stats(range, filters) else provider.query(range, words, limit, filters)
         val starredList = id == "events" && filters.optBoolean("starred_only") && words.isEmpty() && mode == "details"
         val records = page.records.take(limit)
@@ -270,14 +270,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
 
     private fun starCursor(record: AskRecord, eventTime: Boolean): String {
         val marked = if (eventTime) record.source.at else record.fields.opt("starred_at")?.takeUnless { it == Obj.NULL }?.toString()?.toLong()
-        return "v1.${marked?.toString(36).orEmpty()}.${record.source.id.toString(36)}"
-    }
-
-    private fun legacyCursor(cursor: String): String {
-        if (!cursor.startsWith("v1.")) return cursor
-        val parts = cursor.split('.')
-        require(parts.size == 3)
-        return "${parts[1].takeIf { it.isNotEmpty() }?.toLong(36) ?: ""}/${parts[2].toLong(36)}"
+        return StarCursor(marked, record.source.id).wire()
     }
 
     companion object { const val TOOL = "query_source" }

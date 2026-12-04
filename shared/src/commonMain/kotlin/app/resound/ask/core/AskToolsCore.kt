@@ -257,6 +257,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
             }
         }
         val results = JSONArray()
+        var resultLength = if (forCatalog) 0 else JSONObject().put("results", results).put("truncated", false).toString().length
         for (row in rows) {
             // 即使旧正文里有大量转义字符，单条重点也应能放入空页，供调用方继续翻页。
             if (!forCatalog && name == "search_events" && args.optBoolean("starred_only") && row.toString().length > 5000) {
@@ -268,10 +269,14 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
             val existing = sources.indexOf(source)
             row.put("ref", if (existing >= 0) existing + 1 else sources.size + 1)
                 .put("time", AskTime.format(source.at, zone))
-            results.put(row)
-            if (!forCatalog && JSONObject().put("results", results).put("truncated", false).toString().length > 6000) {
-                results.remove(results.length() - 1); truncated = true; break
+            if (!forCatalog) {
+                resultLength += row.toString().length + if (results.length() == 0) 0 else 1
+                if (resultLength > 6000) {
+                    truncated = true
+                    break
+                }
             }
+            results.put(row)
             if (existing < 0) sources += source
         }
         return metadata.put("results", results).put("truncated", truncated)

@@ -121,20 +121,14 @@ internal class AskQueryBatch(
             }
         }
         if (page.data.has("list") && page.data.has("nextCursor")) {
-            val titles = page.data.getJSONArray("list")
-            var size = titles.toString().length
-            var cursor = page.data.opt("nextCursor") as? String
-            while (cursor != null && size < profile.evidenceChars / 2) {
-                val next = fetch(Obj(args.toString()).put("cursor",cursor)).data
-                for (title in next.rows("list")) {
-                    size += title.toString().length + 1
-                    if (size > profile.evidenceChars / 2) break
-                    titles.put(title)
-                }
-                cursor = next.opt("nextCursor") as? String
-            }
-            page.data.put("listComplete", cursor == null && size <= profile.evidenceChars / 2 &&
-                (!page.data.has("total") || titles.length().toLong() == page.data.getLong("total")))
+            val titles = Arr()
+            var length = 2L
+            val complete = collectTitlePages(page.data, "list", { row ->
+                length += row.toString().length + if (titles.length() == 0) 0 else 1
+                (length <= profile.evidenceChars / 2).also { fits -> if (fits) titles.put(row) }
+            }) { cursor -> fetch(Obj(args.toString()).put("cursor", cursor)).data }
+            page.data.put("list", titles).put("listComplete", complete &&
+                (page.data.isNull("total") || titles.length().toLong() == page.data.getLong("total")))
         }
         return page
     }
@@ -214,31 +208,41 @@ internal class AskQueryBatch(
                 if (!block.getBoolean("listComplete")) state = "truncated"
             } else if (titles != null) {
                 val reserve = detail.sumOf { it.toString().length + 1 }
-                var length = candidate().text.length + reserve
-                while (titles.length() > 0 && length > materialBudget) {
-                    length -= titles.remove(titles.length()-1).toString().length + 1
+                var length = candidate().text.length.toLong() + reserve
+                if (titles.length() > 0 && length > materialBudget) {
+                    if (block.optBoolean("listComplete")) length++ // true 改为 false
                     block.put("listComplete", false)
                     state = "truncated"
+                    while (titles.length() > 0 && length > materialBudget) {
+                        length -= titles.remove(titles.length() - 1).toString().length
+                        if (titles.length() > 0) length--
+                    }
                 }
             }
-            fitQuotes(detail, materialBudget - candidate().text.length - 10)
+            val shellLength = candidate().text.length
+            fitQuotes(detail, materialBudget - shellLength - 10)
+            val refNumbers = mutableMapOf<AskSource, Int>()
+            refs.forEachIndexed { index, source -> refNumbers.getOrPut(source) { index + 1 } }
+            val previousSizeAfterAdding = original.previousSizeAfterAdding()
+            var previousSize = original.previousText.length
+            var used = shellLength.toLong() - previousSize - if (previousSize == 0) 0 else 2
             for (row in detail) {
-                val source = page.refs.getOrNull(row.optInt("ref")-1) ?: continue
-                val old = refs.indexOf(source)
-                if (old < 0 && refs.size - original.currentSources.size >= remaining) {
-                    state = "truncated"
-                    break
-                }
-                if (old < 0) refs += source
-                output.put(row.put("ref",if (old < 0) refs.size else old+1))
-                if (candidate().text.length > materialBudget) {
-                    if (old < 0) refs.removeAt(refs.lastIndex)
-                    output.remove(output.length()-1)
-                    state = "truncated"
-                    break
+                val source = page.refs.getOrNull(row.optInt("ref") - 1) ?: continue
+                val existing = refNumbers[source]
+                if (existing == null && refs.size - original.currentSources.size >= remaining) break
+                if (existing == null) previousSize = previousSizeAfterAdding(source)
+                row.put("ref", existing ?: (refs.size + 1))
+                used += row.toString().length + if (output.length() == 0) 0 else 1
+                val suffix = if (previousSize == 0) 0 else previousSize + 2
+                if (used + suffix > materialBudget) break
+                output.put(row)
+                if (existing == null) {
+                    refs += source
+                    refNumbers[source] = refs.size
                 }
             }
             val shown = output.length() - notes.size
+            if (shown < detail.size) state = "truncated"
             if (shown < detail.size && query.source == "events" && query.mode == "details" && titles != null) {
                 // 本轮预算可能在原页中途用尽。续页必须从最后展示的明细之后开始。
                 val cursor = if (shown == 0) null else catalog.execute(query.arguments().put("limit",shown),

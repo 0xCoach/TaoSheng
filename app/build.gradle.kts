@@ -106,9 +106,6 @@ android {
     testOptions.unitTests.all { test ->
         val run = System.getenv("TS_ASK_SMOKE_RUN").orEmpty()
         test.inputs.property("askSmokeRun", run)
-        // 本地 ARM Mac 的 HotSpot C2 在长回放中可能卡在无安全点的编译代码。
-        if (run.isNotEmpty() && System.getProperty("os.name").startsWith("Mac") &&
-            System.getProperty("os.arch") == "aarch64") test.jvmArgs("-XX:TieredStopAtLevel=1")
     }
 
     if (storeBuild) {

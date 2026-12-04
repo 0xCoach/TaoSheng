@@ -74,7 +74,9 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
     val starred = JSONArray()
     var cursor: String? = null
     val seen = mutableSetOf<Long>()
+    val cursors = mutableSetOf<String>()
     do {
+        val before = seen.size
         val args = Obj().put("source","events").put("starred_only",true).put("cursor",cursor)
         val page = catalog.execute(args,mutableListOf())
         val rows = page.getJSONArray("results")
@@ -85,6 +87,7 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
             starred.put(JSONObject(row.toString()))
         }
         cursor = page.opt("nextCursor") as? String
+        check(cursor == null || seen.size > before && cursors.add(cursor)) { "重点续页没有前进" }
         if (page.has("total") && cursor == null) check(seen.size.toLong() == page.getLong("total")) { "重点清单缺少续页" }
     } while (cursor != null)
     sources.getJSONObject("events").put("starredDetails",starred)

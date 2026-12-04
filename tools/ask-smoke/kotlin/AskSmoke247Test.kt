@@ -53,7 +53,7 @@ class AskSmoke247Test {
         val oldZone = java.util.TimeZone.getDefault()
         java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(snapshot.getString("zone")))
         val snapshotDb = File(input, "snapshot.db")
-        val working = if (exporting || scripted || config.optBoolean("localEvidence"))
+        val working = if (exporting || config.optBoolean("queryMatrix") || scripted || config.optBoolean("localEvidence"))
             File.createTempFile("evidence-", ".db", dir).also { snapshotDb.copyTo(it, overwrite = true) }
         else snapshotDb
         val db = Room.databaseBuilder(context, CaptureDatabase::class.java, working.absolutePath)
@@ -76,6 +76,17 @@ class AskSmoke247Test {
                 SearchIndex.install(indexSql::add, backfill = true)
                 db.useWriterConnection { connection ->
                     connection.immediateTransaction { indexSql.forEach { connection.executeSql(it) } }
+                }
+                if (config.optBoolean("queryMatrix")) {
+                    val data = SmokeSources(context, db, File("src/main/assets/prompts"), snapshot)
+                    File(dir, "matrix.tsv").bufferedWriter().use { log ->
+                        queryMatrix(data.catalog, data.prefetch.core, data.date,
+                            java.time.LocalDate.parse(config.getString("historyStart")), ::phase) { label, ms ->
+                            log.appendLine("$label\t$ms")
+                            log.flush()
+                        }
+                    }
+                    return@runBlocking
                 }
                 if (exporting) {
                     val data = SmokeSources(context, db, File("src/main/assets/prompts"), snapshot)

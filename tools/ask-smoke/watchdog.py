@@ -38,7 +38,15 @@ def monitor(directory, timeout, jcmd):
                                stderr=dump, timeout=5, check=True)
             except (OSError, subprocess.SubprocessError) as error:
                 print(error, file=dump, flush=True)
-                # JVM 无法到达安全点时，macOS 仍可从进程外采集线程栈。
+                # SA 直接读取虚拟机内存，无需被测线程响应 Thread.print。
+                debugger = Path(jcmd).with_name("jhsdb")
+                if debugger.is_file():
+                    try:
+                        subprocess.run([debugger, "jstack", "--pid", str(parent)], stdout=dump,
+                                       stderr=dump, timeout=12, check=True)
+                    except (OSError, subprocess.SubprocessError) as failure:
+                        print(failure, file=dump, flush=True)
+
                 if shutil.which("sample"):
                     subprocess.run(["sample", str(parent), "1", "-file", str(directory / "timeout-sample.txt")],
                                    stdout=dump, stderr=dump, timeout=6)

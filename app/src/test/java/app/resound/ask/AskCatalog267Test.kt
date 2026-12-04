@@ -521,6 +521,32 @@ class AskCatalog267Test {
         assertTrue("$id 缺少索引 $index：$plans",index in plans)
     }
 
+    private fun scaleCatalog(db: CaptureDatabase, blocked: () -> MissingReason?) : AskSourceCatalog {
+        val legacy = AskPlaceTools(AskTools(db,JSONObject(File("src/main/assets/prompts/ask-sql.json").readText()),ZoneOffset.UTC),
+            { true }, { _,_,_ -> emptyList() }, { _,_ -> emptyList() }, ZoneOffset.UTC)
+        val status: suspend (AskDataSource) -> AskPlanningStatus = { AskPlanningStatus(blocked() == null,blocked()?.name,"2024-12-31") }
+        val screen = AskScreenToolsCore({ ScreenTimeReader { from, until ->
+            val sessions = db.screenTime().events(from,until).map { NamedAppSession(it.pkg,it.pkg,it.at,it.at+60_000) }
+            ScreenTimeResult(true,sessions,epoch + 365*day,emptyList())
+        } }, zone)
+        return androidSourceCatalog(db,zone,{ name,args,refs -> Obj(legacy.execute(name,JSONObject(args.toString()),refs,forCatalog = true).toString()) },
+            status,screen,{ from,until -> db.location().betweenNow(from,until).map { PlaceAt("合成地点",true,it.at,it.at+60_000) } },
+            blocked,blocked,blocked)
+    }
+
+    @Test(timeout = 180_000) fun sourceQueryMatrixOnYearOfSyntheticRecords() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), CaptureDatabase::class.java)
+            .setDriver(AndroidSQLiteDriver()).configureCapture().allowMainThreadQueries().build()
+        try {
+            seed(db, 0, 365)
+            db.writeSql("UPDATE memory_events SET starred=1, starredAt=startAt")
+            val catalog = scaleCatalog(db) { null }
+            val reader = AskPrefetchCore({ name, raw, refs -> catalog.executeTool(name, Obj(raw), refs).toString() },
+                { _, _, _ -> false }, zone, catalog = catalog) { kotlinx.datetime.LocalDate(2024,12,30) }
+            app.resound.smoke.queryMatrix(catalog, reader, java.time.LocalDate.of(2024,12,30), java.time.LocalDate.of(2024,1,1))
+        } finally { db.close() }
+    }
+
     @Test fun registeredTablesAndIndexedProviderContract() = runBlocking {
         val trace = Trace()
         val context = RuntimeEnvironment.getApplication()
@@ -528,17 +554,8 @@ class AskCatalog267Test {
         val db = Room.databaseBuilder(context,CaptureDatabase::class.java,path.absolutePath)
             .setDriver(trace).configureCapture().allowMainThreadQueries().build()
         try {
-            val legacy = AskPlaceTools(AskTools(db,JSONObject(File("src/main/assets/prompts/ask-sql.json").readText()),ZoneOffset.UTC),
-                { true }, { _,_,_ -> emptyList() }, { _,_ -> emptyList() }, ZoneOffset.UTC)
             var blocked: MissingReason? = null
-            val status: suspend (AskDataSource) -> AskPlanningStatus = { AskPlanningStatus(blocked == null,blocked?.name,"2024-12-31") }
-            val screen = AskScreenToolsCore({ ScreenTimeReader { from, until ->
-                val sessions = db.screenTime().events(from,until).map { NamedAppSession(it.pkg,it.pkg,it.at,it.at+60_000) }
-                ScreenTimeResult(true,sessions,epoch + 365*day,emptyList())
-            } }, zone)
-            val catalog = androidSourceCatalog(db,zone,{ name,args,refs -> Obj(legacy.execute(name,JSONObject(args.toString()),refs,forCatalog = true).toString()) },
-                status,screen,{ from,until -> db.location().betweenNow(from,until).map { PlaceAt("合成地点",true,it.at,it.at+60_000) } },
-                { blocked },{ blocked },{ blocked })
+            val catalog = scaleCatalog(db) { blocked }
             val covered = catalog.providers.flatMap { it.info.tables }.toSet()
             val exempt = JSONObject(File("src/test/resources/ask-source-exempt.json").readText())
             val exclusions = exempt.keys().asSequence().toSet()

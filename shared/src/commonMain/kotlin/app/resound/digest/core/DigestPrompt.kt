@@ -133,6 +133,9 @@ object DigestPrompt {
         source == null || (source.speakerName != "我" && source.voiceInputJson.isNullOrBlank())
 
     val CATEGORIES = setOf("待办", "约定", "备忘", "灵感", "关键信息", "决定", "知识")
+
+    /** 自动整理只收这些类别。备忘只能手动添加：自动提出的备忘几乎都没有负责人留记的意图。 */
+    val EXTRACTED_CATEGORIES = CATEGORIES - "备忘"
     internal val NO_ITEMS_SCENES = setOf("媒体")
 
     /**
@@ -200,7 +203,7 @@ object DigestPrompt {
             val it = rawItems.optJSONObject(i) ?: continue
             val category = it.optString("category")
             val content = it.optStringOrNull("content").orEmpty()
-            if (category !in CATEGORIES || content.isEmpty()) continue
+            if (category !in EXTRACTED_CATEGORIES || content.isEmpty()) continue
             val line = it.optString("line").toIntOrNull()?.takeIf { l -> l in 1..n }
             if (requireEvidence && (line == null || events.none { (range, _) -> line in range })) continue
             val eventIndex = line?.let { l -> events.indexOfFirst { (r, _) -> l in r } }?.takeIf { idx -> idx >= 0 }

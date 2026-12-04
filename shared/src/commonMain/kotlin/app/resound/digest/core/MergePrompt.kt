@@ -83,7 +83,7 @@ object MergePrompt {
             val row = extracted.optJSONObject(index) ?: return@mapNotNull null
             val kind = row.optString("category")
             val text = row.optString("content").trim()
-            if (kind !in DigestPrompt.CATEGORIES || text.isEmpty()) return@mapNotNull null
+            if (kind !in DigestPrompt.EXTRACTED_CATEGORIES || text.isEmpty()) return@mapNotNull null
             val lineNumber = row.optInt("line", -1)
             val source = lineNumber.takeIf { it in 1..lines.size }?.let { lines[it - 1] }
             val deadline = row.optStringOrNull("due")

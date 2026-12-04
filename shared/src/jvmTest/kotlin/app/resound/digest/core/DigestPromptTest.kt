@@ -140,7 +140,7 @@ class DigestPromptTest {
         val (_, items) = parse("""{"events":[{"from":2,"to":3},{"from":7,"to":7}],"items":[
             {"line":3,"category":"待办","kind":"行动","content":"包含于前事件"},
             {"line":7,"category":"约定","kind":"忽略","content":"包含于后事件"},
-            {"line":4,"category":"备忘","content":"靠近前事件"},
+            {"line":4,"category":"关键信息","content":"靠近前事件"},
             {"line":6,"category":"灵感","content":"靠近后事件"},
             {"line":1,"category":"决定","content":"在所有事件之前"},
             {"line":8,"category":"知识","content":"在所有事件之后"},
@@ -159,7 +159,8 @@ class DigestPromptTest {
             {"line":1,"category":"未知","content":"不能保留"},
             {"line":1,"category":"待办","content":""},
             {"line":1,"category":"待办","content":"  \n  "},
-            {"line":1,"category":"备忘","content":"有效"}]}""")
+            {"line":1,"category":"备忘","content":"备忘只能手动添加"},
+            {"line":1,"category":"知识","content":"有效"}]}""")
         assertEquals(listOf("有效"), items.map { it.content })
     }
 

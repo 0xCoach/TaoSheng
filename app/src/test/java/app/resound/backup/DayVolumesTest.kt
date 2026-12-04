@@ -260,6 +260,8 @@ class DayVolumesTest {
         db.transcribe().insertLines(listOf(app.resound.data.TranscriptLineEntity(segmentId = 1, startAt = now, endAt = now + 1000, text = "hello world", speakerTag = null)))
         db.imports().insert(app.resound.importer.ImportRecordRow(pendingId="volume-import",fileName="合成录音",kind="Normal",
             startAt=now,endAt=now+1000,byChannel=false,importedAt=now+86400000))
+        db.testSql.execSQL("""INSERT INTO memory_items(id,category,content,status,createdAt,attributionUncertain)
+            VALUES(1,'决定','周末复盘','Pending',?,1)""", arrayOf(now))
         val feature = File(context.applicationInfo.dataDir, BackupArchive.FEATURES + "a".repeat(64)).apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
         // 自定义技能和改过的要求也在备份里（原卡 031 的整包往返测试移到这里）
         val skill = File(context.filesDir, "skills/mine/my_meeting/prompt.md").apply { parentFile!!.mkdirs(); writeText("自定义要求") }
@@ -269,6 +271,7 @@ class DayVolumesTest {
         val room = CaptureDatabase.open(context, File(saved, BackupArchive.DATABASE).path)
         try {
             val sql = room.testSql
+            assertTrue(room.memory().itemIncludingDeleted(1)!!.attributionUncertain)
             assertEquals(now+86400000,room.imports().byPending("volume-import")?.importedAt)
             sql.query("SELECT text FROM transcript_lines").use { assertTrue(it.moveToFirst()); assertEquals("hello world", it.getString(0)) }
             sql.query("SELECT rowid FROM lines_fts WHERE lines_fts MATCH 'hello'").use { assertTrue(it.moveToFirst()) }
@@ -291,8 +294,8 @@ class DayVolumesTest {
                 assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)); assertTrue(it.isNull(1)); assertEquals(1, it.getInt(2))
             }
             room.testSql.query("SELECT attempts,playbackMillis FROM segments").use { it.moveToFirst(); assertEquals(0, it.getInt(0)); assertEquals(0, it.getInt(1)) }
-            room.testSql.query("SELECT content,mergedInto,noMerge FROM memory_items").use {
-                assertTrue(it.moveToFirst()); assertEquals("旧灵感", it.getString(0)); assertTrue(it.isNull(1)); assertEquals(0, it.getInt(2))
+            room.testSql.query("SELECT content,mergedInto,noMerge,attributionUncertain FROM memory_items").use {
+                assertTrue(it.moveToFirst()); assertEquals("旧灵感", it.getString(0)); assertEquals(0, it.getInt(3)); assertTrue(it.isNull(1)); assertEquals(0, it.getInt(2))
             }
         }
         finally { room.close() }

@@ -55,6 +55,15 @@ class DigestPromptTest {
         assertEquals("某人", DigestPrompt.speaker(lines[0]))
     }
 
+    @Test fun attributionDefaultsToCertainForOldAndUnknownValues() {
+        val (_, items) = parse("""{"events":[{"from":1,"to":4}],"items":[
+            {"line":1,"category":"决定","content":"甲","attribution":"明确"},
+            {"line":2,"category":"灵感","content":"乙","attribution":"不确定"},
+            {"line":3,"category":"知识","content":"丙"},
+            {"line":4,"category":"关键信息","content":"丁","attribution":"未知"}]}""")
+        assertEquals(listOf(false, true, false, false), items.map { it.attributionUncertain })
+    }
+
     @Test fun normalJsonMapsIdsAndUsesFirstStartAndMaximumEnd() {
         val input = lines.take(3).mapIndexed { index, line ->
             if (index == 1) line.copy(endAt = base + 20_000) else line

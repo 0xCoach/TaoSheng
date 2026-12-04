@@ -41,7 +41,8 @@ title 和 summary 必填：title 不超过 14 个字，说清这段经历是什�
   }],
   "items": [{
     "category": "待办|约定|备忘|灵感|关键信息|决定|知识",
-    "kind": "我要做|我答应别人，非待办为 null",
+    "kind": "我要做|我答应别人|别人答应我，非待办为 null",
+    "attribution": "明确|不确定",
     "content": "一句话写清的单项内容",
     "due": "YYYY-MM-DD HH:mm 或 YYYY-MM-DD，没有为 null",
     "who": "执行人或约定对象，没有为 null",

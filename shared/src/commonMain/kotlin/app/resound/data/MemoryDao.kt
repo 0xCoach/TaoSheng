@@ -66,6 +66,7 @@ data class MemoryItemEntity(
     val sourceText: String? = null,
     /** 到点强提醒：弹出、响铃、震动（用户在待办卡或编辑里打开） */
     @ColumnInfo(defaultValue = "0") val strongReminder: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val attributionUncertain: Boolean = false,
 )
 
 data class ItemRepeatCount(val id: Long, val repeats: Int)
@@ -199,6 +200,15 @@ abstract class MemoryDao {
         WHERE (e.id IS NULL OR e.deleted = 0) AND i.deleted = 0 AND i.status = 'Ignored' AND i.statusChangedAt >= :since
         ORDER BY i.statusChangedAt DESC, i.id DESC LIMIT 30""")
     abstract suspend fun ignoredForDigest(since: Long): List<MemoryItemEntity>
+
+    @Query("""SELECT i.* FROM memory_items i LEFT JOIN memory_events e ON e.id = i.eventId
+        WHERE (e.id IS NULL OR e.deleted = 0) AND i.deleted = 0 AND i.mergedInto IS NULL
+        AND i.category = :category AND i.status IN ('Pending', 'Accepted')
+        ORDER BY i.createdAt DESC, i.id DESC LIMIT 50""")
+    abstract suspend fun unfinishedOfCategory(category: String): List<MemoryItemEntity>
+
+    @Query("UPDATE memory_items SET attributionUncertain = 0 WHERE id = :id AND attributionUncertain = 1")
+    abstract suspend fun confirmAttribution(id: Long)
 
     @Query("SELECT * FROM memory_items WHERE origin = :origin AND createdAt >= :since")
     abstract suspend fun itemsOfOriginSince(origin: String, since: Long): List<MemoryItemEntity>
@@ -442,7 +452,17 @@ abstract class MemoryDao {
     abstract suspend fun unmerge(id: Long)
 
     @Query("UPDATE memory_items SET mergedInto = :target WHERE deleted = 0 AND editedAt IS NULL AND (id = :id OR mergedInto = :id) AND :id != :target AND EXISTS (SELECT 1 FROM memory_items src WHERE src.id = :id AND src.deleted = 0 AND src.editedAt IS NULL) AND EXISTS (SELECT 1 FROM memory_items p WHERE p.id = :target AND p.deleted = 0 AND p.mergedInto IS NULL)")
-    abstract suspend fun mergeInto(id: Long, target: Long)
+    protected abstract suspend fun moveMergeChildren(id: Long, target: Long)
+
+    @Query("""UPDATE memory_items SET attributionUncertain = 0 WHERE id = :target AND attributionUncertain = 1
+        AND EXISTS (SELECT 1 FROM memory_items WHERE mergedInto = :target AND deleted = 0 AND attributionUncertain = 0)""")
+    protected abstract suspend fun inheritMergedAttribution(target: Long)
+
+    @Transaction
+    open suspend fun mergeInto(id: Long, target: Long) {
+        moveMergeChildren(id, target)
+        inheritMergedAttribution(target)
+    }
 
     @Query("""SELECT i.* FROM memory_items i LEFT JOIN memory_events e ON e.id = i.eventId
         WHERE (e.id IS NULL OR e.deleted = 0) AND i.deleted = 0 AND i.mergedInto IS NOT NULL AND NOT EXISTS (SELECT 1 FROM memory_items d WHERE d.id = i.mergedInto AND d.deleted = 1)
@@ -460,6 +480,7 @@ abstract class MemoryDao {
         orphanedMergedItems().groupBy { it.mergedInto }.values.forEach { survivors ->
             val first = survivors.first().id
             survivors.forEach { setMergeParent(it.id, if (it.id == first) null else first) }
+            inheritMergedAttribution(first)
         }
     }
 

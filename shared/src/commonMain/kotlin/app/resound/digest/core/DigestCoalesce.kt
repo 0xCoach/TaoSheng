@@ -8,7 +8,7 @@ import kotlin.coroutines.cancellation.CancellationException
 /**
  * 整理结果的兜底合并：模型（尤其轻量模型）常按话题把一场连续的对话切成好几段。
  * 相邻、间隔很短、场合相同的事件合成一件：优先请模型按合并提示词重写标题摘要，失败或超出次数时机械拼接。
- * 提取项原样保留，改挂到合并后的事件上。纯逻辑，便于单元测试。
+ * 提取项改挂到合并后的事件上，同一项优先保留归属明确的依据。纯逻辑，便于单元测试。
  */
 object DigestCoalesce {
     /** 两件事之间停不到这么久，才可能是同一件事；与“停多久算说完了”的默认值一致，调用方可按用户设置传入 */
@@ -134,6 +134,13 @@ object DigestCoalesce {
             merged += rewritten?.event ?: if (actual.size == 1) actual.single() else mechanical(actual)
             start += actual.size
         }
-        return merged to items.map { it.copy(eventIndex = owner[it.eventIndex]) }
+        val attached = items.map { it.copy(eventIndex = owner[it.eventIndex]) }
+        return merged to if (merged.size == events.size) attached else distinctItems(attached)
+    }
+
+    private fun distinctItems(items: List<DigestPrompt.ParsedItem>): List<DigestPrompt.ParsedItem> {
+        return items.groupBy { it.copy(lineId = null, attributionUncertain = false) }.values.map { group ->
+            group.firstOrNull { !it.attributionUncertain } ?: group.first()
+        }
     }
 }

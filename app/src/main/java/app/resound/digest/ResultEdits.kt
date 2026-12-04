@@ -65,7 +65,8 @@ internal class ResultEdits(private val dao: MemoryDao, private val zone: () -> Z
         val before = rows + dao.mergeChildren((ids - first.id).toList())
         val at = now()
         val after = before.map { row ->
-            if (row.id == first.id) row.copy(content = text.trim(), editedAt = at)
+            if (row.id == first.id) row.copy(content = text.trim(), editedAt = at,
+                attributionUncertain = before.all { it.attributionUncertain })
             else row.copy(mergedInto = first.id, editedAt = at)
         }
         after.forEach { dao.writeItem(it) }

@@ -148,11 +148,10 @@ internal class TopicEngine(
                         starredAt = if (replacement.starred) previousEvent?.starredAt ?: now() else null))
                     dao.attachItems(replacement.retainedIds(), eventId)
                     val items = result.items.filterNot { item -> existing.any { old ->
-                        old.category in setOf(item.category, "待办", "约定", "备忘") &&
+                        (old.category == item.category || old.category in setOf("待办", "约定", "备忘") && item.category in setOf("待办", "约定", "备忘")) &&
                             (item.lineId != null && old.lineId == item.lineId || ImportTodoMerge.same(old.content, item.content))
-                    } }.map { item -> MemoryItemEntity(eventId = eventId, category = item.category, kind = item.kind, content = item.content,
-                        dueText = item.dueText, dueAt = item.dueAt, who = corrections[item.who] ?: item.who, lineId = item.lineId, status = "Pending", createdAt = now()) }
-                    db.memory().insertItems(items.filterNot { it.hasOtherTodoOwner() })
+                    } }.map { item -> item.pendingEntity(eventId, now()).correctWho(corrections) }
+                    db.memory().insertDistinctDigestItems(items.filterNot { it.hasOtherTodoOwner() }, emptySet(), now())
                     db.memory().assignLines(acceptedIds, eventId)
                     db.memory().markDigested(acceptedIds, now())
                     val cardId = result.card?.let { db.skills().save(it) }

@@ -125,7 +125,11 @@ object DigestPrompt {
         val dueAt: Long?,
         val who: String?,
         val lineId: Long?,
+        val attributionUncertain: Boolean = false,
     )
+
+    internal fun attributionUncertain(row: JSONObject, source: TranscriptLineData?): Boolean =
+        row.optString("attribution") == "不确定" && source?.speakerName != "我" && source?.voiceInputJson.isNullOrBlank()
 
     val CATEGORIES = setOf("待办", "约定", "备忘", "灵感", "关键信息", "决定", "知识")
     internal val NO_ITEMS_SCENES = setOf("媒体")
@@ -203,6 +207,7 @@ object DigestPrompt {
                 ?: 0
             if (parsedEvents[eventIndex].scene in NO_ITEMS_SCENES) continue
             val due = it.optStringOrNull("due")
+            val source = line?.let { lines[it - 1] }
             items += ParsedItem(
                 eventIndex = eventIndex,
                 category = category,
@@ -213,7 +218,8 @@ object DigestPrompt {
                 who = it.optStringOrNull("who")?.takeIf { name ->
                     category == "待办" || !requireEvidence || DigestEvidence.named(name, lines.slice(events[eventIndex].first.let { (it.first - 1) until it.last }), unseparated)
                 },
-                lineId = line?.let { l -> lines[l - 1].id },
+                lineId = source?.id,
+                attributionUncertain = attributionUncertain(it, source),
             )
         }
         return parsedEvents to items

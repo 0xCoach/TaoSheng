@@ -22,6 +22,14 @@ class DigestCoalesceTest {
         assertEquals(listOf(0, 1), items.map { it.eventIndex })
     }
 
+    @Test fun mergedItemKeepsCertainSourceAndUnrelatedItemsKeepTheirOwnAttribution() = runBlocking {
+        val first = item(0).copy(attributionUncertain = true, lineId = 1)
+        val second = first.copy(eventIndex = 1, lineId = 2, attributionUncertain = false)
+        val other = first.copy(content = "独立事项")
+        val (_, items) = DigestCoalesce.coalesce(listOf(event(0, 4), event(5, 9)), listOf(first, other, second))
+        assertEquals(listOf(second.copy(eventIndex = 0), other), items)
+    }
+
     /** 卡 260：默认间隔与“停多久算说完了”的默认 10 分钟一致，停不到 10 分钟、场景相同就合并 */
     @Test fun gapOfTenMinutesOrMoreKeepsApart() = runBlocking {
         assertEquals(2, DigestCoalesce.coalesce(listOf(event(0, 5), event(15, 20)), emptyList()).first.size)

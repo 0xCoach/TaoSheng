@@ -1,10 +1,6 @@
 package app.resound.digest.core
 
-/**
- * 待办去重的兜底：模型偶尔把同一件事在一批里提好几遍，或把已有的待办再提一次。
- * 只管待办和约定：与本批前面的、或已有的未完成/已忽略待办说的是同一件事，就不再新建。
- * 判断用二字组重合度（不调模型、不花钱），两边都有截止时间且相差超过半天的算两件事（“明天七点出门”和“后天七点出门”）。
- */
+/** 提取项去重按二字组重合度比较内容，两边的截止时间相差超过半天时分别保留。 */
 object TodoDedupe {
     data class Todo(val content: String, val dueAt: Long?)
 
@@ -13,19 +9,31 @@ object TodoDedupe {
 
     /** 返回要保留的下标（按原顺序）；isTodo 为 false 的一律保留 */
     fun keep(items: List<Todo>, isTodo: List<Boolean>, existing: List<Todo>): List<Int> {
-        val seen = existing.map { it to grams(it.content) }.toMutableList()
-        return items.indices.filter { i ->
-            if (!isTodo[i]) return@filter true
-            val item = items[i]
-            val g = grams(item.content)
-            if (seen.any { (other, og) -> same(item, g, other, og) }) false
-            else { seen += item to g; true }
+        val index = Index<Int>()
+        existing.forEach { index.add(it, -1) }
+        return items.indices.filter { i -> !isTodo[i] || index.findOrAdd(items[i], i) == null }
+    }
+
+    /** 每组保留首个匹配项；调用方可将后续项的归属证据归入该项。 */
+    class Index<T : Any> {
+        private data class Entry<T>(val todo: Todo, val grams: Set<String>, val value: T)
+        private val seen = mutableListOf<Entry<T>>()
+
+        fun add(todo: Todo, value: T) {
+            seen += Entry(todo, grams(todo.content), value)
+        }
+
+        fun findOrAdd(todo: Todo, value: T): T? {
+            val grams = grams(todo.content)
+            val match = seen.firstOrNull { same(todo, grams, it.todo, it.grams) }
+            if (match == null) seen += Entry(todo, grams, value)
+            return match?.value
         }
     }
 
     private fun same(a: Todo, ag: Set<String>, b: Todo, bg: Set<String>): Boolean {
-        if (ag.isEmpty() || bg.isEmpty()) return false
         if (a.dueAt != null && b.dueAt != null && kotlin.math.abs(a.dueAt - b.dueAt) > HALF_DAY) return false
+        if (ag.isEmpty() || bg.isEmpty()) return a.content.isNotBlank() && a.content.trim() == b.content.trim()
         return (ag intersect bg).size.toDouble() / minOf(ag.size, bg.size) >= THRESHOLD
     }
 

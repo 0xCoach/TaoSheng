@@ -132,8 +132,7 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
             scene = if (items.none { it.eventIndex == eventIndex && it.category in setOf("待办", "约定") } && db.envSound().media(e.startAt, e.endAt)) "媒体" else e.scene, title = e.title, summary = e.summary,
             pointsJson = JSONArray(e.points).toString(), peopleJson = JSONArray(e.people).toString(), place = e.place,
             emotion = e.emotion, intensity = e.intensity, important = e.important, createdAt = at, model = models[eventIndex]) to e.lineIds },
-            { ids -> items.map { i -> MemoryItemEntity(eventId = ids[i.eventIndex], category = i.category, kind = i.kind, content = i.content,
-                dueText = i.dueText, dueAt = i.dueAt, who = i.who, lineId = i.lineId, status = "Pending", createdAt = at) } })
+            { ids -> items.map { i -> i.pendingEntity(ids[i.eventIndex], at) } })
     }, merge = { events, lines, presetId ->
         val (preset, key) = synchronized(digestSettings.providers.guard) {
             require(presetId == null || digestSettings.presets.any { it.id == presetId }) { "重做所选服务商已删除，请重新选择" }
@@ -166,11 +165,7 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
         )
         RedoDigest(listOf(merged to event.lineIds)) { ids ->
             details.map { detail ->
-                MemoryItemEntity(
-                    eventId = ids[detail.eventIndex], category = detail.category, kind = detail.kind,
-                    content = detail.content, dueText = detail.dueText, dueAt = detail.dueAt, who = detail.who,
-                    lineId = detail.lineId, status = "Pending", createdAt = created,
-                )
+                detail.pendingEntity(ids[detail.eventIndex], created)
             }
         }
     }, identify = identify, regenerate = { oldCards, events, lines ->

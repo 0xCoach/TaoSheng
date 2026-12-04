@@ -1,6 +1,7 @@
 package app.resound
 
 import app.resound.PipelineProgress.Stage
+import org.junit.Before
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -11,7 +12,7 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE, application = android.app.Application::class)
 class PipelineProgressTest {
-    @After fun reset() = PipelineProgress.finish()
+    @Before @After fun reset() = PipelineProgress.finish()
 
     @Test fun queuedNeverHidesARunningStepAndEachStepStartsFresh() {
         PipelineProgress.queued("等 WiFi")

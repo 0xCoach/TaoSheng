@@ -11,6 +11,11 @@ class TodoDedupeTest {
         assertEquals(listOf(0, 2), TodoDedupe.keep(items, listOf(true, true, true), emptyList()))
     }
 
+    @Test fun identicalSingleCharacterContentNeedsNoBigrams() {
+        val items = listOf(t("盐"), t("盐"), t("糖"))
+        assertEquals(listOf(0, 2), TodoDedupe.keep(items, listOf(true, true, true), emptyList()))
+    }
+
     @Test fun alreadyExistingTodoIsNotCreatedAgain() {
         assertEquals(listOf(1), TodoDedupe.keep(listOf(t("向龚老板确认前端投资是否上会"), t("给猫添猫粮")), listOf(true, true),
             listOf(t("向龚老板确认前端投资性支出是否需要上会"))))

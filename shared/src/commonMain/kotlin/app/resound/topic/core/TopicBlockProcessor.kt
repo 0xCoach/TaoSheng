@@ -11,7 +11,8 @@ import kotlinx.serialization.json.Json
 class TopicStalledException : IllegalStateException("专题整理已 30 分钟没有进展，请重试失败块")
 data class TopicBlockRun(val waiting: Boolean, val results: List<TopicBlockResult> = emptyList(), val summary: TopicBlockSummary? = null) {
     val acceptedIds get() = results.flatMap { it.lineIds }.distinct()
-    val items get() = results.flatMap { it.items }.distinctBy { listOf(it.category, it.content, it.dueText, it.who) }
+    val items get() = results.flatMap { it.items }.groupBy { listOf(it.category, it.content, it.dueText, it.who) }
+        .values.map { group -> group.firstOrNull { !it.attributionUncertain } ?: group.first() }
     fun event(g: TopicGroup, now: () -> Long): app.resound.digest.core.MemoryEventData {
         val finalSummary = requireNotNull(summary)
         val merged = TopicGenerationRules.synthesize(g, results.flatMap { it.events }, acceptedIds.size, acceptedIds.size, "", now)

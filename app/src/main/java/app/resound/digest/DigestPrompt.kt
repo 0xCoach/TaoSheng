@@ -57,6 +57,7 @@ object DigestPrompt {
         val dueAt: Long?,
         val who: String?,
         val lineId: Long?,
+        val attributionUncertain: Boolean = false,
     )
 
     fun parse(content: String, lines: List<TranscriptLineEntity>, zone: ZoneId = ZoneId.systemDefault(), unseparated: Set<Long> = emptySet(),
@@ -98,6 +99,12 @@ internal fun Core.ParsedEvent.android() = DigestPrompt.ParsedEvent(lineIds, star
 
 internal fun DigestPrompt.ParsedEvent.core() = Core.ParsedEvent(lineIds, startAt, endAt, scene, title, summary, points, people, place, emotion, intensity, important)
 
-internal fun DigestPrompt.ParsedItem.core() = Core.ParsedItem(eventIndex, category, kind, content, dueText, dueAt, who, lineId)
+internal fun DigestPrompt.ParsedItem.core() = Core.ParsedItem(eventIndex, category, kind, content, dueText, dueAt, who, lineId, attributionUncertain)
 
-internal fun Core.ParsedItem.android() = DigestPrompt.ParsedItem(eventIndex, category, kind, content, dueText, dueAt, who, lineId)
+internal fun Core.ParsedItem.android() = DigestPrompt.ParsedItem(eventIndex, category, kind, content, dueText, dueAt, who, lineId, attributionUncertain)
+
+internal fun DigestPrompt.ParsedItem.pendingEntity(eventId: Long, at: Long) = MemoryItemEntity(
+    eventId = eventId, category = category, kind = kind, content = content,
+    dueText = dueText, dueAt = dueAt, who = who, lineId = lineId,
+    status = ItemStatus.Pending.name, createdAt = at, attributionUncertain = attributionUncertain,
+)

@@ -366,7 +366,7 @@ internal class RedoEngine(
                     (old.content.trim() == fresh.content.trim() || fresh.lineId != null && fresh.lineId == old.lineId ||
                         old.eventId != null && (sourceEvents[fresh.lineId] == old.eventId || fresh.lineId == null))
             } }
-            db.memory().insertItems(kept)
+            db.memory().insertItems(distinctDigestItems(kept))
             preserved.forEach { old ->
                 val event = oldEvents.find { it.id == old.eventId }
                 val target = event?.let { e -> newEvents.indices.maxByOrNull { i -> overlap(e.startAt, e.endAt, newEvents[i].first.startAt, newEvents[i].first.endAt) } }

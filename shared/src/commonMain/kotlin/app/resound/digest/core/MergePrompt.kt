@@ -96,6 +96,7 @@ object MergePrompt {
                 dueAt = deadline?.let { DigestPrompt.parseDue(it, zone) },
                 who = row.optStringOrNull("who"),
                 lineId = source?.id,
+                attributionUncertain = DigestPrompt.attributionUncertain(row, source),
             )
         }
         return event to items

@@ -1,5 +1,6 @@
 package app.resound.data
 
+import app.resound.digest.core.TodoDedupe
 import app.resound.digest.correctWho
 import app.resound.digest.nameChanges
 import app.resound.digest.withPeopleEdits
@@ -19,7 +20,7 @@ suspend fun MemoryDao.restoreEvent(id: Long) = transaction {
 
 internal fun MemoryItemEntity.hasOtherTodoOwner(): Boolean {
     val owner = who?.trim().orEmpty()
-    return category == "待办" && owner.isNotEmpty() && owner != "我" && owner != "本人"
+    return category == "待办" && kind != "别人答应我" && owner.isNotEmpty() && owner != "我" && owner != "本人"
 }
 
 suspend fun MemoryDao.saveDigest(
@@ -53,12 +54,7 @@ suspend fun MemoryDao.saveDigest(
                 (old.eventId != null && sourceEvents[row.lineId] == old.eventId) || (row.lineId == null && old.eventId in oldEvents)
             )
         } }
-        // 待办去重兜底：本批重复的、已有未完成或 60 天内忽略过的同一件事，不再新建（本批要替换的旧事件里的不算）
-        val todo = setOf("待办", "约定")
-        val existing = (unfinishedForDigest() + ignoredForDigest(at - 60L * 86_400_000)).filter { it.eventId == null || it.eventId !in oldEvents }
-        val kept = app.resound.digest.core.TodoDedupe.keep(rows.map { app.resound.digest.core.TodoDedupe.Todo(it.content, it.dueAt) },
-            rows.map { it.category in todo }, existing.map { app.resound.digest.core.TodoDedupe.Todo(it.content, it.dueAt) }).map { rows[it] }
-        if (kept.isNotEmpty()) insertItems(kept)
+        insertDistinctDigestItems(rows, oldEvents, at)
         doneHints.filter { it.first in hintCandidates && it.second in allLineIds }.forEach { (id, line) ->
             val row = itemIncludingDeleted(id) ?: return@forEach
             val source = refreshLines(listOf(line)).singleOrNull() ?: return@forEach
@@ -68,6 +64,44 @@ suspend fun MemoryDao.saveDigest(
         }
         markDigested(allLineIds, at)
     }
+
+private val knowledgeCategories = setOf("灵感", "关键信息", "决定", "知识")
+
+private fun dedupeGroup(category: String) = when (category) {
+    "待办", "约定" -> "待办"
+    in knowledgeCategories -> category
+    else -> null
+}
+
+/** 调用方在写整理结果的事务中去重；同一条内容出现多次时沿用第一条的展示位置。 */
+internal suspend fun MemoryDao.insertDistinctDigestItems(rows: List<MemoryItemEntity>, oldEvents: Set<Long>, at: Long) {
+    if (rows.isEmpty()) return
+    val groups = rows.mapNotNull { dedupeGroup(it.category) }.toSet()
+    val existing = groups.flatMap { if (it == "待办") unfinishedForDigest() else unfinishedOfCategory(it) } +
+        ignoredForDigest(at - 60L * 86_400_000)
+    val kept = distinctDigestItems(rows, existing.filter { it.eventId !in oldEvents }, ::confirmAttribution)
+    if (kept.isNotEmpty()) insertItems(kept)
+}
+
+internal suspend fun distinctDigestItems(
+    rows: List<MemoryItemEntity>,
+    existing: List<MemoryItemEntity> = emptyList(),
+    confirmExisting: suspend (Long) -> Unit = {},
+): List<MemoryItemEntity> {
+    val indices = mutableMapOf<String, TodoDedupe.Index<MemoryItemEntity>>()
+    fun index(row: MemoryItemEntity) = dedupeGroup(row.category)?.let { group ->
+        indices.getOrPut(group) { TodoDedupe.Index() }
+    }
+    for (row in existing) index(row)?.add(TodoDedupe.Todo(row.content, row.dueAt), row)
+    val confirmed = mutableSetOf<MemoryItemEntity>()
+    val kept = rows.filter { row ->
+        val match = index(row)?.findOrAdd(TodoDedupe.Todo(row.content, row.dueAt), row)
+        if (match != null && match.attributionUncertain && !row.attributionUncertain) confirmed += match
+        match == null
+    }
+    for (row in existing) if (row in confirmed) confirmExisting(row.id)
+    return kept.map { if (it in confirmed) it.copy(attributionUncertain = false) else it }
+}
 
 suspend fun MemoryDao.dismissDoneHint(id: Long) = transaction {
         val row = itemIncludingDeleted(id) ?: return@transaction

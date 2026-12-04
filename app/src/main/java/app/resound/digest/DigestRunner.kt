@@ -14,7 +14,6 @@ import android.content.Context
 import app.resound.appName
 import app.resound.data.MemoryDao
 import app.resound.data.MemoryEventEntity
-import app.resound.data.MemoryItemEntity
 import app.resound.data.TranscriptLineEntity
 import app.resound.data.PendingDigest
 import app.resound.data.SegmentPlayback
@@ -486,11 +485,7 @@ class DigestRunner(
                     },
                     items = { ids ->
                         items.map { i ->
-                            MemoryItemEntity(
-                                eventId = ids[i.eventIndex], category = i.category, kind = i.kind, content = i.content,
-                                dueText = i.dueText, dueAt = i.dueAt, who = i.who, lineId = i.lineId,
-                                status = ItemStatus.Pending.name, createdAt = at,
-                            )
+                            i.pendingEntity(ids[i.eventIndex], at)
                         }
                     },
                     allLineIds = lines.map { it.id },

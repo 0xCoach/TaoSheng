@@ -129,8 +129,8 @@ class OfficialDigestTiming237Test {
         val old = AppGraph.strategyProvider
         val template = java.io.File("src/main/assets/prompts/digest.md").readText()
         val fingerprint = java.security.MessageDigest.getInstance("SHA-256").digest(template.toByteArray()).toHexString()
-        // 卡 260 改整理模板（恢复切分标准、全覆盖、场景枚举、依据限一到三个编号）后的指纹
-        assertEquals("f3e9860520ab8e1099d4ec660456376b9e4cd451b5dd82819e61553a167c1d70", fingerprint)
+        // 内置模板的规则和 JSON 示例一起校验。
+        assertEquals("da814b2fbe8ed3aa7a9ce0fac203435afcd8e0a588a074965d2d05b915f2905a", fingerprint)
         val values = StrategyValues(switches = mapOf("sampling" to kotlinx.serialization.json.JsonPrimitive("deterministic")))
         val policy = StrategyProvider({ StrategyValues() }, {
             mapOf("digest" to StrategyVersion("sampling-test", "rollout", values))

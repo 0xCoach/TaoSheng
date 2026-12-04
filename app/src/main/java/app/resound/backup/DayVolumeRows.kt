@@ -38,7 +38,9 @@ internal object DayVolumeRows {
         "voiceprint_exclusions", "location_places", "screen_app_names", "screen_pull_state", "screen_coverage_gaps",
         "night_tags", "night_tag_links", "night_personal", "night_weeks", "night_notice")
     fun exported(table: String, column: String) = table != "segments" || column != "localAudio"
-    fun inRowValues(table: String, column: String) = exported(table,column) && (table != "import_records" || column != "importedAt")
+    fun inRowValues(table: String, column: String) = exported(table, column) &&
+        !(table == "import_records" && column == "importedAt") &&
+        !(table == "memory_items" && column == "attributionUncertain")
     val zone: ZoneId = ZoneId.of("Asia/Shanghai")
     fun day(at: Long): String = Instant.ofEpochMilli(at).atZone(zone).toLocalDate().toString()
     private val dayFields = listOf("date", "fingerprint", "path", "schema", "sha256", "size")
@@ -121,6 +123,7 @@ internal object DayVolumeRows {
                         query("SELECT * FROM `$table`$predicate ORDER BY $order$limit", arguments) { c ->
                             val names = c.columnNames
                             val importedAt = if (table == "import_records") names.indexOf("importedAt") else -1
+                            val uncertain = if (table == "memory_items") names.indexOf("attributionUncertain") else -1
                             val indices = names.indices.filter { inRowValues(table, names[it]) }.sortedBy { names[it] }
                             val labels = indices.mapIndexed { n, i -> (if (n == 0) "" else ",") + JSONObject.quote(names[i]) + ":" }
                             val dateIndex = names.indexOf(dateColumn)
@@ -165,6 +168,7 @@ internal object DayVolumeRows {
                                 writer.write("}")
                                 // 46 版按 values 插行，忽略行外元数据。旧记录继续逐字采用原有格式。
                                 if (importedAt >= 0 && !c.isNull(importedAt)) writer.write(",\"importedAt\":${c.getLong(importedAt)}")
+                                if (uncertain >= 0 && c.getLong(uncertain) != 0L) writer.write(",\"attributionUncertain\":1")
                                 writer.write("}\n")
                                 if (writers.size > 16) writers.entries.iterator().let { iter -> iter.next().value.close(); iter.remove() }
                             }
@@ -184,6 +188,7 @@ internal object DayVolumeRows {
             require(table in if (state) global else dated.keys)
             val values = row.getJSONObject("values")
             if (table == "import_records" && !row.isNull("importedAt")) values.put("importedAt",row.getLong("importedAt"))
+            if (table == "memory_items" && row.has("attributionUncertain")) values.put("attributionUncertain", row.getInt("attributionUncertain"))
             if (originalTable == "llm_usage") values.put("purpose", "Other")
             val columns = mutableListOf<String>()
             val args = mutableListOf<Any?>()

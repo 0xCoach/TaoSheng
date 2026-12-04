@@ -48,9 +48,9 @@ class Todo046Test {
         dao.insertEvent(event()); Unit
     }
     @After fun cleanup() { db.close(); root.deleteRecursively() }
-    private suspend fun line(id: Long = 1, eventId: Long? = 1): TranscriptLineEntity {
-        db.capture().segment(SegmentEntity(id, at, at + 10000, "mic", "synthetic.ogg", 100, "Done"))
-        val line = TranscriptLineEntity(id, id, at + 5000, at + 6000, "合成证据：已经办好了", null, "我", eventId)
+    private suspend fun line(id: Long = 1, eventId: Long? = 1, speaker: String? = "我", voice: String? = null): TranscriptLineEntity {
+        db.capture().segment(SegmentEntity(id, at, at + 10000, "mic", "synthetic-$id.ogg", 100, "Done"))
+        val line = TranscriptLineEntity(id, id, at + 5000, at + 6000, "合成证据：已经办好了", null, speaker, eventId, voiceInputJson = voice)
         db.transcribe().insertLines(listOf(line)); return line
     }
     private suspend fun snapshot() = db.push().snapshot(Long.MIN_VALUE, false)
@@ -106,6 +106,44 @@ class Todo046Test {
         val spec = JSONObject(File("src/main/assets/prompts/ask-sql.json").readText())
         assertEquals(0, AskTools(db, spec).execute("list_items", JSONObject(), mutableListOf()).getJSONArray("results").length())
         assertTrue(runCatching { AskContextReader(db).read(AskSource("item", 1, at, "", "")) }.isFailure)
+    }
+
+    @Test fun attributionAndPromisesSurviveDigestAndUserActions() = runBlocking {
+        val lines = listOf(line(1), line(2, speaker = null, voice = "{}"), line(3, speaker = null))
+        val reply = """{"events":[{"from":1,"to":3}],"items":[
+            {"line":1,"category":"待办","kind":"我要做","content":"准备纸张","attribution":"不确定"},
+            {"line":2,"category":"待办","kind":"我答应别人","content":"整理书架","attribution":"不确定"},
+            {"line":3,"category":"待办","kind":"别人答应我","who":"同事","content":"明天送钥匙","attribution":"不确定"},
+            {"line":3,"category":"待办","kind":"我要做","who":"同事","content":"自行取快递","attribution":"明确"}]}"""
+        val parsed = DigestPrompt.parse(reply, lines, requireEvidence = true).second
+        val refs = lines.map { it.id }
+        dao.saveDigest(listOf(event(0) to refs), { ids -> parsed.map { it.pendingEntity(ids.single(), at) } }, refs, at)
+        val pending = dao.pendingItems().first().sortedBy { it.lineId }
+        assertEquals(listOf(false, false, true), pending.map { it.attributionUncertain })
+        val promise = pending.last()
+        assertEquals("别人答应我", promise.kind)
+        dao.setItemStatus(promise.id, "Accepted", at + 1)
+        dao.updateContent(promise.id, "下班送钥匙", at + 2)
+        dao.setItemStatus(promise.id, "Done", at + 3)
+        assertTrue(dao.itemIncludingDeleted(promise.id)!!.attributionUncertain)
+    }
+
+    @Test fun knowledgeDuplicatesCombineAttributionWithinCategoryAndAcrossBatches() = runBlocking {
+        val categories = listOf("灵感", "关键信息", "决定", "知识")
+        val rows = categories.map { category ->
+            item(0, category, "Pending").copy(content = "沿河修一条步道", attributionUncertain = true)
+        }
+        suspend fun save(batch: List<MemoryItemEntity>) =
+            dao.saveDigest(emptyList(), { batch }, emptyList(), at)
+        save(rows + rows + rows.first().copy(attributionUncertain = false))
+        val first = dao.itemsByCategory(categories).first().associateBy { it.category }
+        assertEquals(categories.size, dao.itemsByCategory(categories).first().size)
+        assertFalse(first.getValue("灵感").attributionUncertain)
+        assertTrue(first.getValue("知识").attributionUncertain)
+        save(rows.map { it.copy(attributionUncertain = false) })
+        val after = dao.itemsByCategory(categories).first()
+        assertEquals(first.values.map { it.id }.toSet(), after.map { it.id }.toSet())
+        assertTrue(after.none { it.attributionUncertain })
     }
 
     @Test fun redigestAndMergeNeverReviveDeletedOrOverwriteEdits() = runBlocking {

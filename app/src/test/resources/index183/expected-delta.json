@@ -39,25 +39,25 @@
   ],
   "version": {
     "oldLine": "user_version=33",
-    "newLine": "user_version=48",
+    "newLine": "user_version=49",
     "occurrences": 1
   },
   "identity": {
     "table": "room_master_table",
     "columns": "columns=[\"id\",\"identity_hash\"]",
     "oldRow": "[{\"integer\":42},{\"text\":\"c8e25a89cb4bb9cf5903037158d9d8d3\"}]",
-    "newRow": "[{\"integer\":42},{\"text\":\"a5b729d6d64c44272402874a0502fbfd\"}]",
+    "newRow": "[{\"integer\":42},{\"text\":\"f824d0e6ee528b8c88cdb9e8138a60c6\"}]",
     "occurrences": 1
   },
   "oldIdentityHash": "c8e25a89cb4bb9cf5903037158d9d8d3",
-  "newIdentityHash": "a5b729d6d64c44272402874a0502fbfd",
+  "newIdentityHash": "f824d0e6ee528b8c88cdb9e8138a60c6",
   "oldSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
     "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c8e25a89cb4bb9cf5903037158d9d8d3')"
   ],
   "newSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'a5b729d6d64c44272402874a0502fbfd')"
+    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f824d0e6ee528b8c88cdb9e8138a60c6')"
   ],
   "indices": [
     {
@@ -940,6 +940,14 @@
       "dataSuffix": ",null]",
       "insertSql": "ALTER TABLE import_records ADD COLUMN importedAt INTEGER",
       "masterFreshLine": "[\"table\",\"import_records\",\"import_records\",\"CREATE TABLE `import_records` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `pendingId` TEXT NOT NULL, `fileName` TEXT NOT NULL, `kind` TEXT NOT NULL, `startAt` INTEGER NOT NULL, `endAt` INTEGER NOT NULL, `byChannel` INTEGER NOT NULL, `status` TEXT NOT NULL, `error` TEXT, `cardId` INTEGER, `ingestComplete` INTEGER NOT NULL, `revision` INTEGER NOT NULL, `summaryRequested` INTEGER NOT NULL, `speakersReady` INTEGER NOT NULL, `importedAt` INTEGER)\"]"
+    },
+    {
+      "table": "memory_items",
+      "columnsOldLine": "columns=[\"id\",\"eventId\",\"category\",\"kind\",\"content\",\"dueText\",\"dueAt\",\"who\",\"lineId\",\"status\",\"createdAt\",\"doneAt\",\"statusChangedAt\",\"sortOrder\",\"mergedInto\",\"noMerge\",\"deleted\",\"editedAt\",\"doneHintLineId\",\"doneHintAt\",\"dismissedDoneLinesJson\",\"reminderVersion\",\"origin\",\"sourceText\",\"strongReminder\"]",
+      "columnsNewLine": "columns=[\"id\",\"eventId\",\"category\",\"kind\",\"content\",\"dueText\",\"dueAt\",\"who\",\"lineId\",\"status\",\"createdAt\",\"doneAt\",\"statusChangedAt\",\"sortOrder\",\"mergedInto\",\"noMerge\",\"deleted\",\"editedAt\",\"doneHintLineId\",\"doneHintAt\",\"dismissedDoneLinesJson\",\"reminderVersion\",\"origin\",\"sourceText\",\"strongReminder\",\"attributionUncertain\"]",
+      "dataSuffix": ",{\"integer\":0}]",
+      "insertSql": "ALTER TABLE memory_items ADD COLUMN attributionUncertain INTEGER NOT NULL DEFAULT 0",
+      "masterFreshLine": "[\"table\",\"memory_items\",\"memory_items\",\"CREATE TABLE `memory_items` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `eventId` INTEGER, `category` TEXT NOT NULL, `kind` TEXT, `content` TEXT NOT NULL, `dueText` TEXT, `dueAt` INTEGER, `who` TEXT, `lineId` INTEGER, `status` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `doneAt` INTEGER, `statusChangedAt` INTEGER, `sortOrder` INTEGER, `mergedInto` INTEGER, `noMerge` INTEGER NOT NULL DEFAULT 0, `deleted` INTEGER NOT NULL DEFAULT 0, `editedAt` INTEGER, `doneHintLineId` INTEGER, `doneHintAt` INTEGER, `dismissedDoneLinesJson` TEXT NOT NULL DEFAULT '[]', `reminderVersion` INTEGER NOT NULL DEFAULT 0, `origin` TEXT NOT NULL DEFAULT 'digest', `sourceText` TEXT, `strongReminder` INTEGER NOT NULL DEFAULT 0, `attributionUncertain` INTEGER NOT NULL DEFAULT 0, FOREIGN KEY(`eventId`) REFERENCES `memory_events`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )\"]"
     }
   ]
 }

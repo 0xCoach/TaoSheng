@@ -277,8 +277,8 @@ class AskCatalog267Test {
                     val response = if (calls++ == 0) plan else expected.indices.joinToString(" ") { "出处[^${it+1}]" }
                     AskReply(NetStreamReply(response,emptyList(),null))
                 }, catalog.definitions(), { _,_,_ -> error("固定计划只走预查") }, { _,_ -> },
-                    mode={ AskMode.Prefetch }, prefetch=reader::read, catalogReader=reader,
-                    adaptivePrefetch={ reader }, resolveStrategy={ strategy },
+                    mode={ AskMode.Prefetch }, prefetch=reader::read, reader=reader,
+                    resolveStrategy={ strategy },
                     observeDroppedFilter={ id,field -> assertEquals(source,id); dropped += field })
                 val updates = mutableListOf<AskEngineCore.Update>()
                 engine.answer("",emptyList(),"查这些记录",updates::add)
@@ -315,7 +315,7 @@ class AskCatalog267Test {
         seed(db,2,9)
         db.writeSql("UPDATE memory_events SET starred=1,title='记录'||id,summary=printf('%0900d',id)")
         val material = reader.read("我标的重点有哪些",null)
-        val report = JSONArray(material.currentText.substringAfter('\n')).getJSONObject(0)
+        val report = JSONObject(material.currentText)
         val titles = report.getJSONArray("starredEvents")
         assertEquals((1L..9L).toSet(),(0 until titles.length()).map { titles.getJSONObject(it).getLong("id") }.toSet())
         assertEquals(9,report.getInt("matchedCount"))

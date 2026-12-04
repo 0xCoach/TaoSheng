@@ -60,6 +60,7 @@ internal class SmokeService(config: JSONObject) {
         val body = JSONObject().put("requestId", id).put("purpose", module)
             .put("messages", messages).put("stream", stream)
         if (coroutineContext[OfficialAskPlan.Key] != null) body.put("temperature", OfficialAskPlan.TEMPERATURE)
+        coroutineContext[app.resound.ask.core.AskResponseFormat]?.let { body.put("response_format",JSONObject(it.format.toString())) }
         if (tools != "[]") body.put("tools", JSONArray(tools))
         if (stream) body.put("stream_options", JSONObject().put("include_usage", true))
         else body.put("response_format", JSONObject().put("type", "json_object"))

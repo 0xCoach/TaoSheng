@@ -77,7 +77,7 @@ class AskCompatibility136Test {
         assertNull(store.state(preset.copy(model = "other")).fallback)
     }
 
-    @Test fun markedBackupSkipsToolsBeforeNetworkAndDoesNotInventFailureOrUsage() = runBlocking {
+    @Test fun oldCompatibilityMarkDoesNotOverrideRequestedDeliveryOnBackup() = runBlocking {
         listOf("llm-providers", "ask-compatibility", "digest").forEach { context.getSharedPreferences(it, 0).edit().clear().commit() }
         val keys = object : ProviderKeys {
             val values = mutableMapOf<String, String>()
@@ -101,18 +101,15 @@ class AskCompatibility136Test {
         val store = providers.askCompatibility
         store.mark(fallback, AskFailure.ToolFormat, store.generation(backup), actualFailure = false)
         val failover = LlmFailover(context, providers)
-        val session = LlmFailover.StreamSession(preset, "test-key").also { it.askFallback = true }
-        var prefetching = false; var usages = 0; var result: AskEngine.Update? = null
+        val session = LlmFailover.StreamSession(preset, "test-key")
+        var usages = 0
         val definitions = JSONArray().put(JSONObject())
-        AskEngine(AskStream { messages, requested, delta, _ ->
-            failover.stream("问答", session, messages, if (prefetching) JSONArray() else definitions, client, delta,
-                { _, _, _ -> usages++ }, requested.length() > 0)
-        }, definitions, { _, _, _ -> JSONObject() }, { _, _ -> }, markFallback = { _, actual ->
-            assertFalse(actual); prefetching = true
-        }).answer("", emptyList(), "今天说过什么") { result = it }
+        val answer = failover.stream("问答",session,JSONArray(),definitions,client,{},
+            { _,_,_ -> usages++ },allowTools = true)
         assertEquals(listOf("primary", "backup"), requests.map { it.getString("model") })
-        assertTrue(requests.first().has("tools")); assertFalse(requests.last().has("tools"))
-        assertEquals(2, usages); assertEquals(AskMode.Prefetch, result!!.mode); assertNull(result!!.error)
+        assertTrue(requests.all { it.has("tools") })
+        assertEquals(2, usages)
+        assertEquals("没找到",answer.content)
         assertNull(store.state(fallback).lastFailure)
     }
 

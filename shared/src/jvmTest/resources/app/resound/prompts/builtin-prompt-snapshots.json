@@ -1,4 +1,7 @@
 {
+  "ask.query_plan": {"values": {"SCHEMA": "{}"}, "text": "按 needsLookup、followUp 和 queries 给出理解结果，queries 中每项采用此结构：{}。"},
+  "ask.query_tools": {"values": {"SCHEMA": "{}"}, "text": "需要查询时调用 query_source，可在回复正文用 JSON 的 needsLookup 和 followUp 表达判断，查询结构为 {}。"},
+  "ask.query_answer": {"values": {"SCHEMA": "{}"}, "text": "可以直接回答，也可以按此结构给出答复、查询或待确认的改动：{}。"},
   "ask.plan": {
     "values": {
       "SOURCES": "lines 提供原话，events 提供事件概况，items 提供提取的事项，semantic 用于相近概念，screen 提供设备使用和播放记录",

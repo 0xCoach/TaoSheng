@@ -95,6 +95,7 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
             .put("temperature", 0.2).put("max_tokens", 4096)
         if (toolArray.length() > 0) body.put("tools", toolArray).put("tool_choice", if (allowTools) "auto" else "none")
         applyNetOptions(preset, body, adaptiveJson = false)
+        currentCoroutineContext()[app.resound.ask.core.AskResponseFormat]?.let { body.put("response_format",it.format) }
         val selectedHeaders = networkHeaders(key, headers)
         try {
             for ((index, base) in bases.withIndex()) {

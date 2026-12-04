@@ -60,7 +60,7 @@ class AskAdaptivePrefetchTest {
             usage = { input, output -> run.usage += input to output },
             mode = { AskMode.Prefetch },
             prefetch = { _, _ -> error("应使用压缩预查") },
-            adaptivePrefetch = { prefetch },
+            reader = prefetch,
         )
         engine.answer("原始长提示", emptyList(), "昨天，蓝鲸项目，谁负责收尾？", run.updates::add)
         return run

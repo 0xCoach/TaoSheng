@@ -2,7 +2,6 @@ package app.resound.digest
 
 import app.resound.diagnostics.FailureNotes
 
-import app.resound.ask.AskPrefetchRequired
 import app.resound.diagnostics.LlmDiagnostics
 import app.resound.platform.NowMillis
 import app.resound.topic.core.TopicRequestContext
@@ -234,24 +233,18 @@ class LlmFailover(
         internal var planning = false
         internal val previousAskServices = mutableSetOf<String>()
         var restartAskOnSwitch = false
-        /** 工具兼容错误交给本轮 Prefetch。 */
-        var askFallback = false
     }
     suspend fun stream(feature: String, session: StreamSession, messages: JSONArray, tools: JSONArray,
         client: LlmClient, onText: (String) -> Unit, usage: suspend (Long, Long, Long) -> Unit, allowTools: Boolean,
     ): LlmStreamReply {
+        var requestFormatRejected = false
         val (reply, actual) = execute(feature, session.primary, session.key, session.selected, OfficialFeature.Ask,
-            { !session.emitted && session.previousAskServices.size < 2 }, session.previousAskServices) { p, secret ->
-            if (session.restartAskOnSwitch && p.id != session.primary.id &&
-                (p.id == OfficialLlmProvider.ID || session.primary.id == OfficialLlmProvider.ID)) {
+            { !requestFormatRejected && !session.emitted && session.previousAskServices.size < 2 }, session.previousAskServices) { p, secret ->
+            if (session.restartAskOnSwitch && p.id != session.primary.id) {
                 session.previousAskServices += session.primary.id
                 session.primary = p
                 session.key = secret
                 throw app.resound.ask.core.AskServiceChanged()
-            }
-            if (session.askFallback && tools.length() > 0 && p.id != OfficialLlmProvider.ID) providers.askCompatibility.state(p).fallback?.let {
-                session.primary = p; session.key = secret
-                throw AskPrefetchRequired(it.reason, actualFailure = false)
             }
             var prompt = 0L; var completion = 0L; var cached = 0L
             try {
@@ -263,9 +256,7 @@ class LlmFailover(
                 session.key = secret
                 result
             } catch (e: LlmException) {
-                if (session.askFallback && (e.status == 400 || e.type == LlmError.Format)) {
-                    session.primary = p; session.key = secret; session.emitted = true
-                }
+                requestFormatRejected = e.status in setOf(400,422) || e.type == LlmError.Format
                 throw e
             } finally { withContext(NonCancellable) { usage(prompt, completion, cached) } }
         }

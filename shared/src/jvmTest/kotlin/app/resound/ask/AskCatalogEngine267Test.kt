@@ -60,11 +60,11 @@ class AskCatalogEngine267Test {
                 } else "你好。"
                 AskReply(NetStreamReply(reply, emptyList(),null))
             },catalog.definitions(),{ _,_,_ -> error("未请求工具") },{ _,_ -> },mode={ AskMode.Prefetch },
-                prefetch=reader::read,catalogReader=reader)
+                prefetch=reader::read,reader=reader)
             var last: AskEngineCore.Update? = null
             engine.answerWithContext("", emptyList(),"昨天的问题",{ assertTrue(lookup); null }) { last=it }
             assertNull(last!!.error)
-            assertEquals(if (lookup) 3 else 0,reads)
+            assertEquals(if (lookup) 2 else 0,reads)
         }
     }
 }

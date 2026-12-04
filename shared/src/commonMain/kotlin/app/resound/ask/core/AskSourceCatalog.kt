@@ -94,27 +94,18 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
     }
 
     suspend fun execute(args: Obj, sources: MutableList<AskSource>): Obj {
-        val provider = provider(args.getString("source"))
-        fun date(key: String) = if (args.isNull(key)) null else requireNotNull(args.opt(key) as? String)
-        val range = AskRange(date("from"), date("to"))
-        require(range.start(zone) < range.end(zone))
-        val limit = if (args.has("limit")) args.getString("limit").toInt() else 40
-        require(limit in 1..40)
-        val list = if (args.has("keywords")) args.getJSONArray("keywords") else Arr()
-        require(list.length() <= 8)
-        val words = List(list.length()) { (list.get(it) as? String)?.takeIf { s -> s.isNotBlank() && s.length <= 80 } ?: throw IllegalArgumentException("无效关键词") }
-        val mode = args.optString("mode", "details")
-        require(mode in setOf("details", "stats"))
-        val filters = Obj(args.toString()).apply {
-            for (key in listOf("source", "mode", "limit", "keywords", "from", "to")) remove(key)
-        }
-        for (key in filters.keys()) {
-            // relaxed 仅供已有的短时间窗原话补查使用。
-            if (key == "relaxed" && provider.info.id == "lines" && filters.opt(key) == true) continue
-            if (key == "cursor" && provider.info.id == "events" && filters.opt("starred_only") == true && words.isEmpty()) continue
-            require(provider.info.filters.any { it.name == key && it.accepts(filters.opt(key)) }) { "无效筛选条件 $key" }
-        }
-        if (mode == "stats") require(filters.keys().isEmpty() && words.isEmpty()) { "统计按时间范围汇总" }
+        // 游标和短窗重试是本地读取器的续读参数，不属于模型可生成的筛选。
+        val id = args.getString("source")
+        val provider = provider(id)
+        val query = requireNotNull(AskQuery.parse(args, byId.keys, zone, provider.info) { _, _ -> })
+        val range = query.range
+        val limit = query.limit
+        val words = (query.keywords + query.synonyms).distinct().take(8)
+        val mode = query.mode
+        val filters = query.filters
+        if (args.opt("relaxed") == true && id == "lines") filters.put("relaxed",true)
+        if (id == "events" && filters.opt("starred_only") == true && words.isEmpty())
+            filters.put("cursor", args.opt("cursor") as? String)
         val page = if (mode == "stats") provider.stats(range) else provider.query(range, words, limit, filters)
         val rows = Arr()
         val result = page.metadata.put("results", rows).put("truncated", false)
@@ -147,26 +138,23 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         return result.put("truncated", truncated)
     }
 
-    fun definitions(): String {
-        val legacy = Arr(AskDefinitions.json())
-        val parameters = Obj().put("source", Obj().put("type", "string").put("enum", Arr(byId.keys.toList())))
-            .put("from", Obj().put("type", "string")).put("to", Obj().put("type", "string"))
-            .put("keywords", Obj().put("type", "array").put("items", Obj().put("type", "string")))
-            .put("mode", Obj().put("type", "string").put("enum", Arr(listOf("details", "stats"))))
-            .put("limit", Obj().put("type", "integer").put("minimum", 1).put("maximum", 40))
-        for ((name,declarations) in providers.flatMap { it.info.filters }.groupBy { it.name }) {
-            val schema = declarations.maxBy { it.maxLength }.schema()
-            schema.put("description",declarations.map { it.description }.distinct().joinToString("；"))
-            parameters.put(name,schema)
-        }
-        parameters.put("cursor",Obj().put("type","string").put("description","重点清单续页，沿用上次返回的 nextCursor 和查询条件"))
-        val tool = Obj().put("name", TOOL).put("description", description)
-            .put("parameters", Obj().put("type", "object").put("properties", parameters)
-                .put("additionalProperties", false).put("required", Arr(listOf("source"))))
-        return Arr(listOf(Obj().put("type", "function").put("function", tool)) +
-            (0 until legacy.length()).map(legacy::getJSONObject).filter {
+    val querySchema by lazy { AskQuery.schema(providers.map { it.info }) }
+
+    fun queryDefinitions(): String = Arr(listOf(queryTool())).toString()
+
+    private fun queryTool(): Obj = Obj().put("type","function").put("function",Obj().put("name",TOOL)
+        .put("description",description).put("parameters",querySchema))
+
+    internal val proposalTool by lazy {
+        AskDefinitions.json().let(::Arr).let { tools ->
+            (0 until tools.length()).map(tools::getJSONObject).single {
                 it.getJSONObject("function").getString("name") == "propose_change"
-            }).toString()
+            }
+        }
+    }
+
+    fun definitions(): String {
+        return Arr(listOf(queryTool(),proposalTool)).toString()
     }
 
     private fun starCursor(row: Obj): String {

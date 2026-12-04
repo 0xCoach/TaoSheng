@@ -92,3 +92,13 @@ python3 tools/ask-smoke/export_sources.py /私有目录/snapshot.db --days 14
 工具只在临时副本上迁移并恢复索引，直接调用安卓数据源目录。以快照时区和备份日为准，导出各来源状态、最近 N 天逐日统计和日摘要、同一范围按自然周（周一至周日）裁剪的统计，以及最近七天的明细。明细和统计保留实际工具的条数、字符预算、截断标记和空结果原因。输出路径打印在最后一行，每次在快照目录新增一份私有 JSON。此入口使用 Gradle 离线模式，无需题集、服务或模型密钥。
 
 事件来源的每个统计窗口含重点条数 `starredCount`，按事件发生区间统计。`events.starredDetails` 使用 `starred_only` 和工具返回的 `nextCursor` 分页读取整个快照的可见重点，保留事件主键及标记时间。需要按标记发生的日期查明细时，给事件查询传 `time_basis: "marked"`。计划中未识别或值无效的筛选名写入逐题观察的 `droppedFilters`。
+
+## 档案覆盖和固定响应回放
+
+`--profile <文件>` 读取一个 JSON 对象，仅覆盖列出的档案字段。可给同一份题集分别传入不同的文件。逐题的 `flow` 保存生效档案、每轮查询和状态、丢弃字段、补查轮数、格式失败、首字和完成毫秒数及模型请求次数。来源分组仍写入 `source-stats.json`。
+
+本机离线回放使用已有的 `snapshot.db`、`snapshot.json` 和 `questions.json`。问问题的 `replies` 数组按请求顺序提供固定响应。文本帧用 `content`，原生工具帧用 `calls` 数组，每项包含 `name` 和对象形式的 `arguments`。题集的 `expect` 沿用现有核对规则。运行器在输入目录新建子目录，复制输入并输出观察与核对结果。
+
+```sh
+python3 tools/ask-smoke/run.py --offline-replay /私有目录/合成回放 --profile /私有目录/档案.json
+```

@@ -123,7 +123,7 @@ data class AskDataSource(val name: String, val tool: String) {
     }
 
     // 保留原有详细引用名额；其余重点的标题和两个时刻也可在同一份资料中核对。
-    private suspend fun appendStarredTitles(overview: Obj, first: Obj, budget: Int, next: suspend (String) -> Obj) {
+    internal suspend fun appendStarredTitles(overview: Obj, first: Obj, budget: Int, next: suspend (String) -> Obj) {
         val entries = Arr()
         overview.put("starredEvents",entries).put("listTruncated",true)
         var length = overview.toString().length

@@ -49,9 +49,20 @@ class AskTools249Test {
         assertEquals(3, lookups)
     }
     @Test fun malformedOfficialToolFallsBackForThisAnswerOnly() = runTest {
-        assertEquals(AskMode.Prefetch, ask(malformed = true).mode)
-        assertEquals(listOf(true, false), offered)
-        assertEquals(listOf("format_error"), reports)
+        val reader = AskPrefetchCore({ _,_,_ -> error("无效参数不应执行") },{ _,_,_ -> false },
+            kotlinx.datetime.TimeZone.UTC,catalog = AskSourceCatalog(emptyList(),kotlinx.datetime.TimeZone.UTC)) {
+            kotlinx.datetime.LocalDate(2026,1,1)
+        }
+        val engine = AskEngineCore(AskModel { _, defs,_,_ ->
+            offered += defs != "[]"
+            if (defs != "[]") reply("",listOf(tool("id","query_source","[")))
+            else reply("没找到相关记录",emptyList())
+        }, definitions,{ _,_,_ -> error("不应执行") },{ _,_ -> },prefetch=reader::read,reader=reader,
+            modelProfile={ AskModelProfile(delivery=AskDelivery.tools) },observeOutcome=reports::add,
+            markFallback={ _,_ -> marks++ })
+        repeat(2) { engine.answer("",emptyList(),"合成问题") { assertNull(it.error) } }
+        assertEquals(listOf(true,false,true,false),offered)
+        assertEquals(listOf("format_error","format_error"),reports)
         assertEquals(0, marks)
     }
     @Test fun ownKeyRetainsFullBudgetAndDoesNotReport() = runTest {

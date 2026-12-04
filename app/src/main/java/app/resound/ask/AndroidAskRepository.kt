@@ -3,6 +3,7 @@ package app.resound.ask
 import app.resound.digest.LlmUse
 import app.resound.prompts.BuiltinPromptTemplates
 import app.resound.AppGraph
+import app.resound.ask.core.AskModelProfile
 import app.resound.ask.core.AskDataSource
 import app.resound.ask.core.MissingReason
 import app.resound.ask.sources.androidSourceCatalog
@@ -89,6 +90,7 @@ fun createAskRepository(
         }, { if (AppGraph.isEnvSoundReady && AppGraph.envSound.settings.value.enabled) null else MissingReason.disabled },
         { AppGraph.isEnvSoundReady && AppGraph.envSound.settings.value.showInSummaries },
         currentConversation = { selection.getLong("id",0L).takeIf { it > 0 } })
+    val profileTable = context.assets.open("ask-model-profiles.json").bufferedReader().use { Obj(it.readText()) }
     val definitions = JSONArray(catalog.definitions())
     val search: suspend (String, JSONObject, MutableList<AskSource>) -> JSONObject = { name, args, sources ->
         JSONObject(catalog.executeTool(name, Obj(args.toString()), sources).toString())
@@ -141,33 +143,24 @@ fun createAskRepository(
             Triple(settings.preset, readKey(), settings.providers.saved.value.associate { it.id to compatibility.generation(it.id) })
         }
         if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset, OfficialFeature.Ask)) throw LlmException(LlmError.Auth)
-        val session = LlmFailover.StreamSession(preset, key).also { it.askFallback = true; it.restartAskOnSwitch = true }
+        val session = LlmFailover.StreamSession(preset, key).also { it.restartAskOnSwitch = true }
         fun generation() = generations[session.primary.id] ?: -1L
         val custom = AppGraph.prompts.list.value.any { it.id == "ask" && it.customized }
-        var prefetching = false
         AskEngine(
             stream = AskStream { messages, requested, delta, _ ->
-                // Tools 额度耗尽仍带定义；Prefetch 完全不发送 tools / tool_choice。
-                val outgoing = when {
-                    session.primary.id == OfficialLlmProvider.ID -> requested
-                    prefetching -> JSONArray()
-                    else -> definitions
-                }
-                settings.failover.stream("问答", session, messages, outgoing, client, delta,
+                settings.failover.stream("问答", session, messages, requested, client, delta,
                     { p, c, hit -> database.memory().addUsage(LocalDate.now().toString(), p, c, UsagePurpose.Ask, hit) }, allowTools = requested.length() > 0)
             },
             definitions = definitions,
             search = search,
             usage = { _, _ -> }, // 发送层已记账。
             propose = changes::propose,
-            mode = {
-                prefetching = session.primary.id == OfficialLlmProvider.ID || compatibility.state(session.primary).fallback != null
-                if (prefetching) AskMode.Prefetch else AskMode.Tools
+            modelProfile = {
+                val active = session.primary
+                val provider = settings.providers.saved.value.find { it.id == active.id }?.templateId ?: active.id
+                AskModelProfile.match(profileTable, provider, active.model)
             },
-            markFallback = { reason, actualFailure ->
-                prefetching = true
-                if (actualFailure) compatibility.mark(session.primary, reason, generation())
-            },
+            observeQuestion = AskObservations::record,
             recordFailure = { compatibility.failed(session.primary, it, generation()) },
             prefetch = localPrefetch::read,
             planningChanged = { session.planning = it },
@@ -175,11 +168,6 @@ fun createAskRepository(
                 app.resound.ask.core.AskStrategyDefaults.resolve(AppGraph.strategyProvider, session.primary.id == OfficialLlmProvider.ID, custom)
             },
             catalogReader = localPrefetch.core,
-            adaptivePrefetch = {
-                localPrefetch.core.takeIf {
-                    session.primary.id == OfficialLlmProvider.ID && !custom
-                }
-            },
         )
     }, system = {
         val today = LocalDate.now()

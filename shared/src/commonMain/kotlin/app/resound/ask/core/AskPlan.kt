@@ -24,56 +24,15 @@ object AskStrategyDefaults {
     )
 }
 
-internal data class PlannedSource(val type: String, val words: List<String>, val filters: Obj)
-internal data class AskPlan(val needsLookup: Boolean, val followUp: Boolean, val ranges: List<Obj>, val sources: List<PlannedSource>) {
-    companion object {
-        private val fence = Regex("\\A```(?:json)?[ \\t]*\\r?\\n([\\s\\S]+)\\r?\\n```\\z", RegexOption.IGNORE_CASE)
+internal data class AskPlan(val needsLookup: Boolean, val followUp: Boolean, val queries: List<AskQuery>, val programWhenEmpty: Boolean = false)
 
-        fun parse(reply: AskReply, zone: TimeZone, ids: Set<String>, catalog: AskSourceCatalog?,
-            dropped: (String, String) -> Unit): AskPlan? = try {
-            require(reply.calls.isEmpty())
-            val text = reply.content.trim()
-            val obj = Json.parseToJsonElement(fence.matchEntire(text)?.groupValues?.get(1) ?: text).jsonObject
-            require(obj.keys == setOf("needsLookup", "followUp", "ranges", "sources"))
-            fun flag(key: String) = obj.getValue(key).jsonPrimitive.let { require(!it.isString); it.boolean }
-            val ranges = obj.getValue("ranges").jsonArray.map { value ->
-                val range = value.jsonObject
-                require(range.keys == setOf("from", "to"))
-                val from = range.getValue("from").jsonPrimitive.content
-                val to = range.getValue("to").jsonPrimitive.content
-                require(from.length == 16 && to.length == 16 &&
-                    AskTime.timestamp(from, false, zone) < AskTime.timestamp(to, true, zone))
-                Obj().put("from", from).put("to", to)
-            }
-            val needsLookup = flag("needsLookup")
-            val sourceField = obj.getValue("sources")
-            val sourceRows = if (!needsLookup && sourceField is JsonObject && sourceField.isEmpty()) emptyList()
-                else sourceField.jsonArray
-            val sources = sourceRows.map { value ->
-                val source = value.jsonObject
-                require(source.keys.all { it in setOf("type","keywords","synonyms","filters") })
-                val id = source.getValue("type").jsonPrimitive.content.also { require(it in ids) }
-                val declared = catalog?.provider(id)?.info?.filters.orEmpty()
-                val filters = Obj()
-                if ("filters" in source) {
-                    val supplied = Obj(source.getValue("filters").jsonObject.toString())
-                    for (key in supplied.keys()) {
-                        if (declared.any { it.name == key && it.accepts(supplied.opt(key)) }) filters.put(key,supplied.get(key))
-                        else dropped(id,key)
-                    }
-                }
-                val words = listOf("keywords", "synonyms").flatMap { key ->
-                    source[key]?.jsonArray.orEmpty().map {
-                        it.jsonPrimitive.run { require(isString && content.isNotBlank()); content.trim() }
-                    }
-                }
-                PlannedSource(id, words.map { it.take(80) }.distinct().take(8),filters)
-            }
-            require(sources.distinctBy { it.type }.size == sources.size)
-            AskPlan(needsLookup, flag("followUp"), ranges, sources)
-        } catch (_: IllegalArgumentException) { null }
-          catch (_: NoSuchElementException) { null }
-    }
+/** 文本解析失败与单条查询校验失败分别处理，保留同批有效的查询。 */
+internal fun responseObject(text: String): Obj? {
+    val trimmed = text.trim()
+    val json = if (trimmed.startsWith("```") && trimmed.endsWith("```"))
+        trimmed.substringAfter('\n').removeSuffix("```").trim() else trimmed
+    return try { Obj(Json.parseToJsonElement(json).jsonObject.toString()) }
+    catch (_: IllegalArgumentException) { null }
 }
 
 /** 每次作答单独计数，补查沿用首轮已经分配的出处和预算。 */
@@ -82,15 +41,12 @@ internal class AskPlanExecution(
     private val dropped: (String,String) -> Unit = { _,_ -> },
     private val modelCall: suspend (String) -> AskReply,
 ) {
-    private val counts = mutableMapOf<String, Int>()
     private val statuses = mutableMapOf<String, AskPlanningStatus>()
-    private var sentOverview = false
     private val today = reader.today()
-    val answerPrompt = prompt("answer")
     private fun prompt(key: String) = settings.prompts.getValue(key).replace("{{TODAY}}", today.toString()).replace("{{SOURCES}}", reader.description)
     private fun calendar(question: String) = AskQuestionTime.parse(question, today).windows.map { it.filters() }
 
-    suspend fun plan(question: String, history: List<AskMessage>, gap: AskEvidenceRequest? = null, includeStatus: Boolean = true): AskPlan? {
+    suspend fun plan(question: String, history: List<AskMessage>, gap: AskEvidenceRequest? = null, includeStatus: Boolean = true, native: Boolean = false): AskPlan? {
         val questions = history.filter { it.role == AskRole.User }.map { it.text.take(4000) }
         val currentRanges = calendar(question)
         val previousRanges = questions.lastOrNull()?.let(::calendar).orEmpty()
@@ -112,67 +68,86 @@ internal class AskPlanExecution(
         }
         input.put("sources", catalog)
         gap?.let { input.put("missing", it.missing).put("keywords", Arr(it.keywords)) }
-        val messages = Arr().put(Obj().put("role", "system").put("content", prompt("plan")))
+        val schema = reader.catalog?.querySchema
+        val instruction = schema?.let { BuiltinPromptTemplates.render(if (native) "ask.query_tools" else "ask.query_plan",
+            "SCHEMA" to it.toString()) }
+        val messages = Arr().put(Obj().put("role", "system").put("content", listOfNotNull(prompt("plan"),instruction).joinToString("\n")))
             .put(Obj().put("role", "user").put("content", input.toString()))
         val reply = try { modelCall(messages.toString()) } catch (e: NetLlmException) {
-            if (e.type == NetLlmError.Format && !e.truncated) return null
+            if (!e.truncated && (e.type == NetLlmError.Format || e.status in setOf(400,422))) return null
             throw e
         }
-        var filtered = false
-        val parsed = AskPlan.parse(reply, reader.zone, reader.sources.map { it.name }.toSet(),reader.catalog) { source,key ->
-            filtered = true
-            dropped(source,key)
-        } ?: return null
-        if (filtered) reply.diagnostics?.parsed(parsed.sources.size,parsed.sources.isEmpty(),true,null)
-        val followUp = parsed.followUp && questions.isNotEmpty()
-        val ranges = currentRanges.ifEmpty { parsed.ranges.ifEmpty { if (followUp) previousRanges else emptyList() } }
-        return parsed.copy(followUp = followUp, ranges = ranges)
+        val ids = reader.sources.map { it.name }.toSet()
+        fun parse(raw: Obj): AskQuery? {
+            val id = raw.optString("source",raw.optString("type"))
+            return AskQuery.parse(raw,ids,reader.zone,reader.catalog?.providers?.find { it.info.id == id }?.info,dropped)
+        }
+        val obj = responseObject(reply.content)
+        if (reply.calls.isNotEmpty() && !native) return null
+        val called = reply.calls.isNotEmpty()
+        val needs = obj?.opt("needsLookup") as? Boolean ?: if (called) true else return null
+        val follow = (obj?.opt("followUp") as? Boolean ?: if (called) false else return null) && questions.isNotEmpty()
+        if (!needs) return AskPlan(false,follow,emptyList())
+        val fallback = currentRanges.ifEmpty { if (follow) previousRanges else emptyList() }
+        fun rows(array: Arr): List<Obj>? = (0 until array.length()).map { array.optJSONObject(it) ?: return null }
+        val queries = when {
+            called -> reply.calls.flatMap { call ->
+                if (call.name != AskSourceCatalog.TOOL) return null
+                val query = parse(responseObject(call.arguments) ?: return null) ?: return@flatMap emptyList()
+                inheritRange(query,fallback)
+            }
+            obj?.optJSONArray("queries") != null -> (rows(obj.getJSONArray("queries")) ?: return null)
+                .mapNotNull(::parse).flatMap { inheritRange(it,fallback) }
+            obj?.optJSONArray("sources") != null -> {
+                val ranges = rows(obj.optJSONArray("ranges") ?: return null) ?: return null
+                (rows(obj.getJSONArray("sources")) ?: return null).flatMap { source ->
+                    ranges.ifEmpty { listOf(Obj()) }.flatMap { range ->
+                        val raw = Obj(source.toString())
+                        for (key in range.keys()) raw.put(key,range.get(key))
+                        val query = parse(raw) ?: return@flatMap emptyList()
+                        if (currentRanges.isNotEmpty()) inheritRange(query.copy(range = AskRange(null,null)),currentRanges)
+                        else inheritRange(query,fallback)
+                    }
+                }.distinctBy { it.json().toString() }
+            }
+            else -> return null
+        }
+        val emptyRequest = !called && (obj?.optJSONArray("queries") ?: obj?.optJSONArray("sources"))?.length() == 0
+        return AskPlan(true,follow,queries,programWhenEmpty = emptyRequest)
     }
 
-    suspend fun collect(plan: AskPlan, question: String, input: AskContext?): AskContext {
+    private fun inheritRange(query: AskQuery, fallback: List<Obj>): List<AskQuery> {
+        if (query.range.from != null || query.range.to != null || fallback.isEmpty()) return listOf(query)
+        return fallback.map { query.copy(range = AskRange(it.getString("from"),it.getString("to"))) }
+    }
+
+    /** 兼容只注入旧工具的调用方。安卓和回放都使用目录批量执行。 */
+    suspend fun collectLegacy(plan: AskPlan, question: String, input: AskContext?): AskContext {
         val budget = settings.params.getValue("evidenceChars")
         val base = input?.withinBudget(budget)
         val sources = base?.currentSources.orEmpty().toMutableList()
         // 增加本轮出处可能让上轮 ref 编号增长，最后按实际序列化长度再核实。
         val available = budget - (base?.text?.length ?: 0) - 2
-        val overview = if (sentOverview || plan.sources.any { it.filters.length() > 0 }) "" else reader.catalog?.overview(AskQuestionTime.parse(question,today), available / 3, sources).orEmpty()
-        sentOverview = true
-        val batch = EvidenceBatch(available - overview.length - 2)
-        val filters = plan.ranges
-        for (entry in plan.sources) {
-            if (entry.type != AskDataSource.screen.name && statuses.getOrPut(entry.type) {
-                    reader.planningStatus(reader.sources.first { it.name == entry.type })
+        val batch = EvidenceBatch(available)
+        for (entry in plan.queries) {
+            val filters = listOf(entry.range.fields()).filter { it.length() > 0 }
+            if (entry.source != AskDataSource.screen.name && statuses.getOrPut(entry.source) {
+                    reader.planningStatus(reader.sources.first { it.name == entry.source })
                 }.enabled == false) {
-                batch.missing += MissingEvidence(entry.type, MissingReason.entries.find { it.name == statuses[entry.type]?.reason } ?: MissingReason.disabled)
+                batch.missing += MissingEvidence(entry.source, MissingReason.entries.find { it.name == statuses[entry.source]?.reason } ?: MissingReason.disabled)
                 continue
             }
-            val used = counts.getOrElse(entry.type) { 0 }
-            val limit = settings.params.getValue("maxItemsPerSource") - used
+            val limit = minOf(settings.params.getValue("maxItemsPerSource"),entry.limit)
             if (limit <= 0) continue
-            val query = EvidenceQuery((listOf(question) + entry.words).joinToString(" "), filters.ifEmpty { listOf(Obj()) },
-                entry.words, filters.ifEmpty { listOf(Obj().put("from", today.toString()).put("to", today.toString())) },
+            val query = EvidenceQuery((listOf(question) + (entry.keywords + entry.synonyms)).joinToString(" "), filters.ifEmpty { listOf(Obj()) },
+                (entry.keywords + entry.synonyms), filters.ifEmpty { listOf(Obj().put("from", today.toString()).put("to", today.toString())) },
                 limit, reader.zone, reader.matchesScreenApp, sourceFilters = entry.filters.withMarkingTime(question, filters.isNotEmpty()), planned = true, useCatalog = reader.catalog != null)
-            val before = sources.size
-            // 选中来源的区间统计独立于明细页数；宽范围时也能给出可核对的数字。
-            val provider = reader.catalog?.provider(entry.type)
-            if (provider != null && entry.filters.length() == 0 && filters.isNotEmpty() && provider.status().enabled && entry.type != "screen") {
-                for (filter in filters.take(8)) {
-                    val range = AskRange(filter.opt("from") as? String, filter.opt("to") as? String)
-                    val statistic = provider.stats(range).records.firstOrNull() ?: continue
-                    val ref = sources.indexOf(statistic.source)
-                    if (ref < 0 && sources.size - before >= limit) break
-                    val row = evidenceRow(statistic.source, if (ref < 0) sources.size+1 else ref+1,
-                        listOfNotNull(range.from,range.to).joinToString(" 至 ")).put("stats",statistic.fields)
-                    if (batch.add(row) && ref < 0) sources += statistic.source
-                }
-            }
-            reader.sources.first { it.name == entry.type }.appendEvidence(reader.evidenceSearch, query.copy(limit = limit - (sources.size-before)), sources, batch, compact = true)
-            counts[entry.type] = used + sources.size - before
+            reader.sources.first { it.name == entry.source }.appendEvidence(reader.evidenceSearch, query, sources, batch, compact = true)
         }
         batch.missing.forEach { batch.add(it.row(), reserve = 0) }
         val prior = base ?: AskContext("", emptyList())
-        if (batch.rows.length() == 0 && overview.isEmpty()) return prior
-        val text = listOf(overview, prior.currentText, batch.rows.toString()).filter { it.isNotEmpty() }.joinToString("\n\n")
+        if (batch.rows.length() == 0) return prior
+        val text = listOf(prior.currentText, batch.rows.toString()).filter { it.isNotEmpty() }.joinToString("\n\n")
         return prior.withCurrent(text, sources).takeIf { it.text.length <= budget } ?: prior
     }
 }

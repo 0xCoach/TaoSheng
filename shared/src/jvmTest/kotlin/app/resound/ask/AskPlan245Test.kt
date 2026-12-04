@@ -60,7 +60,7 @@ class AskPlan245Test {
         }, "[]", { _, _, _ -> error("工具不应执行") }, { _, _ -> },
             mode = { if (official) AskMode.Prefetch else AskMode.Tools },
             resolveStrategy = { AskStrategyDefaults.resolve(provider, official, custom) },
-            prefetch = reader::read, adaptivePrefetch = { reader.takeUnless { custom } })
+            prefetch = reader::read, reader = reader.takeUnless { custom })
         val updates = mutableListOf<AskEngineCore.Update>()
         engine.answerWithContext("自定义提示", history, question, { follow ->
             contexts += follow

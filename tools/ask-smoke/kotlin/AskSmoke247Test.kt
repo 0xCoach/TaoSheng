@@ -44,6 +44,7 @@ class AskSmoke247Test {
         val dir = File(root, requireNotNull(run)).canonicalFile
         require(dir.parentFile == root && dir.isDirectory)
         val config = JSONObject(File(dir, "run.json").readText())
+        val scripted = config.optBoolean("scripted")
         val exporting = config.has("sourceExportDays")
         val input = if (exporting) root else dir
         val snapshot = JSONObject(File(input, "snapshot.json").readText())
@@ -51,7 +52,7 @@ class AskSmoke247Test {
         val oldZone = java.util.TimeZone.getDefault()
         java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone(snapshot.getString("zone")))
         val snapshotDb = File(input, "snapshot.db")
-        val working = if (exporting || config.optBoolean("localEvidence"))
+        val working = if (exporting || scripted || config.optBoolean("localEvidence"))
             File.createTempFile("evidence-", ".db", dir).also { snapshotDb.copyTo(it, overwrite = true) }
         else snapshotDb
         val db = Room.databaseBuilder(context, CaptureDatabase::class.java, working.absolutePath)
@@ -85,8 +86,8 @@ class AskSmoke247Test {
                     File(dir,"local-evidence.json").writeText(rows.toString())
                     return@runBlocking
                 }
-                val direct = config.getString("strategy") == "deepseek"
-                val service = if (direct) null else SmokeService(config).also { it.start() }
+                val direct = !scripted && config.getString("strategy") == "deepseek"
+                val service = if (direct || scripted) null else SmokeService(config).also { it.start() }
                 val ownClient = if (direct) LlmClient() else null
                 val key = if (direct) File(System.getProperty("user.home"), ".config/resound/deepseek.key").readText().trim() else ""
                 val preset = LlmPreset("deepseek", "DeepSeek", "https://api.deepseek.com", "deepseek-flash")
@@ -101,7 +102,7 @@ class AskSmoke247Test {
                 } else if (config.has("group")) {
                     service!!.chat("ask", ping)
                 }
-                var incompatible = false
+                val profiles = app.resound.net.Obj(File(assets.parentFile,"ask-model-profiles.json").readText())
                 val suite = JSONObject(File(dir, "questions.json").readText())
                 val histories = mutableMapOf<String, List<AskMessage>>()
                 val output = File(dir, "observations.jsonl")
@@ -129,16 +130,23 @@ class AskSmoke247Test {
                     var toolEvidence: List<AskSource> = emptyList()
                     var input = 0L
                     var generated = 0L
-                    var directPrefetch = incompatible
+                    var observation = JSONObject()
                     var outcome = ""
                     var firstText: Long? = null
                     val engine = AskEngineCore(AskModel { messages, tools, delta, usage ->
                         modelCalls++
-                        val reply = if (service != null) service.chat("ask", JSONArray(messages), delta, tools)
+                        val reply = if (scripted) {
+                            val frame = case.getJSONArray("replies").getJSONObject(modelCalls-1)
+                            val text = frame.optString("content")
+                            delta(text)
+                            NetStreamReply(text,frame.optJSONArray("calls")?.objects().orEmpty().mapIndexed { i, call ->
+                                NetToolCall("fixture-$i",call.getString("name"),call.getJSONObject("arguments").toString(),null)
+                            },null)
+                        } else if (service != null) service.chat("ask", JSONArray(messages), delta, tools)
                         else {
                             val r = try {
                                 ownClient!!.streamChat(preset, key, JSONArray(messages),
-                                    if (directPrefetch) JSONArray() else JSONArray(definitions), delta, usage, tools != "[]")
+                                    JSONArray(tools), delta, usage, tools != "[]")
                             } catch (e: LlmException) { throw e.toAskNet() }
                             NetStreamReply(r.content, r.calls.map { NetToolCall(it.id, it.name, it.arguments, it.extraContent?.toString()) },
                                 r.reasoningContent)
@@ -151,10 +159,15 @@ class AskSmoke247Test {
                         toolCalls++
                         data.search(name, JSONObject(args), sources).toString()
                     }, { p, c -> input += p; generated += c },
-                        mode = { if (direct && !incompatible) AskMode.Tools else AskMode.Prefetch },
-                        markFallback = { _, actual -> directPrefetch = true; if (actual) incompatible = true },
-                        prefetch = data.prefetch::read, adaptivePrefetch = { if (direct) null else data.prefetch.core },
-                        resolveStrategy = { strategy }, planningChanged = { planning = it }, observeOutcome = { outcome = it }, catalogReader = data.prefetch.core,
+                        modelProfile = { AskModelProfile.match(profiles, if (direct) preset.id else OfficialLlmProvider.ID,
+                            if (direct) preset.model else "") },
+                        overrideProfile = { base -> config.optJSONObject("profile")?.let {
+                            base.overlay(app.resound.net.Obj(it.toString()))
+                        } ?: base },
+                        observeEvidence = { toolEvidence = it },
+                        observeQuestion = { observation = JSONObject(it.toString()) },
+                        prefetch = data.prefetch::read,
+                        resolveStrategy = { strategy }, planningChanged = { planning = it }, observeOutcome = { outcome = it }, reader = data.prefetch.core,
                         observeDroppedFilter = { source,key -> droppedFilters.put(JSONObject().put("source",source).put("filter",key)) })
                     lateinit var answer: AskEngineCore.Update
                     val system = DigestPrompt.system(File(assets, "ask.md").readText(), data.date, "涛声")
@@ -173,6 +186,7 @@ class AskSmoke247Test {
                         // 引擎已分类回报。错误只记类型，继续取得本轮其余题的结果。
                         answer = AskEngineCore.Update("", emptyList(), null, e.javaClass.simpleName)
                     }
+                    if (scripted) check(modelCalls == case.getJSONArray("replies").length()) { "回放响应数量不匹配" }
                     val total = elapsed()
                     val id = case.getString("id")
                     histories[id] = history + AskMessage(0, AskRole.User, question, emptyList(), data.at, false) +
@@ -183,12 +197,15 @@ class AskSmoke247Test {
                     }
                     val queries = (before until data.queries.length()).map(data.queries::getJSONObject)
                     val label = service?.reports?.drop(reportsBefore)?.single()
+                    val roundRows = observation.optJSONArray("rounds")?.objects().orEmpty()
+                    if (observation.optJSONObject("profile")?.optString("delivery") == "tools")
+                        toolCalls += roundRows.filter { it.getString("stage") != "program" }.sumOf { it.getJSONArray("queries").length() }
                     val metrics = JSONObject().put("modelCalls", modelCalls).put("toolCalls", toolCalls)
                         .put("firstMs", firstText ?: JSONObject.NULL).put("totalMs", total)
                     if (direct) metrics.put("inputTokens", input).put("outputTokens", generated)
                     val ids = service?.requestIds?.drop(idsBefore).orEmpty()
                     val row = JSONObject().put("id", id).put("question", question).put("plans", plans).put("droppedFilters",droppedFilters)
-                        .put("modelReplies", replies)
+                        .put("flow", observation).put("modelReplies", replies)
                         .put("queries", JSONArray(queries)).put("answer", answer.text).put("sources", JSONArray(sources))
                         .put("toolEvidence", JSONArray(AskCitations.encode(toolEvidence)))
                         .put("mode", answer.mode.name).put("initialSources", JSONArray(AskCitations.encode(initial)))
@@ -231,7 +248,7 @@ class AskSmoke247Test {
         } finally {
             db.close()
             java.util.TimeZone.setDefault(oldZone)
-            working.delete()
+            if (working != snapshotDb) working.delete()
         }
     }
 

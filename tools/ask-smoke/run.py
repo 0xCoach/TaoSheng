@@ -190,13 +190,33 @@ def replay(directory, config):
     print(f"开始 {directory.name}", flush=True)
     gradle = dict(os.environ, TS_ASK_SMOKE_ROOT=str(directory.parent), TS_ASK_SMOKE_RUN=directory.name)
     with (directory / "gradle.log").open("w") as log:
-        subprocess.run([REPO / "gradlew", *(["--offline"] if "group" in config else []), "-Dorg.gradle.daemon.registry.base=/tmp/tsv-gradle",
+        subprocess.run([REPO / "gradlew", *(["--offline"] if "group" in config or config.get("scripted") else []), "-Dorg.gradle.daemon.registry.base=/tmp/tsv-gradle",
                         "-PskipSigningSecrets=true", ":app:testDebugUnitTest", "--tests",
                         "app.resound.smoke.AskSmoke247Test"], cwd=REPO, env=gradle, stdout=log,
                        stderr=subprocess.STDOUT, check=True)
 
 
-def run(strategy, service, skip_digest=False, holdout=False, compare_249=False, group=None):
+def scripted_replay(fixture, profile):
+    suite = read(fixture / "questions.json")
+    if suite.get("digest") or any(not case.get("replies") for case in suite["ask"]):
+        raise ValueError("离线问问回放需要每题的固定 replies")
+    directory = Path(tempfile.mkdtemp(prefix="replay-", dir=fixture))
+    for name in ("snapshot.db", "snapshot.json", "questions.json"):
+        shutil.copyfile(fixture / name, directory / name)
+    replay(directory, dict(strategy="scripted", scripted=True, profile=profile or {}))
+    rows = [json.loads(line) for line in (directory / "observations.jsonl").read_text().splitlines()]
+    cases = suite["ask"]
+    if [row["id"] for row in rows] != [case["id"] for case in cases]:
+        raise ValueError("回放题目与结果不匹配")
+    checks = [dict(id=case["id"], issues=match(case,row)) for case,row in zip(cases,rows)]
+    save(directory / "checks.json", checks)
+    save(directory / "source-stats.json", source_scores(cases,rows,checks))
+    if any(check["issues"] for check in checks):
+        raise ValueError(f"回放核对未通过，详见 {directory}")
+    print(directory)
+
+
+def run(strategy, service, skip_digest=False, holdout=False, compare_249=False, group=None, profile=None):
     model = None
     if group:
         model, strategy = GROUPS_250[group]
@@ -211,6 +231,8 @@ def run(strategy, service, skip_digest=False, holdout=False, compare_249=False, 
     else:
         suite = read(PRIVATE / "questions.json")
     config = dict(strategy=strategy)
+    if profile is not None:
+        config["profile"] = profile
     if group:
         config.update(group=group, model=model)
     if holdout:
@@ -309,6 +331,13 @@ if __name__ == "__main__":
     parser.add_argument("--holdout", action="store_true", help="校验冻结指纹，每种策略仅运行一次留出问问题")
     parser.add_argument("--compare-249", action="store_true", help="使用卡 249 独立冻结题集与内置参数")
     parser.add_argument("--group-250", choices=GROUPS_250, help="运行卡 250 的一组冻结对比")
+    parser.add_argument("--offline-replay", type=Path, help="用目录中的快照、题目和固定响应离线回放")
+    parser.add_argument("--profile", type=Path, help="覆盖本次问问档案的 JSON 文件")
     parser.add_argument("--service", type=Path, default=Path.home() / "Developer/taosheng-service")
     args = parser.parse_args()
-    run(args.strategy, args.service.resolve(), args.skip_digest or args.strategy == "deepseek", args.holdout, args.compare_249, args.group_250)
+    profile = read(args.profile) if args.profile else None
+    if args.offline_replay:
+        scripted_replay(args.offline_replay.resolve(), profile)
+    else:
+        run(args.strategy, args.service.resolve(), args.skip_digest or args.strategy == "deepseek",
+            args.holdout, args.compare_249, args.group_250, profile)

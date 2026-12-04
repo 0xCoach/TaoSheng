@@ -1,0 +1,13 @@
+{
+  "default": {
+    "delivery": "structured",
+    "understand": true,
+    "maxSupplementRounds": 1,
+    "maxQueriesPerRound": 3,
+    "evidenceChars": 12000,
+    "historyTurns": 12,
+    "maxItemsPerSource": 5,
+    "constrainedOutput": false
+  },
+  "models": []
+}

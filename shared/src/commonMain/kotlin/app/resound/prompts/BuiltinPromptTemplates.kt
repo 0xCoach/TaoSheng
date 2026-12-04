@@ -204,6 +204,9 @@ object BuiltinPromptTemplates {
         template("ask.tools_exhausted_reply", "工具次数已用完，请根据已有出处回答；没有就说没找到"),
         template("ask.proposal_notice", "尚未修改数据，必须由用户在卡片上确认"),
         template("ask.invalid_tool_arguments", "参数无效，请检查日期与工具参数"),
+        template("ask.query_plan", "按 needsLookup、followUp 和 queries 给出理解结果，queries 中每项采用此结构：{{SCHEMA}}。", "SCHEMA"),
+        template("ask.query_tools", "需要查询时调用 query_source，可在回复正文用 JSON 的 needsLookup 和 followUp 表达判断，查询结构为 {{SCHEMA}}。", "SCHEMA"),
+        template("ask.query_answer", "可以直接回答，也可以按此结构给出答复、查询或待确认的改动：{{SCHEMA}}。", "SCHEMA"),
         template("ask.plan",
             """
             |今天是 {{TODAY}}。为 question 生成检索计划。只输出一个 JSON 对象。字段结构如下。

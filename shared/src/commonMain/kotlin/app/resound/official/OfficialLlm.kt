@@ -180,6 +180,7 @@ class OfficialLlm(
                 if (!tools.isNullOrEmpty()) put("tools", tools)
                 put("stream", stream)
                 if (coroutineContext[OfficialAskPlan.Key] != null) put("temperature", OfficialAskPlan.TEMPERATURE)
+                coroutineContext[app.resound.ask.core.AskResponseFormat]?.let { put("response_format",it.format.element()) }
                 if (stream) putJsonObject("stream_options") { put("include_usage", true) }
                 else putJsonObject("response_format") { put("type", "json_object") }
             }

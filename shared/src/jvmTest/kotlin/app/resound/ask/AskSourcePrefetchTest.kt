@@ -64,7 +64,7 @@ class AskSourcePrefetchTest {
                 assertFalse(context.contains("\"end\""))
                 AskReply(NetStreamReply("${name}约 $minutes 分钟 [^${row.getInt("ref")}]。", emptyList(), null))
             }, definitions = "[]", search = { _, _, _ -> error("工具模式") }, usage = { _, _ -> },
-                mode = { AskMode.Prefetch }, prefetch = { _, _ -> error("完整预查") }, adaptivePrefetch = { f.core })
+                mode = { AskMode.Prefetch }, prefetch = { _, _ -> error("完整预查") }, reader = f.core)
             var answer: AskEngineCore.Update? = null
             engine.answer("", emptyList(), question) { answer = it }
             assertEquals(1, f.calls.size)

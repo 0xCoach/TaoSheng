@@ -1,5 +1,7 @@
 package app.resound.capture
 
+import app.resound.audio.MicYield
+import app.resound.audio.CaptureHealth
 import app.resound.ask.AskSource
 import app.resound.ask.core.*
 import app.resound.ask.sources.*
@@ -50,14 +52,33 @@ internal fun SourceDatabase.recordingCoverage(): AskSourceProvider {
             val start = maxOf(c.getLong(1),from)
             val stop = minOf(c.getLong(2),until)
             val kind = c.text(3)
+            val detail = c.text(4)
             val title = when (kind) {
                 "segment" -> "保留的录音"
                 "running" -> "服务运行"
                 "idle" -> "服务未运行"
                 "Killed" -> "服务异常中断（缺口上界）"
-                "Paused" -> if (c.text(4).startsWith("停录时段")) "计划停录" else "手动暂停"
-                "MicBusy" -> "麦克风不可用"
-                else -> if ("权限" in c.text(4)) "权限异常停录" else "服务停止"
+                "Paused" -> when {
+                    detail.startsWith("停录时段") -> "计划停录"
+                    detail.contains("暂停") -> "手动暂停"
+                    else -> "已暂停"
+                }
+                "MicBusy" -> when {
+                    MicYield.IN_CALL in detail -> "通话占用麦克风"
+                    MicYield.OTHER_APP in detail -> "其他应用占用麦克风"
+                    detail.startsWith(MicYield.PLAYBACK) -> MicYield.PLAYBACK
+                    detail.startsWith(CaptureHealth.ZERO_PCM) -> CaptureHealth.ZERO_PCM
+                    detail.startsWith("NoPermission:") -> "缺少麦克风权限"
+                    detail.startsWith("Busy:") -> "录音输入设备忙"
+                    detail.startsWith("Disconnected:") -> "录音输入中断"
+                    else -> "麦克风不可用"
+                }
+                else -> when {
+                    "权限" in detail -> "权限异常停录"
+                    "用户正常停止" in detail -> "手动停止服务"
+                    "未正常停止" in detail -> "服务异常停止"
+                    else -> "服务停止"
+                }
             }
             val ref = when (kind) {
                 "segment" -> "recorded_segment"
@@ -92,15 +113,14 @@ internal fun SourceDatabase.recordingCoverage(): AskSourceProvider {
             if (!accept(row)) break
         }
     }
-    val records = RecordSource(info,zone,{ null },coverage,visit = visit)
+    val records = RecordSource(info,zone,{ null },coverage, listRows = { PeriodList { it.fields.has("reason") } }, visit = visit)
     return object : AskSourceProvider by records {
         override suspend fun stats(range: AskRange, filters: Obj): AskPage {
             var count = 0
             var ref: AskSource? = null
             val totals = mutableMapOf<String,Long>()
             val reasons = mutableMapOf<String,Long>()
-            val gaps = Arr()
-            var truncated = false
+            val gaps = mutableListOf<Obj>()
             visit(range) { row ->
                 count++
                 if (ref == null) ref = row.record
@@ -108,8 +128,7 @@ internal fun SourceDatabase.recordingCoverage(): AskSourceProvider {
                     totals[key] = totals.getOrDefault(key,0L) + ms
                     if (key == "interruptedMs") {
                         reasons[row.group] = reasons.getOrDefault(row.group,0L) + ms
-                        if (gaps.length() < 12) gaps.put(row.fields.put("id",row.record.id).put("kind",row.record.kind))
-                        else truncated = true
+                        gaps += row.fields.put("kind",row.record.kind)
                     }
                 }
                 true
@@ -119,12 +138,12 @@ internal fun SourceDatabase.recordingCoverage(): AskSourceProvider {
             val running = totals.getOrDefault("serviceRunningMs",0L)
             val missing = totals.getOrDefault("interruptedMs",0L)
             val fields = Obj().put("count",count).put("recordedMs",recorded).put("serviceRunningMs",running)
-                .put("interruptedMs",missing).put("interruptions",gaps)
+                .put("gapCount",gaps.size).put("interruptedMs",missing).put("interruptions",Arr(gaps.evenlySpaced(12) { AskTime.timestamp(it.getString("start"),false,zone) }))
                 .put("byReasonMs",Obj().apply { reasons.forEach { (reason,ms) -> put(reason,ms) } })
             val summary = "保留录音 ${recorded / 1000} 秒，服务运行 ${running / 60000} 分钟，" +
                 "有记录的停录或估计缺口 ${missing / 60000} 分钟。" +
                 reasons.entries.joinToString("、") { (reason,ms) -> "$reason ${ms / 60000} 分钟" }
-            return AskPage(listOf(AskRecord(sample.copy(quote = summary),fields)),truncated)
+            return AskPage(listOf(AskRecord(sample.copy(quote = summary),fields)),gaps.size > 12)
         }
         override suspend fun daySummary(day: kotlinx.datetime.LocalDate) = stats(AskRange(day.toString(),day.toString()))
             .records.firstOrNull()?.let { it.copy(source = it.source.copy(quote = it.source.quote.take(160))) }

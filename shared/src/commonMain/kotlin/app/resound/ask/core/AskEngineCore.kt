@@ -137,7 +137,7 @@ class AskEngineCore(
             observeEvidence(annotated?.sources.orEmpty())
             val answerPrompt = settings.prompts["answer"]?.takeIf { strategy?.overrides?.prompts?.containsKey("answer") == true }
                 ?.let { reader?.catalog?.sourceNames(it) ?: it }
-                ?.replace("{{TODAY}}",reader?.today().toString())?.replace("{{SOURCES}}",reader?.description.orEmpty())
+                ?.replace("{{TODAY}}",reader?.today().toString())?.replace("{{SOURCES}}",reader?.description().orEmpty())
             return answerOnce(answerPrompt ?: system, if (plan?.followUp == false) emptyList() else recent,
                 question,annotated,currentMode,reader,::emit, answerPrompt, if (noLookup || formatError) 0 else profile.maxSupplementRounds,
                 limits,noLookup,plan?.needsLookup == true,profile.maxQueriesPerRound,batch,measured,{ formatError = true },
@@ -321,8 +321,11 @@ class AskEngineCore(
                     }
                 }
             }
-            val reply = if (adaptive != null && received.calls.isEmpty() && AskEvidenceRequest.isTemplateEcho(received.content))
-                received.copy(value = received.value.copy(content = AskEvidenceRequest.visibleText(received.content))) else received
+            val reply = if (received.calls.isEmpty()) {
+                val answer = if (adaptive != null && AskEvidenceRequest.isTemplateEcho(received.content))
+                    AskEvidenceRequest.visibleText(received.content) else received.content
+                received.copy(value = received.value.copy(content = AskCitations.body(answer)))
+            } else received
             if (reply.calls.isEmpty()) {
                 val body = reply.content.trimStart().removePrefix(NO_RECORDS)
                 if (body.isBlank() || NO_RECORDS in body || ((plannedNoLookup || (batch != null && plannedLookup)) && NO_RECORDS in reply.content)) {
@@ -502,7 +505,7 @@ class AskEngineCore(
         // 流式响应可能在标记的任意两个字之间断开。
         val tail = (1 until NO_RECORDS.length).lastOrNull { visible.endsWith(NO_RECORDS.take(it)) }
         val toolTail = if (!streaming) null else (1 until "DSML".length).lastOrNull { visible.endsWith("DSML".take(it)) }
-        return visible.dropLast(maxOf(tail ?: 0,toolTail ?: 0))
+        return AskCitations.body(visible.dropLast(maxOf(tail ?: 0,toolTail ?: 0)), streaming)
     }
     private companion object {
         const val NO_RECORDS = "[无需记录]"

@@ -6,7 +6,7 @@ import app.resound.ask.sources.*
 import app.resound.net.Obj
 
 internal fun SourceDatabase.people(): AskSourceProvider {
-    val records = rows("people", "人物", "用户登记的人，各人说话的句数、时段和一起出现的事件",
+    val records = rows("people", "人物", "已登记的人物清单、各人的发言句数和最近出现时间；按姓名可查发言时段和关联事件",
         "transcript_lines", "startAt", """
             SELECT p.id,p.createdAt,p.createdAt,p.name,NULL,NULL,0,0,p.createdAt,NULL,NULL,p.createdAt FROM voiceprint_people p
             WHERE p.createdAt>=?1 AND p.createdAt<?2
@@ -41,5 +41,53 @@ internal fun SourceDatabase.people(): AskSourceProvider {
         Observation(AskSource(if (speech) "person_speech" else "known_person", c.getLong(0), c.getLong(11), name, quote),
             group, groupCount = if (speech) sentences else 1L, counts = mapOf("sentenceCount" to sentences), fields = fields)
     }
-    return records
+    // 先按时间索引圈出发言，再与本期登记合并。只有已登记的人进入名册。
+    val rosterSql = """WITH speech AS (
+        SELECT p.id AS personId,l.startAt AS at FROM transcript_lines l
+        JOIN voiceprint_people p ON (p.id=l.speakerPersonId OR
+            (l.speakerPersonId IS NULL AND p.name=l.speakerName))
+        WHERE ${overlap("transcript_lines","l.startAt","l.endAt")} AND l.voiceInputJson IS NULL
+        AND (l.eventId IS NULL OR EXISTS(SELECT 1 FROM memory_events e WHERE e.id=l.eventId AND e.deleted=0))
+    ), appearances AS (
+        SELECT id AS personId,createdAt AS observed,NULL AS spoken FROM voiceprint_people WHERE createdAt>=?1 AND createdAt<?2
+        UNION ALL SELECT personId,at,at FROM speech
+    )
+    SELECT p.id,p.name,count(a.spoken),max(a.spoken),max(a.observed)
+        FROM appearances a JOIN voiceprint_people p ON p.id=a.personId
+        GROUP BY p.id ORDER BY max(a.observed) DESC,p.id DESC"""
+    suspend fun roster(range: AskRange): List<AskRecord> {
+        val result = mutableListOf<AskRecord>()
+        scan(rosterSql,arrayOf(range.start(zone),range.end(zone))) { c ->
+            val name = c.text(1)
+            val count = c.getLong(2)
+            val last = if (c.isNull(3)) null else time(c.getLong(3))
+            val fields = Obj().put("name",name).put("sentenceCount",count).put("lastSeen",last)
+            val quote = "$name，发言 ${count} 句" + (last?.let { "，最近出现 $it" } ?: "")
+            result += AskRecord(AskSource("known_person",c.getLong(0),c.getLong(4),name,quote),fields)
+            true
+        }
+        return result
+    }
+    return object : AskSourceProvider by records {
+        override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage {
+            val people = roster(range)
+            val listing = people.map { it.fields }
+            if (filters.has("name")) return records.query(range,keywords,limit,filters).copy(listing = listing)
+            val matches = if (keywords.isEmpty()) people else people.filter { person ->
+                keywords.any { person.source.title.contains(it,true) || person.source.quote.contains(it,true) }
+            }
+            return AskPage(matches.take(limit),matches.size > limit,Obj().put("matchedCount",matches.size),listing)
+        }
+        override suspend fun stats(range: AskRange, filters: Obj): AskPage {
+            if (filters.has("name")) return records.stats(range,filters)
+            val people = roster(range)
+            val first = people.firstOrNull() ?: return AskPage(emptyList())
+            val count = people.sumOf { it.fields.getLong("sentenceCount") }
+            val quote = "已登记人物 ${people.size} 人，范围内共发言 ${count} 句。"
+            return AskPage(listOf(AskRecord(first.source.copy(quote = quote),
+                Obj().put("count",people.size).put("sentenceCount",count))))
+        }
+        override suspend fun daySummary(day: kotlinx.datetime.LocalDate) =
+            stats(AskRange(day.toString(),day.toString())).records.firstOrNull()
+    }
 }

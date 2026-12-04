@@ -7,11 +7,24 @@ import app.resound.net.Obj as JSONObject
 
 object AskCitations {
     private val marker = Regex("\\[\\^(\\d+)\\]")
+    private val definition = Regex("""^[ \t]*\[\^\d+\][ \t]*[:：].*\r?$""")
+    private val unfinished = Regex("""^[ \t]*(?:\[|\[\^\d*|\[\^\d+\][ \t]*)\r?$""")
+
+    internal fun body(text: String, streaming: Boolean = false): String {
+        val lines = text.split('\n')
+        var end = lines.size
+        while (end > 0 && lines[end - 1].isBlank()) end--
+        var cut = end
+        if (streaming && cut > 0 && unfinished.matches(lines[cut - 1])) cut--
+        while (cut > 0 && (definition.matches(lines[cut - 1]) || lines[cut - 1].isBlank())) cut--
+        return if (cut < end) lines.take(cut).joinToString("\n").trimEnd() else text
+    }
+
     data class Parsed(val text: String, val sources: List<AskSource>, val invalid: Boolean)
     /** 合约没有 ref 字段：按正文首次引用顺序重编号，正文 [^n] 始终对应 sources[n-1]。 */
     fun parse(text: String, available: List<AskSource>): Parsed {
         val selected = mutableListOf<AskSource>(); var invalid = false
-        val normalized = marker.replace(text) { m ->
+        val normalized = marker.replace(body(text)) { m ->
             val source = m.groupValues[1].toIntOrNull()?.let { available.getOrNull(it - 1) }
             if (source == null) { invalid = true; "" }
             else {
@@ -39,5 +52,5 @@ object AskCitations {
     fun mode(json: String): AskMode = runCatching { AskMode.valueOf(JSONObject(json).getString("mode")) }.onFailure {
         FailureNotes.record("ask/AskCitations.kt:35", it)
     }.getOrDefault(AskMode.Tools)
-    fun withoutMarkers(text: String): String = marker.replace(text, "")
+    fun withoutMarkers(text: String): String = marker.replace(body(text), "")
 }

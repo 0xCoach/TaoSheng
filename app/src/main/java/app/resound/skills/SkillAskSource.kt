@@ -26,6 +26,15 @@ internal fun SourceDatabase.skillCards(): AskSourceProvider {
             fields = app.resound.net.Obj().put("start",time(c.getLong(1))).put("end",if (c.isNull(7)) null else time(c.getLong(7))))
     }
     return object : AskSourceProvider by records {
+        override suspend fun planningDescription(): String {
+            val names = mutableListOf<String>()
+            scan("""SELECT skillName FROM skill_cards WHERE deletedAt IS NULL AND trim(skillName)<>''
+                GROUP BY skillName ORDER BY max(at) DESC,skillName LIMIT 8""", emptyArray()) {
+                names += it.text(0)
+                true
+            }
+            return info.planningDescription + if (names.isEmpty()) "" else names.joinToString("、","。最近有卡片的技能：")
+        }
         override suspend fun daySummary(day: kotlinx.datetime.LocalDate) = records.firstBrief(day)
     }
 }

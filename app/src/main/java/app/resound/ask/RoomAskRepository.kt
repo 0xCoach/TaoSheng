@@ -8,7 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 class RoomAskRepository private constructor(private val store: AskStoreRepository) : AskRepository by store {
     constructor(
     dao: AskDao, scope: CoroutineScope, hasKey: () -> Boolean,
-    engine: () -> AskEngine, system: () -> String, recommended: AskSuggestions,
+    engine: suspend () -> AskEngine, system: suspend () -> String, recommended: AskSuggestions,
     now: () -> Long, timeoutMs: Long = 180_000,
     readSelected: () -> Long? = { null }, saveSelected: (Long) -> Unit = {},
     changes: AskChanges? = null, contextReader: AskContextReader? = null,

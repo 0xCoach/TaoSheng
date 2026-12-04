@@ -43,7 +43,12 @@ class SituationStore(
     override suspend fun dayStays(from: Long, until: Long): List<PlaceAt> = withContext(io) {
         if (until <= from || !available()) return@withContext emptyList()
         try {
-            days(from, until).toList().flatMap { dayPlaces(it) }
+            val bounds = if (from == Long.MIN_VALUE || until == Long.MAX_VALUE)
+                pointBounds() ?: return@withContext emptyList() else from to (until - 1)
+            val lo = maxOf(from,bounds.first)
+            val hi = minOf(until,bounds.second + 1)
+            if (hi <= lo) return@withContext emptyList()
+            days(lo, hi).toList().flatMap { dayPlaces(it) }
                 .map { it.copy(start = maxOf(from, it.start), end = minOf(until, it.end)) }
                 .filter { it.end > it.start }.toList().sortedBy { it.start }
         } catch (e: Exception) { if (permissionDenied(e)) emptyList() else throw e }
@@ -69,7 +74,9 @@ class SituationStore(
         try {
             if (!available()) return@withContext emptyList()
             // 问问不限日期时会传很宽的范围：收窄到有定位记录的那些天
-            val (lo, hi) = pointBounds()?.let { (a, b) -> maxOf(from, a) to minOf(to, b + 1) } ?: (from to to)
+            val bounds = pointBounds()
+            if (bounds == null && (from == Long.MIN_VALUE || to == Long.MAX_VALUE)) return@withContext emptyList()
+            val (lo, hi) = bounds?.let { (a, b) -> maxOf(from, a) to minOf(to, b + 1) } ?: (from to to)
             if (hi <= lo) return@withContext emptyList()
             val q = placeName.trim()
             buildList {

@@ -4,13 +4,15 @@ import app.resound.ask.AskSource
 import app.resound.ask.core.*
 import app.resound.ask.sources.*
 import app.resound.data.readSql
+import app.resound.net.Arr
+import app.resound.net.Obj
 import java.time.LocalDate
 import app.resound.context.PlaceAt
 
-internal fun SourceDatabase.footprints(access: () -> MissingReason?, stays: suspend (Long, Long) -> List<PlaceAt>): RecordSource {
+internal fun SourceDatabase.footprints(access: () -> MissingReason?, stays: suspend (Long, Long) -> List<PlaceAt>): AskSourceProvider {
     val info = AskSourceInfo("footprints", "足迹", "到过的地点、到达和离开时间、停留时长", setOf("location_points", "location_places"),
         "at", "index_location_points_at",CollectionMode.Continuous, setOf("stay"))
-    return RecordSource(info, zone, access, { maximum("location_points", "at") }) { range, accept ->
+    return RecordSource(info, zone, access, { maximum("location_points", "at") }, groupCountField = "placeCount", listRows = { PlaceList() }) { range, accept ->
         val first = range.start(zone)
         val until = range.end(zone)
         // 两端独立走时间索引，空日期区间无需聚类。
@@ -31,13 +33,26 @@ internal fun SourceDatabase.footprints(access: () -> MissingReason?, stays: susp
                     if (duration <= 0) continue
                     val label = stay.name + if (stay.home) "（家）" else ""
                     val quote = "${time(stay.start)} 到达，${time(stay.end)} 离开，区间内停留 ${duration / 60000} 分钟，$label"
-                    more = accept(Observation(AskSource("stay", stay.start, stay.start, label, quote), label, duration,
-                        fields = app.resound.net.Obj().put("arrival",time(stay.start)).put("departure",time(stay.end))
+                    more = accept(Observation(AskSource("stay", stay.start, stay.start, label, quote), stay.name, duration,
+                        fields = Obj().put("arrival",time(stay.start)).put("departure",time(stay.end))
                             .put("durationMs",duration).put("home",stay.home).put("companyLabel",stay.name == "公司")))
                     if (!more) break
                 }
                 day = day.minusDays(1)
             }
         }
+    }
+}
+
+private class PlaceList : DetailList {
+    private data class Visits(val dates: MutableSet<String> = linkedSetOf(), var count: Int = 0)
+    private val visits = linkedMapOf<String,Visits>()
+    override fun add(row: Observation) {
+        val place = visits.getOrPut(row.group) { Visits() }
+        place.dates += row.fields.getString("arrival").take(10)
+        place.count++
+    }
+    override fun rows() = visits.map { (name, visits) ->
+        Obj().put("place",name).put("dates",Arr(visits.dates.toList())).put("count",visits.count)
     }
 }

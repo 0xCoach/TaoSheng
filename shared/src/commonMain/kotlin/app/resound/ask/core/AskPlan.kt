@@ -43,8 +43,8 @@ internal class AskPlanExecution(
 ) {
     private val statuses = mutableMapOf<String, AskPlanningStatus>()
     private val today = reader.today()
-    private fun prompt(key: String) = settings.prompts.getValue(key).let { reader.catalog?.sourceNames(it) ?: it }.replace("{{TODAY}}", today.toString()).replace("{{SOURCES}}", reader.description)
-    private fun calendar(question: String) = AskQuestionTime.parse(question, today).windows.map { it.filters() }
+    private suspend fun prompt(key: String) = settings.prompts.getValue(key).let { reader.catalog?.sourceNames(it) ?: it }.replace("{{TODAY}}", today.toString()).replace("{{SOURCES}}", reader.description())
+    private fun calendar(question: String) = AskQuestionTime.parse(question, today).windows
 
     suspend fun plan(question: String, history: List<AskMessage>, gap: AskEvidenceRequest? = null, native: Boolean = false): AskPlan? {
         val questions = history.filter { it.role == AskRole.User }.map { it.text.take(4000) }
@@ -53,8 +53,8 @@ internal class AskPlanExecution(
         val input = Obj().put("today", today.toString()).put("timezone", reader.zone.id)
             .put("questions", Arr(questions))
             .put("question", question)
-            .put("calendarRanges", Arr(currentRanges))
-            .put("previousCalendarRanges", Arr(previousRanges))
+            .put("calendarRanges", Arr(currentRanges.map { it.filters() }))
+            .put("previousCalendarRanges", Arr(previousRanges.map { it.filters() }))
         val catalog = Obj()
         for (type in reader.sources) {
             val status = statuses.getOrPut(type.name) { reader.planningStatus(type) }
@@ -113,9 +113,13 @@ internal class AskPlanExecution(
         return AskPlan(true,follow,queries,programWhenEmpty = emptyRequest)
     }
 
-    private fun inheritRange(query: AskQuery, fallback: List<Obj>): List<AskQuery> {
-        if (query.range.from != null || query.range.to != null || fallback.isEmpty()) return listOf(query)
-        return fallback.map { query.copy(range = AskRange(it.getString("from"),it.getString("to"))) }
+    private fun inheritRange(query: AskQuery, fallback: List<AskQuestionTime.Window>): List<AskQuery> {
+        if (fallback.isEmpty()) return listOf(query)
+        if (query.range.from != null || query.range.to != null) {
+            val window = fallback.find { it.sourceRange("") == query.range }
+            return listOf(if (window == null) query else query.copy(range = window.sourceRange(query.source)))
+        }
+        return fallback.map { query.copy(range = it.sourceRange(query.source)) }
     }
 
     /** 兼容只注入旧工具的调用方。安卓和回放都使用目录批量执行。 */

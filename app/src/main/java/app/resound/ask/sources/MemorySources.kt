@@ -85,6 +85,15 @@ internal class MemorySource(
             val row = list.getJSONObject(i)
             AskRecord(found[row.getInt("ref")-1], row)
         }
+        if (rows.isEmpty() && filters.has("speaker") && !raw.has("reason") && !raw.has("unavailable")) {
+            val names = mutableListOf<String>()
+            store.scan("SELECT DISTINCT name FROM voiceprint_people ORDER BY name", emptyArray()) {
+                names += it.text(0)
+                true
+            }
+            raw.put("reason",MissingReason.not_found.name).put("registeredSpeakers",Arr(names))
+                .put("notice","此条件下没有该说话人的记录。通话对象可在 imports 按 contact 查找。")
+        }
         raw.remove("results")
         if (!raw.has("matchedCount") && !raw.optBoolean("truncated") && !filters.has("cursor"))
             raw.put("matchedCount",list.length())

@@ -11,6 +11,20 @@ import org.junit.Test
 class AskQuestionTime241Test {
     private val today = LocalDate(2026, 12, 2)
 
+    @Test fun wholeWordsAfterWeekRemainInTheQuestion() {
+        for (word in listOf("一共","一直","一起","一下","一般","一定","一些","三次","天气","日程")) {
+            val parsed = AskQuestionTime.parse("本周${word}讨论",today)
+            assertEquals(word,7,parsed.windows.single().days)
+            assertTrue(word in parsed.withoutTime)
+        }
+        assertEquals(1,AskQuestionTime.parse("这周一上午",today).windows.single().days)
+        assertEquals("2026-11-30 12:00",AskQuestionTime.parse("这周一下午",today).windows.single().filters().getString("from"))
+        val evening = AskQuestionTime.parse("昨晚",today).windows.single()
+        assertEquals("2026-12-01",evening.sourceRange("sleep").from)
+        assertEquals("2026-12-01 18:00",evening.sourceRange("events").from)
+        assertEquals("2026-12-01 22:00",AskQuestionTime.parse("昨晚十点",today).windows.single().sourceRange("sleep").from)
+    }
+
     @Test fun relativeDatesAndAliasesUseMondayAndCalendarBoundaries() {
         val cases = listOf(
             Triple("今天", "2026-12-02", "2026-12-02"),

@@ -30,6 +30,7 @@ internal fun materialFields(fields: Obj, zone: TimeZone, editable: Boolean = fal
         when (key) {
             "at" -> if (fields.isNull("time") || fields.optString("time").isBlank()) result.put("time", AskTime.format(fields.getLong(key), zone))
             "starred_at" -> result.put("starred_time", AskTime.format(fields.getLong(key), zone))
+            "missingNights", "registeredSpeakers" -> result.put(key,value)
             "points", "people" -> {
                 val array = if (value is String) runCatching { Arr(value) }.getOrNull() else value
                 result.put(key, array?.let(::clean))
@@ -62,5 +63,56 @@ internal fun fitQuotes(rows: List<Obj>, available: Int) {
         // 固定字段本身超预算时，让调用方分页，已展示的行仍保留可读摘录。
         val floor = minOf(24, (900 / rows.size).coerceAtLeast(1), quote.length)
         row.put("quote", if (excerpt.length < floor) quote.take(floor) else excerpt)
+    }
+}
+
+/** 清单覆盖整个时间范围，篇幅预算包含转义与分隔符。 */
+private fun Obj.listTime(): Long? {
+    val value = (opt("start") ?: optJSONArray("dates")?.optString(0) ?: opt("lastSeen")) as? String ?: return null
+    return AskTime.timestamp(value,false,TimeZone.UTC)
+}
+
+internal fun fitSourceList(block: Obj, budget: Int) {
+    val list = block.getJSONArray("list")
+    if (list.toString().length <= budget) return
+    val sizes = List(list.length()) { list.get(it).toString().length + 1 }
+    var count = minOf(sizes.size, (budget.coerceAtLeast(0) / (sizes.minOrNull() ?: 1)))
+    val indices = sizes.indices.toList()
+    val times = indices.map { list.getJSONObject(it).listTime() }
+    while (count > 0) {
+        val selection = indices.evenlySpaced(count) { times[it] }
+        val length = 1 + selection.sumOf { sizes[it] }
+        if (length <= budget) {
+            block.put("list",Arr(selection.map(list::get))).put("listComplete",false)
+            return
+        }
+        count = minOf(count - 1,(count.toLong() * budget / length).toInt())
+    }
+    block.put("list",Arr()).put("listComplete",false)
+}
+
+/** 每个目标时刻选最近的可用记录，保证不重复。时间相同或缺失时按序号均分。 */
+fun <T> List<T>.evenlySpaced(limit: Int, time: (T) -> Long?): List<T> {
+    require(limit >= 0)
+    if (size <= limit) return this
+    if (limit == 0) return emptyList()
+    val start = time(first())
+    val end = time(last())
+    if (start == null || end == null || start == end) return List(limit) { i ->
+        get(if (limit == 1) lastIndex / 2 else (i.toLong() * lastIndex / (limit - 1)).toInt())
+    }
+    val direction = if (start < end) 1 else -1
+    val span = (end - start) * direction
+    fun offset(index: Int) = time(get(index))?.let { (it - start) * direction } ?: span * index / lastIndex
+    var chosen = -1
+    return List(limit) { i ->
+        val target = if (limit == 1) span / 2 else span * i / (limit - 1)
+        val last = lastIndex - (limit - 1 - i)
+        // 时间单调，跨过与目标等距的旧候选，给后一目标保留至少一条记录。
+        chosen++
+        while (chosen < last && kotlin.math.abs(offset(chosen + 1) - target) <= kotlin.math.abs(offset(chosen) - target)) chosen++
+        if (limit > 1 && i == 0) chosen = 0
+        if (limit > 1 && i == limit - 1) chosen = lastIndex
+        get(chosen)
     }
 }

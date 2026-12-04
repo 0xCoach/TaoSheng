@@ -29,10 +29,11 @@ data class AskRange(val from: String?, val to: String?) {
 }
 
 data class AskRecord(val source: AskSource, val fields: Obj = Obj())
-data class AskPage(val records: List<AskRecord>, val truncated: Boolean = false, val metadata: Obj = Obj())
+data class AskPage(val records: List<AskRecord>, val truncated: Boolean = false, val metadata: Obj = Obj(), val listing: List<Obj>? = null)
 
 interface AskSourceProvider {
     val info: AskSourceInfo
+    suspend fun planningDescription(): String = info.planningDescription
     suspend fun status(): SourceStatus
     suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj = Obj()): AskPage
     suspend fun stats(range: AskRange, filters: Obj = Obj()): AskPage
@@ -65,9 +66,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         require(aliases.values.all(byId::containsKey))
         require(byId.size == providers.size && providers.all { it.info.id.isNotBlank() && it.info.tables.isNotEmpty() })
     }
-    val description = providers.joinToString("，") { provider ->
-        "${provider.info.id} ${provider.info.planningDescription}"
-    }
+    suspend fun description() = providers.map { "${it.info.id} ${it.planningDescription()}" }.joinToString("，")
 
     val queryFormat = "source 来源，from、to 本地时间 YYYY-MM-DD 或 YYYY-MM-DD HH:mm，keywords、synonyms 字符串数组，filters 对象，mode 为 details 或 stats，limit 为 1–40 的整数"
 
@@ -93,9 +92,9 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         text.replace(old, id)
     }
 
-    fun systemPrompt(template: String, today: LocalDate, appName: String) =
+    suspend fun systemPrompt(template: String, today: LocalDate, appName: String) =
         sourceNames(template).replace("truncated=true","status=truncated").replace("{{CALENDAR}}", app.resound.digest.core.DigestPrompt.calendar(today))
-            .replace("{{APP_NAME}}", appName).replace("{{TODAY}}", today.toString()).replace("{{SOURCES}}", description)
+            .replace("{{APP_NAME}}", appName).replace("{{TODAY}}", today.toString()).replace("{{SOURCES}}", description())
 
     internal fun queryInput(args: Obj, name: String = TOOL): Obj? {
         val old = if (name == TOOL) args.optString("source",args.optString("type")) else name
@@ -115,7 +114,8 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         val provider = providers.firstOrNull { source.kind in it.info.kinds } ?: return null
         if (!provider.status().enabled) return null
         val minute = AskTime.format(source.at, zone)
-        val row = provider.query(AskRange(minute,minute), emptyList(),40).records.find {
+        val filters = if (source.kind == "person_speech") Obj().put("name",source.title) else Obj()
+        val row = provider.query(AskRange(minute,minute), emptyList(),40,filters).records.find {
             it.source.kind == source.kind && it.source.id == source.id
         } ?: return null
         val current = row.source
@@ -182,7 +182,19 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         // 预留外壳、引用、游标和重点标题的空间，真实长度仍在提交前校验。
         val titles = Arr()
         if (starredList && (missing == null || missing == "not_found")) result.put("list", titles).put("listComplete", false)
-        val available = 6000 - result.toString().length - 60
+        var rosterSpace = 0
+        page.listing?.let { entries ->
+            val list = Arr(entries.map { materialFields(it, zone) })
+            result.put("list",list).put("listComplete",true)
+            // 先给一条可引用明细留位，剩余空间优先保留跨时段的清单。
+            val reserve = rows.firstOrNull()?.let { Obj(it.toString()).put("quote", it.optString("quote").take(24)).toString().length } ?: 0
+            if (id == "people") {
+                // 登记名册是完整目录。只有名册本身挤不下时，为名册及一条出处保留必要空间。
+                rosterSpace = (result.toString().length + reserve + 90 - 6000).coerceIn(0,list.toString().length)
+            } else fitSourceList(result, 6000 - result.toString().length + list.toString().length - reserve - 90)
+            if (!result.getBoolean("listComplete")) truncated = true
+        }
+        val available = 6000 + rosterSpace - result.toString().length - 60
         fun reservedSize(row: Obj): Int {
             val quote = row.opt("quote") as? String
             row.put("quote",quote?.take(24))
@@ -222,7 +234,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
             shown++
         }
         truncated = truncated || shown < records.size
-        if (result.has("list")) {
+        if (starredList && result.has("list")) {
             result.put("listComplete", !truncated && !args.has("cursor"))
             if (truncated && shown > 0) {
                 val last = records[shown - 1]
@@ -238,10 +250,10 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
 
     val querySchema by lazy { AskQuery.schema(providers.map { it.info }) }
 
-    fun queryDefinitions(): String = Arr(listOf(queryTool())).toString()
+    suspend fun queryDefinitions(): String = Arr(listOf(queryTool())).toString()
 
-    private fun queryTool(): Obj = Obj().put("type","function").put("function",Obj().put("name",TOOL)
-        .put("description",description).put("parameters",querySchema))
+    private suspend fun queryTool(): Obj = Obj().put("type","function").put("function",Obj().put("name",TOOL)
+        .put("description",description()).put("parameters",querySchema))
 
     internal val proposalTool by lazy {
         AskDefinitions.json().let(::Arr).let { tools ->
@@ -251,7 +263,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         }
     }
 
-    fun definitions(): String {
+    suspend fun definitions(): String {
         return Arr(listOf(queryTool(),proposalTool)).toString()
     }
 

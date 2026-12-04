@@ -34,21 +34,37 @@ class AskPlaceToolsCore(
             .put("unavailable", MissingEvidence("place", MissingReason.disabled).row())
         val from = filters.opt("from").takeIf { it is String }?.let { AskTime.timestamp(it as String, false, zone) } ?: Long.MIN_VALUE
         val to = filters.opt("to").takeIf { it is String }?.let { AskTime.timestamp(it as String, true, zone) } ?: Long.MAX_VALUE
-        val stays = staysAt(place, from, to).mapNotNull {
+        fun clipped(stays: List<PlaceAt>) = stays.mapNotNull {
             val start = maxOf(from, it.start)
             val end = minOf(to, it.end)
             if (start < end) it.copy(start = start, end = end) else null
         }
-        if (stays.isEmpty()) {
-            val names = placesDuring(from, to).filter { it.start < to && it.end > from }
-                .map { it.name }.distinct().take(10)
-            return JSONObject().put("results", JSONArray()).put("truncated", false)
-                .put("notice", "没找到：足迹里没有叫 $place 的地方（所查时间范围内）。" +
-                    if (names.isEmpty()) "这段时间没有可用的停留地点。" else "这段时间去过：${names.joinToString("、")}。")
-                .put("places", JSONArray(names))
-                .put("unavailable", MissingEvidence("place", MissingReason.not_found).row())
+        val direct = clipped(staysAt(place, from, to)).filter {
+            it.name.equals(place, true) || (place == "家" && it.home)
         }
-        return tools.execute(name, filters, sources, stays, forCatalog, stats)
+        if (direct.isNotEmpty()) return tools.execute(name, filters, sources, direct, forCatalog, stats)
+
+        val available = clipped(placesDuring(from, to))
+        val names = available.map { it.name }.distinct()
+        val matches = if (place == "家") emptyList() else names.filter { candidate ->
+            var pos = 0
+            place.all { ch ->
+                val index = candidate.indexOf(ch, pos, ignoreCase = true)
+                if (index >= 0) pos = index + 1
+                index >= 0
+            }
+        }
+        if (matches.size == 1) {
+            val actual = matches.single()
+            return tools.execute(name, filters, sources, available.filter { it.name == actual }, forCatalog, stats)
+                .put("matchedPlace",actual)
+        }
+        val candidates = matches.ifEmpty { names }.take(10)
+        return JSONObject().put("results", JSONArray()).put("truncated", false)
+            .put("notice", "没找到：足迹里没有叫 $place 的地方（所查时间范围内）。" +
+                if (candidates.isEmpty()) "这段时间没有可用的停留地点。" else "候选地点：${candidates.joinToString("、")}。")
+            .put("places", JSONArray(candidates))
+            .put("unavailable", MissingEvidence("place", MissingReason.not_found).row())
     }
 }
 

@@ -113,6 +113,18 @@ class AskPlace131Test {
         assertEquals(listOf(1L), ids(find("search_events", """{"place":"幸福"}""")))
     }
 
+    @Test fun orderedCharactersNeedOneDistinctPlaceAndExactNamesWin() = runBlocking {
+        stay(1, "南区展馆", "09:00", "10:00")
+        stay(2, "南城展馆", "11:00", "12:00")
+        event(1, "09:10", "09:15")
+        event(2, "11:10", "11:15")
+        val ambiguous = find("search_events", """{"place":"南馆"}""")
+        assertTrue(ids(ambiguous).isEmpty())
+        assertEquals(2,ambiguous.getJSONArray("places").length())
+        val exact = find("search_events", """{"place":"南区展馆"}""")
+        assertEquals(listOf(1L),ids(exact))
+    }
+
     @Test fun missingPlaceReturnsAtMostTenDistinctNamesInRequestedRange() = runBlocking {
         for (i in 0..11) stay(i, "地点$i", "%02d:00".format(i), "%02d:20".format(i))
         stay(12, "地点0", "12:00", "12:20")

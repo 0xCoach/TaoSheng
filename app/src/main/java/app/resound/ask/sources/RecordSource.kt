@@ -15,6 +15,19 @@ internal data class Observation(
     val brief: String? = null, val counts: Map<String, Long> = emptyMap(), val fields: Obj = Obj(),
 )
 
+internal interface DetailList {
+    fun add(row: Observation)
+    fun rows(): List<Obj>
+}
+
+internal class PeriodList(private val include: (Observation) -> Boolean) : DetailList {
+    private val periods = mutableListOf<Obj>()
+    override fun add(row: Observation) {
+        if (include(row)) periods += row.fields
+    }
+    override fun rows(): List<Obj> = periods
+}
+
 internal typealias Visit = suspend (AskRange, (Observation) -> Boolean) -> Unit
 
 internal class RecordSource(
@@ -22,6 +35,8 @@ internal class RecordSource(
     private val access: suspend () -> MissingReason?, private val coverage: suspend () -> String?,
     override val includeInOverview: Boolean = true,
     private val matches: (Observation, Obj) -> Boolean = { _, filters -> require(filters.length() == 0); true },
+    private val groupCountField: String? = null,
+    private val listRows: (() -> DetailList)? = null,
     private val orderedCount: (suspend (AskRange) -> Long)? = null,
     private val visit: Visit,
 ) : AskSourceProvider {
@@ -35,7 +50,8 @@ internal class RecordSource(
     override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage {
         require(limit in 1..40)
         // 普通行源可以只计数并读取一页。派生来源需先合并时段或解码，流式计数并保留最新的 limit 条。
-        val known = if (keywords.isEmpty() && filters.length() == 0) orderedCount?.invoke(range) else null
+        val listing = listRows?.invoke()
+        val known = if (listing == null && keywords.isEmpty() && filters.length() == 0) orderedCount?.invoke(range) else null
         val allHistory = range.from == null && range.to == null
         val byTime = compareBy<AskRecord> { it.source.at }.thenBy { it.source.id }.thenBy { it.source.kind }
         val newest = java.util.PriorityQueue(limit, byTime)
@@ -44,6 +60,7 @@ internal class RecordSource(
         visit(range) { observation ->
             val source = observation.record
             if (matches(observation, filters) && (keywords.isEmpty() || keywords.any { source.title.contains(it, true) || source.quote.contains(it, true) })) {
+                listing?.add(observation)
                 count++
                 val row = AskRecord(source, observation.fields)
                 if (allHistory && known == null) {
@@ -55,7 +72,7 @@ internal class RecordSource(
         }
         val total = known ?: count
         return AskPage(if (allHistory && known == null) newest.sortedWith(byTime.reversed()) else rows,
-            total > limit, Obj().put("matchedCount", total))
+            total > limit, Obj().put("matchedCount", total), listing?.rows())
     }
 
     suspend fun firstBrief(day: kotlinx.datetime.LocalDate): AskRecord? {
@@ -101,6 +118,7 @@ internal class RecordSource(
         val fields = Obj().put("count", count).put("earliest", AskTime.format(earliest, zone))
             .put("latest", AskTime.format(sample.at, zone)).put("latestRecord", last.fields)
         if (durations > 0) fields.put("durationMs", millis).put("averageMs", millis / durations)
+        groupCountField?.let { fields.put(it,groups.size) }
         val byGroup = Obj()
         for ((key, n) in ordered.take(12)) byGroup.put(key.take(80), Obj().put("count", n).put("durationMs", times[key])
             .put("latestRecord", latestByGroup[key]?.fields))

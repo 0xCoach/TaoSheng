@@ -69,7 +69,7 @@ internal fun SourceDatabase.battery(): AskSourceProvider {
     }
     val records = RecordSource(info,zone,{ null },{
         listOfNotNull(maximum("battery","at"), maximum("app_power","at")).maxOrNull()
-    }) { range, accept ->
+    }, listRows = { PeriodList { it.record.kind == "battery_charge" } }) { range, accept ->
         val data = window(range)
         val periods = interleave(listOf(data.charges.asReversed(),data.hours.values.reversed()))
         for (period in periods) {
@@ -89,11 +89,11 @@ internal fun SourceDatabase.battery(): AskSourceProvider {
             } ?: return AskPage(emptyList())
             val rate = AppPowerModel.perHour(samples,start,end)
             val chargingMs = data.charges.sumOf { it.end - it.start }
-            val periods = Arr(data.charges.asReversed().take(12).map { record(it,"充电段").fields })
+            val periods = Arr(data.charges.asReversed().evenlySpaced(12) { it.start }.map { record(it,"充电段").fields })
             val first = data.hours.values.firstOrNull()?.first
             val last = data.hours.values.lastOrNull()?.last
             val fields = Obj().put("count",data.hours.size + data.charges.size).put("firstPercent",first).put("lastPercent",last)
-                .put("changePercentagePoints",first?.let { last!! - it }).put("chargingMs",chargingMs).put("chargingPeriods",periods)
+                .put("changePercentagePoints",first?.let { last!! - it }).put("chargeCount",data.charges.size).put("chargingMs",chargingMs).put("chargingPeriods",periods)
                 .put("ownPercentPerHour",rate?.toDouble()).put("appRankingAvailable",false)
             val quote = buildString {
                 if (first != null) append("电量 ${first}% 至 ${last}%，")

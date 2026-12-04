@@ -129,6 +129,13 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
             val value = a.getString(field); require(value.length in 1..80)
             if (field == "category") require(value in DigestPrompt.CATEGORIES)
             if (field == "status") require(value in ItemStatus.entries.map { it.name })
+            if (field == "speaker" && forCatalog) {
+                val line = if (name == "search_events") "sl" else "l"
+                val match = "($line.speakerName=? OR $line.speakerTag=? OR $line.speakerPersonId=(SELECT id FROM voiceprint_people WHERE name=?))"
+                where += if (name == "search_events") "EXISTS (SELECT 1 FROM transcript_lines sl WHERE sl.eventId=e.id AND $match)" else match
+                args.addAll(listOf(value,value,value))
+                continue
+            }
             if (field == "speaker" && name == "search_events") {
                 where += "EXISTS (SELECT 1 FROM transcript_lines sl WHERE sl.eventId=e.id AND (sl.speakerName=? OR sl.speakerTag=?))"
                 args.addAll(listOf(value,value))

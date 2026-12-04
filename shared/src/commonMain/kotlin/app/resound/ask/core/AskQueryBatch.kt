@@ -28,11 +28,14 @@ internal class AskQueryBatch(
     val catalog = requireNotNull(reader.catalog)
     val calendar = AskQuestionTime.parse(question,reader.today())
     private val ids = catalog.providers.map { it.info.id }.toSet()
+    // 名册必须完整。只把名册超出普通资料预算的实际字符带到后续补查。
+    private var rosterSpace = 0
+    private val materialBudget get() = profile.evidenceChars + rosterSpace
     private var overviewSent = false
     private val counts = mutableMapOf<String,Int>()
     private data class QueryKey(
         val source: String, val start: Long, val end: Long, val terms: Set<String>, val searchWords: Set<String>,
-        val filters: Map<String, Any?>, val mode: String,
+        val filters: Map<String, Any?>, val mode: String, val nightDates: Boolean,
     )
     private data class Execution(val id: Int, val limit: Int, val truncated: Boolean)
     private val executed = mutableMapOf<QueryKey,Execution>()
@@ -44,7 +47,8 @@ internal class AskQueryBatch(
         private set
 
     private fun AskQuery.key() = QueryKey(source,range.start(reader.zone),range.end(reader.zone),
-        (keywords + synonyms).toSet(),searchWords.toSet(),filters.keys().associateWith(filters::opt),mode)
+        (keywords + synonyms).toSet(),searchWords.toSet(),filters.keys().associateWith(filters::opt),mode,
+        source == "sleep" && listOfNotNull(range.from,range.to).all { it.length == 10 })
 
     private fun AskQuery.effectiveLimit() = minOf(limit,profile.maxItemsPerSource)
 
@@ -56,7 +60,8 @@ internal class AskQueryBatch(
 
     suspend fun program(previous: String? = null): List<AskQuery> {
         val prior = previous?.let { AskQuestionTime.parse(it,reader.today()) }
-        val ranges = calendar.windows.ifEmpty { prior?.windows.orEmpty() }.map { it.filters() }.ifEmpty { listOf(Obj()) }
+        val windows = calendar.windows.ifEmpty { prior?.windows.orEmpty() }
+        val ranges = windows.map { it.filters() }.ifEmpty { listOf(Obj()) }
         val candidates = catalog.providers.map { provider ->
             var subject = listOfNotNull(calendar.withoutTime, prior?.withoutTime).joinToString(" ")
             val filters = Obj()
@@ -77,8 +82,8 @@ internal class AskQueryBatch(
         val selected = specific.ifEmpty {
             listOfNotNull(screen.takeIf { asksScreen }) + candidates.filter { it.first in setOf("events","lines","items","semantic") }
         }
-        return ranges.flatMap { range -> selected.mapNotNull { (id,filters,words) ->
-            val raw = Obj(range.toString()).put("source",id).put("filters",filters)
+        return ranges.flatMapIndexed { index,range -> selected.mapNotNull { (id,filters,words) ->
+            val raw = (windows.getOrNull(index)?.sourceRange(id)?.fields() ?: Obj(range.toString())).put("source",id).put("filters",filters)
             if (id == "screen") raw.put("mode","stats") else raw.put("keywords",Arr(words))
             parse(raw)
         } }
@@ -133,13 +138,13 @@ internal class AskQueryBatch(
     }
 
     suspend fun collect(stage: String, queries: List<AskQuery>, context: AskContext?, onRead: () -> Unit = {}): AskContext {
-        var base = context?.withinBudget(profile.evidenceChars) ?: AskContext("",emptyList())
+        var base = context?.withinBudget(materialBudget) ?: AskContext("",emptyList())
         if (!overviewSent && queries.none { it.filters.length() > 0 }) {
             val sources = base.currentSources.toMutableList()
-            val overview = catalog.overview(calendar,(profile.evidenceChars-base.text.length)/3,sources)
+            val overview = catalog.overview(calendar,(materialBudget-base.text.length)/3,sources)
             if (overview.isNotEmpty()) {
                 val candidate = base.withCurrent(listOf(overview,base.currentText).filter(String::isNotEmpty).joinToString("\n\n"),sources)
-                if (candidate.text.length <= profile.evidenceChars) base = candidate
+                if (candidate.text.length <= materialBudget) base = candidate
             }
         }
         overviewSent = true
@@ -170,7 +175,7 @@ internal class AskQueryBatch(
         val overhead = prepared.sumOf { page ->
             page.data.toString().length - page.data.rows("results").filter { it.has("ref") }.sumOf { it.toString().length } + 10
         }
-        fitQuotes(details, profile.evidenceChars - base.text.length - overhead)
+        fitQuotes(details, materialBudget - base.text.length - overhead)
         val states = mutableListOf<Pair<AskQuery,Obj>>()
         for ((index,query) in selected.withIndex()) {
             val key = keys[index]
@@ -198,16 +203,23 @@ internal class AskQueryBatch(
             val detail = rows.filter { it.has("ref") }
             // 先保留明细所需空间，再从清单尾部收短；完整清单可以与截断的明细并存。
             val titles = block.optJSONArray("list")
-            if (titles != null) {
+            if (titles != null && query.source in setOf("footprints","battery","recording","people")) {
+                val first = detail.firstOrNull()
+                val reserve = first?.let { Obj(it.toString()).put("quote",it.optString("quote").take(24)).toString().length + 12 } ?: 0
+                if (query.source == "people") {
+                    rosterSpace += (candidate().text.length + reserve + 20 - materialBudget).coerceIn(0,titles.toString().length)
+                } else fitSourceList(block, materialBudget - candidate().text.length + titles.toString().length - reserve)
+                if (!block.getBoolean("listComplete")) state = "truncated"
+            } else if (titles != null) {
                 val reserve = detail.sumOf { it.toString().length + 1 }
                 var length = candidate().text.length + reserve
-                while (titles.length() > 0 && length > profile.evidenceChars) {
+                while (titles.length() > 0 && length > materialBudget) {
                     length -= titles.remove(titles.length()-1).toString().length + 1
                     block.put("listComplete", false)
                     state = "truncated"
                 }
             }
-            fitQuotes(detail, profile.evidenceChars - candidate().text.length - 10)
+            fitQuotes(detail, materialBudget - candidate().text.length - 10)
             for (row in detail) {
                 val source = page.refs.getOrNull(row.optInt("ref")-1) ?: continue
                 val old = refs.indexOf(source)
@@ -217,7 +229,7 @@ internal class AskQueryBatch(
                 }
                 if (old < 0) refs += source
                 output.put(row.put("ref",if (old < 0) refs.size else old+1))
-                if (candidate().text.length > profile.evidenceChars) {
+                if (candidate().text.length > materialBudget) {
                     if (old < 0) refs.removeAt(refs.lastIndex)
                     output.remove(output.length()-1)
                     state = "truncated"
@@ -225,7 +237,7 @@ internal class AskQueryBatch(
                 }
             }
             val shown = output.length() - notes.size
-            if (shown < detail.size && titles != null) {
+            if (shown < detail.size && query.source == "events" && titles != null) {
                 // 本轮预算可能在原页中途用尽。续页必须从最后展示的明细之后开始。
                 val cursor = if (shown == 0) null else catalog.execute(query.arguments().put("limit",shown),
                     mutableListOf()).opt("nextCursor")
@@ -233,7 +245,7 @@ internal class AskQueryBatch(
             }
             block.put("status",state).put("shown",shown)
             val next = candidate()
-            if (next.text.length <= profile.evidenceChars) {
+            if (next.text.length <= materialBudget) {
                 counts[query.source] = profile.maxItemsPerSource - remaining + refs.size - original.currentSources.size
                 base = next
             } else state = "truncated"

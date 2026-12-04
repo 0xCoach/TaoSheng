@@ -56,7 +56,8 @@ class AskCatalog267Test {
             return object : SQLiteConnection by c {
                 override fun prepare(sql: String): SQLiteStatement {
                     val stmt = c.prepare(sql)
-                    if (!measuring || "room_table_modification_log" in sql || !sql.trimStart().startsWith("SELECT",true)) return stmt
+                    val read = sql.trimStart().let { it.startsWith("SELECT",true) || it.startsWith("WITH",true) }
+                    if (!measuring || "room_table_modification_log" in sql || !read) return stmt
                     queries += sql
                     return object : SQLiteStatement by stmt {
                         override fun step() = stmt.step().also { if (it) reads++ }
@@ -158,7 +159,7 @@ class AskCatalog267Test {
     @Test fun nightOwnsChildrenAcrossMidnightAndMinuteSearchKeepsOverlap() = withSecondBatch {
         db.writeSql("""UPDATE night_events SET kind='Loud',payload='{"text":null}'""")
         val source = sleep { null }
-        for (range in listOf(AskRange("2024-01-02","2024-01-02"),AskRange("2024-01-02 00:00","2024-01-02 23:59"))) {
+        for (range in listOf(AskRange("2024-01-01","2024-01-01"),AskRange("2024-01-01 23:55","2024-01-02 00:02"))) {
             val records = source.query(range,emptyList(),40).records
             assertEquals(listOf(1L,1L),records.map { it.source.id })
             assertTrue(records.none { "null" in it.source.quote })
@@ -166,6 +167,64 @@ class AskCatalog267Test {
         }
         assertTrue(source.query(AskRange("2024-01-01 23:58","2024-01-01 23:58"),emptyList(),40)
             .records.any { it.source.kind == "night_event" && it.source.id == 1L })
+    }
+
+    @Test fun nightStatisticsUseEveningDatesAndReportGaps() = withSecondBatch {
+        val midnight = epoch + day
+        db.writeSql("UPDATE nights SET payload=? WHERE id=1", arrayOf(
+            """{"times":{"onset":${midnight-600000},"wake":${midnight+21600000}},"sleepMillis":22200000}"""))
+        db.writeSql("UPDATE nights SET payload=? WHERE id=2", arrayOf(
+            """{"times":{"onset":${midnight+day+600000},"wake":${midnight+day+25200000}},"sleepMillis":24600000}"""))
+        val source = sleep { null }
+        val range = AskRange("2024-01-01","2024-01-03")
+        val stats = source.stats(range).records.single().fields
+        val onset = stats.getJSONObject("onsetStats")
+        assertEquals("00:00",onset.getString("average"))
+        assertEquals("2024-01-01",onset.getString("minNight"))
+        assertEquals("2024-01-02",onset.getString("maxNight"))
+        assertEquals("06:30",stats.getJSONObject("wakeStats").getString("average"))
+        assertEquals(23400000L,stats.getJSONObject("durationStatsMs").getLong("average"))
+        assertEquals("2024-01-03",stats.getJSONArray("missingNights").getString(0))
+        assertEquals(setOf(1L,2L),source.query(AskRange("2024-01-02 00:00","2024-01-02 23:59"),emptyList(),40)
+            .records.filter { it.source.kind == "night" }.map { it.source.id }.toSet())
+    }
+
+    @Test fun rosterAndRecentSkillsReflectVisibleRecords() = withSecondBatch {
+        val catalog = filterFixture()
+        db.writeSql("UPDATE skill_cards SET skillName='合成甲' WHERE id=1")
+        db.writeSql("UPDATE skill_cards SET skillName='合成乙' WHERE id=2")
+        val names = "合成乙、合成甲"
+        assertTrue(names in catalog.description())
+        assertTrue(names in catalog.systemPrompt("{{SOURCES}}",kotlinx.datetime.LocalDate(2024,1,1),"测试"))
+        assertTrue(names in catalog.queryDefinitions())
+        db.writeSql("UPDATE skill_cards SET deletedAt=at WHERE id=2")
+        assertFalse("合成乙" in catalog.definitions())
+        val report = catalog.execute(Obj().put("source","people").put("limit",1),mutableListOf())
+        assertEquals(1,report.getInt("shown"))
+        assertEquals(2,report.getJSONArray("list").length())
+        assertTrue(report.getBoolean("listComplete"))
+        for (source in listOf("events","lines")) {
+            val named = catalog.execute(Obj().put("source",source).put("speaker","合成人物1"),mutableListOf())
+            assertEquals(1,named.getInt("total"))
+            val miss = catalog.execute(Obj().put("source",source).put("speaker","未登记者"),mutableListOf())
+            val note = miss.getJSONArray("results").getJSONObject(0)
+            assertEquals("not_found",miss.getString("status"))
+            assertEquals(2,note.getJSONArray("registeredSpeakers").length())
+            assertTrue("contact" in note.getString("notice"))
+            val match = catalog.execute(Obj().put("source",source).put("place","资室"),mutableListOf())
+            assertEquals("资料室",match.getJSONArray("results").getJSONObject(0).getString("matchedPlace"))
+            assertEquals(1,match.getInt("shown"))
+        }
+    }
+
+    @Test fun registeredListRemainsCompleteBeyondDetailAndPageLimits() = withSecondBatch {
+        val catalog = filterFixture()
+        db.writeSql("""WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<200)
+            INSERT INTO voiceprint_people(name,createdAt) SELECT '合成名册'||n,? FROM seq""",arrayOf(epoch))
+        val report = catalog.execute(Obj().put("source","people").put("limit",1),mutableListOf())
+        assertEquals(1,report.getInt("shown"))
+        assertEquals(202,report.getJSONArray("list").length())
+        assertTrue(report.getBoolean("listComplete"))
     }
 
     @Test fun importsLinkByIdentityAndKeepBothClocks() = withSecondBatch {
@@ -202,13 +261,13 @@ class AskCatalog267Test {
         db.writeSql("""INSERT INTO transcript_lines(segmentId,startAt,endAt,speakerPersonId,eventId,text)
             SELECT segmentId,startAt+1000,endAt,speakerPersonId,eventId,text FROM transcript_lines WHERE id=1""")
         val people = people()
-        val speech = people.query(all,listOf("合成人物0"),40).records.single { it.source.kind == "person_speech" }
+        val speech = people.query(all,emptyList(),40,Obj().put("name","合成人物0")).records.single { it.source.kind == "person_speech" }
         assertEquals(1L,speech.fields.getLong("eventId"))
         assertFalse(speech.source.quote.contains("合成原话"))
         assertEquals(2L,speech.fields.getLong("sentenceCount"))
         assertEquals(3L,people.stats(all).records.single().fields.getLong("sentenceCount"))
         db.writeSql("UPDATE memory_events SET deleted=1 WHERE id=1")
-        assertEquals("known_person",people.query(all,listOf("合成人物0"),40).records.single().source.kind)
+        assertEquals("known_person",people.query(all,emptyList(),40,Obj().put("name","合成人物0")).records.single().source.kind)
     }
 
     private suspend fun SourceDatabase.filterFixture(): AskSourceCatalog {
@@ -217,6 +276,7 @@ class AskCatalog267Test {
         db.writeSql("UPDATE memory_items SET status='Done',category='决定' WHERE id=1")
         db.writeSql("""UPDATE things SET aliasesJson='["备用件"]' WHERE id=1""")
         db.writeSql("UPDATE thing_records SET place='储物柜' WHERE id=1")
+        db.writeSql("UPDATE folder_recordings SET partyName='合成联系人' WHERE importRecordId=1")
         db.writeSql("DELETE FROM embeddings WHERE refId=2")
         db.writeSql("UPDATE embeddings SET dim=1,vector=X'0000803F'")
         val vectors = object : Embedder {
@@ -245,6 +305,7 @@ class AskCatalog267Test {
             "items" to mapOf("category" to "决定","status" to "Done"),
             "things" to mapOf("query" to "备用件","place" to "储物柜"),
             "people" to mapOf("name" to "合成人物0"),
+            "imports" to mapOf("contact" to "合成联系人"),
             "semantic" to mapOf("query" to "检索意图甲"),
         )
         val declared = catalog.providers.filter { it.info.filters.isNotEmpty() }
@@ -432,7 +493,7 @@ class AskCatalog267Test {
                     val args = range.fields().put("source",id)
                     if (days == 30) {
                         // 每日各一种记录，部分来源每日产生多种派生记录。明细截到两行仍须计入全部日期。
-                        val perDay = when (id) { "recording" -> 3; "people","sleep" -> 2; else -> 1 }
+                        val perDay = when (id) { "recording" -> 3; "sleep" -> 2; else -> 1 }
                         val all = Obj().put("source",id).put("limit",2)
                         val refs = mutableListOf<AskSource>()
                         trace.queries.clear()

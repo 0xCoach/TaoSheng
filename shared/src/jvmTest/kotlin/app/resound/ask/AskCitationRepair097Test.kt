@@ -10,6 +10,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AskCitationRepair097Test {
+    @Test fun footerNeverAddsReferencesEvenWhenSplitAcrossChunks() {
+        val body = "记录[^1]"
+        val tail = "\n\n[^9]: 来源说明\n[^2]: 第二行"
+        val source = AskSource("line",1,0,"记录","摘录")
+        for (length in 1..tail.length) {
+            val visible = AskCitations.body(body + tail.take(length),streaming = true)
+            org.junit.Assert.assertEquals(body,visible.trimEnd())
+        }
+        val parsed = AskCitations.parse(body + tail,listOf(source))
+        org.junit.Assert.assertEquals(body,parsed.text)
+        org.junit.Assert.assertFalse(parsed.invalid)
+        org.junit.Assert.assertEquals(listOf(source),parsed.sources)
+        org.junit.Assert.assertEquals("首行\n[^1] 后续",AskCitations.body("首行\n[^1] 后续",true))
+    }
+
     private val source = AskSource("line", 42, 1000, "原话", "最终决定先试运行两周，再复盘。")
     private val context = AskContext("本轮原话 ref=1：${source.quote}", listOf(source), selected = true)
 

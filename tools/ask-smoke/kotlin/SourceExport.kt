@@ -2,6 +2,7 @@ package app.resound.smoke
 
 import app.resound.ask.core.AskRange
 import app.resound.net.Obj
+import app.resound.data.readSql
 import kotlinx.datetime.LocalDate as SummaryDate
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,6 +28,10 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
             if (provider.includeInOverview) {
                 val brief = provider.daySummary(SummaryDate.parse(day.toString()))?.source?.quote
                 row.put("daySummary",brief)
+            }
+            if (id in setOf("sleep","battery","recording","footprints")) {
+                val args = AskRange(day.toString(),day.toString()).fields().put("source",id).put("limit",5)
+                row.put("details",JSONObject(catalog.execute(args,mutableListOf()).toString()))
             }
             daily.put(row)
             day = day.plusDays(1)
@@ -68,6 +73,28 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
     sources.getJSONObject("events").put("previousMonthMarked", JSONObject(catalog.execute(marked, mutableListOf()).toString()))
     val pending = Obj().put("source", "items").put("status", "Pending").put("category", "待办")
     sources.getJSONObject("items").put("allPendingTodos", JSONObject(catalog.execute(pending, mutableListOf()).toString()))
+    suspend fun query(id: String, filters: Obj = Obj()) =
+        JSONObject(catalog.execute(Obj().put("source",id).put("filters",filters).put("limit",5),mutableListOf()).toString())
+    sources.getJSONObject("people").put("registered",query("people"))
+    val contact = db.readSql("""SELECT coalesce(nullif(trim(partyName),''),number) FROM folder_recordings
+        WHERE importRecordId IS NOT NULL AND coalesce(nullif(trim(partyName),''),number) IS NOT NULL
+        ORDER BY startAt DESC,id DESC LIMIT 1""") { if (it.step()) it.getText(0) else null }
+    if (contact != null) sources.getJSONObject("imports").put("contactLookup",
+        JSONObject().put("contact",contact).put("result",query("imports",Obj().put("contact",contact))))
+    for (id in listOf("events","lines")) sources.getJSONObject(id).put("unknownSpeaker",
+        query(id,Obj().put("speaker","__offline_missing_speaker__")))
+    val footprint = sources.getJSONObject("footprints").getJSONObject("details").getJSONObject("result")
+    val places = footprint.optJSONArray("list") ?: JSONArray()
+    // 从本窗口返回的地名派生一个省字写法，用相同窗口验证候选及实际匹配。
+    val sample = (0 until places.length()).map { places.getJSONObject(it).getString("place").removeSuffix("（家）") }
+        .firstOrNull { it.length >= 3 }
+    if (sample != null) {
+        val term = sample.removeRange(1,2)
+        val args = AskRange(date.minusDays(6).toString(),date.toString()).fields().put("source","events")
+            .put("place",term).put("limit",5)
+        sources.getJSONObject("events").put("placeLookup",JSONObject().put("term",term)
+            .put("result",JSONObject(catalog.execute(args,mutableListOf()).toString())))
+    }
     output.writeText(JSONObject().put("zone",zone.id).put("through",date.toString()).put("days",days)
         .put("sources",sources).toString(2))
 }

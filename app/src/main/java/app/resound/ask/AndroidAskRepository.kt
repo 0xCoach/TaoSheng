@@ -92,7 +92,6 @@ fun createAskRepository(
         currentConversation = { selection.getLong("id",0L).takeIf { it > 0 } },
         readMemory = { name, args, refs -> Obj(placeTools.execute(name, JSONObject(args.toString()), refs, forCatalog = true).toString()) })
     val profileTable = context.assets.open("ask-model-profiles.json").bufferedReader().use { Obj(it.readText()) }
-    val definitions = JSONArray(catalog.definitions())
     val search: suspend (String, JSONObject, MutableList<AskSource>) -> JSONObject = { name, args, sources ->
         JSONObject(catalog.executeTool(name, Obj(args.toString()), sources).toString())
     }
@@ -152,7 +151,7 @@ fun createAskRepository(
                 settings.failover.stream("问答", session, messages, requested, client, delta,
                     { p, c, hit -> database.memory().addUsage(LocalDate.now().toString(), p, c, UsagePurpose.Ask, hit) }, allowTools = requested.length() > 0)
             },
-            definitions = definitions,
+            definitions = JSONArray(catalog.definitions()),
             search = search,
             usage = { _, _ -> }, // 发送层已记账。
             propose = changes::propose,

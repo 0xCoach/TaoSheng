@@ -309,7 +309,7 @@ class AskFlow269Test {
         val store = AskSourceCatalog(listOf(provider),TimeZone.of("Asia/Shanghai"),mapOf("search_events" to "events"))
         val system = store.systemPrompt("{{TODAY}} {{CALENDAR}} {{APP_NAME}} {{SOURCES}} search_events",LocalDate(2026,1,5),"合成应用")
         assertFalse("{{" in system || "search_events" in system || app.resound.digest.core.DigestPrompt.VOICE_INPUT_RULES in system)
-        assertTrue("合成应用" in system && "2026-01-05" in system && store.description in system)
+        assertTrue("合成应用" in system && "2026-01-05" in system && store.description() in system)
         for (limit in listOf(1,5)) {
             val refs = mutableListOf<AskSource>()
             val page = store.execute(Obj().put("source","events").put("limit",limit),refs)
@@ -330,6 +330,22 @@ class AskFlow269Test {
         assertEquals(5,partial.getInt("shown"))
         assertTrue(partial.getJSONArray("results").getJSONObject(0).has("notice"))
 
+    }
+
+    @Test fun listBudgetKeepsBothEndsAndReportsPartialCoverage() {
+        val list = Arr((0 until 90).map { Obj().put("period",it).put("reason","范围内有记录的中断") })
+        val page = Obj().put("list",list).put("listComplete",true)
+        fitSourceList(page,500)
+        val kept = page.getJSONArray("list")
+        assertFalse(page.getBoolean("listComplete"))
+        assertTrue(kept.toString().length <= 500)
+        val indices = (0 until kept.length()).map { kept.getJSONObject(it).getInt("period") }
+        assertEquals(0,indices.first())
+        assertEquals(89,indices.last())
+        val steps = indices.zipWithNext { a,b -> b-a }
+        assertTrue(steps.max() - steps.min() <= 1)
+        val times = (0L..80L).toList() + listOf(1000L,2000L,3000L)
+        assertEquals(listOf(0L,1000L,2000L,3000L),times.evenlySpaced(4) { it })
     }
 
     @Test fun tableMatchingAndOldStrategyOverrideOnlyNamedFields() {

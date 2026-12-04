@@ -5,7 +5,9 @@ import kotlinx.datetime.*
 
 /** 以本地日历解析，工具边界再按设备时区转换成时间戳。 */
 internal object AskQuestionTime {
-    private val day = """[0-9]{4}-[0-9]{2}-[0-9]{2}|(?:[0-9]{4}年)?[0-9]{1,2}月[0-9]{1,2}[日号]|[0-9]{1,2}/[0-9]{1,2}|大前天|前天|昨天|今天|(?:上周|本周|这周|周)[一二三四五六日天]|上周|本周|这周|这个月|本月|上个月|上月|(?:最近|近)(?:[一二三四五六七八九十]|[0-9]{1,2})(?:天|周)"""
+    // 星期数字也可能是一整个词的首字。先保留完整词，再解析剩余的周范围。
+    private const val weekday = "(?:上周|本周|这周|周)(?!一(?:共|直|起|下(?!午)|般|定|些|切|致|向|律|度|连)|天(?:气|数)|日(?:程|志|报|均|常)|[一二三四五六](?:次|个|件|份|种|项|条|小时|分钟))[一二三四五六日天]"
+    private val day = """[0-9]{4}-[0-9]{2}-[0-9]{2}|(?:[0-9]{4}年)?[0-9]{1,2}月[0-9]{1,2}[日号]|[0-9]{1,2}/[0-9]{1,2}|大前天|前天|昨天|今天|$weekday|上周|本周|这周|这个月|本月|上个月|上月|(?:最近|近)(?:[一二三四五六七八九十]|[0-9]{1,2})(?:天|周)"""
     // 本地日历，范围内每个小时包含其全部分钟。昨晚使用昨天的“晚上”。
     private val hours = mapOf("凌晨" to 0..5, "半夜" to 0..2, "早上" to 6..8, "上午" to 6..11,
         "中午" to 11..13, "下午" to 12..17, "傍晚" to 17..18, "晚上" to 18..23,
@@ -23,10 +25,12 @@ internal object AskQuestionTime {
     private val weekdays = "一二三四五六日"
 
     // 工具接受首尾都包含的分钟，内部也沿用同一口径。
-    data class Window(val from: LocalDateTime, val to: LocalDateTime) {
+    data class Window(val from: LocalDateTime, val to: LocalDateTime, val wholeNight: Boolean = false) {
         val days: Int get() = from.date.daysUntil(to.date) + 1
         private fun LocalDateTime.stamp() =
             "$date ${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}"
+        fun sourceRange(source: String): AskRange = if (source == "sleep" && wholeNight)
+            AskRange(from.date.toString(),to.date.toString()) else AskRange(from.stamp(),to.stamp())
         fun filters(): Obj = Obj().put("from", from.stamp()).put("to", to.stamp())
     }
 
@@ -114,15 +118,16 @@ internal object AskQuestionTime {
             val first = dates.first.atMinute(span.first)
             val lastDay = dates.second.minus(1, DateTimeUnit.DAY)
             val last = lastDay.atMinute(span.last)
+            val wholeNight = clockText.isEmpty() && period in setOf("","晚上","夜里")
             if (connected && first >= requireNotNull(previous).from) {
-                windows[windows.lastIndex] = Window(previous.from, maxOf(previous.to, last))
+                windows[windows.lastIndex] = Window(previous.from, maxOf(previous.to, last), previous.wholeNight && wholeNight)
             } else {
                 remaining.append(between)
-                if (period.isEmpty() && clockText.isEmpty()) windows += Window(first, last)
+                if (period.isEmpty() && clockText.isEmpty()) windows += Window(first, last, wholeNight)
                 else {
                     var day = dates.first
                     while (day <= lastDay) {
-                        windows += Window(day.atMinute(span.first), day.atMinute(span.last))
+                        windows += Window(day.atMinute(span.first), day.atMinute(span.last),wholeNight)
                         day = day.plus(1, DateTimeUnit.DAY)
                     }
                 }
@@ -135,7 +140,7 @@ internal object AskQuestionTime {
         for (window in windows.sortedBy { it.from }) {
             val last = merged.lastOrNull()
             if (last != null && window.from <= last.to) {
-                merged[merged.lastIndex] = Window(last.from, maxOf(last.to, window.to))
+                merged[merged.lastIndex] = Window(last.from, maxOf(last.to, window.to),last.wholeNight && window.wholeNight)
             } else merged.add(window)
         }
         return Parsed(merged, remaining.toString())

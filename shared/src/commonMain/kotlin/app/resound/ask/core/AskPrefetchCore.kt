@@ -30,7 +30,7 @@ class AskPrefetchCore(
     internal val sources = catalog?.providers?.map { provider ->
         AskDataSource.entries.find { it.name == provider.info.id } ?: AskDataSource(provider.info.id, AskSourceCatalog.TOOL)
     } ?: AskDataSource.entries
-    internal val description = catalog?.description ?: sources.joinToString("，") { it.name }
+    internal suspend fun description() = catalog?.description() ?: sources.joinToString("，") { it.name }
     internal suspend fun planningStatus(type: AskDataSource): AskPlanningStatus =
         catalog?.provider(type.name)?.status()?.let { AskPlanningStatus(it.enabled, it.reason?.name, it.coverageUntil) } ?: status(type)
 

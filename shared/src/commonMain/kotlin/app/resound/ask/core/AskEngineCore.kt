@@ -411,8 +411,9 @@ class AskEngineCore(
                 }
                 val error = when {
                     parsed.text.isBlank() -> "没有收到回答，请重试"
-                    // 程序查过也不能让没有出处的经历结论通过。
-                    needsCitation && (repairing || !(sources.isEmpty() && batch?.hasMissing == true)) ->
+                    // 程序查过也不能让没有出处的经历结论通过。本轮没有任何可引用记录、且查询确有未命中时，
+                    // 回答只能是“没找到”，不再要求出处（无论是否经过一次出处修复）。
+                    needsCitation && !(sources.isEmpty() && batch?.hasMissing == true) ->
                         if (mode == AskMode.Prefetch) "没找到可核实的记录，请补充关键词或缩小时间范围"
                         else "回答缺少出处，请重新提问；常出现可在设置里检测模型"
                     else -> null

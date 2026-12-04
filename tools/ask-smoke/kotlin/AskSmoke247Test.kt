@@ -222,9 +222,9 @@ class AskSmoke247Test {
                     val id = case.getString("id")
                     histories[id] = history + AskMessage(0, AskRole.User, question, emptyList(), data.at, false) +
                         AskMessage(0, AskRole.Assistant, answer.text, answer.sources, data.at, false)
-                    val sources = answer.sources.map {
-                        JSONObject().put("kind", it.kind).put("id", it.id).put("quote", it.quote)
-                            .put("date", Instant.ofEpochMilli(it.at).atZone(data.zone).toLocalDate().toString())
+                    val sources = JSONArray(AskCitations.encode(answer.sources))
+                    for (source in sources.objects()) {
+                        source.put("date", Instant.ofEpochMilli(source.getLong("at")).atZone(data.zone).toLocalDate().toString())
                     }
                     val queries = (before until data.queries.length()).map(data.queries::getJSONObject)
                     val label = service?.reports?.drop(reportsBefore)?.single()
@@ -237,7 +237,7 @@ class AskSmoke247Test {
                     val ids = service?.requestIds?.drop(idsBefore).orEmpty()
                     val row = JSONObject().put("id", id).put("question", question).put("plans", plans).put("droppedFilters",droppedFilters)
                         .put("flow", observation).put("modelReplies", replies).put("requests", sent)
-                        .put("queries", JSONArray(queries)).put("answer", answer.text).put("sources", JSONArray(sources))
+                        .put("queries", JSONArray(queries)).put("answer", answer.text).put("sources", sources)
                         .put("toolEvidence", JSONArray(AskCitations.encode(toolEvidence)))
                         .put("mode", answer.mode.name).put("initialSources", JSONArray(AskCitations.encode(initial)))
                         .put("requestIds", JSONArray(ids)).put("metrics", metrics).put("localOutcome", outcome)

@@ -1,5 +1,7 @@
 package app.resound.smoke
 
+import app.resound.ask.AskCitations
+import app.resound.ask.AskSource
 import app.resound.ask.core.AskPrefetchCore
 import app.resound.ask.core.AskRange
 import app.resound.net.Obj
@@ -12,6 +14,11 @@ import java.time.LocalDate
 
 internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
     require(days > 0)
+    suspend fun exportPage(args: Obj): JSONObject {
+        val refs = mutableListOf<AskSource>()
+        val page = JSONObject(catalog.execute(args,refs).toString())
+        return page.put("sources",JSONArray(AskCitations.encode(refs)))
+    }
     val first = date.minusDays(days - 1L)
     val sources = JSONObject()
     for (provider in catalog.providers) {
@@ -20,7 +27,7 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
         suspend fun read(start: LocalDate, end: LocalDate, mode: String): JSONObject {
             val args = AskRange(start.toString(),end.toString()).fields().put("source",id).put("mode",mode)
             return JSONObject().put("from",start.toString()).put("to",end.toString())
-                .put("result",JSONObject(catalog.execute(args, mutableListOf()).toString()))
+                .put("result",exportPage(args))
         }
         val daily = JSONArray()
         var day = first
@@ -32,12 +39,12 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
             }
             if (id in setOf("sleep","battery","recording","footprints","skills")) {
                 val args = AskRange(day.toString(),day.toString()).fields().put("source",id).put("limit",5)
-                row.put("details",JSONObject(catalog.execute(args,mutableListOf()).toString()))
+                row.put("details",exportPage(args))
             }
             if (id == "events") {
                 val args = AskRange(day.toString(),day.toString()).fields().put("source",id).put("mode","stats")
                     .put("starred_only",true).put("time_basis","event")
-                row.put("filtered",JSONObject(catalog.execute(args,mutableListOf()).toString()))
+                row.put("filtered",exportPage(args))
             }
             daily.put(row)
             day = day.plusDays(1)
@@ -61,13 +68,13 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
         val start = LocalDate.parse(week).minusDays(1)
         val args = AskRange(start.toString(),start.plusDays(6).toString()).fields().put("source","sleep")
             .put("keywords",app.resound.net.Arr(listOf("周报")))
-        sources.getJSONObject("sleep").put("report",JSONObject(catalog.execute(args,mutableListOf()).toString()))
+        sources.getJSONObject("sleep").put("report",exportPage(args))
     }
     val rolling = JSONObject()
     for (question in listOf("最近一周","最近三天","这周","昨晚")) {
         val args = Obj(AskPrefetchCore.timeRange(question,SummaryDate.parse(date.toString()),"sleep"))
         rolling.put(question,JSONObject().put("range",JSONObject(args.toString())).put("result",
-            JSONObject(catalog.execute(args.put("source","sleep"),mutableListOf()).toString())))
+            exportPage(args.put("source","sleep"))))
     }
     sources.getJSONObject("sleep").put("calendar",rolling)
     // 使用查询工具给出的续页，覆盖整个快照，包括统计日期之前的重点。
@@ -94,11 +101,11 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
     val month = date.withDayOfMonth(1)
     val marked = AskRange(month.minusMonths(1).toString(), month.minusDays(1).toString()).fields()
         .put("source", "events").put("mode", "stats").put("starred_only", true).put("time_basis", "marked")
-    sources.getJSONObject("events").put("previousMonthMarked", JSONObject(catalog.execute(marked, mutableListOf()).toString()))
+    sources.getJSONObject("events").put("previousMonthMarked", exportPage(marked))
     val pending = Obj().put("source", "items").put("status", "Pending").put("category", "待办")
-    sources.getJSONObject("items").put("allPendingTodos", JSONObject(catalog.execute(pending, mutableListOf()).toString()))
+    sources.getJSONObject("items").put("allPendingTodos", exportPage(pending))
     suspend fun query(id: String, filters: Obj = Obj()) =
-        JSONObject(catalog.execute(Obj().put("source",id).put("filters",filters).put("limit",5),mutableListOf()).toString())
+        exportPage(Obj().put("source",id).put("filters",filters).put("limit",5))
     sources.getJSONObject("people").put("registered",query("people"))
     val contact = db.readSql("""SELECT coalesce(nullif(trim(partyName),''),number) FROM folder_recordings
         WHERE importRecordId IS NOT NULL AND coalesce(nullif(trim(partyName),''),number) IS NOT NULL
@@ -117,7 +124,7 @@ internal suspend fun SmokeSources.exportSources(days: Int, output: File) {
         val args = AskRange(date.minusDays(6).toString(),date.toString()).fields().put("source","events")
             .put("place",term).put("limit",5)
         sources.getJSONObject("events").put("placeLookup",JSONObject().put("term",term)
-            .put("result",JSONObject(catalog.execute(args,mutableListOf()).toString())))
+            .put("result",exportPage(args)))
     }
     output.writeText(JSONObject().put("zone",zone.id).put("through",date.toString()).put("days",days)
         .put("sources",sources).toString(2))

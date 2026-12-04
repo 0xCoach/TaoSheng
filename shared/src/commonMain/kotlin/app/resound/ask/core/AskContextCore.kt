@@ -25,9 +25,24 @@ class AskContextCore(private val store: AskContextStore, private val zone: kotli
             val raw = store.refresh(candidate)?.let(::JSONObject) ?: return@mapNotNull null
             val source = candidate.copy(at = raw.getLong("at"), title = raw.getString("title"), quote = raw.getString("quote"))
             val editable = source.kind in setOf("event", "item")
-            source to materialFields(raw.put("kind",source.kind).put("id",source.id), zone, editable)
+            val kind = if (source.kind.startsWith(LIST_QUERY_PREFIX)) "list" else source.kind
+            source to materialFields(raw.put("kind",kind).put("id",source.id), zone, editable)
         }
         fitQuotes(refreshed.map { it.second }, 6000 - refreshed.size * 12)
+        // 普通摘录已有各自的份额。剩余空间尽量放入完整清单，截短时只展示完整条目。
+        var spare = 6000 - 2 - refreshed.sumOf { (_, row) -> row.toString().length + 12 }
+        for ((source, row) in refreshed) {
+            if (row.optString("kind") != "list") continue
+            val excerpt = row.optString("quote")
+            if (excerpt == source.quote) continue
+            val size = row.toString().length
+            row.put("quote",source.quote)
+            if (row.toString().length - size > spare) {
+                val entries = excerpt.lines().drop(1).dropLast(1)
+                row.put("quote",(listOf("清单摘录（${entries.size} 条）") + entries).joinToString("\n"))
+            }
+            spare -= row.toString().length - size
+        }
         val previousRows = mutableListOf<Pair<AskSource, String>>()
         var length = 2
         for ((source, row) in refreshed) {

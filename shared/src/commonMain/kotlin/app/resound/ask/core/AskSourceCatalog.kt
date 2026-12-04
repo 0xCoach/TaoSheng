@@ -1,3 +1,4 @@
+@file:OptIn(kotlin.time.ExperimentalTime::class)
 package app.resound.ask.core
 
 import app.resound.ask.AskSource
@@ -112,6 +113,16 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
 
     /** 重新从库中核验，删除、权限变化或无法定位时舍弃旧引用。 */
     suspend fun refresh(source: AskSource): Obj? {
+        if (source.kind.startsWith(LIST_QUERY_PREFIX)) {
+            val args = runCatching { Obj(source.kind.removePrefix(LIST_QUERY_PREFIX)) }.getOrNull() ?: return null
+            if (args.optString("source") !in byId) return null
+            val refs = mutableListOf<AskSource>()
+            val page = execute(args, refs)
+            if (page.optString("status") !in setOf("found","truncated")) return null
+            val list = refs.getOrNull(page.optInt("listRef") - 1) ?: return null
+            return Obj().put("kind","list").put("id",list.id).put("at",list.at)
+                .put("title",list.title).put("quote",list.quote)
+        }
         val provider = providers.firstOrNull { source.kind in it.info.kinds } ?: return null
         if (!provider.status().enabled) return null
         val minute = AskTime.format(source.at, zone)
@@ -145,7 +156,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         val limit = query.limit
         val words = query.searchWords
         val mode = query.mode
-        val filters = query.filters
+        val filters = Obj(query.filters.toString())
         if (args.opt("relaxed") == true && id == "lines") filters.put("relaxed",true)
         if (id == "events" && filters.opt("starred_only") == true && words.isEmpty())
             filters.put("cursor", (args.opt("cursor") as? String)?.let { requireNotNull(StarCursor.parse(it)).legacy() })
@@ -182,7 +193,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
             materialFields(fields, zone, mode == "details" && source.kind in setOf("event","item"))
         }
         // 只给清单外壳、最终状态和可能的游标留位，清单内容在明细之后分配。
-        page.listing?.let { result.put("list", Arr()).put("listComplete", false) }
+        page.listing?.let { result.put("list", Arr()).put("listComplete", false).put("listRef",sources.size + records.size + 1) }
         val available = 6000 - result.toString().length - 60
         val quoteReserve = if (rows.size == 1) 900 else 24
         fun reservedSize(row: Obj, quoteLength: Int = quoteReserve): Int {
@@ -231,6 +242,7 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
         }
         result.put("shown",shown).put("status", missing ?: "truncated")
         page.listing?.let { entries ->
+            result.put("listRef",sources.size + 1)
             val budget = 6000 - result.toString().length + 2
             val keyedRefs = visibleRefs.entries.associate { (source,ref) -> (source.kind to source.id) to ref }
             val list = Arr(entries.map { entry ->
@@ -240,6 +252,10 @@ class AskSourceCatalog(providers: List<AskSourceProvider>, val zone: TimeZone,
             val byRef = visible.associateBy { it.getInt("ref") }
             result.put("list",list).put("listComplete", !args.has("cursor"))
             fitSourceList(result, budget) { ref -> byRef[ref]?.optString("time") }
+            val lookup = query.json().put("cursor",args.opt("cursor")).put("relaxed",args.opt("relaxed"))
+            val at = records.firstOrNull()?.source?.at ?: (range.to ?: range.from)?.let { AskTime.timestamp(it,false,zone) }
+                ?: kotlin.time.Clock.System.now().toEpochMilliseconds()
+            sources += listCitation(lookup,provider.info.name,at).withListBody(result)
             truncated = truncated || !args.has("cursor") && !result.getBoolean("listComplete")
         }
         return result.put("status", missing ?: if (truncated || shortened) "truncated" else "found")

@@ -1,5 +1,6 @@
 package app.resound.ask
 
+import app.resound.ask.core.LIST_QUERY_PREFIX
 import app.resound.diagnostics.FailureNotes
 
 import app.resound.net.Arr as JSONArray
@@ -33,15 +34,23 @@ object AskCitations {
                 "[^${index + 1}]"
             }
         }
-        return Parsed(normalized, selected, invalid)
+        // 畸形嵌套文本在删除内层标记后可能拼出另一个编号。留空格避免再拼接。
+        val visible = if (!invalid) normalized else marker.replace(normalized) { match ->
+            if (match.groupValues[1].toIntOrNull() in 1..selected.size) match.value else " "
+        }
+        return Parsed(visible, selected, invalid)
     }
     fun encode(sources: List<AskSource>): String = JSONArray(sources.map {
-        JSONObject().put("kind", it.kind).put("id", it.id).put("at", it.at).put("title", it.title).put("quote", it.quote)
+        JSONObject().put("kind", it.kind).put("id", it.id).put("at", it.at).put("title", it.title).put("quote", it.quote).apply {
+            if (it.kind.startsWith(LIST_QUERY_PREFIX)) put("kind","list")
+                .put("query",JSONObject(it.kind.removePrefix(LIST_QUERY_PREFIX)))
+        }
     }).toString()
     fun decode(json: String): List<AskSource> = runCatching {
         val array = if (json.trimStart().startsWith("{")) JSONObject(json).getJSONArray("sources") else JSONArray(json)
         (0 until array.length()).map { i -> array.getJSONObject(i).let {
-            AskSource(it.getString("kind"), it.getLong("id"), it.getLong("at"), it.getString("title"), it.getString("quote"))
+            val kind = it.getString("kind")
+            AskSource(if (kind == "list") LIST_QUERY_PREFIX + it.getJSONObject("query") else kind, it.getLong("id"), it.getLong("at"), it.getString("title"), it.getString("quote"))
         } }
     }.onFailure {
         FailureNotes.record("ask/AskCitations.kt:26", it)

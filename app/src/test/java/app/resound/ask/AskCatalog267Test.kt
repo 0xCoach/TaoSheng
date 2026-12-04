@@ -404,8 +404,9 @@ class AskCatalog267Test {
         for ((source,filters) in values) for ((key,value) in filters) {
             val date = if (key == "time_basis") "2024-01-05" else null
             val args = AskRange(date,date).fields().put("source",source).put(key,value)
-            val expected = mutableListOf<AskSource>()
-            catalog.executeTool(AskSourceCatalog.TOOL,args,expected)
+            val refs = mutableListOf<AskSource>()
+            val details = catalog.executeTool(AskSourceCatalog.TOOL,args,refs)
+            val expected = detailSources(details, refs)
             assertEquals("$source/$key",setOf(1L),expected.map { it.id }.toSet())
             val stats = catalog.execute(Obj(args.toString()).put("mode","stats").put("limit",1), mutableListOf())
             assertTrue("$source/$key",stats.getBoolean("listComplete"))
@@ -436,7 +437,8 @@ class AskCatalog267Test {
         }
         for (question in listOf("我标的重点有哪些","今天标了哪些重点")) {
             called.clear()
-            assertEquals(listOf(1L),reader.read(question,null).sources.map { it.id })
+            val context = reader.read(question,null)
+            assertEquals(listOf(1L),detailSources(Obj(context.text),context.sources).map { it.id })
             assertEquals(true,called.single().opt("starred_only"))
             if (question.startsWith("今天")) assertEquals("marked",called.single().getString("time_basis"))
         }
@@ -480,7 +482,8 @@ class AskCatalog267Test {
         }.toSet())
         assertEquals(9,report.getInt("total"))
         assertTrue(report.getBoolean("listComplete"))
-        assertTrue(material.currentSources.size <= 5)
+        assertTrue(report.getInt("shown") <= 5)
+        assertEquals(report.getInt("shown") + 1,material.currentSources.size)
     }
 
     @Test fun filteredStatisticsSampleAcrossTheWholeTimeline() = withSecondBatch {
@@ -513,9 +516,14 @@ class AskCatalog267Test {
         }
     }
 
+    private fun detailSources(page: Obj, refs: List<AskSource>): List<AskSource> {
+        val rows = page.getJSONArray("results")
+        return (0 until rows.length()).map(rows::getJSONObject).filter { it.has("ref") }.map { refs[it.getInt("ref") - 1] }
+    }
+
     private fun assertEnvelope(id: String, page: Obj) {
         assertEquals(id, page.getString("source"))
-        val keys = setOf("source","status","total","shown","list","listComplete","nextCursor","results","queryId","repeatedOf","notice")
+        val keys = setOf("source","status","total","shown","list","listComplete","listRef","nextCursor","results","queryId","repeatedOf","notice")
         assertTrue(id, keys.containsAll(page.keys()))
         val status = page.getString("status")
         assertTrue(id, status in setOf("found","truncated","not_found","disabled","privacy_off","no_permission","no_coverage","repeated"))
@@ -620,7 +628,7 @@ class AskCatalog267Test {
                         val details = catalog.execute(all,refs)
                         assertEquals(id,days * perDay,details.getInt("total"))
                         assertEquals(id,2,details.getInt("shown"))
-                        val times = refs.map { it.at }
+                        val times = detailSources(details, refs).map { it.at }
                         assertEquals(id,times.sortedDescending(),times)
                         val newest = if (id == "reviews") epoch + (days-1)*day else epoch + days*day - 300000L
                         assertEquals(id,newest,times.first())

@@ -215,7 +215,7 @@ class AskEngineCore(
             val partial = AskCitations.parse(displayText(request?.partial ?: fallbackText), initialSources)
             val text = partial.text.takeIf { !partial.invalid && partial.sources.isNotEmpty() &&
                 !onlyPrevious(partial.sources, context?.currentSources.orEmpty()) && !it.contains("DSML") }
-            val missing = request?.missing?.let { "没找到能核实这部分的记录：${displayText(it)}" } ?: "没找到可核实的后续记录。"
+            val missing = request?.missing?.let { "没找到能核实这部分的记录：${AskCitations.withoutMarkers(displayText(it))}" } ?: "没找到可核实的后续记录。"
             emit(Update(listOfNotNull(text, missing).joinToString("\n\n"), if (text == null) emptyList() else partial.sources, null))
             return if (partial.invalid && (plannedSupplement == null || initialSources.isNotEmpty())) "citation_failed"
                 else if (text == null) "empty" else "ok"
@@ -367,11 +367,12 @@ class AskEngineCore(
                 }
                 val casual = !reply.content.contains("[^") && (reply.content.trimStart().startsWith(NO_RECORDS) ||
                     plannedNoLookup)
-                if ((plannedSupplement != null || batch != null) && !plannedNoLookup && sources.isEmpty() && ("[^" in reply.content || (batch?.hasMissing != true && context?.text?.contains("\"reason\"") != true))) {
+                val parsed = AskCitations.parse(displayText(reply.content), sources)
+                if (!repairing && !parsed.invalid && (plannedSupplement != null || batch != null) && !plannedNoLookup &&
+                    sources.isEmpty() && batch?.hasMissing != true && context?.text?.contains("\"reason\"") != true) {
                     emit(Update("没找到与本题相关的记录。", emptyList(), null))
                     return "empty"
                 }
-                val parsed = AskCitations.parse(displayText(reply.content), sources)
                 reply.diagnostics?.parsed(items = parsed.sources.size, empty = parsed.text.isBlank(),
                     filtered = sources.isNotEmpty() && parsed.sources.isEmpty(),
                     error = if (parsed.invalid || reply.content.contains("DSML") || parsed.text.isBlank()) NetLlmError.Format else null)
@@ -397,8 +398,8 @@ class AskEngineCore(
                     emit(Update("没找到与本题相关的记录。", emptyList(), null))
                     return "empty"
                 }
-                val missing = !casual && proposal == null && sources.isNotEmpty() && parsed.sources.isEmpty() &&
-                    parsed.text.isNotBlank() && !parsed.text.contains("没找到")
+                val needsCitation = !casual && proposal == null && parsed.sources.isEmpty() && !onlyReportsMissing(parsed.text)
+                val missing = needsCitation && sources.isNotEmpty() && parsed.text.isNotBlank()
                 if (!repairing && (parsed.invalid || missing || previousOnly)) {
                     repairing = true
                     emit(Update("", emptyList(), "正在核对回答出处…"))
@@ -409,10 +410,9 @@ class AskEngineCore(
                     return@repeat
                 }
                 val error = when {
-                    parsed.invalid -> "回答出处仍无法核实，已停止自动重试。请指定事件或补充关键词。"
                     parsed.text.isBlank() -> "没有收到回答，请重试"
                     // 程序查过也不能让没有出处的经历结论通过。
-                    !casual && proposal == null && parsed.sources.isEmpty() && !(sources.isEmpty() && batch?.hasMissing == true) && !parsed.text.contains("没找到") ->
+                    needsCitation && (repairing || !(sources.isEmpty() && batch?.hasMissing == true)) ->
                         if (mode == AskMode.Prefetch) "没找到可核实的记录，请补充关键词或缩小时间范围"
                         else "回答缺少出处，请重新提问；常出现可在设置里检测模型"
                     else -> null
@@ -422,7 +422,7 @@ class AskEngineCore(
                 emit(Update(parsed.text, parsed.sources, null, error))
                 return when {
                     parsed.text.isBlank() -> "empty"
-                    parsed.invalid || (error != null && sources.isNotEmpty()) -> "citation_failed"
+                    error != null && (repairing || sources.isNotEmpty()) -> "citation_failed"
                     casual -> "no_lookup"
                     parsed.sources.isEmpty() -> "empty"
                     else -> "ok"
@@ -495,6 +495,13 @@ class AskEngineCore(
         }
         messages.put(JSONObject().put("role", "user").put("content", listOfNotNull(context?.text, signals?.takeIf { it.length() > 0 }?.let { JSONObject().put("queryStatus",it).toString() }, question).joinToString("\n\n")))
         return messages
+    }
+
+    private fun onlyReportsMissing(text: String): Boolean {
+        val clauses = text.split('。','！','？','；','，',',',';','!','?','\n').filter(String::isNotBlank)
+        return clauses.isNotEmpty() && clauses.all { clause ->
+            listOf("没找到","未找到","没查到","未查到","没有记录","没有相关记录","无相关记录").any(clause::contains)
+        }
     }
 
     private fun displayText(text: String, streaming: Boolean = false): String {

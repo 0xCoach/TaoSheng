@@ -114,7 +114,7 @@ class AskPlan245Test {
     }
 
     @Test fun plannedLookupWithoutEvidenceDropsFabricatedCitations() = runTest {
-        val result = ask(plan("items"), "没找到相关记录。[^1]")
+        val result = ask(plan("items"), "没找到相关记录。[^1]", "没找到相关记录。[^1]")
         assertNull(result.error)
         assertTrue(result.sources.isEmpty())
         assertEquals("empty", reports.single().second)

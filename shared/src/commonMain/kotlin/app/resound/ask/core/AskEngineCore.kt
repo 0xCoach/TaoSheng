@@ -25,6 +25,7 @@ class AskEngineCore(
     private val resolveStrategy: () -> app.resound.official.ResolvedStrategy? = { null },
     private val planningChanged: (Boolean) -> Unit = {},
     private val observeOutcome: (String) -> Unit = {},
+    private val catalogReader: AskPrefetchCore? = null,
 ) {
     data class Update(val text: String, val sources: List<AskSource>, val progress: String?, val error: String? = null, val proposal: ChangeProposal? = null, val mode: AskMode = AskMode.Tools)
 
@@ -78,7 +79,7 @@ class AskEngineCore(
                             withContext(NonCancellable) { usage(prompt, completion) }
                         }
                     }
-                    val plan = execution.plan(question, recent) ?: return@withContext null
+                    val plan = execution.plan(question, recent, includeStatus = adaptive.catalog == null) ?: return@withContext null
                     if (!plan.needsLookup) {
                         return@withContext answerOnce(system, emptyList(), question, null, currentMode, adaptive, ::emit,
                             rounds = 0, plannedNoLookup = true)
@@ -100,13 +101,33 @@ class AskEngineCore(
             }
             val overrides = strategy?.overrides
             val limits = overrides?.params.orEmpty()
-            val context = loadContext(null)?.withinBudget(limits["evidenceChars"])
+            // 兼容预查路径也先判定是否需要个人资料。只给问题、日历和目录，尚未读取记录。
+            val decision = if (!planMode && currentMode == AskMode.Prefetch && catalogReader != null) {
+                val classifier = AskPlanExecution(catalogReader, AskStrategyDefaults.values) { messages ->
+                    var prompt = 0L
+                    var completion = 0L
+                    try { stream.call(messages, "[]", {}, { p, c -> prompt = p; completion = c }) }
+                    finally { withContext(NonCancellable) { usage(prompt, completion) } }
+                }
+                classifier.plan(question, recent, includeStatus = false)
+            } else null
+            if (decision?.needsLookup == false) {
+                report(answerOnce(system, emptyList(), question, null, currentMode, adaptive, ::emit, rounds = 0, plannedNoLookup = true))
+                return
+            }
+            val context = loadContext(decision?.followUp)?.withinBudget(limits["evidenceChars"])
             val evidence = when {
+                decision != null && decision.sources.isNotEmpty() && catalogReader != null ->
+                    AskPlanExecution(catalogReader, AskStrategyDefaults.values.copy(params = AskStrategyDefaults.values.params + limits)) {
+                        error("收集资料不调用模型")
+                    }.collect(decision, question, context)
+                decision?.followUp == true && catalogReader != null ->
+                    catalogReader.readFollowing(question, recent.last { it.role == AskRole.User }.text, context, limits)
                 adaptive != null -> adaptive.readCompact(question, context, limits)
                 currentMode == AskMode.Prefetch -> prefetch(question, context)
                 else -> context
             }
-            report(answerOnce(system, recent, question, evidence, currentMode, adaptive, ::emit,
+            report(answerOnce(system, if (decision?.followUp == false) emptyList() else recent, question, evidence, currentMode, adaptive, ::emit,
                 answerPrompt = adaptive?.let { overrides?.prompts?.get("answer")?.replace("{{TODAY}}", it.today().toString()) },
                 rounds = rounds, prefetchLimits = limits, toolLimit = toolLimit, officialTools = officialTools))
         }
@@ -161,16 +182,18 @@ class AskEngineCore(
         var supplemented: AskEvidenceRequest? = null
         var supplementOnlyReportsMissing = false
         fun finishPartial(request: AskEvidenceRequest?, fallbackText: String = ""): String {
-            val partial = AskCitations.parse(request?.partial ?: fallbackText, initialSources)
+            val partial = AskCitations.parse(displayText(request?.partial ?: fallbackText), initialSources)
             val text = partial.text.takeIf { !partial.invalid && partial.sources.isNotEmpty() &&
                 !onlyPrevious(partial.sources, context?.currentSources.orEmpty()) && !it.contains("DSML") }
-            val missing = request?.missing?.let { "没找到能核实这部分的记录：$it" } ?: "没找到可核实的后续记录。"
+            val missing = request?.missing?.let { "没找到能核实这部分的记录：${displayText(it)}" } ?: "没找到可核实的后续记录。"
             emit(Update(listOfNotNull(text, missing).joinToString("\n\n"), if (text == null) emptyList() else partial.sources, null))
             return if (partial.invalid && (plannedSupplement == null || initialSources.isNotEmpty())) "citation_failed"
                 else if (text == null) "empty" else "ok"
         }
         var count = 0
         var repairing = false
+        var formatRetry = false
+        var overviewSent = false
         repeat(MAX_ROUNDS) {
             if (count >= toolLimit) messages.put(JSONObject().put("role", "system").put("content",
                 BuiltinPromptTemplates.render("ask.tools_exhausted_system")))
@@ -207,6 +230,18 @@ class AskEngineCore(
             val reply = if (adaptive != null && raw.calls.isEmpty() && AskEvidenceRequest.isTemplateEcho(raw.content))
                 raw.copy(value = raw.value.copy(content = AskEvidenceRequest.visibleText(raw.content))) else raw
             if (reply.calls.isEmpty()) {
+                val body = reply.content.trimStart().removePrefix(NO_RECORDS)
+                if (body.isBlank() || NO_RECORDS in body || (plannedNoLookup && NO_RECORDS in reply.content)) {
+                    reply.diagnostics?.parsed(0, body.isBlank(), NetLlmError.Format)
+                    if (!formatRetry) {
+                        formatRetry = true
+                        emit(Update("", emptyList(), "正在重新获取回答…"))
+                        return@repeat
+                    }
+                    emit(Update("这次没有收到可显示的回答，请重新提问。", emptyList(), null,
+                        if (body.isBlank()) "没有收到回答，请重试" else AskFailure.AnswerFormat.human))
+                    return "format_error"
+                }
                 if (adaptive != null && AskEvidenceRequest.isRequest(reply.content)) {
                     val request = AskEvidenceRequest.parse(reply.content)
                     if (rounds > 0 && request != null && supplemented == null && !repairing) {
@@ -226,7 +261,7 @@ class AskEngineCore(
                 }
                 val casual = !reply.content.contains("[^") && (reply.content.trimStart().startsWith(NO_RECORDS) ||
                     plannedNoLookup)
-                if (plannedSupplement != null && sources.isEmpty()) {
+                if (plannedSupplement != null && sources.isEmpty() && ("[^" in reply.content || context?.text?.contains("\"reason\"") != true)) {
                     emit(Update("没找到与本题相关的记录。", emptyList(), null))
                     return "empty"
                 }
@@ -305,7 +340,18 @@ class AskEngineCore(
                             emit(Update("", emptyList(), "已准备确认卡片，等待你确认"))
                             JSONObject().put("pending", true).put("summary", proposal!!.action.summary)
                                 .put("detail", proposal!!.action.detail).put("notice", BuiltinPromptTemplates.render("ask.proposal_notice"))
-                        } else JSONObject(search(call.name, args.toString(), currentSources))
+                        } else {
+                            val result = JSONObject(search(call.name, args.toString(), currentSources))
+                            val catalog = catalogReader?.catalog
+                            if (!overviewSent && catalog != null) {
+                                overviewSent = true
+                                val overview = catalog.overview(AskQuestionTime.parse(question, catalogReader.today()),
+                                    (AskPrefetchCore.MATERIAL_BUDGET - result.toString().length).coerceAtLeast(0) / 2, currentSources)
+                                if (overview.isNotEmpty()) JSONObject().put("overview", JSONArray(overview)).apply {
+                                    for (key in result.keys()) put(key, result.get(key))
+                                } else result
+                            } else result
+                        }
                     } catch (caught: AskArgumentFormatException) {
                         FailureNotes.record("ask/core/AskEngineCore.kt:150", caught)
 
@@ -354,7 +400,11 @@ class AskEngineCore(
     private fun displayText(text: String): String {
         val trimmed = text.trimStart()
         if (trimmed.isNotEmpty() && NO_RECORDS.startsWith(trimmed)) return ""
-        return if (trimmed.startsWith(NO_RECORDS)) trimmed.removePrefix(NO_RECORDS).trimStart() else text
+        val body = if (trimmed.startsWith(NO_RECORDS)) trimmed.removePrefix(NO_RECORDS).trimStart() else text
+        val visible = body.substringBefore(NO_RECORDS)
+        // 流式响应可能在标记的任意两个字之间断开。
+        val tail = (1 until NO_RECORDS.length).lastOrNull { visible.endsWith(NO_RECORDS.take(it)) }
+        return if (tail == null) visible else visible.dropLast(tail)
     }
     private companion object {
         const val NO_RECORDS = "[无需记录]"

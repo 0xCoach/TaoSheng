@@ -23,25 +23,25 @@ internal class AskPlanningStatusReader(private val context: Context, private val
             val reason = if (MicHolderGuess(context).permitted()) null else "no_permission"
             return AskPlanningStatus(reason == null, reason, date(db.screenTime().state(SCREEN_SOURCE)?.coveredUntil))
         }
-        val events = "SELECT e.startAt AS at FROM memory_events e WHERE e.deleted=0"
-        val items = """SELECT COALESCE(e.startAt,i.createdAt) AS at FROM memory_items i
-            LEFT JOIN memory_events e ON e.id=i.eventId WHERE i.deleted=0 AND i.mergedInto IS NULL AND (e.id IS NULL OR e.deleted=0)"""
-        val query = when (source) {
-            AskDataSource.events -> events
+        val embedding = source == AskDataSource.semantic
+        if (embedding && !SearchModels.ready(context)) return AskPlanningStatus(false, "disabled")
+        val linked = "i.deleted=0 AND i.mergedInto IS NULL"
+        val eventFilter = if (embedding) "AND EXISTS(SELECT 1 FROM embeddings v WHERE v.kind='event' AND v.refId=e.id AND v.model=?)" else ""
+        val itemFilter = if (embedding) "AND EXISTS(SELECT 1 FROM embeddings v WHERE v.kind='item' AND v.refId=i.id AND v.model=?)" else ""
+        val events = "SELECT e.startAt FROM memory_events e WHERE e.deleted=0 $eventFilter ORDER BY e.startAt DESC LIMIT 1"
+        val items = listOf("SELECT i.createdAt FROM memory_items i INDEXED BY index_memory_items_createdAt WHERE i.eventId IS NULL AND $linked $itemFilter ORDER BY i.createdAt DESC LIMIT 1",
+            "SELECT e.startAt FROM memory_events e WHERE e.deleted=0 AND EXISTS(SELECT 1 FROM memory_items i WHERE i.eventId=e.id AND $linked $itemFilter) ORDER BY e.startAt DESC LIMIT 1")
+        val queries = when (source) {
+            AskDataSource.events -> listOf(events)
+            AskDataSource.lines -> listOf("SELECT l.startAt FROM transcript_lines l WHERE l.eventId IS NULL OR EXISTS(SELECT 1 FROM memory_events e WHERE e.id=l.eventId AND e.deleted=0) ORDER BY l.startAt DESC LIMIT 1")
             AskDataSource.items -> items
-            AskDataSource.lines -> """SELECT l.startAt AS at FROM transcript_lines l LEFT JOIN memory_events e ON e.id=l.eventId
-                WHERE e.id IS NULL OR e.deleted=0"""
-            AskDataSource.semantic -> {
-                if (!SearchModels.ready(context)) return AskPlanningStatus(false, "disabled")
-                """$events AND EXISTS(SELECT 1 FROM embeddings WHERE kind='event' AND refId=e.id AND model=?)
-                   UNION ALL $items AND EXISTS(SELECT 1 FROM embeddings WHERE kind='item' AND refId=i.id AND model=?)"""
-            }
-            AskDataSource.screen -> error("屏幕时间由采集状态提供")
+            AskDataSource.semantic -> items + events
+            else -> error("未知的旧数据源")
         }
-        val args = if (source == AskDataSource.semantic) arrayOf<Any?>(SearchModels.modelId, SearchModels.modelId) else emptyArray()
-        val coverage = db.readSql("SELECT MAX(at) FROM ($query)", args) { c ->
-            if (c.step() && !c.isNull(0)) date(c.getLong(0)) else null
-        }
+        val args = if (embedding) arrayOf<Any?>(SearchModels.modelId) else emptyArray()
+        val coverage = queries.mapNotNull { sql ->
+            db.readSql(sql, args) { c -> if (c.step()) date(c.getLong(0)) else null }
+        }.maxOrNull()
         return AskPlanningStatus(coverageUntil = coverage)
     }
 }

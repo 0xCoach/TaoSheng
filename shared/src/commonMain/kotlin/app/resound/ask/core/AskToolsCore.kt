@@ -42,8 +42,30 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
         val starredOnly = a.optBoolean("starred_only", false)
         if (starredOnly) where += "e.starred = 1"
         if (name == "list_items") where += "i.deleted = 0 AND i.mergedInto IS NULL"
-        for ((field, op) in listOf("from" to ">=", "to" to "<")) if (a.has(field) && !a.isNull(field)) {
-            where += s.getString("time") + op + "?"; args += timestamp(a.getString(field), field == "to", zone)
+        if (name == "list_items" && (a.has("from") || a.has("to"))) {
+            // 手动事项按创建时间，事件事项跟随父事件的区间。两路都先走各自的时间索引。
+            val filters = listOf("from", "to").filter { a.has(it) && !a.isNull(it) }
+            val times = filters.map { AskTime.timestamp(a.getString(it), it == "to", zone) }
+            val standalone = filters.joinToString("") { if (it == "from") " AND x.createdAt>=?" else " AND x.createdAt<?" }
+            val linked = filters.joinToString("") { if (it == "from")
+                " AND p.startAt>=?-COALESCE((SELECT duration FROM history_bounds WHERE source='memory_events'),1e25) AND (p.endAt>? OR p.startAt>=?)"
+                else " AND p.startAt<?" }
+            where += """i.id IN (SELECT x.id FROM memory_items x INDEXED BY index_memory_items_createdAt WHERE x.eventId IS NULL $standalone
+                UNION ALL SELECT x.id FROM memory_events p CROSS JOIN memory_items x ON x.eventId=p.id WHERE p.deleted=0 $linked)"""
+            args.addAll(times)
+            filters.zip(times).forEach { (field, at) -> repeat(if (field == "from") 3 else 1) { args += at } }
+        }
+        for ((field, op) in listOf("from" to ">=", "to" to "<")) if (name != "list_items" && a.has(field) && !a.isNull(field)) {
+            val at = timestamp(a.getString(field), field == "to", zone)
+            val interval = when (name) { "search_lines" -> "transcript_lines" to "l"; "search_events" -> "memory_events" to "e"; else -> null }
+            if (field == "from" && interval != null) {
+                val (table, alias) = interval
+                where += "$alias.startAt >= ? - COALESCE((SELECT duration FROM history_bounds WHERE source='$table'),1e25) AND ($alias.endAt > ? OR $alias.startAt >= ?)"
+                args.addAll(listOf(at, at, at))
+            } else {
+                where += s.getString("time") + op + "?"
+                args += at
+            }
         }
         if (a.has("from") && !a.isNull("from") && a.has("to") && !a.isNull("to"))
             require(timestamp(a.getString("from"), false, zone) < timestamp(a.getString("to"), true, zone))
@@ -64,10 +86,14 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
             }
         }
         if (words.isNotEmpty()) {
-            val terms = store.terms(words)
-            if (terms.isEmpty()) where += "0" else {
-                where += terms.joinToString(" OR ", "(", ")") { "$prefix.id IN (SELECT rowid FROM $fts WHERE $fts MATCH ?)" }
+            val single = if (name == "search_lines" && a.has("from") && a.has("to"))
+                words.filter { it.length == 1 && it[0] in '㐀'..'鿿' } else emptyList()
+            val terms = store.terms(words - single.toSet())
+            if (terms.isEmpty() && single.isEmpty()) where += "0" else {
+                where += (terms.map { "$prefix.id IN (SELECT rowid FROM $fts WHERE $fts MATCH ?)" } +
+                    single.map { "instr(l.text, ?) > 0" }).joinToString(" OR ", "(", ")")
                 args.addAll(terms)
+                args.addAll(single)
             }
         }
         if (ids != null) {

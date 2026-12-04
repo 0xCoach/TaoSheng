@@ -29,11 +29,14 @@ class AskScreenToolsCore(
         if (to <= from || to - from > MAX_SPAN_MS) throw AskDateException(IllegalArgumentException("查询区间无效"))
         if (!includeAppPlayback()) return PRIVACY_DISABLED
         if (!screenEnabled()) return DISABLED
-        val current = reader() ?: return DISABLED
-        val result = current.sessions(from, to)
-        if (!result.enabled) return DISABLED
-        val visible = if (playbackTitlesEnabled()) result else result.copy(devicePlayback = emptyList())
-        return enabled(visible, sources)
+        val visible = records(from, to)
+        return if (visible.enabled) enabled(visible, sources) else DISABLED
+    }
+
+    suspend fun records(from: Long, until: Long): ScreenTimeResult {
+        if (!includeAppPlayback() || !screenEnabled()) return ScreenTimeResult.DISABLED
+        val result = reader()?.sessions(from, until) ?: return ScreenTimeResult.DISABLED
+        return if (playbackTitlesEnabled()) result else result.copy(devicePlayback = emptyList())
     }
 
     private fun enabled(result: ScreenTimeResult, sources: MutableList<AskSource>): String {

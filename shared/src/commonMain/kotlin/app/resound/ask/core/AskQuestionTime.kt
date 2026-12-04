@@ -12,7 +12,7 @@ internal object AskQuestionTime {
         "夜里" to 18..23, "深夜" to 23..23)
     private val part = hours.keys.joinToString("|")
     private const val number = "[0-9零〇一二两三四五六七八九十]{1,3}"
-    private val clock = """(?:$number(?:点|时)(?:半|${number}分)?|[0-9]{1,2}[:：][0-9]{2})(?:多|左右|前后)?"""
+    private val clock = """(?:$number(?:点|时)(?:半|${number}分?)?|[0-9]{1,2}[:：][0-9]{2})(?:多|左右|前后)?"""
     private val expression = Regex("""(?<![0-9])(?:(昨晚|$day)[ \t]*($part)?[ \t]*($clock)?|($part)[ \t]*($clock)?|($clock))""")
     private val clockFields = Regex("""($number)(?:点|时|[:：])(?:(半)|($number)分?)?(多|左右|前后)?""")
     private val minuteEnd = Regex("""[ \t]*(?:到|至|[-～~])[ \t]*($number)分""")
@@ -73,7 +73,10 @@ internal object AskQuestionTime {
         return plus((offset - minute) / 1440, DateTimeUnit.DAY).atTime(minute / 60, minute % 60)
     }
 
-    fun parse(question: String, today: LocalDate): Parsed {
+    private val withinPeriod = Regex("""($day)(?:里|内|中)?[，,、\s]*(?:哪天|哪一天|每天|每日|的)($part)""")
+
+    fun parse(text: String, today: LocalDate): Parsed {
+        val question = withinPeriod.replace(text) { it.groupValues[1] + it.groupValues[2] }
         val windows = mutableListOf<Window>()
         val remaining = StringBuilder()
         var cursor = 0

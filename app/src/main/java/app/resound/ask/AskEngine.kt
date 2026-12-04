@@ -39,6 +39,7 @@ class AskEngine(
     adaptivePrefetch: () -> AskPrefetchCore? = { null },
     resolveStrategy: () -> app.resound.official.ResolvedStrategy? = { null },
     planningChanged: (Boolean) -> Unit = {},
+    catalogReader: AskPrefetchCore? = null,
 ) {
     data class Update(val text: String, val sources: List<AskSource>, val progress: String?, val error: String? = null, val proposal: ProposedChange? = null, val mode: AskMode = AskMode.Tools)
 
@@ -58,7 +59,7 @@ class AskEngine(
         { name, args, sources -> toolArguments { search(name, JSONObject(args), sources).toString() } }, usage,
         propose?.let { handler -> { args, sources -> toolArguments { handler(JSONObject(args), sources).toCore() } } },
         mode, { reason, actual -> markFallback(AskFailure.valueOf(reason.name), actual) },
-        { recordFailure(AskFailure.valueOf(it.name)) }, prefetch, adaptivePrefetch, resolveStrategy, planningChanged,
+        { recordFailure(AskFailure.valueOf(it.name)) }, prefetch, adaptivePrefetch, resolveStrategy, planningChanged, catalogReader = catalogReader,
     )
     suspend fun answer(system: String, history: List<AskMessage>, question: String, update: (Update) -> Unit) =
         answer(system, history, question, null, update)

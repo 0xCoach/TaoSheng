@@ -1,0 +1,121 @@
+package app.resound.ask.sources
+
+import androidx.sqlite.SQLiteStatement
+import app.resound.ask.AskSource
+import app.resound.ask.core.*
+import app.resound.data.CaptureDatabase
+import app.resound.data.readSql
+import app.resound.net.Obj
+import kotlinx.datetime.TimeZone
+
+/** 一个访问过程消费时间窗口内的行；明细取够即停，统计不受明细截断影响。 */
+internal data class Observation(
+    val record: AskSource, val group: String = record.title, val duration: Long? = null,
+    val counts: Map<String, Long> = emptyMap(), val fields: Obj = Obj(),
+)
+
+internal typealias Visit = suspend (AskRange, (Observation) -> Boolean) -> Unit
+
+internal class RecordSource(
+    override val info: AskSourceInfo, private val zone: TimeZone,
+    private val access: suspend () -> MissingReason?, private val coverage: suspend () -> String?,
+    private val visit: Visit,
+) : AskSourceProvider {
+    override suspend fun status(): SourceStatus {
+        access()?.let { return SourceStatus(it) }
+        val day = coverage()
+        return SourceStatus(if (day == null) MissingReason.no_coverage else null, day)
+    }
+
+    override suspend fun query(range: AskRange, keywords: List<String>, limit: Int, filters: Obj): AskPage {
+        require(limit in 1..40 && filters.keys().isEmpty())
+        return matching(range, keywords, limit) { true }
+    }
+
+    suspend fun matching(range: AskRange, keywords: List<String>, limit: Int, include: (Observation) -> Boolean): AskPage {
+        val rows = mutableListOf<AskRecord>()
+        var truncated = false
+        visit(range) { observation ->
+            val source = observation.record
+            if (include(observation) && (keywords.isEmpty() || keywords.any { source.title.contains(it, true) || source.quote.contains(it, true) })) {
+                if (rows.size == limit) truncated = true else rows += AskRecord(source,observation.fields)
+            }
+            !truncated
+        }
+        return AskPage(rows, truncated)
+    }
+
+    override suspend fun stats(range: AskRange): AskPage {
+        var count = 0L
+        var earliest = Long.MAX_VALUE
+        var latest: Observation? = null
+        var millis = 0L
+        var durations = 0L
+        val groups = mutableMapOf<String, Long>()
+        val times = mutableMapOf<String, Long>()
+        val metrics = mutableMapOf<String, Long>()
+        val latestByGroup = mutableMapOf<String, Observation>()
+        visit(range) { observation ->
+            val source = observation.record
+            count++
+            earliest = minOf(earliest, source.at)
+            if (latest == null || source.at > latest!!.record.at) latest = observation
+            if (observation.fields.keys().isNotEmpty() && source.at > (latestByGroup[observation.group]?.record?.at ?: Long.MIN_VALUE))
+                latestByGroup[observation.group] = observation
+            groups[observation.group] = groups.getOrElse(observation.group) { 0L } + 1
+            observation.duration?.let {
+                millis += it
+                durations++
+                times[observation.group] = times.getOrElse(observation.group) { 0L } + it
+            }
+            for ((key, value) in observation.counts) metrics[key] = metrics.getOrElse(key) { 0L } + value
+            true
+        }
+        val last = latest ?: return AskPage(emptyList())
+        val sample = last.record
+        val ordered = groups.entries.sortedByDescending { it.value }
+        val fields = Obj().put("count", count).put("earliest", AskTime.format(earliest, zone))
+            .put("latest", AskTime.format(sample.at, zone)).put("latestRecord", last.fields)
+        if (durations > 0) fields.put("durationMs", millis).put("averageMs", millis / durations)
+        val byGroup = Obj()
+        for ((key, n) in ordered.take(12)) byGroup.put(key.take(80), Obj().put("count", n).put("durationMs", times[key])
+            .put("latestRecord", latestByGroup[key]?.fields))
+        for ((key, value) in metrics) fields.put(key, value)
+        fields.put("groups", byGroup)
+        val summary = buildString {
+            append("${info.name}共 ${count} 条")
+            if (durations > 0) append("，合计 ${millis / 60000} 分钟")
+            if (ordered.size > 1 || times.isNotEmpty()) append(ordered.take(8).joinToString("、", "，") { (key, n) ->
+                key.take(32) + " " + n + " 次" + (times[key]?.let { "（${it / 60000} 分钟）" } ?: "")
+            })
+            append("。最近：${sample.quote}")
+        }
+        return AskPage(listOf(AskRecord(sample.copy(quote = summary.take(900)), fields)), ordered.size > 12)
+    }
+}
+
+internal class SourceDatabase(val db: CaptureDatabase, val zone: TimeZone) {
+    fun time(at: Long) = AskTime.format(at, zone)
+    suspend fun maximum(table: String, field: String) = db.readSql("SELECT MAX($field) FROM $table") { c ->
+        if (c.step() && !c.isNull(0)) time(c.getLong(0)).take(10) else null
+    }
+
+    /** SQL/列名由模块定义；用户的时间和关键词从不拼入语句。 */
+    suspend fun scan(sql: String, args: Array<out Any?>, accept: (SQLiteStatement) -> Boolean) =
+        db.readSql(sql, args) { c -> while (c.step() && accept(c)) { /* 游标流式读取 */ } }
+}
+
+internal fun SQLiteStatement.text(i: Int) = if (isNull(i)) "" else getText(i)
+internal fun overlap(table: String, start: String, end: String) =
+    "$start >= ?1 - COALESCE((SELECT duration FROM history_bounds WHERE source='$table'),1e25) AND $start < ?2 AND ($end > ?1 OR $start >= ?1)"
+
+internal fun SourceDatabase.rows(
+    id: String, name: String, description: String, table: String, field: String, sql: String,
+    extra: Set<String> = emptySet(), kinds: Set<String> = setOf(id), access: suspend () -> MissingReason? = { null },
+    decode: (SQLiteStatement, AskRange) -> Observation?,
+): RecordSource = RecordSource(
+    AskSourceInfo(id, name, description, setOf(table) + extra, field, "index_${table}_$field", kinds), zone,
+    access, { maximum(table, field) },
+) { range, accept ->
+    scan(sql, arrayOf(range.start(zone), range.end(zone))) { row -> decode(row, range)?.let(accept) ?: true }
+}

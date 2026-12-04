@@ -11,12 +11,15 @@ import androidx.sqlite.execSQL
 data class HistoryBound(@PrimaryKey val source: String, val duration: Long)
 
 object HistoryBounds {
+    private val askIntervals = mapOf("skill_cards" to ("at" to "endAt"), "night_events" to ("start" to "end"))
     val intervals = mapOf("segments" to ("startAt" to "endAt"), "transcript_lines" to ("startAt" to "endAt"),
         "memory_events" to ("startAt" to "endAt"), "env_sounds" to ("startAt" to "endAt"),
-        "import_records" to ("startAt" to "endAt"), "heartbeats" to ("intervalStart" to "at"))
+        "import_records" to ("startAt" to "endAt"), "heartbeats" to ("intervalStart" to "at")) + askIntervals
 
-    fun install(execute: (String) -> Unit) {
-        for ((table, fields) in intervals) {
+    fun install(execute: (String) -> Unit) = install(intervals, execute)
+
+    private fun install(fieldsByTable: Map<String, Pair<String,String>>, execute: (String) -> Unit) {
+        for ((table, fields) in fieldsByTable) {
             val (start, end) = fields
             for ((suffix, operation) in listOf("insert" to "INSERT", "update" to "UPDATE OF $start,$end")) {
                 execute("""CREATE TRIGGER IF NOT EXISTS bounds_${table}_$suffix AFTER $operation ON $table
@@ -29,6 +32,13 @@ object HistoryBounds {
         }
     }
     val callback = object : RoomDatabase.Callback() {
+        override fun onOpen(connection: SQLiteConnection) {
+            // 47 版旧库已有区间表。仅首次打开时回填新增数据源的最长跨度。
+            connection.prepare("SELECT COUNT(*) FROM history_bounds WHERE source IN ('skill_cards','night_events')").use {
+                if (it.step() && it.getInt(0) == askIntervals.size) return
+            }
+            install(askIntervals, connection::execSQL)
+        }
         override fun onCreate(connection: SQLiteConnection) = install(connection::execSQL)
     }
 }

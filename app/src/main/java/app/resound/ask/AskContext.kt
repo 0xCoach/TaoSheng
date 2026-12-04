@@ -9,7 +9,7 @@ import app.resound.transcribe.VoiceInputMetadata
 import app.resound.data.*
 import org.json.JSONObject
 
-class AskContextReader(private val db: CaptureDatabase) : AskContextStore {
+class AskContextReader(private val db: CaptureDatabase, private val catalog: app.resound.ask.core.AskSourceCatalog? = null) : AskContextStore {
     private val core = AskContextCore(this)
     suspend fun followUp(history: List<AskMessage>, followUp: Boolean? = null) = core.followUp(history, followUp)
     suspend fun read(source: AskSource) = core.read(source)
@@ -24,7 +24,7 @@ class AskContextReader(private val db: CaptureDatabase) : AskContextStore {
                 COALESCE((SELECT l.text FROM transcript_lines l WHERE l.id=i.lineId),NULLIF($eventQuote,''),i.sourceText,'') AS quote
                 FROM memory_items i LEFT JOIN memory_events e ON e.id=i.eventId
                 WHERE i.id=? AND i.deleted=0 AND i.mergedInto IS NULL AND (e.id IS NULL OR e.deleted=0)"""
-            else -> return null
+            else -> return catalog?.refresh(source)?.toString()
         }
         return db.readSql(sql, arrayOf(source.id)) { c ->
             if (!c.step()) null else JSONObject().apply {

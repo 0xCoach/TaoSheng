@@ -17,6 +17,7 @@ import app.resound.importer.AndroidFolderImports
 import app.resound.audio.*
 import app.resound.data.HeartbeatEntity
 import app.resound.data.AppPowerEntity
+import app.resound.diagnostics.FailureNotes
 import app.resound.transcribe.AndroidTranscribeSettings
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -148,13 +149,13 @@ class CaptureService : Service() {
                 discardOnFinish = true
                 try { capture?.cancelAndJoin(); capture = null }
                 finally { discardOnFinish = false }
-                try {
-                    if (start != null) withContext(Dispatchers.IO) {
-                        AppGraph.liveDraftStore.drop(listOf(start to System.currentTimeMillis()))
-                    }
-                } finally {
-                    // 只换录音协程，服务、心跳、暂停计时均不重启。
-                    if (wasCapturing) { releaseWakeLock(); resumeCapture() }
+                val end = System.currentTimeMillis()
+                // 只换录音协程，服务、心跳、暂停计时均不重启。
+                if (wasCapturing) { releaseWakeLock(); resumeCapture() }
+                // 录音先重开再擦草稿（删除期间不发布新草稿）；擦失败只记下，不能停掉录音服务。
+                if (start != null) withContext(Dispatchers.IO) {
+                    runCatching { AppGraph.liveDraftStore.drop(listOf(start to end)) }
+                        .onFailure { FailureNotes.record("capture/live-draft-discard", it) }
                 }
             }
             return

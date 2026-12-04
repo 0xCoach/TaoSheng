@@ -47,12 +47,15 @@ class RoomPrivacyActionsTest {
     @Test fun draftDeletionCoversRequestedAndErasedSegmentRanges() = runBlocking {
         val ranges = mutableListOf<Pair<Long, Long>>()
         var inside = false
+        var segmentsWhenDropped = -1
         val actions = RoomPrivacyActions(db, now = { now },
             draftPrivacy = { block -> inside = true; try { block() } finally { inside = false } },
-            dropDrafts = { dropped -> assertTrue(inside); ranges += dropped })
+            dropDrafts = { dropped -> assertTrue(inside); ranges += dropped; segmentsWhenDropped = count("segments") })
         segment(1, 100)
         actions.forgetSegment(1)
         assertEquals(listOf(100L to 1100L), ranges)
+        // 草稿先于库里的原话擦除，进程中途被杀也不会留下已删内容的草稿。
+        assertEquals(1, segmentsWhenDropped)
         ranges.clear()
         actions.deleteRange(4000, 5000)
         assertEquals(listOf(4000L to 5000L), ranges)

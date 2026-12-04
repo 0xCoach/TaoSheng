@@ -80,13 +80,16 @@ class LiveDraftStore internal constructor(
     }
 
     @Synchronized internal fun drop(ranges: List<Pair<Long, Long>>) {
-        if (!enabled || ranges.isEmpty()) return
-        if (ranges.any { it.first == Long.MIN_VALUE && it.second == Long.MAX_VALUE }) {
+        if (ranges.isEmpty()) return
+        // 隐私擦除不看开关：关闭时如果上次没删掉文件，这里也要删。
+        if (!enabled || ranges.any { it.first == Long.MIN_VALUE && it.second == Long.MAX_VALUE }) {
             clear()
             return
         }
         val at = now()
-        val drops = ranges.distinct().filter { (start, end) -> start < end }
+        // 只擦到此刻：删除区间可能延伸到未来（如删今天全天），不能挡住删除之后新说的话。
+        val drops = ranges.distinct().map { (start, end) -> start to minOf(end, at) }
+            .filter { (start, end) -> start < end }
             .map { (start, end) -> Marker(start, end, at, true) }
         if (drops.isEmpty()) return
         try {

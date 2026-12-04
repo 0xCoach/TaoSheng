@@ -122,12 +122,13 @@ class RoomPrivacyActions(
             val files = mutableListOf<Pair<SegmentEntity, List<TranscriptLineEntity>>>()
             val nightSpeech = mutableListOf<Pair<Long, Long>>()
             val selected = select()
-            var draftRanges = listOfNotNull(screenRange) + selected.map { it.startAt to it.endAt }
+            // 先擦草稿再删库：中途进程被杀，最多留下还没删的原话，重试能补；反过来草稿就没人再擦了。
+            val eventRange = explicitEvent?.let { db.memory().event(it) }?.let { it.startAt to it.endAt }
+            dropDrafts(listOfNotNull(screenRange, eventRange) + selected.map { it.startAt to it.endAt })
             val result = recordingPrivacy(selected.map { it.id }) { db.writeTransaction {
                 onStage(EventDeletionPhase.Records)
                 val segments = selected
                 val explicitRange = explicitEvent?.let { db.memory().event(it) }?.let { it.startAt to it.endAt }
-                draftRanges += listOfNotNull(explicitRange)
                 for (path in extraFiles.distinct()) dao.queueCleanup(PrivacyFileCleanup(path))
                 val events = mutableSetOf<Long>()
                 explicitEvent?.let(events::add)
@@ -203,7 +204,7 @@ class RoomPrivacyActions(
                 (app.resound.AppGraph.night as? app.resound.night.AndroidNight)?.store?.forgetSpeech(nightSpeech)
             }.onFailure { FailureNotes.record("privacy/night-speech", it) }
             try {
-                try { dropDrafts(draftRanges) } finally { onErased() }
+                onErased()
             } finally {
                 onStage(EventDeletionPhase.Files)
                 if (files.isNotEmpty() || extraFiles.isNotEmpty()) runCatching { scheduleCleanup() }.onFailure {

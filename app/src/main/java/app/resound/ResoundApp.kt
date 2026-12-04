@@ -264,9 +264,9 @@ class ResoundApp : Application() {
         AppGraph.exportJobs = AndroidExportJobs(this, AppGraph.audioExporter, scope)
         val transcripts = RoomTranscriptRepository(this, speechDao, settings, scheduler, scope, AppGraph.platform.zone, AppGraph.platform.now, AppGraph.platform.dispatchers.io,
             deleteFailed = { id -> liveDraftRecognizer.withDeletion {
-                val segment = speechDao.findSegment(id)
-                val deleted = speechDao.deleteFailed(id)
-                if (deleted && segment != null) liveDrafts.drop(listOf(segment.startAt to segment.endAt))
+                // 先擦草稿再删段，和隐私删除同一顺序。
+                speechDao.findSegment(id)?.let { liveDrafts.drop(listOf(it.startAt to it.endAt)) }
+                speechDao.deleteFailed(id)
             } })
         val asrChooser = app.resound.redo.AndroidAsrChooser(this, settings, scope) { AppGraph.usage.price.value.asrPerHour }
         val uploadNetwork: () -> Boolean = {

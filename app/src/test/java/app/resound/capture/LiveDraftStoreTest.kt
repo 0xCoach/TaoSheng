@@ -72,6 +72,18 @@ class LiveDraftStoreTest {
         assertEquals("replaced", store.publish(ticket, 1975, 2500, "迟到正式稿", null))
     }
 
+    @Test fun dropErasesLeftoversWhenDisabledAndStopsAtNow() {
+        file.writeText("{\"type\":\"draft\",\"id\":1,\"startAt\":1,\"endAt\":2,\"text\":\"残留\",\"speaker\":null,\"at\":1}\n")
+        LiveDraftStore(temp.root, false) { 5000 }.drop(listOf(1L to 2L))
+        assertFalse(file.exists())
+        val store = LiveDraftStore(temp.root, true) { 5000 }
+        val ticket = requireNotNull(store.generation)
+        // 删「今天全天」这类延伸到未来的区间，不能挡住删除之后新说的话。
+        store.drop(listOf(4000L to 86_400_000L))
+        assertEquals("privacy", store.publish(ticket, 4500, 4900, "删除前切出的", null))
+        assertNull(store.publish(ticket, 5000, 6000, "删除后新说的", null))
+    }
+
     @Test fun disablesFileAndMemoryAndFinalAndDropCannotRecreateIt() {
         val store = LiveDraftStore(temp.root, false)
         store.finalSaved(42, 1000, 2000)

@@ -503,7 +503,7 @@ class DigestRunner(
             } }
             if (thingExtraction != null) thingExtraction.commit(thingBatch, content, events, save) else save()
             actualModels.remove(storedId)
-            prefs.edit().remove("local-$batchId").apply()
+            prefs.edit().remove("local-$batchId").remove("local-$storedId").apply()
             if (events.isNotEmpty()) onEvents()
             runCatching { app.resound.search.EmbeddingScheduler.enqueue(appContext) }
             clearFailures(lines.first().id)
@@ -526,7 +526,7 @@ class DigestRunner(
             // 其余阶段（如合并事件时网络失败）保留已存回复，下次直接用，不重复请求模型。
             if (receivedRow != null && stage != "解析回复") {
                 FailureNotes.record("digest/$stage/${batchId.takeLast(12)}", e)
-                throw BatchInterrupted(DigestOutcome.Retryable(LOCAL_RETRY))
+                return localFailure(storedId, lines)
             }
             diagnostics.error(e.type, now())
             if (e.type == LlmError.Format) runCatching {
@@ -576,8 +576,34 @@ class DigestRunner(
             } else e.type
         } catch (e: Exception) {
             FailureNotes.record("digest/$stage/${batchId.takeLast(12)}", e)
-            throw BatchInterrupted(if (stage == "等待回复") DigestOutcome.NeedsUser(UNKNOWN) else DigestOutcome.Retryable(LOCAL_RETRY))
+            if (stage == "等待回复") throw BatchInterrupted(DigestOutcome.NeedsUser(UNKNOWN))
+            return localFailure(storedId, lines)
         }
+    }
+
+    /**
+     * 本机处理（解析后的合并、写库等）失败：先保留已存回复，下轮重做，不重复请求模型。
+     * 同一批连续失败到上限就放弃这批（原话保留，可手动重新整理），任何一批都不会无限重试、挡住后面的原话。
+     */
+    private suspend fun localFailure(storedId: String, lines: List<TranscriptLineEntity>): Nothing? {
+        val key = "local-$storedId"
+        val count = prefs.getInt(key, 0) + 1
+        if (count < MAX_LOCAL_FAILURES) {
+            prefs.edit().putInt(key, count).commit()
+            throw BatchInterrupted(DigestOutcome.Retryable(LOCAL_RETRY))
+        }
+        val abandoned = runCatching {
+            withContext(NonCancellable) {
+                dao.removePendingDigest(storedId)
+                dao.markDigested(lines.map { it.id }, now())
+            }
+        }.isSuccess
+        if (!abandoned) throw BatchInterrupted(DigestOutcome.Retryable(LOCAL_RETRY))
+        prefs.edit().remove(key).commit()
+        FailureNotes.note("digest/本机连续失败已放弃本批")
+        diagnostics.abandoned(lines.size, now())
+        clearFailures(lines.first().id)
+        return null
     }
 
     /** 本轮是否已确认“模型配置本身能用”：true 能用，false 连测试话也被拒，null 还没测。 */
@@ -631,6 +657,7 @@ class DigestRunner(
          */
         const val MAX_LINES = 600
         const val MAX_FORMAT_FAILURES = 3
+        const val MAX_LOCAL_FAILURES = 3
         internal val PROBE_SYSTEM get() = DigestBatches.PROBE_SYSTEM
         internal val PROBE_USER get() = DigestBatches.PROBE_USER
         const val MAX_BATCH_CHARS = 40_000

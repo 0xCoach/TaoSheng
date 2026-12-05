@@ -56,8 +56,8 @@ class DigestAudit087Test {
                     requests++
                     LlmReply("""{"events":[{"from":1,"to":1,"scene":"工作","title":"合成","summary":"合成"}],"items":[]}""", 100, 20)
                 })
-            // 每次关闭、重开数据库并重建 runner，不能依靠内存缓存。
-            repeat(DigestRunner.MAX_FORMAT_FAILURES + 1) {
+            // 每次关闭、重开数据库并重建 runner，不能依靠内存缓存。临时故障在上限内一直保留回复。
+            repeat(DigestRunner.MAX_LOCAL_FAILURES - 1) {
                 assertTrue(runner().run(force = true))
                 db.close(); db = CaptureDatabase.open(context, file.path)
             }

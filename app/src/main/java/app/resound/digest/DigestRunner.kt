@@ -657,7 +657,7 @@ class DigestRunner(
          */
         const val MAX_LINES = 600
         const val MAX_FORMAT_FAILURES = 3
-        const val MAX_LOCAL_FAILURES = 3
+        const val MAX_LOCAL_FAILURES = 10
         internal val PROBE_SYSTEM get() = DigestBatches.PROBE_SYSTEM
         internal val PROBE_USER get() = DigestBatches.PROBE_USER
         const val MAX_BATCH_CHARS = 40_000

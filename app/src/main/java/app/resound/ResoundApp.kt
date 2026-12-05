@@ -459,6 +459,7 @@ class ResoundApp : Application() {
         folderImports.recordings.start()
         registerActivityLifecycleCallbacks(app.resound.importer.FolderImportForeground(folderImports))
         ImportAudioCleanupWork.schedule(this)
+        app.resound.envsound.EnvSoundHistoryWork.schedule(this)
         watchdogPreferences = CaptureWatchdog.observe(this, store.prefs)
     }
 

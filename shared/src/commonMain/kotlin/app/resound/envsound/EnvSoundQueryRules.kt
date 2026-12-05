@@ -19,9 +19,14 @@ fun mergeSounds(events: List<MemoryEventEntity>, rows: List<EnvSoundRow>): Map<L
             while (next < ordered.size && ordered[next].startAt < e.endAt) active += ordered[next++]
             active.removeAll { it.endAt <= e.startAt }
             val matches = active.filter { it.startAt < e.endAt }
-            if (matches.isNotEmpty()) put(e.id, EventSounds(e.id,
-                matches.flatMap { names<EnvTag>(it.tags) }.toSet(),
-                matches.flatMap { names<SpecialSound>(it.sounds) }.toSet(),
+            if (matches.isEmpty()) continue
+            val minTags = (matches.size - 1) / 10 + 1
+            val minSounds = if (matches.size >= 10) 2 else 1
+            put(e.id, EventSounds(e.id,
+                matches.flatMap { names<EnvTag>(it.tags) }.groupingBy { it }.eachCount()
+                    .filterValues { it >= minTags }.keys,
+                matches.flatMap { names<SpecialSound>(it.sounds) }.groupingBy { it }.eachCount()
+                    .filterValues { it >= minSounds }.keys,
                 matches.any { it.verdict == "Media" && !it.reportedWrong }))
         }
     }

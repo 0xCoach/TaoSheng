@@ -16,6 +16,13 @@ data class EnvSoundRow(@PrimaryKey val segmentId: Long, val startAt: Long, val e
 interface EnvSoundDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insert(row: EnvSoundRow)
     @Query("SELECT * FROM env_sounds WHERE segmentId = :id") suspend fun get(id: Long): EnvSoundRow?
+    @Query("SELECT MAX(segmentId) FROM env_sounds") suspend fun lastSegmentId(): Long?
+    @Query("SELECT * FROM env_sounds WHERE segmentId > :after AND segmentId <= :through ORDER BY segmentId LIMIT :limit")
+    suspend fun historyBatch(after: Long, through: Long, limit: Int): List<EnvSoundRow>
+    @Query("SELECT * FROM env_sounds WHERE segmentId IN (:ids) ORDER BY segmentId")
+    suspend fun historyRows(ids: List<Long>): List<EnvSoundRow>
+    @Query("DELETE FROM env_sounds WHERE segmentId IN (:ids)") suspend fun deleteHistoryRows(ids: List<Long>)
+    @Insert suspend fun insertHistoryRows(rows: List<EnvSoundRow>)
     @Query("SELECT * FROM env_sounds WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='env_sounds'), 1e25) AND startAt < :end AND endAt > :start AND reportedWrong = 0 ORDER BY startAt")
     suspend fun between(start: Long, end: Long): List<EnvSoundRow>
     @Query("SELECT * FROM env_sounds WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='env_sounds'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt")

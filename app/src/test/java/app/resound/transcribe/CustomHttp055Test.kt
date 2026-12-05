@@ -1,5 +1,6 @@
 package app.resound.transcribe
 
+import app.resound.testing.takeRequestOrFail
 import android.content.Context
 import app.resound.digest.*
 import kotlinx.coroutines.runBlocking
@@ -40,7 +41,7 @@ class CustomHttp055Test {
             server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"{}"}}]}"""))
             val reply = LlmClient().chatJson(LlmPreset("custom", "自定义", server.url("/").toString(), "qwen"), "", "JSON", "hello")
             assertEquals("{}", reply.content)
-            val request = server.takeRequest()
+            val request = server.takeRequestOrFail()
             assertNull(request.getHeader("Authorization")); assertEquals("/v1/chat/completions", request.path)
         }
     }
@@ -55,7 +56,7 @@ class CustomHttp055Test {
             try {
                 val reply = CustomAsrProvider(settings).recognize(AsrAudio(file,"wav",1000), "") {}
                 assertEquals("你好", reply.sentences.single().text)
-                val request = server.takeRequest()
+                val request = server.takeRequestOrFail()
                 assertNull(request.getHeader("Authorization")); assertEquals("/v1/audio/transcriptions", request.path)
             } finally { file.delete() }
         }

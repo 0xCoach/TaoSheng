@@ -1,5 +1,6 @@
 package app.resound.transcribe.local
 
+import app.resound.testing.takeRequestOrFail
 import kotlinx.coroutines.*
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -28,7 +29,7 @@ class ModelDownloadSourcesTest {
         downloadModelFile(spec(server), target)
         assertEquals("abcdef", target.readText())
         assertEquals(1, server.requestCount)
-        assertEquals("/primary", server.takeRequest().path)
+        assertEquals("/primary", server.takeRequestOrFail().path)
     }
     @Test fun unavailablePrimaryFallsBackAndResumesExistingPartial() = runCase { server, target ->
         target.writeText("abc")
@@ -36,23 +37,23 @@ class ModelDownloadSourcesTest {
         server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 3-5/6").setBody("def"))
         downloadModelFile(spec(server), target)
         assertEquals("abcdef", target.readText())
-        assertEquals("bytes=3-", server.takeRequest().getHeader("Range"))
-        assertEquals("/backup", server.takeRequest().let { assertEquals("bytes=3-", it.getHeader("Range")); it.path })
+        assertEquals("bytes=3-", server.takeRequestOrFail().getHeader("Range"))
+        assertEquals("/backup", server.takeRequestOrFail().let { assertEquals("bytes=3-", it.getHeader("Range")); it.path })
     }
     @Test fun truncatedPrimaryContinuesFromBackup() = runCase { server, target ->
         server.enqueue(MockResponse().setBody("abc"))
         server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 3-5/6").setBody("def"))
         downloadModelFile(spec(server), target)
-        server.takeRequest()
-        assertEquals("bytes=3-", server.takeRequest().getHeader("Range"))
+        server.takeRequestOrFail()
+        assertEquals("bytes=3-", server.takeRequestOrFail().getHeader("Range"))
         assertEquals("abcdef", target.readText())
     }
     @Test fun corruptPrimaryIsDiscardedBeforeBackup() = runCase { server, target ->
         server.enqueue(MockResponse().setBody("broken"))
         server.enqueue(MockResponse().setBody("abcdef"))
         downloadModelFile(spec(server), target)
-        server.takeRequest()
-        assertNull(server.takeRequest().getHeader("Range"))
+        server.takeRequestOrFail()
+        assertNull(server.takeRequestOrFail().getHeader("Range"))
         assertEquals("abcdef", target.readText())
     }
     @Test fun corruptPartialRestartsSameSourceFromZero() = runCase { server, target ->
@@ -60,8 +61,8 @@ class ModelDownloadSourcesTest {
         server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 3-5/6").setBody("def"))
         server.enqueue(MockResponse().setBody("abcdef"))
         downloadModelFile(spec(server), target)
-        server.takeRequest()
-        val retry = server.takeRequest()
+        server.takeRequestOrFail()
+        val retry = server.takeRequestOrFail()
         assertEquals("/primary", retry.path)
         assertNull(retry.getHeader("Range"))
         assertEquals("abcdef", target.readText())
@@ -78,8 +79,8 @@ class ModelDownloadSourcesTest {
         server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 2-5/6").setBody("cdef"))
         server.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range", "bytes 3-5/6").setBody("def"))
         downloadModelFile(spec(server), target)
-        server.takeRequest()
-        assertEquals("bytes=3-", server.takeRequest().getHeader("Range"))
+        server.takeRequestOrFail()
+        assertEquals("bytes=3-", server.takeRequestOrFail().getHeader("Range"))
         assertEquals("abcdef", target.readText())
     }
     @Test fun allSourcesFailKeepPartialAndRemainRetryable() = runCase { server, target ->
@@ -97,7 +98,7 @@ class ModelDownloadSourcesTest {
         target.writeText("broken")
         server.enqueue(MockResponse().setBody("abcdef"))
         downloadModelFile(spec(server), target)
-        assertNull(server.takeRequest().getHeader("Range"))
+        assertNull(server.takeRequestOrFail().getHeader("Range"))
         assertEquals("abcdef", target.readText())
     }
     @Test fun slowPrimarySwitchesToBackupWithoutLosingPartial() = runCase { server, target ->

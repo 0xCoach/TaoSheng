@@ -1,5 +1,6 @@
 package app.resound.transcribe
 
+import app.resound.testing.takeRequestOrFail
 import kotlinx.coroutines.*
 import okhttp3.*
 import okhttp3.mockwebserver.MockResponse
@@ -63,7 +64,7 @@ class DoubaoAsrProviderTest {
             val result = provider(server).recognize(audio(), "synthetic-key") { reserved++ }
             assertEquals(1, reserved)
             assertEquals("测试", result.sentences.single().text)
-            val request = server.takeRequest()
+            val request = server.takeRequestOrFail()
             assertEquals("synthetic-key", request.getHeader("X-Api-Key"))
             assertEquals("test-resource", request.getHeader("X-Api-Resource-Id"))
             assertNotNull(request.getHeader("X-Api-Connect-Id"))

@@ -1,5 +1,6 @@
 package app.resound.search
 
+import app.resound.testing.takeRequestOrFail
 import app.resound.data.testSql
 import android.app.Application
 import android.content.Context
@@ -257,7 +258,7 @@ class SearchUpgradeTest {
                 "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721", "model.onnx",6,
                 "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721",false)
             app.resound.transcribe.local.downloadModelFile(spec,file)
-            assertEquals("bytes=3-",server.takeRequest().getHeader("Range"))
+            assertEquals("bytes=3-",server.takeRequestOrFail().getHeader("Range"))
             assertEquals(spec.modelHash,app.resound.transcribe.local.LocalModels.hash(file))
             app.resound.transcribe.local.ModelVerification.record(dir,spec)
             assertTrue(app.resound.transcribe.local.ModelVerification.matches(dir,spec))

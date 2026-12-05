@@ -1,5 +1,6 @@
 package app.resound.devices
 
+import app.resound.testing.takeRequestOrFail
 import app.resound.update.UpdateRemote
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -97,8 +98,8 @@ class RemoteDeviceCardsTest {
             val e = engine()
             UpdateRemote().deviceCards({ e.accept(it) }, listOf(github.url("/device-cards.json").toString(), mirror.url("/device-cards.json").toString()))
             assertEquals(1, e.cards.value.size)
-            assertEquals("/device-cards.json", mirror.takeRequest().path)
-            assertEquals("/device-cards.json.sig", mirror.takeRequest().path)
+            assertEquals("/device-cards.json", mirror.takeRequestOrFail().path)
+            assertEquals("/device-cards.json.sig", mirror.takeRequestOrFail().path)
         } }
     }
     @Test fun bundledRealCardsLoadAndPlaceholderWithoutMatchStaysIsolated() {

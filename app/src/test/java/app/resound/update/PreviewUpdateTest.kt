@@ -1,5 +1,6 @@
 package app.resound.update
 
+import app.resound.testing.takeRequestOrFail
 import kotlinx.coroutines.*
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -96,8 +97,8 @@ class PreviewUpdateTest {
                 preview.enqueue(MockResponse().setBody(release(28, true).json()))
                 preview.enqueue(MockResponse().setBody(Buffer().write(fixture("new.bin").readBytes())))
                 engine.checkNow(); engine.download(); engine.awaitState { it is UpdateState.Ready }
-                preview.takeRequest()
-                assertTrue(preview.takeRequest().path!!.startsWith("/preview/"))
+                preview.takeRequestOrFail()
+                assertTrue(preview.takeRequestOrFail().path!!.startsWith("/preview/"))
                 val restarted = engine()
                 restarted.setAutoCheck(false)
                 restarted.setPreviewChannel(false)

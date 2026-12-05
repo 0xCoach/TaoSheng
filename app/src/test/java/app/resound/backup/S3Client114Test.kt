@@ -1,5 +1,6 @@
 package app.resound.backup
 
+import app.resound.testing.takeRequestOrFail
 import android.app.Application
 import okhttp3.*
 import okhttp3.mockwebserver.*
@@ -37,7 +38,7 @@ class S3Client114Test {
         fun page(key: String, more: Boolean) = MockResponse().setBody("""<ListBucketResult><EncodingType>url</EncodingType><Contents><Key>${S3Signing.encode("前缀 +/Resound-Backup/$key")}</Key><Size>7</Size><LastModified>2026-10-01T00:00:00Z</LastModified></Contents><IsTruncated>$more</IsTruncated>${if (more) "<NextContinuationToken>a+/=</NextContinuationToken>" else ""}</ListBucketResult>""")
         server.enqueue(page("resound-2026-10-01-0310.zip", true)); server.enqueue(page("resound-2026-10-02-0310.zip", false))
         assertEquals(2, s3.backups().size)
-        val first = server.takeRequest(); val second = server.takeRequest()
+        val first = server.takeRequestOrFail(); val second = server.takeRequestOrFail()
         assertEquals("1", first.requestUrl!!.queryParameter("max-keys"))
         assertEquals("a+/=", second.requestUrl!!.queryParameter("continuation-token"))
         assertNotEquals(first.getHeader("Authorization"), second.getHeader("Authorization"))
@@ -62,7 +63,7 @@ class S3Client114Test {
         val file = File.createTempFile("s3-test", ".bin").apply { writeText("content") }
         try {
             server.enqueue(MockResponse()); s3.volumes().put("resound-state.zip", file)
-            val put = server.takeRequest(); assertEquals("PUT", put.method); assertEquals("content", put.body.readUtf8())
+            val put = server.takeRequestOrFail(); assertEquals("PUT", put.method); assertEquals("content", put.body.readUtf8())
             assertFalse(put.path!!.contains(".part")); assertEquals(1, server.requestCount)
             server.enqueue(MockResponse().setResponseCode(404)); server.enqueue(MockResponse().setResponseCode(404))
             assertTrue(runCatching { s3.volumes().exists("resound-state.zip") }.exceptionOrNull() is BackupFailure)

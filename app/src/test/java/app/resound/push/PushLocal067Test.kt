@@ -1,5 +1,6 @@
 package app.resound.push
 
+import app.resound.testing.takeRequestOrFail
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
@@ -57,7 +58,7 @@ class PushLocal067Test {
             val (repo, id) = repository(server)
             repo.subscriptions.withFixtureSource { _, _ -> PushSnapshot(events = listOf(event()), cards = listOf(card())) }
             assertEquals("已推送；有 1 条记录格式异常，已跳过", repo.pushNow(id).getOrThrow())
-            val body = server.takeRequest().body.readUtf8()
+            val body = server.takeRequestOrFail().body.readUtf8()
             assertTrue(body.contains("正常内容")); assertFalse(body.contains("秘密卡标题"))
             assertTrue(repo.logs(1).first().single().ok)
         }

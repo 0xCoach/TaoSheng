@@ -1,5 +1,6 @@
 package app.resound.digest
 
+import app.resound.testing.takeRequestOrFail
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -27,9 +28,9 @@ class LlmStream136Test {
             assertEquals("{\"keywords\":[]}", reply.calls.first().arguments)
             val messages = JSONArray().put(reply.message()).put(JSONObject().put("role", "tool").put("tool_call_id", "a").put("content", "{}"))
             client.streamChat(preset, "fake", messages, JSONArray(), {}, { _, _ -> })
-            val request = JSONObject(server.takeRequest().body.readUtf8())
+            val request = JSONObject(server.takeRequestOrFail().body.readUtf8())
             assertEquals(4096, request.getInt("max_tokens"))
-            val second = JSONObject(server.takeRequest().body.readUtf8())
+            val second = JSONObject(server.takeRequestOrFail().body.readUtf8())
             assertFalse(second.has("tools")); assertFalse(second.has("tool_choice"))
             val calls = second.getJSONArray("messages").getJSONObject(0).getJSONArray("tool_calls")
             val expected = JSONObject(extra).also { it.getJSONObject("google").put("more", true) }

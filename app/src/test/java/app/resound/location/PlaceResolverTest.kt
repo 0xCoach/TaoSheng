@@ -1,5 +1,6 @@
 package app.resound.location
 
+import app.resound.testing.takeRequestOrFail
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
@@ -46,7 +47,7 @@ class PlaceResolverTest {
             val settings = LocationSettings(context)
             val resolver = PlaceResolver(context, db.places(), settings, amapBase = server.url("/v3/geocode/regeo").toString(), amapKey = { "test-key" })
             assertEquals("人民广场", resolver.resolve(31.2304, 121.4737)?.name)
-            val req = server.takeRequest()
+            val req = server.takeRequestOrFail()
             assertEquals("test-key", req.requestUrl?.queryParameter("key"))
             assertTrue(req.requestUrl!!.queryParameter("location")!!.startsWith("121.478"))   // 已换成高德坐标，经度在前
             assertEquals("人民广场", resolver.resolve(31.23045, 121.47372)?.name)            // 同一格

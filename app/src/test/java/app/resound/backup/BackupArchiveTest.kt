@@ -1,5 +1,6 @@
 package app.resound.backup
 
+import app.resound.testing.takeRequestOrFail
 import app.resound.data.open
 
 import app.resound.data.testSql
@@ -133,7 +134,7 @@ class BackupArchiveTest {
             val calls = mutableListOf<String>()
             BackupRestore.restore(context, client, names.last(), db, closeDatabase = { calls += "close"; db.close() }, restartProcess = { calls += "restart" })
             assertEquals(listOf("close", "restart"), calls)
-            val get = server.takeRequest(); assertEquals("GET", get.method); assertTrue(get.path!!.endsWith("23-0310.zip"))
+            val get = server.takeRequestOrFail(); assertEquals("GET", get.method); assertTrue(get.path!!.endsWith("23-0310.zip"))
             BackupRestore.applyPending(context)
             assertFalse(File(context.noBackupFilesDir, "backup-restore").exists())
             db = CaptureDatabase.open(context) // 模拟恢复后新进程；关闭的 Room 实例不可复用。

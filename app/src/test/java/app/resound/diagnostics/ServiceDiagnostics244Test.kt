@@ -1,5 +1,6 @@
 package app.resound.diagnostics
 
+import app.resound.testing.takeRequestOrFail
 import android.app.Application
 import app.resound.digest.AndroidLlmProviders
 import app.resound.digest.LlmClient
@@ -116,14 +117,14 @@ class ServiceDiagnostics244Test {
             try { client.chatJson(preset, secret, "", "正常请求"); fail("预期鉴权失败") }
             catch (_: app.resound.digest.LlmException) { }
             assertEquals(ServiceFailure(ServiceErrorKind.Auth).conclusion, providers.latestConclusion(id))
-            server.takeRequest()
+            server.takeRequestOrFail()
             val traceCount = traces.rows().size
 
             server.enqueue(MockResponse().setBody(
                 """{"choices":[{"message":{"content":"$secret $privateAddress"},"finish_reason":"length"}],"usage":{"prompt_tokens":2,"completion_tokens":5}}"""))
             val result = providers.test(id, url, "model", null).getOrThrow()
             assertTrue(result.startsWith("连接正常（用时 "))
-            val body = JSONObject(server.takeRequest().body.readUtf8())
+            val body = JSONObject(server.takeRequestOrFail().body.readUtf8())
             assertEquals(5, body.getInt("max_tokens"))
             assertFalse(body.has("response_format"))
             assertEquals("你好", body.getJSONArray("messages").getJSONObject(0).getString("content"))
@@ -145,11 +146,11 @@ class ServiceDiagnostics244Test {
                 """{"error":{"code":"model_not_found","message":"$secret $privateAddress"}}"""))
             assertSafe(settings.test(), ServiceErrorKind.Model)
             assertNotNull(settings.latestConclusion(TranscribeSource.Custom))
-            server.takeRequest()
+            server.takeRequestOrFail()
 
             server.enqueue(MockResponse().setBody("""{"text":"$secret $privateAddress"}"""))
             assertTrue(settings.test().getOrThrow().startsWith("连接正常"))
-            val bytes = server.takeRequest().body.readByteArray()
+            val bytes = server.takeRequestOrFail().body.readByteArray()
             val riff = bytes.decodeToString().indexOf("RIFF")
             assertTrue(riff >= 0)
             assertEquals(0, bytes.copyOfRange(riff + 44, riff + 44 + 32_000).count { it != 0.toByte() })
@@ -160,7 +161,7 @@ class ServiceDiagnostics244Test {
             server.enqueue(MockResponse().setResponseCode(400).setBody(
                 """{"code":"CLIENT_ERROR","message":"ASR_RESPONSE_HAVE_NO_WORDS"}"""))
             assertTrue(settings.test().isSuccess)
-            val qwen = JSONObject(server.takeRequest().body.readUtf8())
+            val qwen = JSONObject(server.takeRequestOrFail().body.readUtf8())
             val audio = qwen.getJSONObject("input").getJSONArray("messages").getJSONObject(0)
                 .getJSONArray("content").getJSONObject(0).getJSONObject("input_audio").getString("data")
             assertEquals(32_044, java.util.Base64.getDecoder().decode(audio.substringAfter(',')).size)
@@ -173,7 +174,7 @@ class ServiceDiagnostics244Test {
                 DoubaoConfig(server.url("/api/v3/sauc/test").toString().replace("http://", "ws://"), "fixture"))
             server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {}))
             assertTrue(connectionResult { provider.testConnection(secret, true) }.isSuccess)
-            val request = server.takeRequest()
+            val request = server.takeRequestOrFail()
             assertEquals("/api/v3/plan/sauc/test", request.path)
             assertEquals(secret, request.getHeader("X-Api-Key"))
             server.enqueue(MockResponse().setResponseCode(403).setBody("$secret $privateAddress"))

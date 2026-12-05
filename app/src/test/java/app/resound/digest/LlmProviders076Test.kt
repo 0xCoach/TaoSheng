@@ -1,5 +1,6 @@
 package app.resound.digest
 
+import app.resound.testing.takeRequestOrFail
 import android.content.Context
 import app.resound.backup.BackupSettings
 import app.resound.skills.SkillFiles
@@ -132,11 +133,11 @@ class LlmProviders076Test {
             val before = prefs("llm-providers").all.toMap(); val secretBefore = keys.values.toMap()
             server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"{\"ok\":true}"}}]}"""))
             assertTrue(p.test(id, server.url("/v1").toString(), "draft-model", null).isSuccess)
-            val request = server.takeRequest(); assertEquals("Bearer fixture-key", request.getHeader("Authorization"))
+            val request = server.takeRequestOrFail(); assertEquals("Bearer fixture-key", request.getHeader("Authorization"))
             assertEquals("draft-model", JSONObject(request.body.readUtf8()).getString("model"))
             server.enqueue(MockResponse().setBody("""{"data":[{"id":"b"},{"id":"a"}]}"""))
             assertEquals(listOf("a", "b"), p.models(id, server.url("/v1").toString(), null))
-            assertEquals("/v1/models", server.takeRequest().path)
+            assertEquals("/v1/models", server.takeRequestOrFail().path)
             server.enqueue(MockResponse().setResponseCode(401).setBody("never expose server detail"))
             assertEquals(emptyList<String>(), p.models(id, server.url("/v1").toString(), null))
             assertEquals(before, prefs("llm-providers").all); assertEquals(secretBefore, keys.values)
@@ -283,7 +284,7 @@ class LlmProviders076Test {
             assertEquals("查到了", answer)
             assertEquals("private reasoning", reply.message().getString("reasoning_content"))
             assertEquals("call-1", reply.calls.single().id)
-            assertEquals("/v1/chat/completions", server.takeRequest().path)
+            assertEquals("/v1/chat/completions", server.takeRequestOrFail().path)
         }
     }
 }

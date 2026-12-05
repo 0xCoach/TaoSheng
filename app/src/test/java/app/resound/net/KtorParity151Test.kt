@@ -1,5 +1,6 @@
 package app.resound.net
 
+import app.resound.testing.takeRequestOrFail
 import android.app.Application
 import android.content.Context
 import app.resound.digest.*
@@ -72,7 +73,7 @@ class KtorParity151Test {
     private suspend fun chat(status: Int, body: String, extra: List<HeaderEntry> = emptyList()): Result<LlmReply> = MockWebServer().use { s ->
         s.enqueue(MockResponse().setResponseCode(status).setBody(body))
         val result = runCatching { LlmClient(requestHeaders={extra}).chatJson(preset(s),"fake","系统/指令","用户") }
-        val r = s.takeRequest()
+        val r = s.takeRequestOrFail()
         request(r,"POST","/proxy/v1/chat/completions",if(extra.isEmpty()) "Bearer fake" else "custom",extra.isNotEmpty())
         assertEquals("application/json; charset=utf-8", r.getHeader("Content-Type"))
         assertEquals(chatBody.encodeToByteArray().size.toString(), r.getHeader("Content-Length"))
@@ -105,7 +106,7 @@ class KtorParity151Test {
             assertEquals(LlmReply("ok",0,0),LlmClient().chatJson(p,"","s","u"))
             val expected="""{"model":"test","messages":[{"role":"system","content":"s"},{"role":"user","content":"u"}],"response_format":{"type":"json_object"},"temperature":0.2,"max_tokens":8192,"stream":true,"stream_options":{"include_usage":true}}"""
             for(path in listOf("/proxy/v1/chat/completions","/proxy/chat/completions")) {
-                val r=s.takeRequest(); request(r,"POST",path); assertEquals(expected,r.body.readUtf8())
+                val r=s.takeRequestOrFail(); request(r,"POST",path); assertEquals(expected,r.body.readUtf8())
             }
         }
         error(chat(302,""),LlmError.Server,302)
@@ -127,7 +128,7 @@ class KtorParity151Test {
             val result=LlmClient().streamChat(preset(s),"",JSONArray(),JSONArray(),{callbacks.add(it)},{x,y->callbacks.add("$x/$y")})
             assertEquals(LlmStreamReply("你好",emptyList(),"思考"),result)
             assertEquals(listOf("你","3/2","好"),callbacks)
-            val r=s.takeRequest(); request(r,"POST","/proxy/v1/chat/completions")
+            val r=s.takeRequestOrFail(); request(r,"POST","/proxy/v1/chat/completions")
             assertEquals("""{"model":"test","messages":[],"stream":true,"stream_options":{"include_usage":true},"temperature":0.2,"max_tokens":4096}""",r.body.readUtf8())
         }
     }
@@ -173,7 +174,7 @@ class KtorParity151Test {
         MockWebServer().use { s ->
             s.enqueue(MockResponse().setBody("{\"n\":4}"));val src=BalanceSource(s.url("/balance").toString(),"fake","n",headers)
             assertEquals(LlmBalance(4.0,null,null,"CNY",true,1),checker.fetch(src))
-            val r=s.takeRequest(); request(r,"GET","/balance","custom",true)
+            val r=s.takeRequestOrFail(); request(r,"GET","/balance","custom",true)
             assertEquals("application/json",r.getHeader("Accept")); assertEquals(0L,r.bodySize)
             s.enqueue(MockResponse().setBody(" ".repeat(65537)))
             assertEquals("余额响应过大",runCatching{checker.fetch(src)}.exceptionOrNull()?.message)
@@ -184,7 +185,7 @@ class KtorParity151Test {
             s.enqueue(MockResponse().setResponseCode(405));s.enqueue(MockResponse().setBody("""{"data":[{"id":"z"},{"id":"a"},{"id":"z"}]}"""))
             val url=s.url("/").toString()
             assertEquals(RemoteModels(url.trimEnd('/'),listOf("a","z")),fetchRemoteModels(url,"fake",headers=headers))
-            for(path in listOf("/v1/models","/models")) { val r=s.takeRequest(); request(r,"GET",path,"custom",true); assertEquals(0L,r.bodySize) }
+            for(path in listOf("/v1/models","/models")) { val r=s.takeRequestOrFail(); request(r,"GET",path,"custom",true); assertEquals(0L,r.bodySize) }
         }
     }
     @Test fun modelsAuthAndEmptyList() = runBlocking {
@@ -203,7 +204,7 @@ class KtorParity151Test {
                 var count=0
                 val b=CustomAsrProvider(settings){listOf("涛声")}.recognize(audio,""){count++}
                 assertEquals(AsrResult(listOf(AsrSentence(0,1200,"你好",null)),1200,null,customCapability=app.resound.transcribe.CustomCapability.TimedText),b);assertEquals(1,count)
-                val r=s.takeRequest(); request(r,"POST","/speech?x=1")
+                val r=s.takeRequestOrFail(); request(r,"POST","/speech?x=1")
                 val boundary=r.getHeader("Content-Type")!!.substringAfter("boundary=")
                 val expected="--BOUNDARY\r\nContent-Disposition: form-data; name=\"model\"\r\nContent-Length: 3\r\n\r\nasr\r\n" +
                     "--BOUNDARY\r\nContent-Disposition: form-data; name=\"file\"; filename=\"${audio.file.name}\"\r\nContent-Type: audio/ogg\r\nContent-Length: 3\r\n\r\n" +
@@ -249,7 +250,7 @@ class KtorParity151Test {
         try {
             var accounted=0
             val b=runCatching{DoubaoAsrProvider(AsrAudioReader(context.cacheDir),cfg).recognize(audio,"fake") {accounted++}}
-            val r=s.takeRequest(); request(r,"GET","/asr")
+            val r=s.takeRequestOrFail(); request(r,"GET","/asr")
             assertEquals("fake",r.getHeader("X-Api-Key")); assertEquals("resource",r.getHeader("X-Api-Resource-Id"))
             assertTrue(r.getHeader("X-Api-Connect-Id")!!.matches(Regex("[a-f0-9-]{36}")))
             assertEquals("websocket",r.getHeader("Upgrade")); assertNotNull(r.getHeader("Sec-WebSocket-Key"))

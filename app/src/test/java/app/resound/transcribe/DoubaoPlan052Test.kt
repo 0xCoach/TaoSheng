@@ -1,5 +1,6 @@
 package app.resound.transcribe
 
+import app.resound.testing.takeRequestOrFail
 import kotlinx.coroutines.runBlocking
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -32,7 +33,7 @@ class DoubaoPlan052Test {
             val audio = AsrAudio(temp.newFile().apply { writeBytes(ByteArray(6400)) }, "pcm", 200)
             val result = DoubaoAsrProvider(AsrAudioReader(temp.root), config, plan = { plan }).recognize(audio, "plan-key") {}
             assertEquals("套餐", result.sentences.single().text)
-            server.takeRequest()
+            server.takeRequestOrFail()
         }
     }
     @Test fun requestGoesToPlanPathOnlyWhenPlanChosen() {

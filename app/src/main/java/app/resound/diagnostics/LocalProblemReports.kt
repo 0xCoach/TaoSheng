@@ -56,6 +56,8 @@ internal class LocalProblemReports(
                 appendLine(app.resound.data.captureQueryStats.dump())
                 appendLine("\n整理与大模型诊断")
                 appendLine(runCatching { LlmProblemDiagnostics(context, memoryDao, failover).dump() }.getOrDefault("暂无"))
+                appendLine("\n整理体检（最近 7 天，按模型，仅计数）")
+                appendLine(runCatching { app.resound.digest.DigestHealthLog.dump(context) }.getOrDefault("暂无"))
                 appendLine("\n专题进度（最近 3 天，最多 10 个；不含原话和纪要内容）")
                 appendLine(runCatching { app.resound.topic.TopicCheckpointFiles.diagnostics(context) }.getOrDefault("暂无"))
                 appendLine("\n环境音识别"); appendLine(envDiagnostics)

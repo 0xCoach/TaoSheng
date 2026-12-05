@@ -70,4 +70,10 @@ object DigestHealthLog {
                 }
         }.onFailure { FailureNotes.record("digest/DigestHealthLog.kt:load", it) }.getOrNull().orEmpty()
     }
+
+    /** 问题记录用：最近 7 天按模型汇总的结构计数，不含任何内容。 */
+    fun dump(context: Context): String = summary(rows(context).value).joinToString("\n") { (model, t) ->
+        "$model 批=${t.batches} 漏行=${"%.2f".format(t.uncoveredRate)} 碎片=${"%.2f".format(t.fragmentRate)} 没标题=${t.untitled} " +
+            "场景不规范=${t.invented} 格式失败=${t.formatFailures} 待办每小时=${"%.1f".format(t.todosPerHour)}"
+    }.ifEmpty { "暂无" }
 }

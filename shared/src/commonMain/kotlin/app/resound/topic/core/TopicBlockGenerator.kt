@@ -34,13 +34,14 @@ class TopicBlockGenerator(
     private fun date(at: Long) = Instant.fromEpochMilliseconds(at).toLocalDateTime(zone()).date
     private fun prior(lines: List<TranscriptLineData>) = if (lines.isEmpty()) "" else
         BuiltinPromptTemplates.render("topic.previous", "LINES" to lines.joinToString("\n") { "${DigestPrompt.speaker(it)}：${it.text}" })
+    // 汇总只写整场的标题、摘要和单段文字（主题、结论）；列表由各块逐条合并，汇总回答因此很短，不会被长度上限截断。
+    private fun headline(kind: TopicKind): Skill = summaryTemplate(kind).first.let { s ->
+        s.copy(fields = s.fields.filter { it.type == FieldType.Text || it.type == FieldType.Paragraph }) }
     private fun parseCard(text: String, kind: TopicKind, g: TopicGroup, lines: List<TranscriptLineData>): SkillCardData {
-        // 汇总阶段只读分块结果、没有原话编号，原话引用字段在这里必然为空；
-        // 不能因此丢卡，引用随后由 TopicFactMerge 从各分块合并回来。
-        val skill = summaryTemplate(kind).first.let { s -> if (lines.isNotEmpty()) s else
-            s.copy(fields = s.fields.map { if (it.type == FieldType.Quotes) it.copy(required = false) else it }) }
+        // 汇总阶段（没有原话）只解析整场字段；原话引用和列表随后由 TopicFactMerge 从各分块合并回来。
+        val skill = if (lines.isNotEmpty()) summaryTemplate(kind).first else headline(kind)
         // 先在本地把回答整理成一张合格的卡（补收尾、合并多张、对上键名），再按原规则解析。
-        val json = Obj(TopicCardFormat.normalize(text, skill.fields, g.row.name ?: kind.title))
+        val json = Obj(TopicCardFormat.normalize(text, skill.fields, g.row.name ?: kind.title, single = lines.isEmpty()))
         json.getJSONArray("cards").getJSONObject(0).put("entity", "topic:${g.row.id}")
         return SkillOutput.parse(json.toString(), skill, date(g.spans.first().startAt),
             SkillInput("", lines.associateBy { "L${it.id}" }), now(), true).rows.singleOrNull()
@@ -48,9 +49,10 @@ class TopicBlockGenerator(
             ?: throw SkillFormatException()
     }
     // 专题每次只要一张卡：字段表之外再给出具体键名的结构，避免“最多几张”“类型名当键”之类的误读。
-    private fun summarySystem(kind: TopicKind, g: TopicGroup): String = summaryTemplate(kind).let { (skill, instructions) ->
+    private fun summarySystem(kind: TopicKind, g: TopicGroup, whole: Boolean = false): String = summaryTemplate(kind).let { (full, instructions) ->
+        val skill = if (whole) headline(kind) else full
         SkillPrompt.system(skill.copy(maxCardsPerDay = 1), instructions, date(g.spans.first().startAt), appName) +
-            BuiltinPromptTemplates.render("topic.card_suffix", "SKELETON" to TopicCardFormat.skeleton(skill.fields))
+            BuiltinPromptTemplates.render(if (whole) "topic.summary_card_suffix" else "topic.card_suffix", "SKELETON" to TopicCardFormat.skeleton(skill.fields))
     }
     suspend fun block(g: TopicGroup, lines: List<TranscriptLineData>, previous: List<TranscriptLineData>,
         todoContext: String, extra: String, unseparated: Set<Long>, session: TopicProcessingSession): TopicBlockResult {
@@ -90,7 +92,8 @@ class TopicBlockGenerator(
                     } else {
                         val visible = if (kind == TopicKind.Training) part.map { it.copy(speakerName = null, speakerTag = null) } else part
                         val raw = session.request(summarySystem(kind, g), user, request, { parseCard(it, kind, g, visible) })
-                        cards += parseCard(raw, kind, g, visible)
+                        // 没有打点的片段不应出现“★ 重点”；行号只放在引用里，不留在文字中。
+                        cards += TopicCardFormat.clean(parseCard(raw, kind, g, visible), TopicGenerationRules.marked(g, part))
                     }
                 }
                 session.advance()
@@ -105,13 +108,14 @@ class TopicBlockGenerator(
             TopicKind.Normal -> results.map { it.events.joinToString("\n") { e -> e.summary + "\n" + e.points.joinToString("\n") } }
             TopicKind.Script -> results.map { Obj().put("organized", it.organized.joinToString("\n\n")).put("verbatim", it.verbatim.joinToString("\n\n")).toString() }
             // 交给模型的分块卡用和它要写的同一种格式；内部存储格式（text/items/quotes 对象）会被模型照抄回来。
+            // 只给各块的标题、摘要和单段文字：列表在本地合并，给了模型会照抄一遍，长专题因此撞上输出上限。
             else -> leaves.map { Obj().put("title", it.title).put("summary", it.summary).put("values",
-                Obj(TopicCardFormat.output(summaryTemplate(kind).first.fields, SkillJson.values(Obj(it.valuesJson))).toString())).toString() }
+                Obj(TopicCardFormat.output(headline(kind).fields, SkillJson.values(Obj(it.valuesJson))).toString())).toString() }
         }.filter { it.isNotBlank() }
         val system = when (kind) {
             TopicKind.Normal -> NORMAL_SUMMARY
             TopicKind.Script -> TopicGenerationRules.SCRIPT_PROMPT
-            else -> summarySystem(kind, g)
+            else -> summarySystem(kind, g, whole = true)
         }
         fun validate(raw: String) { when (kind) {
             TopicKind.Normal -> require(Obj(raw).getString("summary").isNotBlank())
@@ -150,7 +154,10 @@ class TopicBlockGenerator(
             else -> {
                 val card = raw?.let { parseCard(it, kind, g, emptyList()) } ?: localCard(g, kind, leaves)
                 val fields = summaryTemplate(kind).first.fields
-                val merged = TopicFactMerge.values(fields, SkillJson.values(Obj(card.valuesJson)), leaves.map { SkillJson.values(Obj(it.valuesJson)) })
+                // 汇总写出的结论保留；列表按时间合并各块并去掉重复。
+                val merged = TopicFactMerge.values(fields, SkillJson.values(Obj(card.valuesJson)), leaves.map { SkillJson.values(Obj(it.valuesJson)) }, keepWritten = raw != null)
+                    .mapValues { (_, v) -> if (v.items.isEmpty()) v else TopicCardFormat.compact(v.items).let { items ->
+                        v.copy(items = items, checked = if (v.checked.isEmpty()) emptyList() else items.map { false }) } }
                 val complete = card.copy(at = g.spans.minOf { it.startAt }, endAt = g.spans.maxOf { it.endAt!! }, entity = "topic:${g.row.id}",
                     summary = card.summary + suffix, valuesJson = SkillJson.values(merged).toString(),
                     evidenceJson = Arr(results.flatMap { it.lineIds }.distinct()).toString())

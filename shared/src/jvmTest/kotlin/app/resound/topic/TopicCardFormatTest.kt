@@ -60,6 +60,28 @@ class TopicCardFormatTest {
         assertEquals("""{"cards":[{"v":["x"],"evidence":["L1"]}]}""", TopicJsonRepair.repair("""{"cards":[{"v":["x"],"evidence":["L1"]]}"""))
         assertEquals("好的", TopicJsonRepair.repair("好的"))
     }
+    @Test fun inlineLineNumbersAndUnmarkedStarsAreRemoved() {
+        assertEquals("检索结果可裁剪", TopicCardFormat.cleanText("★ 检索结果可裁剪（L92502-L92503）", false))
+        assertEquals("要点 甲", TopicCardFormat.cleanText("★ 重点：要点 [L12、L15] 甲", false).replace("  ", " "))
+        assertEquals("★ 重点：要点", TopicCardFormat.cleanText("★ 重点：要点（L3）", true))
+        assertEquals("L2 缓存很快", TopicCardFormat.cleanText("L2 缓存很快", false))
+    }
+    @Test fun mergedListsDropRepeatsAndContainedItems() {
+        assertEquals(listOf("建立带教机制，师傅手把手带", "人员持续下降"),
+            TopicCardFormat.compact(listOf("建立带教机制", "建立带教机制，师傅手把手带", "人员持续下降", "人员持续下降。")))
+    }
+    @Test fun writtenConclusionIsKeptInsteadOfJoiningEveryBlock() {
+        val fields = listOf(SkillField("conclusion", "结论", FieldType.Paragraph, ""))
+        val leaves = listOf(mapOf("conclusion" to app.resound.skills.FieldValue(text = "一")), mapOf("conclusion" to app.resound.skills.FieldValue(text = "二")))
+        val whole = mapOf("conclusion" to app.resound.skills.FieldValue(text = "整场"))
+        assertEquals("整场", TopicFactMerge.values(fields, whole, leaves, keepWritten = true)["conclusion"]?.text)
+        assertEquals("一\n\n二", TopicFactMerge.values(fields, emptyMap(), leaves, keepWritten = true)["conclusion"]?.text)
+    }
+    @Test fun wholeTopicSummaryMustBeOneCard() {
+        val two = """{"cards":[{"title":"一","summary":"a","values":{"topic":"x"}},{"title":"二","summary":"b","values":{"topic":"y"}}]}"""
+        TopicCardFormat.normalize(two, meeting, "会议")
+        try { TopicCardFormat.normalize(two, meeting, "会议", single = true); fail() } catch (_: IllegalArgumentException) { }
+    }
     @Test fun skeletonNamesEveryFieldKey() {
         val keys = Json.parseToJsonElement(TopicCardFormat.skeleton(meeting)).jsonObject["cards"]!!.jsonArray[0]
             .jsonObject["values"]!!.jsonObject.keys
@@ -75,9 +97,9 @@ class TopicCardFormatTest {
             listOf(app.resound.topic.core.TopicSpanRow(topicId = 3, startAt = 0, endAt = 20 * minute)), emptyList())
         val lines = (0 until 20).map { TranscriptLineData(id = it + 1L, segmentId = 1, startAt = it * minute, endAt = it * minute + 1000,
             text = "第${it}句", speakerTag = "0") }
-        val users = mutableListOf<String>()
+        val users = mutableListOf<String>(); val systems = mutableListOf<String>()
         val generator = TopicBlockGenerator({ "提取 events items" }, { skill to "整理会议" }, { system, user ->
-            users += user
+            users += user; systems += system
             when {
                 system.contains("提取 events") -> """{"events":[{"from":1,"to":2,"title":"讨论","summary":"定了方案","points":["方案"]}],"items":[]}"""
                 user.startsWith("专题：") || user.contains("上一份回答") -> "抱歉，无法完成"
@@ -94,6 +116,8 @@ class TopicCardFormatTest {
         assertEquals("采用甲方案", values["conclusion"]?.text)
         assertEquals(listOf("比较两案"), values["points"]?.items)
         val summaryInput = users.first { it.startsWith("专题：") }
+        assertFalse(systems.first { it.contains("各块的列表已另行逐条保留") }.contains("\"points\""))
         assertFalse(summaryInput.contains("\"items\":[]")); assertFalse(summaryInput.contains("\"rating\""))
+        assertFalse(summaryInput.contains("比较两案")) // 列表只在本地合并，不交给汇总
     }
 }

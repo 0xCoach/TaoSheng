@@ -53,7 +53,7 @@ object TopicCardFormat {
      * 把模型的回答整理成恰好一张、键与形状都符合字段表的卡；拿不出任何内容才算格式错误（抛 IllegalArgumentException）。
      * [fallbackTitle] 只在模型没写标题时使用。
      */
-    fun normalize(raw: String, fields: List<SkillField>, fallbackTitle: String): String {
+    fun normalize(raw: String, fields: List<SkillField>, fallbackTitle: String, single: Boolean = false): String {
         val root = json.parseToJsonElement(TopicJsonRepair.repair(raw)) as? JsonObject ?: throw IllegalArgumentException("不是 JSON 对象")
         val cards = when (val c = root["cards"]) {
             is JsonArray -> c.mapNotNull { it as? JsonObject }
@@ -61,6 +61,8 @@ object TopicCardFormat {
             else -> if (root.containsKey("values")) listOf(root) else emptyList()
         }
         require(cards.isNotEmpty()) { "没有卡片" }
+        // 整场汇总写成多张卡等于逐块复述，合并后摘要会是各块拼接：按不合格处理，修复不了再由本地合成。
+        require(!single || cards.size == 1) { "汇总写成了多张卡" }
         val values = cards.map { values(it["values"] as? JsonObject ?: JsonObject(emptyMap()), fields) }
         val merged = linkedMapOf<String, JsonElement>()
         for (field in fields) {
@@ -146,6 +148,34 @@ object TopicCardFormat {
         FieldType.Quotes -> (raw as? JsonArray).orEmpty().mapNotNull(::lineRef).distinct().takeIf { it.isNotEmpty() }?.let { JsonArray(it) }
         FieldType.Number -> raw as? JsonObject ?: (raw as? JsonPrimitive)?.doubleOrNull?.let { buildJsonObject { put("number", it) } }
         FieldType.Rating -> (raw as? JsonPrimitive)?.doubleOrNull?.let { JsonPrimitive(it.toInt()) }
+    }
+
+    // 文字中夹带的行号，如“（L92497-L92501）”“[L12、L15]”；引用另有字段，不留在正文里。
+    private val inlineRefs = Regex("""\s*[（(\[【]\s*L\d+(?:\s*[-–—~～、,，]\s*L?\d+)*\s*[）)\]】]""")
+    private val star = Regex("""^\s*★\s*(重点\s*[：:]?)?\s*""")
+    fun cleanText(text: String, marked: Boolean): String =
+        inlineRefs.replace(text, "").let { if (marked) it else star.replace(it, "") }.trim()
+
+    /** 分块卡：去掉文字中的行号；该块没有用户打点时去掉“★ 重点”。 */
+    fun clean(card: app.resound.skills.core.SkillCardData, marked: Boolean): app.resound.skills.core.SkillCardData {
+        val values = app.resound.skills.core.SkillJson.values(app.resound.net.Obj(card.valuesJson)).mapValues { (_, v) ->
+            val kept = v.items.indices.filter { cleanText(v.items[it], marked).isNotEmpty() }
+            v.copy(text = v.text?.let { cleanText(it, marked) }, items = kept.map { cleanText(v.items[it], marked) },
+                checked = if (v.checked.isEmpty()) v.checked else kept.map { v.checked.getOrElse(it) { false } })
+        }
+        return card.copy(title = cleanText(card.title, marked), summary = cleanText(card.summary, marked),
+            valuesJson = app.resound.skills.core.SkillJson.values(values).toString())
+    }
+
+    /** 各块列表合并后去重：去掉标点空白后相同、或被另一条完整包含的条目只留一条（保留较完整的那条，位置按先出现）。 */
+    fun compact(items: List<String>): List<String> {
+        fun key(s: String) = s.filter { it.isLetterOrDigit() }.lowercase()
+        val keys = items.map(::key)
+        val keep = items.indices.filter { i ->
+            val k = keys[i]
+            k.isNotEmpty() && keys.indices.none { j -> j != i && keys[j].length >= k.length && keys[j].contains(k) && (keys[j].length > k.length || j < i) }
+        }
+        return keep.map { items[it] }
     }
 
     private fun lineRef(raw: JsonElement): JsonPrimitive? = when (raw) {

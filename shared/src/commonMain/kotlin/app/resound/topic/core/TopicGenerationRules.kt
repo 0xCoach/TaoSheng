@@ -24,8 +24,10 @@ object TopicGenerationRules {
         return clean to raw
     }
 
-    fun context(g: TopicGroup, lines: List<TranscriptLineData>, marks: List<app.resound.marks.MarkRow> =
-        g.marks.map { app.resound.marks.MarkRules.create(it.at, app.resound.marks.MarkRange(), null, "Topic", it.at) },
+    private fun marks(g: TopicGroup) = g.marks.map { app.resound.marks.MarkRules.create(it.at, app.resound.marks.MarkRange(), null, "Topic", it.at) }
+    /** 这些原话里有没有用户打点的区间。 */
+    fun marked(g: TopicGroup, lines: List<TranscriptLineData>) = app.resound.marks.MarkPrompt.context(marks(g), lines).isNotEmpty()
+    fun context(g: TopicGroup, lines: List<TranscriptLineData>, marks: List<app.resound.marks.MarkRow> = marks(g),
         databaseIds: Boolean = true): String {
         val metadata = JSONObject().put("kind", g.row.kind).put("name", g.row.name ?: JSONObject.NULL)
         val markContext = app.resound.marks.MarkPrompt.context(marks, lines, databaseIds)

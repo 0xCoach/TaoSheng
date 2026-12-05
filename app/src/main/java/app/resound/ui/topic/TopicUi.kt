@@ -166,6 +166,7 @@ private suspend fun guarded(context: android.content.Context, block: suspend () 
 fun TopicSection(onDismiss: () -> Unit, initialKind: TopicKind = TopicKind.Meeting, showLabel: Boolean = true) {
     if (!AppGraph.isTopicsReady) return
     val current by AppGraph.topics.current.collectAsStateWithLifecycle()
+    TopicIntro()
     if (showLabel) Label("专题录音")
     current?.let { TopicRunningPanel(it); return }
     TopicStartPanel(initialKind, onStarted = onDismiss)

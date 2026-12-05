@@ -39,14 +39,14 @@
       "key": "decisions",
       "label": "决定",
       "type": "Bullets",
-      "hint": "只写明确达成的决定",
+      "hint": "只收会上明确定下的事；倾向、建议、待讨论的不算；没有就省略",
       "required": false
     },
     {
       "key": "actions",
       "label": "行动项",
       "type": "Checklist",
-      "hint": "写清谁做什么，别人的行动不是我的待办",
+      "hint": "只收有人答应或被指派、要去做的事，写清谁做什么；建议、希望、疑问不算（放进要点）；不知道是谁就不写主语；别人的行动不是我的待办",
       "required": false
     },
     {

@@ -59,10 +59,11 @@ internal fun skillCardCopyBlocks(card: SkillCard): List<ReportCopyBlock> = build
         val value = card.values[field.key] ?: return@forEach
         val body = when (field.type) {
             FieldType.Text, FieldType.Paragraph -> value.text.orEmpty()
-            FieldType.Bullets, FieldType.Tags -> value.items.joinToString("\n") { "· $it" }
-            FieldType.Checklist -> value.items.mapIndexed { i, item ->
-                "${if (value.checked.getOrNull(i) == true) "☑" else "☐"} $item"
-            }.joinToString("\n")
+            FieldType.Bullets, FieldType.Tags, FieldType.Checklist -> {
+                fun line(i: Int) = if (field.type == FieldType.Checklist) "${if (value.checked.getOrNull(i) == true) "☑" else "☐"} ${value.items[i]}" else "· ${value.items[i]}"
+                value.sectioned()?.joinToString("\n\n") { (label, idx) -> "【${label.substringBefore("｜")}】${label.substringAfter("｜", "")}\n" + idx.joinToString("\n") { line(it) } }
+                    ?: value.items.indices.joinToString("\n") { line(it) }
+            }
             FieldType.Quotes -> value.quotes.joinToString("\n") { "${it.speaker} · ${copyStamp(it.at)}\n“${it.text}”" }
             FieldType.Number -> value.number?.let { "${it.toString().removeSuffix(".0")}${value.unit?.let { unit -> " $unit" }.orEmpty()}" }.orEmpty()
             FieldType.Rating -> value.rating?.let { "$it / 5" }.orEmpty()

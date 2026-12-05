@@ -13,7 +13,10 @@ import kotlinx.serialization.json.*
 
 /** 新流程的块大小、重试和输出规范化集中在共用层。 */
 object TopicProcessingRules {
-    const val CHARS = 2400
+    /** 每块字数上限：按原话内容装满，约十分钟的发言一次请求。 */
+    const val CHARS = 4800
+    /** 每句额外占用（编号、时刻、说话人）；按实际前缀估计，不再让短句把块切碎。 */
+    const val LINE_OVERHEAD = 40
     /** 两份局部纪要逐级合成，不再次把整场会议送回模型。 */
     fun <T> summaryGroups(parts: List<T>): List<List<T>> = parts.chunked(2)
     /** 用内容与范围判断断点能否复用；归属事件、整理状态等派生字段不影响来源。 */
@@ -31,10 +34,10 @@ object TopicProcessingRules {
         var size = 0
         val fragments = if (copyText == null) lines else lines.flatMap { line ->
             val raw = text(line)
-            if (raw.length <= CHARS - 80) listOf(line) else splitText(raw, CHARS - 80).map { copyText(line, it) }
+            if (raw.length <= CHARS - LINE_OVERHEAD) listOf(line) else splitText(raw, CHARS - LINE_OVERHEAD).map { copyText(line, it) }
         }
         for (line in fragments) {
-            val length = text(line).length + 80
+            val length = text(line).length + LINE_OVERHEAD
             if (result.isEmpty() || size + length > CHARS) { result += mutableListOf<T>(); size = 0 }
             result.last() += line; size += length
         }
@@ -54,11 +57,11 @@ object TopicProcessingRules {
     }
     fun normalize(raw: String): String {
         val text = raw.trim().removePrefix("\uFEFF")
-        if (!text.startsWith("```")) return text
+        if (!text.startsWith("```")) return TopicJsonRepair.repair(text)
         val newline = text.indexOf('\n')
         if (newline < 0 || !text.endsWith("```")) return text
         val tag = text.substring(3, newline).trim()
-        return if (tag.isEmpty() || tag.equals("json", true)) text.substring(newline + 1, text.length - 3).trim() else text
+        return if (tag.isEmpty() || tag.equals("json", true)) TopicJsonRepair.repair(text.substring(newline + 1, text.length - 3).trim()) else text
     }
     fun pending(t: Topic) = t.status in setOf(TopicStatus.Ended, TopicStatus.Summarizing, TopicStatus.Failed)
     fun history(rows: List<Topic>, query: String = "", needsAttention: Boolean = false): List<Topic> = rows
@@ -71,6 +74,8 @@ class TopicRequestContext(val id: Long, val phase: String, val block: Int, val t
 }
 enum class TopicFailureKind { Format, Capacity, Temporary, Permanent }
 class TopicRequestBudgetExceeded : IllegalStateException("本轮请求达到上限，已保存进度，请稍后继续")
+/** 回答写到一半就停了：与长短有关，按容量问题拆小重做，不发修复请求。 */
+class TopicOutputCutOff : IllegalStateException("模型输出未完成")
 data class TopicFailure(val kind: TopicFailureKind, val message: String)
 
 /** 每次模型请求的输出通过业务校验后才保存；进度按原始块计数，拆分重试不虚增覆盖率。 */
@@ -79,6 +84,7 @@ class TopicProcessingSession(private val id: Long, private val source: String, p
     private val pause: suspend (Long) -> Unit) {
     private var state = TopicCheckpoint(source)
     private var calls = 0
+    fun kind(e: Throwable) = classify(e).kind
     suspend fun begin() {
         state = store.read(id)?.takeIf { it.source == source } ?: TopicCheckpoint(source)
         save(state.copy(progress = state.progress.copy(error = null, finished = false)))
@@ -118,6 +124,7 @@ class TopicProcessingSession(private val id: Long, private val source: String, p
                 ) else call(system, user)
                 }
                 val normalized = TopicProcessingRules.normalize(raw)
+                if (TopicJsonRepair.cutOff(normalized)) throw TopicOutputCutOff()
                 candidate = normalized
                 validate(normalized)
                 val text = preview(normalized)
@@ -137,17 +144,27 @@ class TopicProcessingSession(private val id: Long, private val source: String, p
         }
         throw requireNotNull(last)
     }
-    /** 按原话边界拆分；认证错误不拆、不重试；子块成功结果仍可在下一轮复用。 */
+    /**
+     * 按原话边界拆分；认证错误不拆、不重试；子块成功结果仍可在下一轮复用。
+     * 超长、截断、太慢、拒收与长短有关，可以一直拆；格式错误与长短基本无关，只拆一层，避免请求数成倍增长。
+     */
     suspend fun <T, R> splitRead(lines: List<T>, read: suspend (List<T>) -> R): List<R> =
-        splitTopicRead(lines, { classify(it).kind in setOf(TopicFailureKind.Format, TopicFailureKind.Capacity) }, read)
+        splitTopicReadByDepth(lines, { e, depth -> when (classify(e).kind) {
+            TopicFailureKind.Capacity -> true
+            TopicFailureKind.Format -> depth == 0
+            else -> false
+        } }, read)
 }
 
 /** 无检查点的导入兼容入口也使用同样的二分规则；最小一行失败原样上抛，不吞来源。 */
 suspend fun <T, R> splitTopicRead(lines: List<T>, canSplit: (Exception) -> Boolean, read: suspend (List<T>) -> R): List<R> =
+    splitTopicReadByDepth(lines, { e, _ -> canSplit(e) }, read, 0)
+
+suspend fun <T, R> splitTopicReadByDepth(lines: List<T>, canSplit: (Exception, Int) -> Boolean, read: suspend (List<T>) -> R, depth: Int = 0): List<R> =
     try { listOf(read(lines)) }
     catch (e: CancellationException) { throw e }
     catch (e: Exception) {
-        if (!canSplit(e) || lines.size < 2) throw e
+        if (!canSplit(e, depth) || lines.size < 2) throw e
         val mid = lines.size / 2
-        splitTopicRead(lines.take(mid), canSplit, read) + splitTopicRead(lines.drop(mid), canSplit, read)
+        splitTopicReadByDepth(lines.take(mid), canSplit, read, depth + 1) + splitTopicReadByDepth(lines.drop(mid), canSplit, read, depth + 1)
     }

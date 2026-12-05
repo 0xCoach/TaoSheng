@@ -18,6 +18,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -245,23 +249,11 @@ private fun FieldBlock(field: SkillField, v: FieldValue, icon: String, onQuote: 
         when (field.type) {
             FieldType.Text -> Text(v.text.orEmpty(), style = RsType.headline, color = c.text)
             FieldType.Paragraph -> Text(v.text.orEmpty(), style = RsType.body, color = c.text)
-            FieldType.Bullets -> v.items.forEach { line ->
-                Row {
-                    Box(Modifier.padding(top = 8.dp).size(5.dp).clip(CircleShape).background(ink))
-                    Spacer(Modifier.width(10.dp))
-                    Text(line, style = RsType.body, color = c.text)
-                }
-            }
-            FieldType.Checklist -> v.items.forEachIndexed { i, line ->
-                val done = v.checked.getOrNull(i) == true
-                Row {
-                    Box(Modifier.padding(top = 2.dp).size(16.dp).clip(RoundedCornerShape(5.dp)).background(if (done) ink else c.separator), contentAlignment = Alignment.Center) {
-                        if (done) Text("✓", style = RsType.caption, color = Color.White)
-                        else Box(Modifier.size(12.dp).clip(RoundedCornerShape(4.dp)).background(c.card))
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Text(line, style = RsType.body, color = if (done) c.textTertiary else c.text)
-                }
+            FieldType.Bullets, FieldType.Checklist -> {
+                val item: @Composable (Int) -> Unit = { i -> ListItem(field.type, v.items[i], v.checked.getOrNull(i) == true, ink) }
+                // 专题纪要的长列表按时间分段，点段标题展开或收起；第一段默认展开。
+                v.sectioned()?.forEachIndexed { n, (label, idx) -> ListSection(label, idx.size, n == 0) { idx.forEach { item(it) } } }
+                    ?: v.items.indices.forEach { item(it) }
             }
             FieldType.Tags -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 v.items.forEach { Text(it, style = RsType.subhead, color = ink, modifier = Modifier.clip(CircleShape).background(ink.copy(alpha = 0.12f)).padding(horizontal = 10.dp, vertical = 4.dp)) }
@@ -285,5 +277,41 @@ private fun FieldBlock(field: SkillField, v: FieldValue, icon: String, onQuote: 
                 (1..5).forEach { i -> Box(Modifier.size(width = 22.dp, height = 6.dp).clip(CircleShape).background(if (i <= (v.rating ?: 0)) ink else c.separator)) }
             }
         }
+    }
+}
+
+@Composable
+private fun ListItem(type: FieldType, line: String, done: Boolean, ink: Color) {
+    val c = Rs.colors
+    Row {
+        if (type == FieldType.Checklist) {
+            Box(Modifier.padding(top = 2.dp).size(16.dp).clip(RoundedCornerShape(5.dp)).background(if (done) ink else c.separator), contentAlignment = Alignment.Center) {
+                if (done) Text("✓", style = RsType.caption, color = Color.White)
+                else Box(Modifier.size(12.dp).clip(RoundedCornerShape(4.dp)).background(c.card))
+            }
+        } else Box(Modifier.padding(top = 8.dp).size(5.dp).clip(CircleShape).background(ink))
+        Spacer(Modifier.width(10.dp))
+        Text(line, style = RsType.body, color = if (done) c.textTertiary else c.text)
+    }
+}
+
+/** 一个时间段：标题行显示时段、条数和一句概括（“时段｜概括”），点一下展开或收起。 */
+@Composable
+private fun ListSection(heading: String, count: Int, initiallyOpen: Boolean, content: @Composable () -> Unit) {
+    val label = heading.substringBefore("｜"); val gist = heading.substringAfter("｜", "")
+    val c = Rs.colors
+    var open by androidx.compose.runtime.saveable.rememberSaveable(heading) { mutableStateOf(initiallyOpen) }
+    val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 90f else 0f, label = "sectionArrow")
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).springClick { open = !open }.padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.textSecondary)
+        Spacer(Modifier.width(8.dp))
+        Text("$count 条", style = RsType.caption, color = c.textTertiary, modifier = Modifier.weight(1f))
+        Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary,
+            modifier = Modifier.graphicsLayer { rotationZ = turn })
+    }
+    if (gist.isNotBlank()) Text(gist, style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(bottom = 2.dp))
+    androidx.compose.animation.AnimatedVisibility(open) {
+        Column(Modifier.padding(start = 2.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
     }
 }

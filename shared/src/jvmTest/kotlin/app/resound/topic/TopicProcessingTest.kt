@@ -29,15 +29,19 @@ class TopicProcessingTest {
     }
     @Test fun splitKeepsEveryLineAndDoesNotDiscardSuccessfulHalf() = runBlocking {
         val s = session(MemoryTopicCheckpoints()); s.begin()
-        val parts = s.splitRead((1..9).toList()) { part -> if (part.size > 2) throw Bad() else part }
-        assertEquals((1..9).toList(), parts.flatten())
+        // 格式错误只拆一层：两半都能读就保留，仍失败就上抛，不再一路拆到一句一请求。
+        val parts = s.splitRead((1..8).toList()) { part -> if (part.size > 4) throw Bad() else part }
+        assertEquals((1..8).toList(), parts.flatten())
+        var calls = 0
+        try { s.splitRead((1..8).toList()) { part -> calls++; if (part.size > 2) throw Bad() else part }; fail() } catch (_: Bad) { }
+        assertEquals(2, calls)
         val chunks = TopicProcessingRules.chunks((1..25).toList()) { "字".repeat(500) }
         assertEquals((1..25).toList(), chunks.flatten())
-        assertTrue(chunks.all { it.size <= 4 })
+        assertTrue(chunks.all { it.size <= 8 }); assertEquals(4, chunks.size)
         val longLine = ("超长原话😀。".repeat(1000))
         val fragments = TopicProcessingRules.chunks(listOf(longLine), { _, text -> text }) { it }.flatten()
         assertEquals(longLine, fragments.joinToString(""))
-        assertTrue(fragments.all { it.length <= TopicProcessingRules.CHARS - 80 && !it.last().isHighSurrogate() })
+        assertTrue(fragments.all { it.length <= TopicProcessingRules.CHARS - TopicProcessingRules.LINE_OVERHEAD && !it.last().isHighSurrogate() })
     }
     @Test fun permanentFailureStopsWithoutRepeatedCharges() = runBlocking {
         var calls = 0

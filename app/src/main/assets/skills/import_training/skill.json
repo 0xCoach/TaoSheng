@@ -39,7 +39,7 @@
       "key": "practice",
       "label": "练习/作业",
       "type": "Checklist",
-      "hint": "练习/作业，只写原话支持的事实",
+      "hint": "只写讲师明确布置给学员的练习或作业；讲解中的操作步骤和示范不算，没有就省略",
       "required": false
     },
     {

@@ -4,6 +4,14 @@ import app.resound.diagnostics.FailureNotes
 import app.resound.digest.core.TranscriptLineData
 import app.resound.topic.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
@@ -22,23 +30,35 @@ data class TopicBlockRun(val waiting: Boolean, val results: List<TopicBlockResul
     }
 }
 
-/** 串行的一轮快照处理。请求成功即落盘；每块只保留当前指纹，源变化不会清空其他块。 */
+/**
+ * 一轮快照处理。请求成功即落盘；每块只保留当前指纹，源变化不会清空其他块。
+ * 各块互不依赖彼此的整理结果（前情取上一块的原话），所以最多 [PARALLEL] 块同时请求；检查点的读改写都在锁内完成。
+ */
+private class BlockCancelled(val original: CancellationException) : Exception(original.message)
+private class BlockWork(val block: TopicBlock, val speech: List<TranscriptLineData>, val previous: List<TranscriptLineData>,
+    val context: String, val fp: String, val cache: TopicBlockCache)
+
 class TopicBlockProcessor(
     private val id: Long, private val store: TopicCheckpointStore, private val generator: TopicBlockGenerator,
     private val hash: (String) -> String, private val classify: (Throwable) -> TopicFailure,
     private val pause: suspend (Long) -> Unit, private val now: () -> Long,
     private val clockText: (Long) -> String,
 ) {
+    /** 官方服务每个账户同时最多 3 个请求，转写与日常整理也要用，专题只占 2 个。 */
+    companion object { const val PARALLEL = 2 }
     private var state = TopicCheckpoint(format = 3)
+    private val lock = Mutex()
     private suspend fun save(value: TopicCheckpoint) { store.write(id, value); state = value }
+    /** 并发阶段改检查点一律走这里：在锁内基于最新状态计算再写盘，不会互相覆盖。 */
+    private suspend fun update(change: (TopicCheckpoint) -> TopicCheckpoint) = lock.withLock { save(change(state)) }
     private fun session(index: Int?, fingerprint: String) = TopicProcessingSession(id, fingerprint, object : TopicCheckpointStore {
         override fun observe(id: Long): Flow<TopicProgress> = store.observe(id)
         override suspend fun read(id: Long) = TopicCheckpoint(fingerprint,
             if (index == null) state.summaryEntries else state.blocks.getValue(index).entries)
-        override suspend fun write(id: Long, value: TopicCheckpoint) {
-            val updated = if (index == null) state.copy(summaryEntries = value.entries) else state.copy(blocks = state.blocks +
-                (index to state.blocks.getValue(index).copy(entries = value.entries)))
-            save(updated.copy(progress = updated.progress.copy(phase = value.progress.phase)))
+        override suspend fun write(id: Long, value: TopicCheckpoint) = update { st ->
+            val updated = if (index == null) st.copy(summaryEntries = value.entries) else st.copy(blocks = st.blocks +
+                (index to st.blocks.getValue(index).copy(entries = value.entries)))
+            updated.copy(progress = updated.progress.copy(phase = value.progress.phase))
         }
         override suspend fun remove(id: Long) = error("块内请求不能删除专题")
     }, hash, classify, pause)
@@ -89,6 +109,7 @@ class TopicBlockProcessor(
             blocks = state.blocks.filterKeys { index -> blocks.any { it.index == index } },
             progress = state.progress.copy(lastProgressAt = if (progressed) now() else state.progress.lastProgressAt, error = null)))
         val waits = linkedMapOf<Int, TopicBlockReadiness>()
+        val work = mutableListOf<BlockWork>()
         var previous = emptyList<TranscriptLineData>()
         for (block in blocks) {
             val speech = lines.filter { block.contains(it.startAt) }
@@ -117,26 +138,34 @@ class TopicBlockProcessor(
                     result = null, error = if (skipped) (if (!network) "等待网络连接" else readiness.reason) else null))))
                 previous = speech.takeLast(3); continue
             }
+            work += BlockWork(block, speech, previous, context, fp, cache)
+            previous = speech.takeLast(3)
+        }
+        if (work.isNotEmpty()) {
             // 等待转写阶段不算整理超时；首次真正开始/恢复整理时建立整理计时。
             if (state.generationStartedAt == null) save(state.copy(generationStartedAt = now(), progress = state.progress.copy(lastProgressAt = now())))
-            try {
-                onWork()
-                val frozen = cache.todoContext ?: todoContext()
-                save(state.copy(blocks = state.blocks + (block.index to cache.copy(todoContext = frozen))))
-                val requests = session(block.index, fp); requests.begin()
-                val result = bounded { generator.block(g, speech, previous, frozen, context, unseparated, requests) }
-                save(state.copy(blocks = state.blocks + (block.index to state.blocks.getValue(block.index).copy(
-                    state = TopicBlockState.Done, result = result, error = null)),
-                    progress = state.progress.copy(lastProgressAt = now(), finished = false)))
-            } catch (e: TopicStalledException) { throw e }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) {
-                FailureNotes.record("topic/core/TopicBlockProcessor:block", e)
-                save(state.copy(blocks = state.blocks + (block.index to state.blocks.getValue(block.index).copy(
-                    state = TopicBlockState.Failed, result = null, error = classify(e).message))))
-            }
-            previous = speech.takeLast(3)
-            progress(blocks, waits, !network, ended)
+            onWork()
+            val gate = Semaphore(PARALLEL)
+            // 某块的请求自己抛出取消时，要让整轮一起停（与串行时一致），不能只悄悄取消这一块。
+            try { coroutineScope { for (w in work) launch { try { gate.withPermit {
+                try {
+                    val frozen = w.cache.todoContext ?: todoContext()
+                    update { st -> st.copy(blocks = st.blocks + (w.block.index to st.blocks.getValue(w.block.index).copy(todoContext = frozen))) }
+                    val requests = session(w.block.index, w.fp); requests.begin()
+                    val result = bounded { generator.block(g, w.speech, w.previous, frozen, w.context, unseparated, requests) }
+                    update { st -> st.copy(blocks = st.blocks + (w.block.index to st.blocks.getValue(w.block.index).copy(
+                        state = TopicBlockState.Done, result = result, error = null)),
+                        progress = st.progress.copy(lastProgressAt = now(), finished = false)) }
+                } catch (e: TopicStalledException) { throw e }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    FailureNotes.record("topic/core/TopicBlockProcessor:block", e)
+                    update { st -> st.copy(blocks = st.blocks + (w.block.index to st.blocks.getValue(w.block.index).copy(
+                        state = TopicBlockState.Failed, result = null, error = classify(e).message))) }
+                }
+                lock.withLock { progress(blocks, waits, !network, ended) }
+            } } catch (e: CancellationException) { if (currentCoroutineContext().isActive) throw BlockCancelled(e) else throw e } } } }
+            catch (e: BlockCancelled) { throw e.original }
         }
         progress(blocks, waits, !network, ended)
         val waiting = state.blocks.values.any { it.state == TopicBlockState.Waiting }

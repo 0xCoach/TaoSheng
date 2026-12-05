@@ -542,9 +542,10 @@ class Topic135Test {
         var calls = 0
         engine(generator { system, user -> calls++
             if (system == app.resound.topic.core.TopicBlockGenerator.NORMAL_SUMMARY) LlmReply("{\"summary\":\"已确定下一步\"}", 1, 1)
-            else if (calls == 1) LlmReply("{\"events\":[", 1, 1) else digestReply(user)
+            else if (calls == 1) LlmReply("好的，下面是整理结果", 1, 1) else digestReply(user)
         }).run()
-        assertEquals(4, calls); assertEquals("Done", db.topics().get(id)!!.row.status)
+        // 40 句合成一块：坏回答、一次修复、汇总，共 3 次。
+        assertEquals(3, calls); assertEquals("Done", db.topics().get(id)!!.row.status)
         assertEquals(40, db.memory().eventLines(db.topics().get(id)!!.row.eventId!!).first().size)
     }
 }

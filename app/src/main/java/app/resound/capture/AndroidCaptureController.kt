@@ -10,6 +10,9 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+internal const val SPEAKER_PAUSE_DETAIL = "本机正在外放，暂停录音"
+internal val CaptureStatus.isSpeakerPause get() = state == CaptureState.Paused && busyDetail == SPEAKER_PAUSE_DETAIL
+
 class AndroidCaptureController(private val context: Context, private val store: CaptureStore) : CaptureController {
     private val current = MutableStateFlow(CaptureStatus(CaptureState.Stopped, System.currentTimeMillis()))
     override val status = current.asStateFlow()
@@ -20,7 +23,7 @@ class AndroidCaptureController(private val context: Context, private val store: 
     internal fun update(state: CaptureState, pausedUntil: Long? = null, busyDetail: String? = null, quietName: String? = null) {
         val old = current.value
         current.value = old.copy(state = state, since = if (old.state == state) old.since else System.currentTimeMillis(), pausedUntil = pausedUntil,
-            busyDetail = busyDetail.takeIf { state == CaptureState.MicBusy }, quietName = quietName.takeIf { state == CaptureState.Paused })
+            busyDetail = busyDetail.takeIf { state == CaptureState.MicBusy || state == CaptureState.Paused }, quietName = quietName.takeIf { state == CaptureState.Paused })
         // 不在收音的状态下声波归零（原来每次状态更新都会把音量清零）
         if (state != CaptureState.Listening && state != CaptureState.Recording) currentLevel.value = 0f
         if (CaptureTilePolicy.action(old.state) != CaptureTilePolicy.action(state) || old.pausedUntil != pausedUntil) {

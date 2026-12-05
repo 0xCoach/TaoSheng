@@ -37,6 +37,9 @@ internal object BackupSettings {
     internal fun values(context: Context, name: String): Map<String, Any?> =
         context.getSharedPreferences(name, 0).all.filterKeys { setting(name, it) }.mapValues { (key, v) -> value(name, key, v) }
 
+    private fun isPlaybackChoice(store: String, key: String) =
+        store == "transcribe" && (key == "playbackMode" || key.startsWith("playbackApp."))
+
     internal fun writeLegacyPreferences(context: Context, name: String, target: File) {
         target.parentFile!!.mkdirs()
         target.outputStream().use { output ->
@@ -67,7 +70,17 @@ internal object BackupSettings {
             val entries = JSONObject()
             values(context, name).toSortedMap().forEach { (key, value) ->
                 val type = when (value) { is Boolean -> "boolean"; is Int -> "int"; is Long -> "long"; is Float -> "float"; is Set<*> -> "set"; else -> "string" }
-                entries.put(key, JSONObject().put("type", type).put("value", if (value is Set<*>) JSONArray(value.sortedBy { it.toString() }) else value))
+                val item = JSONObject().put("type", type).put("value", if (value is Set<*>) JSONArray(value.sortedBy { it.toString() }) else value)
+                if (isPlaybackChoice(name, key)) {
+                    // 旧版读取 value 时直接 valueOf；它能识别的默认档和新版选择一起备份。
+                    val known = if (key == "playbackMode") setOf("Digest", "Transcribe", "Skip")
+                        else setOf("Default", "Digest", "Transcribe", "Skip", "NotPlayback")
+                    if (value !in known) {
+                        item.put("type", "string").put("value", if (key == "playbackMode") "Digest" else "Default")
+                        if (value == "NoRecord") item.put("playbackChoice", value)
+                    }
+                }
+                entries.put(key, item)
             }
             settings.put(name, entries)
         }
@@ -128,7 +141,11 @@ internal object BackupSettings {
                     "long" -> edit.putLong(key, item.getLong("value"))
                     "float" -> edit.putFloat(key, item.getDouble("value").toFloat())
                     "set" -> { val a = item.getJSONArray("value"); edit.putStringSet(key, (0 until a.length()).map { a.getString(it) }.toSet()) }
-                    "string" -> edit.putString(key, value(name, key, item.getString("value")) as String)
+                    "string" -> {
+                        val text = if (isPlaybackChoice(name, key)) item.optString("playbackChoice", item.getString("value"))
+                            else item.getString("value")
+                        edit.putString(key, value(name, key, text) as String)
+                    }
                 }
             }
             check(edit.commit())

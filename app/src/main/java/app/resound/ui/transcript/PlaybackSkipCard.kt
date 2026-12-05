@@ -36,12 +36,17 @@ import app.resound.ui.topic.ChoicePill
 import app.resound.ui.verify.springClick
 import androidx.compose.ui.text.withStyle
 
-private val modeTitle = mapOf(PlaybackMode.Digest to "转写并整理", PlaybackMode.Transcribe to "只转写", PlaybackMode.Skip to "不记")
-private val ruleTitle = mapOf(PlaybackOverride.Default to "跟默认", PlaybackOverride.Digest to "转写并整理",
-    PlaybackOverride.Transcribe to "只转写", PlaybackOverride.Skip to "不记", PlaybackOverride.NotPlayback to "不算外放")
+private val modeTitle = mapOf(PlaybackMode.NoRecord to "不录", PlaybackMode.Skip to "不转",
+    PlaybackMode.Transcribe to "不整理", PlaybackMode.Digest to "转写并整理")
+/** 从少到多：不录 → 不转 → 不整理 → 转写并整理 */
+private val modeOrder = listOf(PlaybackMode.NoRecord, PlaybackMode.Skip, PlaybackMode.Transcribe, PlaybackMode.Digest)
+private val ruleTitle = mapOf(PlaybackOverride.Default to "跟默认", PlaybackOverride.NoRecord to "不录", PlaybackOverride.Skip to "不转",
+    PlaybackOverride.Transcribe to "不整理", PlaybackOverride.Digest to "转写并整理", PlaybackOverride.NotPlayback to "不算外放")
+private val ruleOrder = listOf(PlaybackOverride.Default, PlaybackOverride.NoRecord, PlaybackOverride.Skip,
+    PlaybackOverride.Transcribe, PlaybackOverride.Digest, PlaybackOverride.NotPlayback)
 
 /**
- * 卡 205：外放的声音。默认三选一（默认转写并整理，免得漏话），下面按 App 例外，点一行原地展开选项。
+ * 卡 205 / 285：本机外放的声音。默认四选一（默认转写并整理，免得漏话），下面按 App 例外，点一行原地展开选项。
  * 只标记不过滤：外放期间的句子在原话里带“外放”，整理时写成“看/听 ×× 时听到”。
  */
 @Composable
@@ -50,9 +55,10 @@ internal fun PlaybackSkipCard(local: Boolean, topDivider: Boolean = true) {
     val prefs by settings.preferences.collectAsStateWithLifecycle()
     val c = Rs.colors
     if (!local && topDivider) Box(Modifier.padding(vertical = 16.dp).fillMaxWidth().height(0.5.dp).background(c.separator))
-    Text("外放的声音", style = RsType.body, color = c.text)
+    Text("本机外放的声音", style = RsType.body, color = c.text)
     Text(
         when (prefs.mode) {
+            PlaybackMode.NoRecord -> "本机扬声器外放时暂停录音，停了再接着录；外放时身边有人说话也不会录下来"
             PlaybackMode.Digest -> "手机外放时录到的也照常转写、整理；视频里的话标成“外放”，不会当成你说的"
             PlaybackMode.Transcribe -> "外放时录到的转写进原话，但不整理成事件；原话里可单段放行"
             PlaybackMode.Skip -> "外放时录到的先不转写，原话里可单段选择转写；外放时有人说话可能会漏"
@@ -68,8 +74,14 @@ internal fun PlaybackSkipCard(local: Boolean, topDivider: Boolean = true) {
         style = RsType.caption, color = c.textTertiary,
         modifier = Modifier.padding(top = 4.dp).springClick { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.EnvSound) })
     Spacer(Modifier.height(10.dp))
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PlaybackMode.entries.forEach { m -> ChoicePill(modeTitle.getValue(m), prefs.mode == m, Modifier.weight(1f)) { settings.setDefault(m) } }
+    // 四个等宽；字体调大后一行放不下“转写并整理”，改成两行两列
+    val rows = if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.15f) modeOrder.chunked(2) else listOf(modeOrder)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        rows.forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { m -> ChoicePill(modeTitle.getValue(m), prefs.mode == m, Modifier.weight(1f)) { settings.setDefault(m) } }
+            }
+        }
     }
 
     // 最近两周外放过的 App（按时长），加上已经设过例外的
@@ -99,7 +111,7 @@ internal fun PlaybackSkipCard(local: Boolean, topDivider: Boolean = true) {
                 AnimatedVisibility(open == pkg) {
                     Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 6.dp, end = 6.dp, bottom = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        PlaybackOverride.entries.forEach { r ->
+                        ruleOrder.forEach { r ->
                             ChoicePill(ruleTitle.getValue(r), rule == r, Modifier.width(if (r == PlaybackOverride.Digest) 96.dp else 74.dp)) {
                                 settings.setApp(pkg, r); open = null
                             }
@@ -108,7 +120,7 @@ internal fun PlaybackSkipCard(local: Boolean, topDivider: Boolean = true) {
                 }
             }
         }
-        Text("短视频之类刷得多的 App 可以设成“不记”。“不算外放”用于某个 App 总被误当成在外放",
+        Text("短视频之类刷得多的 App 可以设成“不录”或“不转”。“不算外放”用于某个 App 总被误当成在外放",
             style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 6.dp))
     }
     Text("外放内容转写也按时长计费、整理也会多用一些额度",

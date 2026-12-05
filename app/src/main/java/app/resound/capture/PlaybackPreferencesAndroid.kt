@@ -10,13 +10,16 @@ import kotlinx.coroutines.flow.stateIn
 fun playbackSettings(prefs: SharedPreferences): PlaybackSettingsStore {
     val key = "playbackMode"
     val prefix = "playbackApp."
-    val stored = prefs.getString(key, null)
-    val mode = stored?.let(PlaybackMode::valueOf) ?: migratePlayback(
-        prefs.all["skipPlayback"] as? Boolean, prefs.all["includePlaybackDigest"] as? Boolean,
+    val values = prefs.all
+    val mode = if (key in values) {
+        PlaybackMode.entries.find { it.name == values[key] } ?: PlaybackMode.Digest
+    } else migratePlayback(
+        values["skipPlayback"] as? Boolean, values["includePlaybackDigest"] as? Boolean,
     ).also { check(prefs.edit().putString(key, it.name).commit()) }
-    val apps = prefs.all.entries.filter { it.key.startsWith(prefix) }.associate {
-        it.key.removePrefix(prefix) to PlaybackOverride.valueOf(it.value as String)
-    }
+    val apps = values.entries.filter { it.key.startsWith(prefix) }.mapNotNull { (key, value) ->
+        PlaybackOverride.entries.find { it.name == value && it != PlaybackOverride.Default }
+            ?.let { key.removePrefix(prefix) to it }
+    }.toMap()
     return PlaybackSettingsStore(PlaybackPreferences(mode, apps)) { next ->
         val edit = prefs.edit().putString(key, next.mode.name)
         prefs.all.keys.filter { it.startsWith(prefix) && it.removePrefix(prefix) !in next.apps }.forEach(edit::remove)

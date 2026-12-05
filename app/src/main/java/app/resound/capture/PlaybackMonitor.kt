@@ -11,9 +11,9 @@ import app.resound.audio.playbackState
 import app.resound.audio.speakerMedia
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 
@@ -43,7 +43,7 @@ class PlaybackMonitor(context: Context, scope: CoroutineScope) {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) { changes.trySend(Unit) }
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) { changes.trySend(Unit) }
     }
-    val state: StateFlow<PlaybackState> = flow {
+    private val observed = flow {
         manager.registerAudioPlaybackCallback(callback, handler)
         try {
             manager.registerAudioDeviceCallback(devices, handler)
@@ -51,7 +51,7 @@ class PlaybackMonitor(context: Context, scope: CoroutineScope) {
                 while (true) {
                     emit(compute())
                     val active = manager.activePlaybackConfigurations.isNotEmpty()
-                    if (active) delay(ACTIVE_CHECK_MS) else changes.receive()
+                    if (active) withTimeoutOrNull(ACTIVE_CHECK_MS) { changes.receive() } else changes.receive()
                 }
             } finally {
                 manager.unregisterAudioDeviceCallback(devices)
@@ -59,7 +59,10 @@ class PlaybackMonitor(context: Context, scope: CoroutineScope) {
         } finally {
             manager.unregisterAudioPlaybackCallback(callback)
         }
-    }.stateIn(scope, SharingStarted.WhileSubscribed(0), PlaybackState(false, false))
+    }.stateIn(scope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null)
+
+    val updates = observed.filterNotNull()
+    val current get() = observed.value ?: PlaybackState(false, false)
 
     @Suppress("DEPRECATION")
     private fun compute(): PlaybackState {

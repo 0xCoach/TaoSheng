@@ -2,8 +2,8 @@ package app.resound.transcribe
 
 import kotlinx.coroutines.flow.StateFlow
 
-enum class PlaybackMode { Digest, Transcribe, Skip }
-enum class PlaybackOverride { Default, Digest, Transcribe, Skip, NotPlayback }
+enum class PlaybackMode { Digest, Transcribe, Skip, NoRecord }
+enum class PlaybackOverride { Default, Digest, Transcribe, Skip, NotPlayback, NoRecord }
 
 @kotlinx.serialization.Serializable
 data class PlaybackPreferences(

@@ -174,6 +174,17 @@ class AskCatalog267Test {
         assertEquals("手动暂停",coverage.query(range,listOf("手动暂停"),1).records.single().source.title)
     }
 
+    @Test fun speakerPauseCoverageUsesHeartbeatsUntilRecordingResumes() = withSecondBatch {
+        val start = epoch + 10_000
+        val end = start + 90_000
+        db.writeSql("INSERT INTO watchdog(at,type,detail) VALUES(?,'Paused',?)",
+            arrayOf(start, app.resound.capture.SPEAKER_PAUSE_DETAIL))
+        db.writeSql("INSERT INTO heartbeats(at,intervalStart,running,session) VALUES(?,?,0,'playback')",
+            arrayOf(end,start))
+        val fields = recordingCoverage().stats(AskRange("2024-01-01 00:00", "2024-01-01 00:03")).records.single().fields
+        assertEquals(end - start, fields.getJSONObject("byReasonMs").getLong("按设置暂停（本机外放）"))
+    }
+
     @Test fun everyBatteryRiseIsCoveredOnBothSidesOfMidnight() = withSecondBatch {
         db.writeSql("DELETE FROM battery")
         val samples = listOf(-17 to 31, -5 to 36, 9 to 61, 80 to 70, 90 to 65, 92 to 65, 110 to 60)

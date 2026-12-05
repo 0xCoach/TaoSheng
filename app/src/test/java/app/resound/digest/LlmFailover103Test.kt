@@ -258,4 +258,26 @@ class LlmFailover103Test {
             db.testSql.query("SELECT SUM(calls) FROM llm_usage_v2").use { assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0)) }
         } finally { db.close() }
     }
+    @Test fun brokenStoredReplyIsDroppedAndRequestedAgainInsteadOfRetryingForever() = runBlocking {
+        val client = LlmClient(); val settings = AndroidDigestSettings(context, client, providers)
+        val db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).allowMainThreadQueries().build()
+        try {
+            db.capture().segment(SegmentEntity(1, 0, 1000, "mic", "/fixture", 0, "Done"))
+            db.transcribe().insertLines(listOf(TranscriptLineEntity(1, 1, 0, 1000, "合成", null)))
+            var calls = 0
+            fun runner() = DigestRunner(context, db.memory(), client, settings, { "s" }, { true }, now = { 3_600_000 },
+                request = { _, _, _, _ ->
+                    calls++
+                    // 第一次回复被截断，不是完整 JSON；之后正常。
+                    if (calls == 1) LlmReply("""{"events":[{"from":1,"to":1,"scene":"工作","title":"合""", 20, 3)
+                    else LlmReply("""{"events":[{"from":1,"to":1,"scene":"工作","title":"合成","summary":"合成"}],"items":[]}""", 20, 3)
+                })
+            runner().run(force = true)
+            assertTrue(db.memory().pendingDigests().isEmpty())
+            runner().run(force = true)
+            assertEquals(2, calls)
+            assertTrue(db.memory().undigestedLines().isEmpty())
+            assertTrue(db.memory().pendingDigests().isEmpty())
+        } finally { db.close() }
+    }
 }

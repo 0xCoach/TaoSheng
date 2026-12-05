@@ -39,18 +39,19 @@ class DigestSplitRetryTest {
 
     private fun reply(title: String) = LlmReply("""{"events":[{"from":1,"to":20,"title":"$title"}],"items":[]}""", 1, 1)
 
-    @Test fun malformedReplyIsReparsedLocallyAndDoesNotBlockAnotherBatch() = runBlocking {
+    @Test fun malformedReplyIsDroppedAndRequestedAgainWithoutBlockingAnotherBatch() = runBlocking {
+        // 同一份坏回复用同一个解析器再解析也不会成功：丢掉它，拆小重新请求，不让这段原话一直卡住。
         var calls = 0
         val digest = runner { _, _, _, _ ->
             calls++
             if (calls == 1) LlmReply("""{"events":[""", 1, 1) else reply("后续")
         }
-        assertTrue(digest.run())
+        digest.run()
         db.transcribe().insertLines(listOf(lines.last().copy(id = 41, startAt = 2_000_000, endAt = 2_001_000)))
-        assertTrue(digest.run())
-        assertEquals(2, calls)
-        assertEquals(40, db.memory().undigestedCount())
-        assertEquals(1, db.memory().pendingDigests().size)
+        digest.run()
+        assertTrue(calls >= 3)
+        assertEquals(0, db.memory().undigestedCount())
+        assertTrue(db.memory().pendingDigests().isEmpty())
     }
 
     @Test fun failedParentIsNotResentAndLeafKeepsThreeAttempts() = runBlocking {

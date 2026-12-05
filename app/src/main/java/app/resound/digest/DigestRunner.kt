@@ -463,6 +463,7 @@ class DigestRunner(
                 return content to DigestPrompt.parse(content, indexed, unseparated = hiddenSpeakers, diagnostics = trace, requireEvidence = requireEvidence)
             }
             val (content, parsed) = digestAttempt?.parse(reply.content, { it.second.first.isEmpty() && it.second.second.isEmpty() }, ::parse) ?: parse()
+            stage = "合并事件"
             val (events, items) = coalesceWithStrategy(parsed, settings, preset, key, dao, mergeTemplate, appName,
                 { cached == null && networkAllowed() }, requireEvidence, stored.strategy) { index, actual, secret, system, user ->
                 kotlinx.coroutines.withContext(OfficialLlmRequest(OfficialFeature.Digest, "$storedId-merge-$index")) {
@@ -521,7 +522,9 @@ class DigestRunner(
         } catch (e: LlmInputLimitException) {
             throw e
         } catch (e: LlmException) {
-            if (receivedRow != null) {
+            // 已存的回复本身解析不了时，重试同一份内容永远不会成功：丢掉它，按格式错误重新请求或拆批。
+            // 其余阶段（如合并事件时网络失败）保留已存回复，下次直接用，不重复请求模型。
+            if (receivedRow != null && stage != "解析回复") {
                 FailureNotes.record("digest/$stage/${batchId.takeLast(12)}", e)
                 throw BatchInterrupted(DigestOutcome.Retryable(LOCAL_RETRY))
             }

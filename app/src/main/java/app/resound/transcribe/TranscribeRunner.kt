@@ -7,6 +7,8 @@ import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.time.LocalDate
 
+private const val WAITING_FOR_LOCAL_FALLBACK = "等待攒批后在本机转写"
+
 /** 一个进程只有一个实例；周期、手动与密钥测试共用同一把锁。 */
 class TranscribeRunner(
     private val dao: TranscribeDao,
@@ -59,6 +61,7 @@ class TranscribeRunner(
     /** true 表示仍有暂时错误，交 WorkManager 退避重试；鉴权失败立即结束本轮。 */
     suspend fun run(retryLocalFailures: Boolean = false): Boolean {
         if (!gate.tryLock()) return false
+        val deferLocal = currentCoroutineContext()[DeferLocalAsr]
         var producedLines = false
         try {
             beginBatch()
@@ -71,8 +74,14 @@ class TranscribeRunner(
             val started = now()
             if (!ready() && dao.candidates(now()).none { it.asrSource != null }) { updateState(started, "转写未就绪，请配置服务或下载本地模型"); return false }
             updateState(started, null)
-            val candidates = dao.candidates(now())
             fun sourceOf(segment: SegmentEntity) = segment.asrSource?.let(TranscribeSource::valueOf) ?: queueSource
+            val queued = dao.candidates(now())
+            val candidates = if (deferLocal == null) queued else queued.filterNot {
+                val waiting = sourceOf(it)?.canRunOffline == true ||
+                    (it.status == "Pending" && it.error == WAITING_FOR_LOCAL_FALLBACK)
+                if (waiting) deferLocal.needsBatch = true
+                waiting
+            }
             val hasOfficial = candidates.any { sourceOf(it) == TranscribeSource.OfficialCloud }
             var done = 0
             val progress = Mutex()
@@ -148,9 +157,26 @@ class TranscribeRunner(
                         val routed = provider as? SourceAsrProvider
                         if (routed == null || !TranscribePolicy.shouldFallBackToLocal(selected, candidate.redoPending, cloudError.type, running.attempts)
                             || !localFallbackReady()) throw cloudError
+                        val attempt = AsrAttemptEntity(segmentId = candidate.id, at = began, result = "Failed", errorType = cloudError.type.name,
+                            elapsedMillis = (now() - began).coerceAtLeast(0), sentMillis = reserved, logId = TranscribePolicy.safeLogId(cloudError.logId, credential))
+                        if (deferLocal != null) {
+                            // 这次云端失败先落账。兜底还没跑，保留原次数，让后续批次沿用原重试规则。
+                            withContext(NonCancellable) {
+                                dao.transaction {
+                                    dao.attempt(attempt)
+                                    dao.findSegment(candidate.id)?.let { current ->
+                                        dao.update(current.copy(status = "Pending", attempts = candidate.attempts,
+                                            error = WAITING_FOR_LOCAL_FALLBACK, logId = attempt.logId))
+                                    }
+                                }
+                                primaryAttemptRecorded = true
+                                outcome = "Pending"
+                                deferLocal.needsBatch = true
+                            }
+                            return RoundDecision.Continue
+                        }
                         // 先记下云端这次失败，再交给本机；本机也失败时仍按云端的错误走重试。
-                        dao.attempt(AsrAttemptEntity(segmentId = candidate.id, at = began, result = "Failed", errorType = cloudError.type.name,
-                            elapsedMillis = (now() - began).coerceAtLeast(0), sentMillis = reserved, logId = TranscribePolicy.safeLogId(cloudError.logId, credential)))
+                        dao.attempt(attempt)
                         reserved = 0
                         primaryAttemptRecorded = true
                         fellBack = cloudError

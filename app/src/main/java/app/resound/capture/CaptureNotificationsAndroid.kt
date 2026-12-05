@@ -54,6 +54,7 @@ object CaptureNotifications {
             .putExtra("open", "topic").putExtra("topicId", id), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     fun ongoing(context: Context, paused: Boolean): Notification {
         val prefs = context.getSharedPreferences("capture", Context.MODE_PRIVATE)
+        val speakerPause = (context.applicationContext as? app.resound.ResoundApp)?.controller?.status?.value?.isSpeakerPause == true
         val quietName = prefs.getString("quietName", null).takeIf { paused }
         val until = prefs.getLong("pausedUntil", 0)
         // 通知是界面：今天只写时刻，第二天写“明天”，更远才写日期（文件、推送正文才一律写全）
@@ -62,17 +63,17 @@ object CaptureNotifications {
         val clock = CaptureNotificationPolicy.clock(java.time.temporal.ChronoUnit.DAYS.between(java.time.LocalDate.now(), at.toLocalDate()), hm, OutputTime().moment(until))
         val topic = if (AppGraph.isTopicsReady) AppGraph.topics.current.value else null
         val topicLine = topic?.let { TopicNotifications.line(it) }
-        val notice = CaptureNotificationPolicy.night(CaptureNotificationPolicy.ongoing(context.appName, paused, quietName, clock, topicLine, pauseMinutes()), app.resound.AppGraph.isNightReady && app.resound.AppGraph.night.live.value.state in setOf(app.resound.night.NightState.Active, app.resound.night.NightState.Provisional))
+        val notice = CaptureNotificationPolicy.night(CaptureNotificationPolicy.ongoing(context.appName, paused || speakerPause, quietName, clock, topicLine, pauseMinutes()), app.resound.AppGraph.isNightReady && app.resound.AppGraph.night.live.value.state in setOf(app.resound.night.NightState.Active, app.resound.night.NightState.Provisional))
         val kind = if (AppGraph.isQuickPrefsReady) AppGraph.quickPrefs.lastTopicKind.value else QuickPrefsRules.defaultTopic
         return NotificationCompat.Builder(context, "listening")
         .setSmallIcon(R.drawable.ic_notify).setContentTitle(notice.title)
-        .setContentText(if (!paused && AppGraph.isInputsReady)
+        .setContentText(if (speakerPause) SPEAKER_PAUSE_DETAIL else if (!paused && AppGraph.isInputsReady)
             AppGraph.inputs.status.value.note?.takeIf { it.startsWith(app.resound.audio.MicYield.PLAYBACK) } ?: notice.text
             else notice.text)
         .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
         // 正在听时点通知打开涛声；暂停时照旧点一下就恢复（文案就是这么写的）
         // 专题进行中点通知直接打开这场专题（大按钮记一下/暂停/结束）：系统常把常驻通知收起，按钮要长按才看得到
-        .setPriority(NotificationCompat.PRIORITY_MIN).setContentIntent(when (notice.target) {
+        .setPriority(NotificationCompat.PRIORITY_MIN).setContentIntent(when (if (speakerPause) CaptureNoticeTarget.App else notice.target) {
             CaptureNoticeTarget.Resume -> action(context, CaptureService.RESUME)
             CaptureNoticeTarget.Topic -> openTopic(context, requireNotNull(topic).id)
             CaptureNoticeTarget.App -> openApp(context)
@@ -86,7 +87,7 @@ object CaptureNotifications {
                 if (!remember) addAction(0, CaptureNotificationPolicy.ADD_TODO, addTodo(context))
                 if (!paused) addAction(0, "记一下", TopicActionReceiver.intent(context, "mark"))
                 else addAction(0, CaptureNotificationPolicy.START_TOPIC, TopicActionReceiver.intent(context, "start"))
-                addAction(0, notice.toggle, action(context, if (paused) CaptureService.RESUME else CaptureService.PAUSE))
+                if (!speakerPause) addAction(0, notice.toggle, action(context, if (paused) CaptureService.RESUME else CaptureService.PAUSE))
             }
         }
         .build()

@@ -31,7 +31,9 @@ internal fun SourceDatabase.recordingCoverage(): AskSourceProvider {
         UNION ALL SELECT id,at,at,'Killed','' FROM watchdog
         WHERE type='Killed' AND (gapStart IS NULL OR gapEnd IS NULL OR gapEnd<=gapStart) AND at>=?1 AND at<?2
         UNION ALL SELECT id,start,coalesce(nextAt,start),kind,detail FROM (
-            SELECT w.id,w.at AS start,w.type AS kind,w.detail,${boundary(false)} nextAt FROM watchdog w
+            SELECT w.id,w.at AS start,w.type AS kind,w.detail,
+                coalesce(${boundary(false)}, CASE WHEN w.type='Paused' AND w.detail='$SPEAKER_PAUSE_DETAIL'
+                    THEN (SELECT max(at) FROM heartbeats WHERE running=0 AND at>=w.at) END) nextAt FROM watchdog w
             WHERE w.type IN ($interruptions) AND w.at>=coalesce(${boundary(true)},?1) AND w.at<?2
         ) WHERE start>=?1 OR nextAt>?1
         ORDER BY 3 DESC,2 DESC,1 DESC"""
@@ -59,6 +61,7 @@ internal fun SourceDatabase.recordingCoverage(): AskSourceProvider {
                 "idle" -> "服务未运行"
                 "Killed" -> "服务异常中断（缺口上界）"
                 "Paused" -> when {
+                    detail == SPEAKER_PAUSE_DETAIL -> "按设置暂停（本机外放）"
                     detail.startsWith("停录时段") -> "计划停录"
                     detail.contains("暂停") -> "手动暂停"
                     else -> "已暂停"

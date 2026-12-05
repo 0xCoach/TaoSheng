@@ -421,9 +421,9 @@ fun PlaybackHintNotice(topGap: Dp = 0.dp) {
             Text("🔊", style = RsType.headline)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("外放的声音也在转写和整理", style = RsType.body, color = c.text)
+                Text("本机外放的声音也在转写和整理", style = RsType.body, color = c.text)
                 Spacer(Modifier.height(4.dp))
-                Text("刷视频多的 App 可以单独设成不记", style = RsType.caption, color = c.textSecondary)
+                Text("刷视频多的 App 可以单独设成不录或不转", style = RsType.caption, color = c.textSecondary)
                 Spacer(Modifier.height(12.dp))
                 Row {
                     Pill("按 App 设置", filled = true) { notices.playbackHintShown(); ShellNav.openSettings(SettingsPage.Transcript) }

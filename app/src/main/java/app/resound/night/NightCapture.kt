@@ -138,7 +138,7 @@ class NightCapture(private val owner: AndroidNight,parent: CoroutineScope): Auto
     fun captureState(reason: String?) {gapReason=reason}
     fun accept(pcm: ShortArray,speech: Boolean,at: Long) {
         if(!owner.settings.value.enabled)return
-        if(speech && !AppGraph.playback.state.value.speakerPlaying)lastVoice=at+pcm.size/16
+        if(speech && !AppGraph.playback.current.speakerPlaying)lastVoice=at+pcm.size/16
         if(lowPower || !armed)return
         frames.accept(pcm,speech,at)
     }
@@ -193,14 +193,14 @@ class NightCapture(private val owner: AndroidNight,parent: CoroutineScope): Auto
                 signals += NightSignal(start, at, "screen")
             }
             signals+=motionEvents.filter { it.kind in setOf("pickup","turn") }
-            if(AppGraph.playback.state.value.playing)span("playback",old.lastAt,at)
+            if(AppGraph.playback.current.playing)span("playback",old.lastAt,at)
             if(gapReason!=null)span("gap",old.lastAt,at,gapReason)
             else if(lastWindow>0 && at-lastWindow>=300_000 && mode!=NightMode.Off)span("gap",lastWindow,at,"没有记录")
             session=old.copy(lastAt=at,signals=signals,endBattery=battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),dropped=dropped)
         }
         val floor=if (shouldSensor || session != null) owner.store.dao.notice("privacy-floor")?.at ?: Long.MIN_VALUE else Long.MIN_VALUE
         lastVoice=maxOf(lastVoice,floor)
-        val input=NightInput(at,minute,screenOff,screenOn,stillSince,lastVoice,picked,battery.isCharging,battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it>=0 },power.currentThermalStatus>=PowerManager.THERMAL_STATUS_MODERATE,AppGraph.playback.state.value.playing,usualWake)
+        val input=NightInput(at,minute,screenOff,screenOn,stillSince,lastVoice,picked,battery.isCharging,battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it>=0 },power.currentThermalStatus>=PowerManager.THERMAL_STATUS_MODERATE,AppGraph.playback.current.playing,usualWake)
         if(session==null)while(points.tryReceive().isSuccess) Unit
         val inside = selected != null && window?.id == selected.id && at < (session?.deadline ?: Long.MAX_VALUE)
         val nap = window?.kind == SleepWindowKind.Nap
@@ -224,7 +224,7 @@ class NightCapture(private val owner: AndroidNight,parent: CoroutineScope): Auto
                 session = current
                 activeWindow = selected
                 processor=NightSoundProcessor(owner,id!!) { w,scores ->
-                    if(w.features.aboveBackground>=15 && (scores["Snoring"] ?: 0f)<NightTuning.SNORE && !AppGraph.playback.state.value.playing)session=session?.let {it.copy(signals=it.signals+NightSignal(w.start,w.start+2_000,"loud"))}
+                    if(w.features.aboveBackground>=15 && (scores["Snoring"] ?: 0f)<NightTuning.SNORE && !AppGraph.playback.current.playing)session=session?.let {it.copy(signals=it.signals+NightSignal(w.start,w.start+2_000,"loud"))}
                 }
                 envelope=NightEnvelopeWriter(owner.store.db,id!!,at)
                 owner.model.beginNight();modelHeld=true
@@ -264,12 +264,12 @@ class NightCapture(private val owner: AndroidNight,parent: CoroutineScope): Auto
     }
     private suspend fun consume(w: NightWindow) {
         lastWindow=w.start+2_000
-        if(w.speech && !AppGraph.playback.state.value.speakerPlaying)lastVoice=w.start+2_000
+        if(w.speech && !AppGraph.playback.current.speakerPlaying)lastVoice=w.start+2_000
         if(session==null || w.start < session!!.provisionalAt || w.start >= (session!!.deadline ?: Long.MAX_VALUE))return
         if(id?.let { owner.store.dao.get(it) }==null) { reset();return }
         val signals=session!!.signals.toMutableList()
-        if(w.speech && !AppGraph.playback.state.value.speakerPlaying)signals+=NightSignal(w.start,w.start+2_000,"voice")
-        if(screenOff!=null && motion=="still" && (!w.speech || AppGraph.playback.state.value.speakerPlaying) && w.features.aboveBackground<15) {
+        if(w.speech && !AppGraph.playback.current.speakerPlaying)signals+=NightSignal(w.start,w.start+2_000,"voice")
+        if(screenOff!=null && motion=="still" && (!w.speech || AppGraph.playback.current.speakerPlaying) && w.features.aboveBackground<15) {
             if(quietAt==null)quietAt=w.start
             signals.removeAll { it.kind=="quiet" && it.start==quietAt };signals+=NightSignal(quietAt!!,w.start+2_000,"quiet")
         } else quietAt=null

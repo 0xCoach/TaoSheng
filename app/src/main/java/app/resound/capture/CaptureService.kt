@@ -1,5 +1,8 @@
 package app.resound.capture
 
+import app.resound.transcribe.stablePlaybackPause
+import kotlinx.coroutines.flow.catch
+import app.resound.diagnostics.FailureNotes
 import app.resound.transcribe.PlaybackOverride
 import app.resound.digest.DigestMode
 import app.resound.AppGraph
@@ -37,6 +40,7 @@ class CaptureService : Service() {
     private val holders by lazy { MicHolderGuess(this) }
     private val controller get() = app.controller
     private var capture: Job? = null
+    @Volatile private var speakerPause: Boolean? = null
     private var resumeTimer: Job? = null
     private var heartbeat: Job? = null
     private var initialized = false
@@ -81,19 +85,35 @@ class CaptureService : Service() {
         instance = this
         folderImports()?.recordingChanged()
         // 播放状态取 AppGraph 应用级单例；服务存活期间保持订阅，让回调与轮询保持活跃，
-        // 判定直接读 state.value；销毁时订阅随 scope.cancel 一起取消。
+        // 首次观测包含来源与设置；销毁时订阅随 scope.cancel 一起取消。
         scope.launch {
             val current = app.database.invalidationTracker.createFlow("playback_rows").map {
                 app.database.screenTime().openPlaybacks().maxByOrNull { it.lastSeenAt }
             }
-            kotlinx.coroutines.flow.combine(AppGraph.playback.state, current,
-                AppGraph.playbackSettings.preferences) { state, row, prefs -> Triple(state, row, prefs) }
-                .collect { (state, row, prefs) ->
-                    val before = app.playbackSession.canRemember
-                    app.playbackSession.update(state.playing, state.speakerPlaying, row?.sessionKey,
-                        prefs.rule(row?.pkg), System.currentTimeMillis())
-                    if (initialized && before != app.playbackSession.canRemember) refreshOngoing()
-                }
+            kotlinx.coroutines.flow.combine(AppGraph.playback.updates, current,
+                AppGraph.playbackSettings.preferences) { state, row, prefs ->
+                val rule = prefs.rule(row?.pkg)
+                val before = app.playbackSession.canRemember
+                app.playbackSession.update(state.playing, state.speakerPlaying, row?.sessionKey, rule, System.currentTimeMillis())
+                if (initialized && before != app.playbackSession.canRemember) refreshOngoing()
+                state.speakerPlaying && rule == PlaybackOverride.NoRecord
+            }.stablePlaybackPause().catch { e ->
+                // 外放判定出错时照常录音：宁可录到外放，也不能让麦克风一直不开。
+                FailureNotes.record("capture/speaker-pause", e)
+                emit(false)
+            }.collect { pause ->
+                speakerPause = pause
+                if (pause) capture?.cancel()
+                if (initialized) commands.trySend(Command(Intent().setAction(RECHECK)))
+            }
+        }
+        // 3 秒内还没拿到外放状态（系统回调异常等），按“不在外放”开始录音，之后状态到了再按规则暂停。
+        scope.launch {
+            kotlinx.coroutines.delay(3_000)
+            if (speakerPause == null) {
+                speakerPause = false
+                if (initialized) commands.trySend(Command(Intent().setAction(RECHECK)))
+            }
         }
         registerReceiver(powerReceiver, android.content.IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED)
@@ -135,7 +155,7 @@ class CaptureService : Service() {
     private suspend fun handle(intent: Intent) {
         if (intent.action == RECHECK && (!initialized || !store.prefs.getBoolean("enabled", false))) return
         if (intent.action == REMEMBER_PLAYBACK) {
-            if (initialized && AppGraph.playback.state.value.speakerPlaying) app.playbackSession.remember(System.currentTimeMillis())
+            if (initialized && AppGraph.playback.current.speakerPlaying) app.playbackSession.remember(System.currentTimeMillis())
             refreshOngoing()
             return
         }
@@ -145,7 +165,7 @@ class CaptureService : Service() {
             try { capture?.cancelAndJoin(); capture = null }
             finally { discardOnFinish = false }
             // 只换录音协程，服务、心跳、暂停计时均不重启。
-            if (wasCapturing) { releaseWakeLock(); resumeCapture() }
+            if (wasCapturing) { releaseWakeLock(); reconcilePause() }
             return
         }
         if (intent.action == STOP) {
@@ -211,13 +231,29 @@ class CaptureService : Service() {
     private suspend fun reconcilePause() {
         val plan = capturePausePlan(System.currentTimeMillis(), store.prefs.getLong("manualPausedUntil", 0), app.quietSchedule.refresh().takeUnless { AppGraph.isTopicsReady && TopicPolicy.overridesQuiet(AppGraph.topics.current.value, System.currentTimeMillis()) })
         if (plan != null) pauseUntil(plan.until, plan.quietName)
+        else if (speakerPause == null) return // 等本次服务的第一条播放状态和来源，再打开麦克风。
+        else if (speakerPause == true) pauseForSpeaker()
         else if (playbackHeld) {
             capture?.cancelAndJoin(); capture = null
             releaseWakeLock()
             // 临时让麦仍属于服务正常运行：不记手动暂停、MicBusy 或漏录。
+            if (controller.status.value.isSpeakerPause) store.event(WatchdogEventType.Resumed, "外放暂停结束")
             transition(CaptureState.Listening)
             refreshNotification(false)
         } else resumeCapture()
+    }
+    private suspend fun pauseForSpeaker() {
+        if (controller.status.value.isSpeakerPause) return
+        capture?.cancelAndJoin()
+        capture = null
+        releaseWakeLock()
+        resumeTimer?.cancel()
+        cancelAlarm()
+        store.prefs.edit().putLong("pausedUntil", 0).remove("quietName").commit()
+        transition(CaptureState.Paused, detail = SPEAKER_PAUSE_DETAIL)
+        store.event(WatchdogEventType.Paused, SPEAKER_PAUSE_DETAIL)
+        syncLocation()
+        refreshNotification(true)
     }
     private suspend fun pauseUntil(until: Long, quietName: String? = null) {
         val old = controller.status.value
@@ -241,7 +277,7 @@ class CaptureService : Service() {
         refreshNotification(true)
     }
     private suspend fun resumeCapture() {
-        if (playbackHeld) return
+        if (playbackHeld || speakerPause != false) return
         val wasPaused = state == CaptureState.Paused || store.prefs.getLong("pausedUntil", 0) > 0
         resumeTimer?.cancel(); resumeTimer = null; cancelAlarm()
         store.prefs.edit().putLong("pausedUntil", 0).putLong("manualPausedUntil", 0).remove("quietName").commit()
@@ -250,6 +286,10 @@ class CaptureService : Service() {
         if (capture?.isActive == true) return
         wakeLock = getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "resound:capture").apply { acquire() }
         transition(CaptureState.Listening)
+        if (playbackHeld || speakerPause != false) {
+            releaseWakeLock()
+            return
+        }
         refreshNotification(false)
         capture = scope.launch {
             try { listen() }
@@ -264,7 +304,7 @@ class CaptureService : Service() {
         app.cardDevices.recording(true)
         try {
             InputSwitchLoop(playbackYieldSnapshots(app.inputs.snapshots, BluetoothYieldSettings(this).changes,
-                AppGraph.playback.state.map { it.playing }), SystemClock::elapsedRealtime).run(onUnchanged = { route, note ->
+                AppGraph.playback.updates.map { it.playing }), SystemClock::elapsedRealtime).run(onUnchanged = { route, note ->
                 if (app.inputs.status.value.using.key == route.device.key) {
                     app.inputs.report(route.device, note)
                     refreshNotification(false)
@@ -365,7 +405,7 @@ class CaptureService : Service() {
                             sensitivity.minSpeechSamples).also { segmenter = it }
                         vad.accept(frame) { pcm, speech, level ->
                             if (route.device.kind == InputKind.Phone) nightCapture?.accept(pcm, speech, System.currentTimeMillis() - pcm.size / 16)
-                            cutter.accept(pcm, speech, AppGraph.playback.state.value.speakerPlaying)
+                            cutter.accept(pcm, speech, AppGraph.playback.current.speakerPlaying)
                             val next = if (cutter.active) CaptureState.Recording else CaptureState.Listening
                             // 状态和采样在此线程串行；人声状态切换不改变 running 区间。
                             if (state != next) { state = next; controller.update(next) }
@@ -419,7 +459,7 @@ class CaptureService : Service() {
     private fun running(s: CaptureState) = s == CaptureState.Listening || s == CaptureState.Recording || s == CaptureState.MicBusy
     private suspend fun transition(next: CaptureState, until: Long? = null, detail: String? = null, quietName: String? = null) {
         if (initialized && running(state) != running(next)) beat()
-        nightCapture?.captureState(when(next) { CaptureState.Paused -> if(quietName != null) "停录时段内没有记录" else "已暂停录音"; CaptureState.MicBusy -> "麦克风被占用"; else -> null })
+        nightCapture?.captureState(when(next) { CaptureState.Paused -> detail ?: if(quietName != null) "停录时段内没有记录" else "已暂停录音"; CaptureState.MicBusy -> "麦克风被占用"; else -> null })
         state = next; controller.update(next, until, busyDetail = detail, quietName = quietName)
     }
     private fun folderImports() = if (AppGraph.isFolderImportReady)
@@ -513,7 +553,7 @@ class CaptureService : Service() {
         if (!normalStop && controller.status.value.state != CaptureState.NoPermission) controller.update(CaptureState.Stopped)
         app.playbackSession.update(false, false, null, PlaybackOverride.Default, System.currentTimeMillis())
         scope.cancel(); dispatcher.close(); releaseWakeLock()
-        if (!normalStop && initialized && !plannedPause()) CaptureNotifications.interrupted(this)
+        if (!normalStop && initialized && speakerPause != true && !plannedPause()) CaptureNotifications.interrupted(this)
         super.onDestroy()
     }
     override fun onBind(intent: Intent?): IBinder? = null

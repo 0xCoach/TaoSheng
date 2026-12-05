@@ -33,6 +33,7 @@ class DayVolumesTest {
     private lateinit var disk: DirectoryVolumeStore
     private lateinit var store: VolumeStore
     private val writes = mutableListOf<String>()
+    private val operations = mutableListOf<String>()
     private var fail: String? = null
     private val now = at("2026-10-24")
     private fun at(day: String) = LocalDate.parse(day).atStartOfDay(DayVolumeRows.zone).toInstant().toEpochMilli()
@@ -48,8 +49,13 @@ class DayVolumesTest {
         store = object : VolumeStore by disk {
             override fun put(path: String, source: File) {
                 if (path == fail) throw BackupFailure("模拟断网", true)
-                writes += path; disk.put(path, source)
+                writes += path; operations += "put $path"; disk.put(path, source)
             }
+            override fun read(path: String, target: File) = disk.read(path, target).also { operations += "read $path $it" }
+            override fun exists(path: String) = disk.exists(path).also { operations += "exists $path $it" }
+            override fun delete(path: String) { operations += "delete $path"; disk.delete(path) }
+            override fun copy(from: String, to: String) { operations += "copy $from $to"; disk.copy(from, to) }
+            override fun legacy() = disk.legacy().also { operations += "legacy" }
         }
     }
     @After fun cleanup() { db.close(); root.deleteRecursively() }
@@ -66,25 +72,30 @@ class DayVolumesTest {
     @Test fun incrementalBackupAcrossRetainedDays() {
         var previous = 0
         var stamp = now
-        var reference = 0.0
         val first = LocalDate.parse("2020-01-01")
+        // 卡 266：增量备份只该处理改动的那天。用确定的工作量判定，而不是毫秒：从库里导出的行、对目的端的
+        // 每一次读写删，都必须与已保留天数无关。状态清单本身逐日列出全部日卷（格式 39，见卡 266 交付说明），
+        // 读、写、压缩它的耗时按设计随天数线性增长，机器越慢这部分越多，固定毫秒余量会在慢机器上时好时坏。
+        var reference: List<List<String>>? = null
         for (days in listOf(30,180,365)) {
             for (index in previous until days) add(index + 1L, first.plusDays(index.toLong()).toString())
             previous = days
             sync(++stamp)
             val elapsed = mutableListOf<Double>()
+            val scopes = mutableListOf<List<String>>()
             repeat(5) {
-                writes.clear()
+                writes.clear(); operations.clear()
                 update(1)
+                val work = work()
                 val begin = System.nanoTime()
-                sync(++stamp)
+                DayVolumes.sync(context, db, store, work, null, ++stamp)
                 elapsed += (System.nanoTime()-begin)/1e6
                 assertEquals(listOf("days/resound-day-2020-01-01.zip"), writes.filter { it.startsWith("days/") })
+                val exported = File(work, "rows").listFiles().orEmpty().sortedBy { it.name }.map { "rows ${it.name} ${it.readLines().size}" }
+                scopes += exported + operations.map { it.replace(Regex("[.]previous-[0-9a-f]+"), ".previous-*") }
             }
-            val median = elapsed.sorted()[2]
-            if (days == 30) reference = median
-            println("VOLUME266 $days $median 1")
-            assertTrue("日卷备份 $days 天 ${median}ms，30 天 ${reference}ms", median <= reference * 1.5 + 3.0)
+            println("VOLUME266 $days ${elapsed.sorted()[2]} 1")
+            if (reference == null) reference = scopes else assertEquals("已保留 $days 天", reference, scopes)
         }
     }
 

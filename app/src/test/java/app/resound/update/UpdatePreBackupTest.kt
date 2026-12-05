@@ -40,6 +40,9 @@ class UpdatePreBackupTest {
         scenario {
             download(); finishBackup()
             engine.install(); awaitInstall()
+            // 用户在系统确认窗口里取消：窗口弹出过，不属于“提交后秒中止”。否则卡 210 的自动重提会在后台
+            // 立刻再装一次，它和下面拨表抢先后，抢到旧时间就复用备份，这里的显式安装反被忽略。
+            assertTrue(engine.pending(51))
             engine.installResult(51, cancelled = true)
             clock += SIX_HOURS
             engine.install()

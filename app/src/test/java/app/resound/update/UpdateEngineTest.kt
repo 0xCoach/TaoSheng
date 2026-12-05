@@ -67,6 +67,9 @@ class UpdateEngineTest {
                 server.enqueue(MockResponse().setBody(Buffer().write(fixture("update.patch").readBytes())))
                 engine.download()
                 engine.awaitState { it is UpdateState.Ready }
+                // Ready 发布后下载协程仍持有 gate 做下载后备份；借一次不联网的启动检查等它做完再点安装，
+                // 否则点安装恰好落在备份进行中时会显示“正在保存本机数据”，下面的断言时好时坏。
+                engine.checkNow(startup = true)
                 assertEquals(0, platform.installs)
                 engine.install()
                 withTimeout(5000) { platform.submitted.await() }

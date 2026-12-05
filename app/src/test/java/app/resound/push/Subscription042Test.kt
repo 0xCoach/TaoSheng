@@ -31,7 +31,9 @@ import java.util.UUID
 class Subscription042Test {
     @get:Rule val temp = TemporaryFolder()
     private val context: Context get() = RuntimeEnvironment.getApplication()
-    private val zone = ZoneId.of("Asia/Shanghai")
+    // 被测代码按手机当前时区（和未注入时的时区历史）分日，测试时刻也按系统时区构造；
+    // 写死上海时，西半球机器上的上午 10 点会落到前一天。
+    private val zone = ZoneId.systemDefault()
     private val date = LocalDate.of(2026, 10, 24)
     private val at = date.atTime(10, 0).atZone(zone).toInstant().toEpochMilli()
     private val subscription = PushSubscription.ForAgents.copy(backfillDays = null, fullCheckAt = null)

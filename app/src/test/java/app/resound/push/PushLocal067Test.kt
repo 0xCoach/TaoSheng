@@ -30,7 +30,9 @@ class PushLocal067Test {
     private val context: Context get() = RuntimeEnvironment.getApplication()
     private fun prefs() = context.getSharedPreferences(UUID.randomUUID().toString(), 0)
     private val date = LocalDate.of(2026, 10, 29)
-    private val zone = ZoneId.of("Asia/Shanghai")
+    // 被测代码按手机当前时区（和未注入时的时区历史）分日，测试时刻也按系统时区构造；
+    // 写死上海时，西半球机器上的上午 10 点会落到前一天。
+    private val zone = ZoneId.systemDefault()
     private val at = date.atTime(10, 0).atZone(zone).toInstant().toEpochMilli()
     private val sub = PushSubscription.ForAgents.copy(backfillDays = null, fullCheckAt = null)
     private fun event(id: Long = 1) = MemoryEventEntity(id, at, at + 1000, "工作", "正常内容", "摘要", "[]", "[]", null, null, null, false, false, at, "test")
@@ -131,7 +133,8 @@ class PushLocal067Test {
                 .put("message", message.json()).toString()).commit()
             assertFalse(repo.retry("legacy", 0))
             assertFalse(outbox.contains("legacy"))
-            val received = JSONObject(server.takeRequest().body.readUtf8())
+            // 没发出请求时直接失败，不让整个测试进程无限等待
+            val received = JSONObject(requireNotNull(server.takeRequest(5, java.util.concurrent.TimeUnit.SECONDS)) { "重试没有发出请求" }.body.readUtf8())
             assertEquals(listOf(1L), received.getJSONObject("data").getJSONArray("events").objects().map { it.getLong("id") })
             assertTrue(received.getString("markdown").contains("### E1 ·"))
             assertFalse(received.getString("markdown").contains("旧空正文"))

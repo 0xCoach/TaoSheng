@@ -37,6 +37,10 @@ object SubscriptionRules {
         return s.copy(audio = if (c.audio) s.audio else AudioPush.Off, records = if (c.records) s.records else emptySet(), lines = if (c.records) s.lines else LinesMode.Off,
             incremental = c.incremental && s.incremental, fullCheckAt = s.fullCheckAt.takeIf { c.incremental && s.incremental })
     }
+    /** “有新内容就推”可选的最短间隔（分钟）。云端通道至少 15 分钟，免得被限流；
+     * 手机里的文件夹只写本机、不连云端，多给 5 分钟，方便电脑端尽快读到原话。都不低于 [tighten] 的 5 分钟下限。 */
+    fun gapChoices(kind: PushKind): List<Int> =
+        if (kind == PushKind.LocalFolder) listOf(5, 15, 30, 60, 120, 240) else listOf(15, 30, 60, 120, 240)
     fun changeAt(t: RecordTrigger, last: Long?, now: Long): Long? = (t as? RecordTrigger.OnChange)?.let {
         maxOf(now, (last ?: 0L) + it.minGapMinutes * 60_000L)
     }

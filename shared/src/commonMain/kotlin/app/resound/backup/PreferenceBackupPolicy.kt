@@ -88,6 +88,7 @@ object PreferenceBackupPolicy {
         "things" to "寻物历史扫描初始化水位",
         "transcribe-queue" to "上次转写运行时间与错误",
         "update-popup" to "当前版本更新弹窗去重时间，真正的跳过/稍后设置在 app-update",
+        "topic-intro" to "专题说明卡片是否看过；换机后再看一次无妨",
         "update-times" to "更新检查和安装诊断",
     )
     val backedUp: Set<String> get() = settings.keys + secretPrefs

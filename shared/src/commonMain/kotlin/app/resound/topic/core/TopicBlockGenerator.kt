@@ -93,7 +93,9 @@ class TopicBlockGenerator(
                         val visible = if (kind == TopicKind.Training) part.map { it.copy(speakerName = null, speakerTag = null) } else part
                         val raw = session.request(summarySystem(kind, g), user, request, { parseCard(it, kind, g, visible) })
                         // 没有打点的片段不应出现“★ 重点”；行号只放在引用里，不留在文字中。
+                        // 记下这张卡对应的原话时间，汇总时据此把列表按时间分段。
                         cards += TopicCardFormat.clean(parseCard(raw, kind, g, visible), TopicGenerationRules.marked(g, part))
+                            .copy(at = part.first().startAt, endAt = part.last().endAt)
                     }
                 }
                 session.advance()
@@ -154,10 +156,18 @@ class TopicBlockGenerator(
             else -> {
                 val card = raw?.let { parseCard(it, kind, g, emptyList()) } ?: localCard(g, kind, leaves)
                 val fields = summaryTemplate(kind).first.fields
-                // 汇总写出的结论保留；列表按时间合并各块并去掉重复。
+                // 汇总写出的结论保留；列表按时间合并各块、去掉重复，并记下每条所属的时间段。
                 val merged = TopicFactMerge.values(fields, SkillJson.values(Obj(card.valuesJson)), leaves.map { SkillJson.values(Obj(it.valuesJson)) }, keepWritten = raw != null)
-                    .mapValues { (_, v) -> if (v.items.isEmpty()) v else TopicCardFormat.compact(v.items).let { items ->
-                        v.copy(items = items, checked = if (v.checked.isEmpty()) emptyList() else items.map { false }) } }
+                    .toMutableMap()
+                val labels = sections(g, leaves)
+                for (field in fields.filter { it.type == FieldType.Bullets || it.type == FieldType.Checklist }) {
+                    val pairs = leaves.indices.flatMap { i -> SkillJson.values(Obj(leaves[i].valuesJson))[field.key]?.items.orEmpty().map { it to labels[i] } }
+                    if (pairs.isEmpty()) continue
+                    val kept = TopicCardFormat.keep(pairs.map { it.first }).map { pairs[it] }
+                    val old = merged[field.key] ?: FieldValue()
+                    merged[field.key] = old.copy(items = kept.map { it.first }, sections = kept.map { it.second },
+                        checked = if (field.type == FieldType.Checklist) kept.map { false } else emptyList())
+                }
                 val complete = card.copy(at = g.spans.minOf { it.startAt }, endAt = g.spans.maxOf { it.endAt!! }, entity = "topic:${g.row.id}",
                     summary = card.summary + suffix, valuesJson = SkillJson.values(merged).toString(),
                     evidenceJson = Arr(results.flatMap { it.lineIds }.distinct()).toString())
@@ -166,6 +176,19 @@ class TopicBlockGenerator(
         }
         session.advance()
         return summary
+    }
+    /**
+     * 每张分块卡所属的时间段：从专题开始每 [SECTION_MINUTES] 分钟一段，标签取该段内各卡的实际起止时刻。
+     * 旧检查点里的分块卡没有记录原话时间（都在同一时刻），只会得到一段，界面照常平铺。
+     */
+    private fun sections(g: TopicGroup, leaves: List<SkillCardData>): List<String> {
+        val start = g.spans.minOf { it.startAt }; val size = SECTION_MINUTES * 60_000L
+        val bucket = leaves.map { ((it.at - start).coerceAtLeast(0) / size).toInt() }
+        val label = bucket.distinct().associateWith { b ->
+            val inside = leaves.indices.filter { bucket[it] == b }
+            "${clock(inside.minOf { leaves[it].at }, zone())}–${clock(inside.maxOf { leaves[it].endAt ?: leaves[it].at }, zone())}"
+        }
+        return bucket.map { label.getValue(it) }
     }
     /** 汇总失败时用各块卡在本地合成：标题取第一块，摘要按时间拼接；字段由调用处的 TopicFactMerge 合并。 */
     private fun localCard(g: TopicGroup, kind: TopicKind, leaves: List<SkillCardData>): SkillCardData {
@@ -186,5 +209,9 @@ class TopicBlockGenerator(
             endAt = g.spans.last().endAt, title = g.row.name ?: kind.title, summary = "这段专题没有可用的转写原话",
             fieldsJson = SkillJson.fields(skill.fields).toString(), valuesJson = "{}", evidenceJson = "[]", generatedAt = now(), manual = true)
     }
-    companion object { val NORMAL_SUMMARY get() = BuiltinPromptTemplates.render("topic.normal_summary_system") }
+    companion object {
+        val NORMAL_SUMMARY get() = BuiltinPromptTemplates.render("topic.normal_summary_system")
+        /** 纪要列表分段的长度：半小时一段，两小时的专题约四段。 */
+        const val SECTION_MINUTES = 30
+    }
 }

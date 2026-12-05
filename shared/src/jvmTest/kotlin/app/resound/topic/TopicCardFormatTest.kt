@@ -82,10 +82,47 @@ class TopicCardFormatTest {
         TopicCardFormat.normalize(two, meeting, "会议")
         try { TopicCardFormat.normalize(two, meeting, "会议", single = true); fail() } catch (_: IllegalArgumentException) { }
     }
+    @Test fun sectionsSurviveStorageAndOnlyShowWhenTheyLineUp() {
+        val v = app.resound.skills.FieldValue(items = listOf("a", "b", "c"), sections = listOf("14:00–14:30", "14:00–14:30", "14:30–15:00"))
+        val back = SkillJson.values(SkillJson.values(mapOf("points" to v)))["points"]!!
+        assertEquals(v.sections, back.sections)
+        assertEquals(listOf("14:00–14:30" to listOf(0, 1), "14:30–15:00" to listOf(2)), back.sectioned())
+        assertNull(back.copy(items = listOf("a")).sectioned()) // 编辑后对不上就平铺
+        assertNull(back.copy(sections = listOf("x", "x", "x")).sectioned()) // 只有一段不分
+        assertFalse(SkillJson.values(mapOf("p" to app.resound.skills.FieldValue(items = listOf("a")))).getJSONObject("p").has("sections"))
+    }
     @Test fun skeletonNamesEveryFieldKey() {
         val keys = Json.parseToJsonElement(TopicCardFormat.skeleton(meeting)).jsonObject["cards"]!!.jsonArray[0]
             .jsonObject["values"]!!.jsonObject.keys
         assertEquals(meeting.map { it.key }.toSet(), keys)
+    }
+
+    /** 70 分钟的会议：各块的要点按半小时分成三段，标签是实际起止时刻；重复条目只留一条。 */
+    @Test fun longTopicListsAreSectionedByTime() = runBlocking {
+        val root = File("..").canonicalFile
+        val skill = SkillJson.parse(File(root, "app/src/main/assets/skills/import_meeting/skill.json").readText(), SkillOrigin.Builtin).skill
+        val minute = 60_000L
+        val g = app.resound.topic.core.TopicGroup(app.resound.topic.core.TopicRow(id = 4, kind = "Meeting", name = null, status = "Ended", createdAt = 0, revision = 1),
+            listOf(app.resound.topic.core.TopicSpanRow(topicId = 4, startAt = 0, endAt = 70 * minute)), emptyList())
+        val lines = (0 until 70).map { TranscriptLineData(id = it + 1L, segmentId = 1, startAt = it * minute, endAt = it * minute + 1000,
+            text = "第${it}句" + "说".repeat(60), speakerTag = "0") }
+        val generator = TopicBlockGenerator({ "提取 events items" }, { skill to "整理会议" }, { system, user ->
+            val first = Regex("""\[L(\d+)]""").find(user)?.groupValues?.get(1)
+            when {
+                system.contains("提取 events") -> """{"events":[{"from":1,"to":2,"title":"讨论","summary":"s","points":["p"]}],"items":[]}"""
+                first == null -> """{"cards":[{"title":"整场","summary":"整场摘要","values":{"topic":"方案","conclusion":"定了"}}]}"""
+                else -> """{"cards":[{"title":"t","summary":"s","values":{"topic":"方案","conclusion":"c","points":["第${first}句起的要点","共同要点"]}}]}"""
+            }
+        }, { emptyList() }, { 0L }, { TimeZone.UTC }, "涛声")
+        val processor = TopicBlockProcessor(4, MemoryTopicCheckpoints(), generator, { it }, { TopicFailure(TopicFailureKind.Temporary, "暂时") },
+            {}, { 80 * minute }, { (it / minute).toString() })
+        val run = processor.run(g, lines, listOf(TopicBlockSegment(1, 0, 70 * minute, "Done")), { false }, true, { "" })
+        val points = SkillJson.values(app.resound.net.Obj(run.summary!!.card!!.valuesJson))["points"]!!
+        assertEquals("定了", SkillJson.values(app.resound.net.Obj(run.summary!!.card!!.valuesJson))["conclusion"]?.text)
+        assertEquals(1, points.items.count { it == "共同要点" })
+        val sections = requireNotNull(points.sectioned()).map { it.first }
+        assertEquals(3, sections.size)
+        assertTrue(sections.first().startsWith("00:00–")); assertTrue(sections.last().startsWith("01:"))
     }
 
     /** 走完整的专题流程：分块卡用的是有偏差的回答，汇总一直不合格，最后仍由本地合成出纪要。 */

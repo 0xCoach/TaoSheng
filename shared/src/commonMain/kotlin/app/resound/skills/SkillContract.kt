@@ -149,7 +149,15 @@ data class FieldValue(
     val checked: List<Boolean> = emptyList(),
     /** Rating：1～5 */
     val rating: Int? = null,
-)
+    /** 列表每条所属的时间段（如“14:00–14:30”），与 items 一一对应；专题纪要按它分段折叠，其他卡片为空。 */
+    val sections: List<String> = emptyList(),
+) {
+    /** 有两段以上、且与条目一一对应时才分段显示；条目被编辑过对不上就照常平铺。 */
+    fun sectioned(): List<Pair<String, List<Int>>>? {
+        if (sections.size != items.size || sections.distinct().size < 2) return null
+        return items.indices.groupBy { sections[it] }.toList()
+    }
+}
 
 data class CardQuote(
     /** transcript_lines.id；没有为 null */

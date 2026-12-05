@@ -168,14 +168,15 @@ object TopicCardFormat {
     }
 
     /** 各块列表合并后去重：去掉标点空白后相同、或被另一条完整包含的条目只留一条（保留较完整的那条，位置按先出现）。 */
-    fun compact(items: List<String>): List<String> {
+    fun compact(items: List<String>): List<String> = keep(items).map { items[it] }
+    /** [compact] 保留下来的条目下标，用于让附带的信息（如所属时间段）跟着条目走。 */
+    fun keep(items: List<String>): List<Int> {
         fun key(s: String) = s.filter { it.isLetterOrDigit() }.lowercase()
         val keys = items.map(::key)
-        val keep = items.indices.filter { i ->
+        return items.indices.filter { i ->
             val k = keys[i]
             k.isNotEmpty() && keys.indices.none { j -> j != i && keys[j].length >= k.length && keys[j].contains(k) && (keys[j].length > k.length || j < i) }
         }
-        return keep.map { items[it] }
     }
 
     private fun lineRef(raw: JsonElement): JsonPrimitive? = when (raw) {

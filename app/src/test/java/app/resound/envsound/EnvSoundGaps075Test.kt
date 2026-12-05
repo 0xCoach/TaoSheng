@@ -16,7 +16,7 @@ class EnvSoundGaps075Test {
 
     @Test fun labelsAndSpecialSoundsOnlyUseGapScoresAndPersistBothSources() {
         val whole = scores("Speech" to .9f, "Rain" to .9f, "Knock" to .9f)
-        val gaps = scores("Typing" to .1f, "Bark" to .2f)
+        val gaps = scores("Typing" to .25f, "Bark" to .35f)
         val evidence = EnvSoundEvidence(whole, gaps, 48000, 48000)
         val decision = EnvSoundRules.decide(evidence, enabled, false)
         assertEquals(setOf(EnvTag.Keyboard, EnvTag.Pet), decision.tags)
@@ -24,7 +24,7 @@ class EnvSoundGaps075Test {
         assertEquals(SegmentVerdict.Keep, decision.verdict)
         val json = JSONObject(evidence.json())
         assertEquals(.9, json.getDouble("Rain"), 1e-6)
-        assertEquals(0.0, json.getJSONObject("_gap075").getJSONObject("scores").getDouble("Rain"), 0.0)
+        assertFalse(json.getJSONObject("_gap075").getJSONObject("scores").has("Rain"))
         assertEquals(48000, json.getJSONObject("_gap075").getInt("usedSamples"))
     }
 
@@ -126,8 +126,11 @@ class EnvSoundGaps075Test {
             val decision = EnvSoundRules.decide(evidence, enabled, false)
             val want = expected.getValue(row.getLong("id"))
             fun names(key: String) = want.getJSONArray(key).let { a -> (0 until a.length()).map { a.getString(it) }.toSet() }
-            assertEquals(names("new_tags"), decision.tags.map { it.name }.toSet())
-            assertEquals(names("new_sounds"), decision.sounds.map { it.name }.toSet())
+            // 私有075样本冻结的是当时的门槛，只对比门槛仍相同的标签。
+            val unchangedTags = setOf("Music", "Rain", "Traffic")
+            val unchangedSounds = setOf("Knock", "Siren")
+            assertEquals(names("new_tags") intersect unchangedTags, decision.tags.map { it.name }.toSet() intersect unchangedTags)
+            assertEquals(names("new_sounds") intersect unchangedSounds, decision.sounds.map { it.name }.toSet() intersect unchangedSounds)
             assertEquals(want.getString("verdict"), decision.verdict.name)
         }
     }

@@ -31,9 +31,10 @@ def scene(segment, env, calls):
             return "嘈杂"
         scores = json.loads(env["scores"])
         gap = scores.get("_gap075", {})
-        if (gap.get("status") == "ready" and gap.get("scores") and not env["tags"]
+        gap_scores = gap.get("scores")
+        if (gap.get("status") == "ready" and isinstance(gap_scores, dict) and not env["tags"]
                 and not env["sounds"] and env["verdict"] == "Keep" and scores.get("Speech", 0) >= 0.2
-                and max(gap["scores"].values()) < 0.005):
+                and max(gap_scores.values(), default=0) < 0.005):
             return "安静"
     return "未知"
 

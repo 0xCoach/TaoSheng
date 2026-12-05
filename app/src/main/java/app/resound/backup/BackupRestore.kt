@@ -188,6 +188,8 @@ internal object BackupRestore {
         // 队列是运行时数据，不能继续发送恢复前的消息；密钥与未出现的设置项全部保留。
         check(context.getSharedPreferences("push-retries", Context.MODE_PRIVATE).edit().clear().commit())
         check(context.getSharedPreferences("digest-state", Context.MODE_PRIVATE).edit().clear().commit())
+        // 恢复后的数据库可能来自旧版本，需重新检查其中的环境音证据。
+        check(context.getSharedPreferences(app.resound.envsound.EnvSoundHistory.PREFS, Context.MODE_PRIVATE).edit().clear().commit())
     }
     internal fun restorePreferences(context: Context, source: File, replace: Boolean = false) =
         writePreferences(context, source, replace, configurationOnly = false)

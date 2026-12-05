@@ -1,6 +1,7 @@
 package app.resound.envsound
 
 import org.json.JSONObject
+import java.math.RoundingMode
 
 /** 整段证据只决定过滤；间隙证据只决定标签。不是界面 Contract。 */
 data class EnvSoundEvidence(
@@ -10,14 +11,19 @@ data class EnvSoundEvidence(
     val usedGapSamples: Int = 0,
     val gapFailed: Boolean = false,
 ) {
-    internal fun json(): String {
-        val names = EnvSoundRules.speech + EnvSoundRules.human +
-            EnvSoundRules.tags.values.flatMap { it.second } + EnvSoundRules.sounds.values.flatMap { it.second } +
-            listOf("Subway, metro, underground", "Rail transport", "Train")
-        // 顶层保留旧分数字段；新证据仅在同一JSON加键，无表迁移，不重算历史行。
-        return JSONObject(whole.filterKeys { it in names }).put("_gap075", JSONObject()
+    internal fun json(): String =
+        scoreJson(whole).put("_gap075", JSONObject()
             .put("availableSamples", availableGapSamples).put("usedSamples", usedGapSamples)
             .put("status", when { gapFailed -> "failed"; usedGapSamples < EnvSoundGaps.MIN_SAMPLES -> "insufficient"; else -> "ready" })
-            .put("scores", JSONObject(gaps.filterKeys { it in names }))).toString()
+            .put("scores", scoreJson(gaps))).toString()
+
+    private fun scoreJson(scores: Map<String, Float>) = JSONObject().apply {
+        scores.forEach { (name, score) ->
+            if (name in EnvSoundRules.storedNames) compactEnvScore(score)?.let { put(name, it) }
+        }
     }
 }
+
+// 向下保留三位小数，避免中断重跑时把略低于门槛的证据进位到门槛上。
+internal fun compactEnvScore(score: Float): Double? = if (score in .001f..1f)
+    score.toString().toBigDecimal().setScale(3, RoundingMode.DOWN).toDouble() else null

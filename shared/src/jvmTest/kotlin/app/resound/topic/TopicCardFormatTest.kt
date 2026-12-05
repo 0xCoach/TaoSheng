@@ -65,6 +65,12 @@ class TopicCardFormatTest {
         assertEquals("要点 甲", TopicCardFormat.cleanText("★ 重点：要点 [L12、L15] 甲", false).replace("  ", " "))
         assertEquals("★ 重点：要点", TopicCardFormat.cleanText("★ 重点：要点（L3）", true))
         assertEquals("L2 缓存很快", TopicCardFormat.cleanText("L2 缓存很快", false))
+        assertEquals("书面整理自己的思路", TopicCardFormat.cleanText("某人：书面整理自己的思路（依据L58026、L58027）", false))
+        assertEquals("梳理意见形成书面材料", TopicCardFormat.cleanText("某人（发言者）梳理意见形成书面材料", false))
+        assertTrue(TopicCardFormat.placeholder("未提及明确决议，主要处于问题陈述和建议阶段。"))
+        assertTrue(TopicCardFormat.placeholder("暂无行动项"))
+        assertFalse(TopicCardFormat.placeholder("尚未确定具体标准与预算，秋招补充云网工程师"))
+        assertFalse(TopicCardFormat.placeholder("今年先上线一版初级人才评价模型"))
     }
     @Test fun mergedListsDropRepeatsAndContainedItems() {
         assertEquals(listOf("建立带教机制，师傅手把手带", "人员持续下降"),
@@ -110,19 +116,30 @@ class TopicCardFormatTest {
             val first = Regex("""\[L(\d+)]""").find(user)?.groupValues?.get(1)
             when {
                 system.contains("提取 events") -> """{"events":[{"from":1,"to":2,"title":"讨论","summary":"s","points":["p"]}],"items":[]}"""
+                // 时间段整理：要点合成一条，并给一句概括。
+                system.contains("一个时间段") -> """{"summary":"段概括","values":{"points":["本段合并要点"]}}"""
                 first == null -> """{"cards":[{"title":"整场","summary":"整场摘要","values":{"topic":"方案","conclusion":"定了"}}]}"""
                 else -> """{"cards":[{"title":"t","summary":"s","values":{"topic":"方案","conclusion":"c","points":["第${first}句起的要点","共同要点"]}}]}"""
             }
         }, { emptyList() }, { 0L }, { TimeZone.UTC }, "涛声")
-        val processor = TopicBlockProcessor(4, MemoryTopicCheckpoints(), generator, { it }, { TopicFailure(TopicFailureKind.Temporary, "暂时") },
+        val processor = TopicBlockProcessor(4, MemoryTopicCheckpoints(), generator, { it }, { e ->
+            if (e is IllegalArgumentException) TopicFailure(TopicFailureKind.Format, "格式") else TopicFailure(TopicFailureKind.Temporary, "暂时") },
             {}, { 80 * minute }, { (it / minute).toString() })
         val run = processor.run(g, lines, listOf(TopicBlockSegment(1, 0, 70 * minute, "Done")), { false }, true, { "" })
         val points = SkillJson.values(app.resound.net.Obj(run.summary!!.card!!.valuesJson))["points"]!!
         assertEquals("定了", SkillJson.values(app.resound.net.Obj(run.summary!!.card!!.valuesJson))["conclusion"]?.text)
-        assertEquals(1, points.items.count { it == "共同要点" })
         val sections = requireNotNull(points.sectioned()).map { it.first }
         assertEquals(3, sections.size)
         assertTrue(sections.first().startsWith("00:00–")); assertTrue(sections.last().startsWith("01:"))
+        assertTrue(sections.all { it.endsWith("｜段概括") })
+        assertEquals(List(3) { "本段合并要点" }, points.items)
+    }
+
+    @Test fun sectionAnswerIsCheckedAgainstTheInput() {
+        val (gist, values) = TopicCardFormat.section("""{"summary":"讲了梯队","values":{"points":["a","某人：b（依据L12）"],"actions":["未提及明确行动"]}}""", listOf("points", "actions"))
+        assertEquals("讲了梯队", gist)
+        assertEquals(listOf("a", "b"), values["points"]); assertEquals(emptyList<String>(), values["actions"])
+        try { TopicCardFormat.section("""{"values":{"points":["a"]}}""", listOf("points")); fail() } catch (_: IllegalArgumentException) { }
     }
 
     /** 走完整的专题流程：分块卡用的是有偏差的回答，汇总一直不合格，最后仍由本地合成出纪要。 */

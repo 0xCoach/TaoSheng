@@ -32,21 +32,21 @@
       "key": "agreements",
       "label": "约定的事",
       "type": "Bullets",
-      "hint": "约定的事，只写原话支持的事实",
+      "hint": "只收双方明确说定的事；没有就省略",
       "required": false
     },
     {
       "key": "mine",
       "label": "我要做的",
       "type": "Checklist",
-      "hint": "我要做的，只写原话支持的事实",
+      "hint": "只收我答应或被要求去做的事，写清做什么；建议、希望、疑问不算；没有就省略",
       "required": false
     },
     {
       "key": "theirs",
       "label": "对方要做的",
       "type": "Checklist",
-      "hint": "对方要做的，只写原话支持的事实",
+      "hint": "只收对方答应或被要求去做的事，写清做什么；建议、希望、疑问不算；没有就省略",
       "required": false
     }
   ],

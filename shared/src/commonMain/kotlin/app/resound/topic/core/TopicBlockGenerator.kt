@@ -160,13 +160,27 @@ class TopicBlockGenerator(
                 val merged = TopicFactMerge.values(fields, SkillJson.values(Obj(card.valuesJson)), leaves.map { SkillJson.values(Obj(it.valuesJson)) }, keepWritten = raw != null)
                     .toMutableMap()
                 val labels = sections(g, leaves)
-                for (field in fields.filter { it.type == FieldType.Bullets || it.type == FieldType.Checklist }) {
+                val lists = fields.filter { it.type == FieldType.Bullets || it.type == FieldType.Checklist }
+                val kept = lists.associate { field ->
                     val pairs = leaves.indices.flatMap { i -> SkillJson.values(Obj(leaves[i].valuesJson))[field.key]?.items.orEmpty().map { it to labels[i] } }
-                    if (pairs.isEmpty()) continue
-                    val kept = TopicCardFormat.keep(pairs.map { it.first }).map { pairs[it] }
+                    field.key to TopicCardFormat.keep(pairs.map { it.first }).map { pairs[it] }
+                }
+                // 每个时间段再整理一次：要点合并成几条并写一句概括；决定、行动只合并同一件事。失败就保留这一段的原列表。
+                val order = labels.distinct()
+                val local = order.associateWith { label -> lists.associate { f -> f.key to kept.getValue(f.key).filter { it.second == label }.map { it.first } } }
+                val worth = order.filter { label -> order.size > 1 || lists.any { f -> f.key !in FACT_KEYS && f.type == FieldType.Bullets && local.getValue(label)[f.key].orEmpty().size > SECTION_POINTS } }
+                if (worth.isNotEmpty()) session.phase("整理各时段", worth.size)
+                val tidy = worth.associateWith { label -> section(kind, g, lists, local.getValue(label), session).also { session.advance() } }
+                for (field in lists) {
+                    val rows = order.flatMap { label ->
+                        val t = tidy[label]
+                        val heading = t?.summary?.let { "$label｜$it" } ?: label
+                        (t?.values?.get(field.key) ?: local.getValue(label).getValue(field.key)).map { it to heading }
+                    }
+                    if (rows.isEmpty()) continue
                     val old = merged[field.key] ?: FieldValue()
-                    merged[field.key] = old.copy(items = kept.map { it.first }, sections = kept.map { it.second },
-                        checked = if (field.type == FieldType.Checklist) kept.map { false } else emptyList())
+                    merged[field.key] = old.copy(items = rows.map { it.first }, sections = rows.map { it.second },
+                        checked = if (field.type == FieldType.Checklist) rows.map { false } else emptyList())
                 }
                 val complete = card.copy(at = g.spans.minOf { it.startAt }, endAt = g.spans.maxOf { it.endAt!! }, entity = "topic:${g.row.id}",
                     summary = card.summary + suffix, valuesJson = SkillJson.values(merged).toString(),
@@ -189,6 +203,32 @@ class TopicBlockGenerator(
             "${clock(inside.minOf { leaves[it].at }, zone())}–${clock(inside.maxOf { leaves[it].endAt ?: leaves[it].at }, zone())}"
         }
         return bucket.map { label.getValue(it) }
+    }
+    private class SectionTidy(val summary: String, val values: Map<String, List<String>>)
+    /** 一个时间段的列表交给模型整理一次；回答不合格或被拒收返回 null，由调用处保留原列表。 */
+    private suspend fun section(kind: TopicKind, g: TopicGroup, lists: List<SkillField>, items: Map<String, List<String>>,
+        session: TopicProcessingSession): SectionTidy? {
+        val present = lists.filter { items[it.key].orEmpty().isNotEmpty() }
+        if (present.isEmpty()) return null
+        fun names(fs: List<SkillField>) = fs.joinToString("、") { "${it.key}（${it.label}）" }.ifEmpty { "无" }
+        val (merge, keep) = present.partition { it.type == FieldType.Bullets && it.key !in FACT_KEYS }
+        val system = BuiltinPromptTemplates.render("topic.section_system", "KIND" to kind.title, "MAX" to SECTION_POINTS.toString(),
+            "COMPRESS" to names(merge), "KEEP" to names(keep),
+            "SKELETON" to TopicCardFormat.sectionSkeleton(present.map { it.key }))
+        val user = Obj().apply { present.forEach { put(it.key, Arr(items.getValue(it.key))) } }.toString()
+        // 只认条数没变多、也没整个丢掉的字段；对不上的字段由调用处保留原列表。至少要有概括。
+        // 合并后仍超过上限也照用：已经去掉了重复，再硬截会丢内容。
+        fun parse(raw: String): SectionTidy {
+            val tidy = TopicCardFormat.section(raw, present.map { it.key })
+            return SectionTidy(tidy.first, tidy.second.filter { (key, got) -> got.size in 1..items.getValue(key).size })
+        }
+        return try { parse(session.request(system, user, request, { parse(it) })) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            if (session.kind(e) !in setOf(TopicFailureKind.Format, TopicFailureKind.Capacity)) throw e
+            app.resound.diagnostics.FailureNotes.record("topic/core/TopicBlockGenerator:section-local", e)
+            null
+        }
     }
     /** 汇总失败时用各块卡在本地合成：标题取第一块，摘要按时间拼接；字段由调用处的 TopicFactMerge 合并。 */
     private fun localCard(g: TopicGroup, kind: TopicKind, leaves: List<SkillCardData>): SkillCardData {
@@ -213,5 +253,9 @@ class TopicBlockGenerator(
         val NORMAL_SUMMARY get() = BuiltinPromptTemplates.render("topic.normal_summary_system")
         /** 纪要列表分段的长度：半小时一段，两小时的专题约四段。 */
         const val SECTION_MINUTES = 30
+        /** 每段要点最多几条。 */
+        const val SECTION_POINTS = 5
+        /** 只合并同一件事、不压缩条数的列表：决定与约定（勾选清单本来就不压缩）。 */
+        val FACT_KEYS = setOf("decisions", "agreements")
     }
 }

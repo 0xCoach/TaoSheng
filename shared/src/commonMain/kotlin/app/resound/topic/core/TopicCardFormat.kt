@@ -31,6 +31,20 @@ object TopicCardFormat {
         FieldType.Rating -> JsonPrimitive(3)
     }
 
+    /** 时间段整理的回答结构：一句概括加各列表。 */
+    fun sectionSkeleton(keys: List<String>): String = buildJsonObject {
+        put("summary", "…"); put("values", buildJsonObject { keys.forEach { putJsonArray(it) { add("…") } } })
+    }.toString()
+
+    /** 解析时间段整理的回答：返回（概括，各列表）；没有概括算不合格。 */
+    fun section(raw: String, keys: List<String>): Pair<String, Map<String, List<String>>> {
+        val root = json.parseToJsonElement(TopicJsonRepair.repair(raw)) as? JsonObject ?: throw IllegalArgumentException("不是 JSON 对象")
+        val summary = (root["summary"] as? JsonPrimitive)?.contentOrNull?.let { cleanText(it, true) }.orEmpty()
+        require(summary.isNotBlank()) { "没有概括" }
+        val values = root["values"] as? JsonObject ?: root
+        return summary to keys.associateWith { k -> strings(values[k]).map { cleanText(it, true) }.filter { it.isNotEmpty() && !placeholder(it) }.distinct() }
+    }
+
     /** 已解析的字段值转回模型输出用的形状；原话引用由本地合并，不交给模型。 */
     fun output(fields: List<SkillField>, values: Map<String, FieldValue>): JsonObject = buildJsonObject {
         for (field in fields) {
@@ -123,7 +137,7 @@ object TopicCardFormat {
         return found
     }
 
-    private fun strings(raw: JsonElement?): List<String> = when (raw) {
+    internal fun strings(raw: JsonElement?): List<String> = when (raw) {
         null, JsonNull -> emptyList()
         is JsonArray -> raw.flatMap { strings(it) }
         is JsonObject -> listOf("text", "content", "items").flatMap { strings(raw[it]) }
@@ -151,15 +165,20 @@ object TopicCardFormat {
     }
 
     // 文字中夹带的行号，如“（L92497-L92501）”“[L12、L15]”；引用另有字段，不留在正文里。
-    private val inlineRefs = Regex("""\s*[（(\[【]\s*L\d+(?:\s*[-–—~～、,，]\s*L?\d+)*\s*[）)\]】]""")
+    private val inlineRefs = Regex("""\s*[（(\[【]\s*(?:依据|见|出处|原话)?\s*[：:]?\s*L\d+(?:\s*[-–—~～、,，]\s*L?\d+)*\s*[）)\]】]""")
     private val star = Regex("""^\s*★\s*(重点\s*[：:]?)?\s*""")
+    // 条目开头的“某人”“某人：”“某人（发言者）”只是没有主语，去掉称呼保留内容。
+    private val nobody = Regex("""^\s*某人\s*(?:[（(][^）)]*[）)])?\s*[：:]?\s*""")
+    // 列表里的占位话：“未提及明确决议”“暂无行动项”之类，不是内容。
+    private val placeholder = Regex("""^\s*(?:未提及|没有提及|未涉及|无明确|没有明确|暂无|尚未形成明确|未形成明确|未达成明确)[^。；;]{0,12}(?:决议|决定|行动|约定|作业|练习|结论|事项)""")
     fun cleanText(text: String, marked: Boolean): String =
-        inlineRefs.replace(text, "").let { if (marked) it else star.replace(it, "") }.trim()
+        nobody.replace(inlineRefs.replace(text, ""), "").let { if (marked) it else star.replace(it, "") }.trim()
+    fun placeholder(item: String) = placeholder.containsMatchIn(item)
 
     /** 分块卡：去掉文字中的行号；该块没有用户打点时去掉“★ 重点”。 */
     fun clean(card: app.resound.skills.core.SkillCardData, marked: Boolean): app.resound.skills.core.SkillCardData {
         val values = app.resound.skills.core.SkillJson.values(app.resound.net.Obj(card.valuesJson)).mapValues { (_, v) ->
-            val kept = v.items.indices.filter { cleanText(v.items[it], marked).isNotEmpty() }
+            val kept = v.items.indices.filter { cleanText(v.items[it], marked).let { t -> t.isNotEmpty() && !placeholder(t) } }
             v.copy(text = v.text?.let { cleanText(it, marked) }, items = kept.map { cleanText(v.items[it], marked) },
                 checked = if (v.checked.isEmpty()) v.checked else kept.map { v.checked.getOrElse(it) { false } })
         }

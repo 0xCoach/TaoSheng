@@ -295,11 +295,12 @@ private fun ListItem(type: FieldType, line: String, done: Boolean, ink: Color) {
     }
 }
 
-/** 一个时间段：标题行显示时段和条数，点一下展开或收起。 */
+/** 一个时间段：标题行显示时段、条数和一句概括（“时段｜概括”），点一下展开或收起。 */
 @Composable
-private fun ListSection(label: String, count: Int, initiallyOpen: Boolean, content: @Composable () -> Unit) {
+private fun ListSection(heading: String, count: Int, initiallyOpen: Boolean, content: @Composable () -> Unit) {
+    val label = heading.substringBefore("｜"); val gist = heading.substringAfter("｜", "")
     val c = Rs.colors
-    var open by androidx.compose.runtime.saveable.rememberSaveable(label) { mutableStateOf(initiallyOpen) }
+    var open by androidx.compose.runtime.saveable.rememberSaveable(heading) { mutableStateOf(initiallyOpen) }
     val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 90f else 0f, label = "sectionArrow")
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).springClick { open = !open }.padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -309,6 +310,7 @@ private fun ListSection(label: String, count: Int, initiallyOpen: Boolean, conte
         Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary,
             modifier = Modifier.graphicsLayer { rotationZ = turn })
     }
+    if (gist.isNotBlank()) Text(gist, style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(bottom = 2.dp))
     androidx.compose.animation.AnimatedVisibility(open) {
         Column(Modifier.padding(start = 2.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) { content() }
     }

@@ -61,7 +61,7 @@ internal fun skillCardCopyBlocks(card: SkillCard): List<ReportCopyBlock> = build
             FieldType.Text, FieldType.Paragraph -> value.text.orEmpty()
             FieldType.Bullets, FieldType.Tags, FieldType.Checklist -> {
                 fun line(i: Int) = if (field.type == FieldType.Checklist) "${if (value.checked.getOrNull(i) == true) "☑" else "☐"} ${value.items[i]}" else "· ${value.items[i]}"
-                value.sectioned()?.joinToString("\n\n") { (label, idx) -> "【$label】\n" + idx.joinToString("\n") { line(it) } }
+                value.sectioned()?.joinToString("\n\n") { (label, idx) -> "【${label.substringBefore("｜")}】${label.substringAfter("｜", "")}\n" + idx.joinToString("\n") { line(it) } }
                     ?: value.items.indices.joinToString("\n") { line(it) }
             }
             FieldType.Quotes -> value.quotes.joinToString("\n") { "${it.speaker} · ${copyStamp(it.at)}\n“${it.text}”" }

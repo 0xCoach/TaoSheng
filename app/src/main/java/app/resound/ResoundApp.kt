@@ -110,6 +110,12 @@ class ResoundApp : Application() {
         installOfficialModule()
         registerActivityLifecycleCallbacks(BackgroundTranscribeDiagnostics)
         app.resound.backup.BackupRestore.applyPending(this)
+        scope.launch {
+            try { app.resound.update.PreUpdateBackup.cleanUpOnStartup(this@ResoundApp) }
+            catch (e: Exception) {
+                app.resound.update.UpdateDiagnostics.record(this@ResoundApp, "backup_private cleanup=${e.javaClass.simpleName}")
+            }
+        }
         val searchHistoryPrefs = getSharedPreferences("search-history", MODE_PRIVATE)
         AppGraph.searchHistory = app.resound.search.SearchHistory(
             { searchHistoryPrefs.getString("items", null) },

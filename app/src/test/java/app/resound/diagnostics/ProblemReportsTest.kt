@@ -12,16 +12,20 @@ import app.resound.update.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.RandomAccessFile
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE, application = Application::class)
 class ProblemReportsTest {
+    @get:Rule val temp = TemporaryFolder()
     private val context get() = RuntimeEnvironment.getApplication() as Context
     private val updater = object : AppUpdater {
         override val currentVersion = "0.2.12-preview.1"
@@ -108,6 +112,7 @@ class ProblemReportsTest {
             val copy = supportContactText("TS-7K3M-9QXA", "0.7.0", "测试手机", "15", "官方", "本地", problems)
             context.getSharedPreferences("llm-providers", 0).edit().putString("saved",
                 """[{"id":"test","name":"测试","model":"test","baseUrl":"https://example.com/v1?key=$key","headers":{"X-Private-Header":"private-header-value"}}]""").commit()
+            writeSizedFile(context.noBackupFilesDir, "voiceprint-samples/sample", 100)
             val file = reports.export()
             assertTrue(file.canonicalPath.startsWith(context.cacheDir.canonicalPath + "/"))
             val text = file.readText()
@@ -121,6 +126,8 @@ class ProblemReportsTest {
             assertTrue(text.contains("step=84")); assertFalse(text.contains("step=0\n"))
             assertFalse(text.contains(key)); assertFalse(text.contains(hex)); assertFalse(text.contains("不要导出"))
             assertTrue(text.contains("整理与大模型诊断")); assertTrue(text.contains("最近大模型响应摘要"))
+            assertTrue(text.contains("\n本机占用\n")); assertTrue(text.contains("databases / capture.db-wal"))
+            assertTrue(text.contains("noBackupFilesDir / voiceprint-samples  100 字节"))
             assertFalse(text.contains("测试原话不能导出")); assertFalse(text.contains("private-header-value"))
             assertFalse(text.contains("X-Private-Header"))
             assertTrue(text.contains("新手上手（仅本地计数与耗时）"))
@@ -130,5 +137,58 @@ class ProblemReportsTest {
             assertNull(reports.lastCrashAt.value)
             assertNull(LocalProblemReports(context, crashes, stats, updater).lastCrashAt.value)
         } finally { database.close() }
+    }
+
+    @Test fun localStorageSortsBySizeAndOnlyShowsDirectoryNamesAndDatabaseFiles() {
+        val storage = isolatedStorage()
+        writeSizedFile(storage.filesDir, "segments/2026-01-01/私人录音.ogg", 3_000_000)
+        writeSizedFile(storage.filesDir, "segments/2026-01-02/b.m4a", 400)
+        File(storage.filesDir, "segments/2026-01-03").mkdirs()
+        writeSizedFile(storage.noBackupFilesDir, "models/nested/model", 2_000_000)
+        writeSizedFile(storage.cacheDir, "私人文件名称", 1_500_000)
+        writeSizedFile(storage.cacheDir, "tiny", 1)
+        val databases = storage.getDatabasePath("capture.db").parentFile!!
+        writeSizedFile(databases, "capture.db", 1_000_000)
+        writeSizedFile(databases, "capture.db-wal", 600)
+        writeSizedFile(databases, "capture.db-shm", 80)
+
+        assertEquals(listOf(
+            "filesDir / segments  3000400 字节（2 天）",
+            "noBackupFilesDir / models  2000000 字节",
+            "cacheDir / 大文件  1500000 字节",
+            "databases / capture.db  1000000 字节",
+            "databases / capture.db-wal  600 字节",
+            "databases / capture.db-shm  80 字节",
+            "cacheDir / 小文件合计  1 字节",
+            "合计  7501081 字节",
+        ), LocalStorageDiagnostics(storage).dump().lines())
+    }
+
+    @Test fun localStorageContinuesAfterOneDirectoryTimesOut() {
+        val storage = isolatedStorage()
+        repeat(40) { writeSizedFile(storage.filesDir, "many/$it", 1) }
+        writeSizedFile(storage.cacheDir, "kept/result", 12)
+        var nanos = 0L
+        val report = LocalStorageDiagnostics(storage) { nanos.also { nanos += 50_000_000 } }.dump()
+        assertTrue(report.contains("filesDir / many  统计超时"))
+        assertTrue(report.contains("cacheDir / kept  12 字节"))
+        assertTrue(report.endsWith("已统计合计  12 字节"))
+    }
+
+    private fun isolatedStorage(): Context = object : android.content.ContextWrapper(context) {
+        private val files = temp.newFolder("files")
+        private val noBackup = temp.newFolder("no-backup")
+        private val cache = temp.newFolder("cache")
+        private val databases = temp.newFolder("databases")
+        override fun getFilesDir() = files
+        override fun getNoBackupFilesDir() = noBackup
+        override fun getCacheDir() = cache
+        override fun getDatabasePath(name: String) = File(databases, name)
+    }
+
+    private fun writeSizedFile(root: File, path: String, size: Long) {
+        val file = File(root, path)
+        file.parentFile!!.mkdirs()
+        RandomAccessFile(file, "rw").use { it.setLength(size) }
     }
 }

@@ -1,0 +1,97 @@
+package app.resound.topic
+
+import app.resound.digest.core.TranscriptLineData
+import app.resound.skills.FieldType
+import app.resound.skills.SkillField
+import app.resound.skills.SkillOrigin
+import app.resound.skills.core.SkillJson
+import app.resound.topic.core.*
+import kotlinx.coroutines.runBlocking
+import kotlinx.datetime.TimeZone
+import kotlinx.serialization.json.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+
+/** 专题卡片格式与模型无关：几种真实出现过的偏差都在本地修好，汇总失败也不让整场失败。 */
+class TopicCardFormatTest {
+    private val meeting = listOf(
+        SkillField("topic", "议题", FieldType.Text, "", true), SkillField("conclusion", "结论先行", FieldType.Paragraph, "", true),
+        SkillField("points", "分点要点", FieldType.Bullets, ""), SkillField("actions", "行动项", FieldType.Checklist, ""),
+        SkillField("quotes", "关键原话", FieldType.Quotes, ""))
+    private fun card(text: String) = Json.parseToJsonElement(TopicCardFormat.normalize(text, meeting, "会议"))
+        .jsonObject["cards"]!!.jsonArray.single().jsonObject
+
+    @Test fun missingClosingBraceIsRepairedLocally() {
+        val c = card("""{"cards":[{"title":"复盘","summary":"s","values":{"topic":"带教","conclusion":"要建机制","points":["a"],"actions":{"items":[],"checked":[]},"quotes":["L5"]},"evidence":["L5"]}]""")
+        assertEquals("带教", c["values"]!!.jsonObject["topic"]!!.jsonPrimitive.content)
+        assertEquals(listOf("L5"), c["evidence"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+    @Test fun typeNameKeysAndSeveralCardsBecomeOneCard() {
+        val c = card("""{"cards":[{"title":"向量检索","summary":"一","values":{"Text":"索引流程","Bullets":["抽取","索引"]}},
+            {"title":"向量概念","summary":"二","values":{"Paragraph":"嵌入是核心","Bullets":["存储"]}}]}""")
+        val v = c["values"]!!.jsonObject
+        assertEquals("向量检索", c["title"]!!.jsonPrimitive.content)
+        assertEquals("索引流程", v["topic"]!!.jsonPrimitive.content)
+        assertEquals("嵌入是核心", v["conclusion"]!!.jsonPrimitive.content)
+        assertEquals(listOf("抽取", "索引", "存储"), v["points"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+    @Test fun storageShapedValuesAndMissingRequiredFieldsAreAccepted() {
+        val c = card("""{"cards":[{"title":"选型","summary":"讲了选型","values":{"topic":{"text":"数据库选型","items":[],"quotes":[]},
+            "points":{"text":null,"items":["百万级用轻量库"]},"quotes":[{"lineId":12,"text":"原话"}]}}]}""")
+        val v = c["values"]!!.jsonObject
+        assertEquals("数据库选型", v["topic"]!!.jsonPrimitive.content)
+        assertEquals("讲了选型", v["conclusion"]!!.jsonPrimitive.content)
+        assertEquals(listOf("L12"), v["quotes"]!!.jsonArray.map { it.jsonPrimitive.content })
+    }
+    @Test fun emptyOrNonJsonAnswerIsStillAFormatError() {
+        for (bad in listOf("""{"cards":[]}""", "好的，以下是纪要", "{\"cards\":[{\"values\":{}}]}"))
+            try { TopicCardFormat.normalize(bad, meeting, "会议"); fail(bad) } catch (_: IllegalArgumentException) { }
+    }
+    @Test fun repairOnlyClosesWhatIsOpen() {
+        assertEquals("""{"a":["b"]}""", TopicJsonRepair.repair("""{"a":["b"]"""))
+        // 没写完的回答不补，避免把半截内容当成完整结果。
+        for (cut in listOf("""{"a":["b""", """{"events":[""", """{"a":1,""")) assertEquals(cut, TopicJsonRepair.repair(cut))
+        assertEquals("""{"a":1}""", TopicJsonRepair.repair("""好的：{"a":1} 以上"""))
+        assertEquals("{\"a\":1}", TopicJsonRepair.repair("{\"a\":1]"))
+        // 写错类型的收尾括号（真实出现过：证据数组后把卡片的 } 写成 ]）。
+        assertEquals("""{"cards":[{"v":["x"],"evidence":["L1"]}]}""", TopicJsonRepair.repair("""{"cards":[{"v":["x"],"evidence":["L1"]]}"""))
+        assertEquals("好的", TopicJsonRepair.repair("好的"))
+    }
+    @Test fun skeletonNamesEveryFieldKey() {
+        val keys = Json.parseToJsonElement(TopicCardFormat.skeleton(meeting)).jsonObject["cards"]!!.jsonArray[0]
+            .jsonObject["values"]!!.jsonObject.keys
+        assertEquals(meeting.map { it.key }.toSet(), keys)
+    }
+
+    /** 走完整的专题流程：分块卡用的是有偏差的回答，汇总一直不合格，最后仍由本地合成出纪要。 */
+    @Test fun summaryFailureFallsBackToLocalCardAndModelNeverSeesStorageFormat() = runBlocking {
+        val root = File("..").canonicalFile
+        val skill = SkillJson.parse(File(root, "app/src/main/assets/skills/import_meeting/skill.json").readText(), SkillOrigin.Builtin).skill
+        val minute = 60_000L
+        val g = app.resound.topic.core.TopicGroup(app.resound.topic.core.TopicRow(id = 3, kind = "Meeting", name = null, status = "Ended", createdAt = 0, revision = 1),
+            listOf(app.resound.topic.core.TopicSpanRow(topicId = 3, startAt = 0, endAt = 20 * minute)), emptyList())
+        val lines = (0 until 20).map { TranscriptLineData(id = it + 1L, segmentId = 1, startAt = it * minute, endAt = it * minute + 1000,
+            text = "第${it}句", speakerTag = "0") }
+        val users = mutableListOf<String>()
+        val generator = TopicBlockGenerator({ "提取 events items" }, { skill to "整理会议" }, { system, user ->
+            users += user
+            when {
+                system.contains("提取 events") -> """{"events":[{"from":1,"to":2,"title":"讨论","summary":"定了方案","points":["方案"]}],"items":[]}"""
+                user.startsWith("专题：") || user.contains("上一份回答") -> "抱歉，无法完成"
+                else -> """{"cards":[{"title":"方案讨论","summary":"定了方案","values":{"Text":"方案","Paragraph":"采用甲方案","Bullets":["比较两案"]},"evidence":["L1"]}]"""
+            }
+        }, { emptyList() }, { 30 * minute }, { TimeZone.UTC }, "涛声")
+        val processor = TopicBlockProcessor(3, MemoryTopicCheckpoints(), generator, { it }, { e ->
+            if (e is IllegalArgumentException) TopicFailure(TopicFailureKind.Format, "格式") else TopicFailure(TopicFailureKind.Temporary, "暂时")
+        }, {}, { 30 * minute }, { (it / minute).toString() })
+        val run = processor.run(g, lines, listOf(TopicBlockSegment(1, 0, 20 * minute, "Done")), { false }, true, { "" })
+        val card = requireNotNull(run.summary?.card)
+        val values = SkillJson.values(app.resound.net.Obj(card.valuesJson))
+        assertEquals("方案", values["topic"]?.text)
+        assertEquals("采用甲方案", values["conclusion"]?.text)
+        assertEquals(listOf("比较两案"), values["points"]?.items)
+        val summaryInput = users.first { it.startsWith("专题：") }
+        assertFalse(summaryInput.contains("\"items\":[]")); assertFalse(summaryInput.contains("\"rating\""))
+    }
+}

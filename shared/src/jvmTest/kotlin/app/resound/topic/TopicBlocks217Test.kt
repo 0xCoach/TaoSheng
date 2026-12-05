@@ -138,6 +138,7 @@ class TopicBlocks217Test {
         try { f.run(group(), speech()); fail() } catch (e: TopicStalledException) {
             assertTrue(e.message!!.contains("30 分钟"))
         }
-        assertEquals(1, f.calls.size)
+        // 同时在跑的块各发了一次请求，超时后不再继续发。
+        assertEquals(TopicBlockProcessor.PARALLEL, f.calls.size)
     }
 }

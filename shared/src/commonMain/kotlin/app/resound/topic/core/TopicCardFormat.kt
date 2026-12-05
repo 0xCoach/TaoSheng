@@ -1,0 +1,201 @@
+package app.resound.topic.core
+
+import app.resound.skills.FieldType
+import app.resound.skills.FieldValue
+import app.resound.skills.SkillField
+import kotlinx.serialization.json.*
+
+/**
+ * 专题卡片的格式只有一种：交给模型看的、要求模型写的、本地解析的都是这一种。
+ * 模型常见的偏差（少收尾括号、一次写几张卡、用类型名或中文名当键、值的形状不对）都在本地修好，
+ * 不再为格式问题多请求模型。只修包装和结构，不新增内容。
+ */
+object TopicCardFormat {
+    private val json = Json { isLenient = false }
+
+    /** 模型要按这个结构输出；只给结构，不给内容。 */
+    fun skeleton(fields: List<SkillField>): String = buildJsonObject {
+        putJsonArray("cards") { addJsonObject {
+            put("title", "…"); put("summary", "…")
+            put("values", buildJsonObject { fields.forEach { put(it.key, shape(it.type)) } })
+            putJsonArray("evidence") { add("L行号") }
+        } }
+    }.toString()
+
+    private fun shape(type: FieldType): JsonElement = when (type) {
+        FieldType.Text, FieldType.Paragraph -> JsonPrimitive("…")
+        FieldType.Bullets, FieldType.Tags -> buildJsonArray { add("…") }
+        FieldType.Checklist -> buildJsonObject { putJsonArray("items") { add("…") }; putJsonArray("checked") { add(false) } }
+        FieldType.Quotes -> buildJsonArray { add("L行号") }
+        FieldType.Number -> buildJsonObject { put("number", 1); put("unit", "…") }
+        FieldType.Rating -> JsonPrimitive(3)
+    }
+
+    /** 已解析的字段值转回模型输出用的形状；原话引用由本地合并，不交给模型。 */
+    fun output(fields: List<SkillField>, values: Map<String, FieldValue>): JsonObject = buildJsonObject {
+        for (field in fields) {
+            val v = values[field.key] ?: continue
+            when (field.type) {
+                FieldType.Text, FieldType.Paragraph -> v.text?.takeIf { it.isNotBlank() }?.let { put(field.key, it) }
+                FieldType.Bullets, FieldType.Tags -> if (v.items.isNotEmpty()) put(field.key, JsonArray(v.items.map(::JsonPrimitive)))
+                FieldType.Checklist -> if (v.items.isNotEmpty()) put(field.key, buildJsonObject {
+                    put("items", JsonArray(v.items.map(::JsonPrimitive)))
+                    put("checked", JsonArray(v.items.indices.map { JsonPrimitive(v.checked.getOrElse(it) { false }) }))
+                })
+                FieldType.Number -> v.number?.let { n -> put(field.key, buildJsonObject { put("number", n); v.unit?.let { put("unit", it) } }) }
+                FieldType.Rating -> v.rating?.let { put(field.key, it) }
+                FieldType.Quotes -> Unit
+            }
+        }
+    }
+
+    /**
+     * 把模型的回答整理成恰好一张、键与形状都符合字段表的卡；拿不出任何内容才算格式错误（抛 IllegalArgumentException）。
+     * [fallbackTitle] 只在模型没写标题时使用。
+     */
+    fun normalize(raw: String, fields: List<SkillField>, fallbackTitle: String): String {
+        val root = json.parseToJsonElement(TopicJsonRepair.repair(raw)) as? JsonObject ?: throw IllegalArgumentException("不是 JSON 对象")
+        val cards = when (val c = root["cards"]) {
+            is JsonArray -> c.mapNotNull { it as? JsonObject }
+            is JsonObject -> listOf(c)
+            else -> if (root.containsKey("values")) listOf(root) else emptyList()
+        }
+        require(cards.isNotEmpty()) { "没有卡片" }
+        val values = cards.map { values(it["values"] as? JsonObject ?: JsonObject(emptyMap()), fields) }
+        val merged = linkedMapOf<String, JsonElement>()
+        for (field in fields) {
+            val parts = values.mapNotNull { it[field.key] }
+            if (parts.isEmpty()) continue
+            merged[field.key] = when (field.type) {
+                FieldType.Text -> JsonPrimitive(parts.map { it.jsonPrimitive.content }.distinct().joinToString("；"))
+                FieldType.Paragraph -> JsonPrimitive(parts.map { it.jsonPrimitive.content }.distinct().joinToString("\n\n"))
+                FieldType.Bullets, FieldType.Tags, FieldType.Quotes -> JsonArray(parts.flatMap { it.jsonArray }.distinct())
+                FieldType.Checklist -> {
+                    val items = parts.flatMap { it.jsonObject["items"]!!.jsonArray }.distinct()
+                    buildJsonObject { put("items", JsonArray(items)); put("checked", JsonArray(items.map { JsonPrimitive(false) })) }
+                }
+                FieldType.Number, FieldType.Rating -> parts.first()
+            }
+        }
+        fun text(card: JsonObject, key: String) = (card[key] as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
+        val title = cards.firstNotNullOfOrNull { text(it, "title") }
+            ?: fields.firstOrNull { it.type == FieldType.Text }?.let { (merged[it.key] as? JsonPrimitive)?.content } ?: fallbackTitle
+        val summary = cards.mapNotNull { text(it, "summary") }.distinct().joinToString("\n")
+        // 模型自己一点内容都没给（没有字段、标题和摘要）才算不合格。
+        require(merged.isNotEmpty() || summary.isNotBlank() || cards.any { text(it, "title") != null }) { "卡片没有内容" }
+        // 必填项缺了用标题、摘要补，不因此丢掉整张卡。
+        for (field in fields.filter { it.required && it.key !in merged }) {
+            val filler = summary.ifBlank { title }
+            when (field.type) {
+                FieldType.Text -> merged[field.key] = JsonPrimitive(title)
+                FieldType.Paragraph -> merged[field.key] = JsonPrimitive(filler)
+                FieldType.Bullets, FieldType.Tags -> merged[field.key] = buildJsonArray { add(filler) }
+                FieldType.Checklist -> merged[field.key] = buildJsonObject { putJsonArray("items") { add(filler) }; putJsonArray("checked") { add(false) } }
+                else -> Unit
+            }
+        }
+        val evidence = cards.flatMap { (it["evidence"] as? JsonArray).orEmpty().mapNotNull(::lineRef) }.distinct()
+        return buildJsonObject {
+            putJsonArray("cards") { addJsonObject {
+                put("entity", "topic"); put("title", title); put("summary", summary)
+                put("at", "00:00"); put("end", JsonNull)
+                put("values", JsonObject(merged)); put("evidence", JsonArray(evidence))
+            } }
+        }.toString()
+    }
+
+    /** 按字段表找每一项：键 → 不分大小写的键 → 中文名 → 类型名（含复数），各取一次。 */
+    private fun values(raw: JsonObject, fields: List<SkillField>): Map<String, JsonElement> {
+        val left = raw.toMutableMap()
+        fun take(match: (String) -> Boolean): JsonElement? = left.keys.firstOrNull(match)?.let { left.remove(it) }
+        val found = linkedMapOf<String, JsonElement>()
+        for (pass in 0..2) for (field in fields) {
+            if (field.key in found) continue
+            val hit = when (pass) {
+                0 -> take { it == field.key }
+                1 -> take { it.equals(field.key, true) || it.trim() == field.label }
+                else -> take { it.removeSuffix("s").equals(field.type.name, true) || it.equals(field.type.name, true) }
+            }
+            hit?.let { value(it, field.type) }?.let { found[field.key] = it }
+        }
+        return found
+    }
+
+    private fun strings(raw: JsonElement?): List<String> = when (raw) {
+        null, JsonNull -> emptyList()
+        is JsonArray -> raw.flatMap { strings(it) }
+        is JsonObject -> listOf("text", "content", "items").flatMap { strings(raw[it]) }
+        is JsonPrimitive -> if (!raw.isString) listOf(raw.content) else raw.content.lines()
+            .map { it.trim().removePrefix("-").removePrefix("•").removePrefix("*").trim() }.filter { it.isNotEmpty() }
+    }
+
+    private fun value(raw: JsonElement, type: FieldType): JsonElement? = when (type) {
+        FieldType.Text, FieldType.Paragraph -> {
+            val text = when (raw) {
+                is JsonPrimitive -> if (raw is JsonNull) "" else raw.content.trim()
+                else -> strings(raw).joinToString(if (type == FieldType.Text) "；" else "\n")
+            }
+            text.takeIf { it.isNotEmpty() }?.let(::JsonPrimitive)
+        }
+        FieldType.Bullets, FieldType.Tags -> strings(raw).distinct().takeIf { it.isNotEmpty() }?.let { JsonArray(it.map(::JsonPrimitive)) }
+        FieldType.Checklist -> strings(raw).distinct().takeIf { it.isNotEmpty() }?.let { items -> buildJsonObject {
+            put("items", JsonArray(items.map(::JsonPrimitive)))
+            val checked = ((raw as? JsonObject)?.get("checked") as? JsonArray).orEmpty()
+            put("checked", JsonArray(items.indices.map { JsonPrimitive((checked.getOrNull(it) as? JsonPrimitive)?.booleanOrNull ?: false) }))
+        } }
+        FieldType.Quotes -> (raw as? JsonArray).orEmpty().mapNotNull(::lineRef).distinct().takeIf { it.isNotEmpty() }?.let { JsonArray(it) }
+        FieldType.Number -> raw as? JsonObject ?: (raw as? JsonPrimitive)?.doubleOrNull?.let { buildJsonObject { put("number", it) } }
+        FieldType.Rating -> (raw as? JsonPrimitive)?.doubleOrNull?.let { JsonPrimitive(it.toInt()) }
+    }
+
+    private fun lineRef(raw: JsonElement): JsonPrimitive? = when (raw) {
+        is JsonObject -> raw["lineId"]?.let(::lineRef)
+        is JsonPrimitive -> raw.content.trim().removePrefix("[").removeSuffix("]").let { s ->
+            val id = s.removePrefix("L").removePrefix("l"); if (id.toLongOrNull() != null) JsonPrimitive("L$id") else null
+        }
+        else -> null
+    }
+}
+
+/**
+ * 修正模型回答的收尾：补上漏掉的引号和括号，把写错类型的收尾括号换成应有的那个，去掉 JSON 前后多出来的文字。
+ * 只动结构符号，不改内容；修不好就原样返回。
+ */
+object TopicJsonRepair {
+    private fun valid(text: String) = runCatching { Json.parseToJsonElement(text) }.isSuccess
+    fun repair(raw: String): String {
+        val text = raw.trim()
+        if (valid(text)) return text
+        val start = text.indexOfFirst { it == '{' || it == '[' }
+        if (start < 0) return text
+        val stack = ArrayDeque<Char>()
+        val out = StringBuilder()
+        var inString = false; var escaped = false
+        for (i in start until text.length) {
+            val ch = text[i]
+            if (inString) {
+                out.append(ch)
+                when { escaped -> escaped = false; ch == '\\' -> escaped = true; ch == '"' -> inString = false }
+                continue
+            }
+            when (ch) {
+                '"' -> { inString = true; out.append(ch) }
+                '{' -> { stack.addLast('}'); out.append(ch) }
+                '[' -> { stack.addLast(']'); out.append(ch) }
+                '}', ']' -> {
+                    if (stack.isEmpty()) break
+                    out.append(stack.removeLast())
+                }
+                else -> out.append(ch)
+            }
+            if (stack.isEmpty()) break
+        }
+        var body = out.toString().trimEnd()
+        if (stack.isNotEmpty()) {
+            // 只补“内容已写完、只差收尾”的情况；断在字符串里、逗号冒号后或刚开括号，说明回答没写完，补上会悄悄丢内容。
+            if (inString || body.last() in "{[,:") return text
+            while (stack.isNotEmpty()) body += stack.removeLast()
+        }
+        return if (valid(body)) body else text
+    }
+}

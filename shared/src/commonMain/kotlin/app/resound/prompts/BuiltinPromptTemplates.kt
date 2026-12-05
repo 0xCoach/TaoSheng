@@ -130,8 +130,10 @@ object BuiltinPromptTemplates {
         template("topic.card_suffix",
             """
             |
-            |必须恰好输出一张 cards，不可空卡。只整理本块资料；前情仅供理解，不要提取。保留决定、约定、行动及依据，不新增事实。
-            """.trimMargin()),
+            |必须恰好输出一张卡，不可空卡。只整理本块资料；前情仅供理解，不要提取。保留决定、约定、行动及依据，不新增事实。
+            |values 的键只用字段表第一列的英文键，不用类型名或中文名作键；可选项没有内容就省略。按下面的结构输出完整 JSON（… 处换成内容）：
+            |{{SKELETON}}
+            """.trimMargin(), "SKELETON"),
         template("topic.digest_user",
             """
             |{{HEADER}}

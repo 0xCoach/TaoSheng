@@ -39,16 +39,18 @@ class TopicBlockGenerator(
         // 不能因此丢卡，引用随后由 TopicFactMerge 从各分块合并回来。
         val skill = summaryTemplate(kind).first.let { s -> if (lines.isNotEmpty()) s else
             s.copy(fields = s.fields.map { if (it.type == FieldType.Quotes) it.copy(required = false) else it }) }
-        val json = Obj(text)
-        require(json.getJSONArray("cards").length() == 1)
-        json.getJSONArray("cards").getJSONObject(0).put("at", "00:00").put("end", Obj.NULL).put("entity", "topic:${g.row.id}")
+        // 先在本地把回答整理成一张合格的卡（补收尾、合并多张、对上键名），再按原规则解析。
+        val json = Obj(TopicCardFormat.normalize(text, skill.fields, g.row.name ?: kind.title))
+        json.getJSONArray("cards").getJSONObject(0).put("entity", "topic:${g.row.id}")
         return SkillOutput.parse(json.toString(), skill, date(g.spans.first().startAt),
             SkillInput("", lines.associateBy { "L${it.id}" }), now(), true).rows.singleOrNull()
-            // 卡被规则过滤（必填项为空、缺标题等）属于模型回答不合格，交给格式重试，不能落成“本地处理未完成”。
+            // 本地补救后仍拿不出卡属于模型回答不合格，交给格式处理，不能落成“本地处理未完成”。
             ?: throw SkillFormatException()
     }
+    // 专题每次只要一张卡：字段表之外再给出具体键名的结构，避免“最多几张”“类型名当键”之类的误读。
     private fun summarySystem(kind: TopicKind, g: TopicGroup): String = summaryTemplate(kind).let { (skill, instructions) ->
-        SkillPrompt.system(skill, instructions, date(g.spans.first().startAt), appName) + BuiltinPromptTemplates.render("topic.card_suffix")
+        SkillPrompt.system(skill.copy(maxCardsPerDay = 1), instructions, date(g.spans.first().startAt), appName) +
+            BuiltinPromptTemplates.render("topic.card_suffix", "SKELETON" to TopicCardFormat.skeleton(skill.fields))
     }
     suspend fun block(g: TopicGroup, lines: List<TranscriptLineData>, previous: List<TranscriptLineData>,
         todoContext: String, extra: String, unseparated: Set<Long>, session: TopicProcessingSession): TopicBlockResult {
@@ -102,7 +104,9 @@ class TopicBlockGenerator(
         val chunks = when (kind) {
             TopicKind.Normal -> results.map { it.events.joinToString("\n") { e -> e.summary + "\n" + e.points.joinToString("\n") } }
             TopicKind.Script -> results.map { Obj().put("organized", it.organized.joinToString("\n\n")).put("verbatim", it.verbatim.joinToString("\n\n")).toString() }
-            else -> leaves.map { Obj().put("title", it.title).put("summary", it.summary).put("values", Obj(it.valuesJson)).toString() }
+            // 交给模型的分块卡用和它要写的同一种格式；内部存储格式（text/items/quotes 对象）会被模型照抄回来。
+            else -> leaves.map { Obj().put("title", it.title).put("summary", it.summary).put("values",
+                Obj(TopicCardFormat.output(summaryTemplate(kind).first.fields, SkillJson.values(Obj(it.valuesJson))).toString())).toString() }
         }.filter { it.isNotBlank() }
         val system = when (kind) {
             TopicKind.Normal -> NORMAL_SUMMARY
@@ -120,24 +124,31 @@ class TopicBlockGenerator(
         fun long(level: List<String>) = level.size > 6 && level.sumOf { it.length } > TopicBlocks.SUMMARY_CHARS
         // 进度按预计调用次数显示：第一层分组数 + 最后一次合成（更长的会议可能再多一层）。
         session.phase("汇总纪要", if (long(chunks)) TopicBlocks.summaryGroups(chunks) { it }.count { it.size > 1 } + 1 else 1)
-        val raw = if (chunks.isEmpty()) null else {
+        // 汇总回答不合格或被拒收时不让整场失败：退回由各块结果在本地拼出纪要。网络等暂时故障照常上抛，稍后再试。
+        val raw = if (chunks.isEmpty()) null else try {
             // 小于 12000 字一次；超长按字数装满一组（约 12000 字）再合并，逐层收敛，避免无界上下文。
             var level = chunks
             while (long(level)) {
                 level = TopicBlocks.summaryGroups(level) { it }.map { if (it.size == 1) it.single() else ask(it).also { session.advance() } }
             }
             ask(level)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            if (session.kind(e) !in setOf(TopicFailureKind.Format, TopicFailureKind.Capacity)) throw e
+            app.resound.diagnostics.FailureNotes.record("topic/core/TopicBlockGenerator:summary-local", e)
+            null
         }
         val suffix = missing.takeIf { it.isNotBlank() }?.let { "\n\n未整理时段：\n$it" }.orEmpty()
         val summary = when (kind) {
-            TopicKind.Normal -> TopicBlockSummary((raw?.let { Obj(it).getString("summary") } ?: "这段专题没有可用的转写原话") + suffix)
+            TopicKind.Normal -> TopicBlockSummary((raw?.let { Obj(it).getString("summary") }
+                ?: chunks.joinToString("\n\n").ifBlank { "这段专题没有可用的转写原话" }) + suffix)
             TopicKind.Script -> {
                 // 原话版由分块原样拼接，禁止汇总丢失原话；整理版使用汇总结果。
                 val card = TopicGenerationRules.scriptCard(g, raw?.let { listOf(TopicGenerationRules.parseScript(it).first) } ?: results.flatMap { it.organized }, results.flatMap { it.verbatim }, results.flatMap { it.lineIds }, now)
                 TopicBlockSummary(card.summary + suffix, card.copy(summary = card.summary + suffix))
             }
             else -> {
-                val card = raw?.let { parseCard(it, kind, g, emptyList()) } ?: emptyCard(g, kind)
+                val card = raw?.let { parseCard(it, kind, g, emptyList()) } ?: localCard(g, kind, leaves)
                 val fields = summaryTemplate(kind).first.fields
                 val merged = TopicFactMerge.values(fields, SkillJson.values(Obj(card.valuesJson)), leaves.map { SkillJson.values(Obj(it.valuesJson)) })
                 val complete = card.copy(at = g.spans.minOf { it.startAt }, endAt = g.spans.maxOf { it.endAt!! }, entity = "topic:${g.row.id}",
@@ -148,6 +159,18 @@ class TopicBlockGenerator(
         }
         session.advance()
         return summary
+    }
+    /** 汇总失败时用各块卡在本地合成：标题取第一块，摘要按时间拼接；字段由调用处的 TopicFactMerge 合并。 */
+    private fun localCard(g: TopicGroup, kind: TopicKind, leaves: List<SkillCardData>): SkillCardData {
+        if (leaves.isEmpty()) return emptyCard(g, kind)
+        val fields = summaryTemplate(kind).first.fields
+        val parsed = leaves.map { SkillJson.values(Obj(it.valuesJson)) }
+        // 单行的主题类字段取第一块；段落、列表、原话由调用处与各块合并。
+        val texts = fields.filter { it.type == FieldType.Text }
+            .associate { f -> f.key to FieldValue(text = parsed.firstNotNullOfOrNull { it[f.key]?.text }) }
+        return emptyCard(g, kind).copy(title = g.row.name ?: leaves.first().title,
+            summary = leaves.map { it.summary }.filter { it.isNotBlank() }.distinct().joinToString("\n"),
+            valuesJson = SkillJson.values(texts).toString(), manual = true)
     }
     private fun emptyCard(g: TopicGroup, kind: TopicKind): SkillCardData {
         val skill = summaryTemplate(kind).first

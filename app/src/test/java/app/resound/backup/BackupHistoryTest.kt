@@ -183,6 +183,184 @@ class BackupHistoryTest {
         } finally { BackupScheduler(context).cancel() }
     }
 
+    @Test fun encryptedResumeSurvivesTwoLimitsAndRestoreContinuesAtInterruptedGet() {
+        webDavPause = {}
+        val mock = BackupWebDavDispatcher()
+        MockWebServer().use { server ->
+            server.dispatcher = mock
+            server.start()
+            val client = WebDavClient(BackupConfig(server.url("/dav/").toString()), "", "test", "test")
+            fun run(pass: String?) {
+                time += 1000
+                store = client.volumes()
+                HistoryVolumes.sync(context, db, store, work(), pass, now = time,
+                    pending = PendingWebDavBackup(File(root, "pending"), "mock", pass))
+            }
+            run(null)
+            val first = HistoryVolumes.list(store).single()
+            edit("encrypted")
+            for (i in 1..2) {
+                var uploads = 0
+                mock.reject = { it.method == "PUT" && "/objects/" in it.path!! && ++uploads > 1 }
+                assertTrue(runCatching { run("secret") }.exceptionOrNull() is WebDavRateLimit)
+                mock.reject = { false }
+                assertEquals(first, HistoryVolumes.list(store).single())
+                assertEquals("before", title(restored(first.name)))
+            }
+            val completed = mock.paths().filter { "/objects/" in it }.toSet()
+            mock.requests.clear()
+            run("secret")
+            assertTrue(mock.requests.none { it.method == "PUT" && it.path in completed })
+            val newest = HistoryVolumes.list(store).first()
+            val seen = mutableListOf<String>()
+            var paused = 0
+            mock.reject = {
+                if (it.method == "GET" && "/objects/" in it.path!!) seen.add(it.path!!)
+                seen.size >= 2 && paused == 0
+            }
+            store = client.forRestore { paused++ }.volumes()
+            assertEquals("encrypted", title(restored(newest.name, "secret")))
+            assertEquals(1, paused)
+            assertEquals(1, seen.count { it == seen.first() })
+        }
+    }
+
+    @Test fun incompleteObjectsAreVerifiedAndRepairedBeforePublication() {
+        webDavPause = {}
+        val mock = BackupWebDavDispatcher()
+        MockWebServer().use { server ->
+            server.dispatcher = mock
+            server.start()
+            val client = WebDavClient(BackupConfig(server.url("/dav/").toString()), "", "test", "test")
+            fun syncDav() = HistoryVolumes.sync(context, db, client.volumes(), work(), null, now = ++time,
+                pending = PendingWebDavBackup(File(root, "pending"), "mock"))
+            mock.reject = { it.method == "PUT" && "/history/" in it.path!! }
+            assertTrue(runCatching { syncDav() }.exceptionOrNull() is WebDavRateLimit)
+            val objects = mock.paths().filter { "/objects/" in it }
+            mock.damage(objects[0])
+            mock.damage(objects[1], truncate = true)
+            mock.reject = { false }
+            mock.requests.clear()
+            syncDav()
+            assertEquals(objects.take(2).toSet(), mock.requests.filter { it.method == "PUT" && it.path in objects }.map { it.path }.toSet())
+            store = client.volumes()
+            val newest = HistoryVolumes.list(store).first()
+            assertEquals("before", title(restored(newest.name)))
+            val refs = JSONObject(mock.read("/dav/${WebDavClient.FOLDER}/${newest.name}").decodeToString()).getJSONArray("refs")
+            val day = (0 until refs.length()).map(refs::getJSONObject).first { it.getString("logical").startsWith("days/") }
+            mock.damage("/dav/${WebDavClient.FOLDER}/" + day.getString("path"))
+            assertTrue(runCatching {
+                BackupRestore.restoreVolumes(context, store, db, null, null, { fail() }, { fail() }, newest.name)
+            }.exceptionOrNull() is BackupFailure)
+            assertFalse(File(context.noBackupFilesDir,"backup-restore").exists())
+            syncDav()
+            assertEquals("before", title(restored(newest.name)))
+        }
+    }
+
+    @Test fun changedDestinationPassphraseAndExpiredBatchCannotPublishOldSnapshot() {
+        webDavPause = {}
+        for (reason in listOf("destination", "passphrase", "age")) {
+            val mock = BackupWebDavDispatcher()
+            MockWebServer().use { server ->
+                server.dispatcher = mock
+                server.start()
+                val client = WebDavClient(BackupConfig(server.url("/dav/").toString()), "", "test", "test")
+                fun upload(destination: String, pass: String) {
+                    store = client.volumes()
+                    HistoryVolumes.sync(context, db, store, work(), pass, now = ++time,
+                        pending = PendingWebDavBackup(File(root, "pending-$reason"), destination, pass))
+                }
+                mock.reject = { it.method == "PUT" && "/history/" in it.path!! }
+                assertTrue(runCatching { upload("old", "old-key") }.exceptionOrNull() is WebDavRateLimit)
+                val orphaned = mock.paths().filter { "/objects/" in it }.toSet()
+                mock.reject = { false }
+                if (reason == "age") time += 8 * 86400000L
+                val key = if (reason == "passphrase") "new-key" else "old-key"
+                upload(if (reason == "destination") "new" else "old", key)
+                val point = HistoryVolumes.list(store).single()
+                val manifest = JSONObject(mock.read("/dav/${WebDavClient.FOLDER}/${point.name}").decodeToString())
+                val refs = manifest.getJSONArray("refs")
+                assertTrue((0 until refs.length()).none {
+                    "/dav/${WebDavClient.FOLDER}/" + refs.getJSONObject(it).getString("path") in orphaned
+                })
+                assertEquals("before", title(restored(point.name, key)))
+            }
+        }
+    }
+
+    @Test fun weeklyLimitLeavesMarkerDueAndResumesOnlyUnreferencedDeletes() {
+        webDavPause = {}
+        val mock = BackupWebDavDispatcher()
+        MockWebServer().use { server ->
+            server.dispatcher = mock
+            server.start()
+            val client = WebDavClient(BackupConfig(server.url("/dav/").toString()), "", "test", "test")
+            fun syncDav() {
+                store = client.volumes()
+                HistoryVolumes.sync(context, db, store, work(), null, now = ++time,
+                    pending = PendingWebDavBackup(File(root, "pending"), "mock"))
+            }
+            syncDav()
+            val first = HistoryVolumes.list(store).single()
+            val orphan = File(work(), "orphan")
+            val paths = (1..3).map {
+                orphan.writeText("orphan-$it")
+                "objects/${BackupArchive.sha(orphan)}.bin".also { path -> store.put(path, orphan) }
+            }
+            time += 7 * 86400000L
+            var deletes = 0
+            mock.reject = { it.method == "DELETE" && "/objects/" in it.path!! && ++deletes > 1 }
+            syncDav()
+            assertEquals(2, paths.count(store::exists))
+            mock.reject = { it.method == "MOVE" && it.getHeader("Destination")?.endsWith(HistoryVolumes.GC_MARKER) == true }
+            syncDav()
+            assertTrue(paths.none(store::exists))
+            mock.requests.clear()
+            syncDav()
+            assertTrue(mock.requests.none { it.method == "MOVE" && it.getHeader("Destination")?.endsWith(HistoryVolumes.GC_MARKER) == true })
+            assertEquals("before", title(restored(first.name)))
+        }
+    }
+
+    @Test fun webDavRequestBudgetForFirstDailyAndWeeklyBackups() {
+        for (day in 2 until 700) add(day.toLong()+1, time-day*86400000L, "day-$day")
+        val dispatcher = BackupWebDavDispatcher().apply { conflictOnOverwrite = true }
+        MockWebServer().use { server ->
+            server.dispatcher = dispatcher
+            server.start()
+            fun backup(keep: Int = 7): Int {
+                dispatcher.requests.clear()
+                val client = WebDavClient(BackupConfig(server.url("/dav/").toString()), "", "test", "test")
+                client.ensureDirectory()
+                store = client.volumes()
+                time += 1000
+                HistoryVolumes.sync(context, db, store, work(), null, keep = keep, now = time,
+                    pending = PendingWebDavBackup(File(root, "pending"), "mock"))
+                println("WebDAV requests " + dispatcher.requests.groupingBy { it.method }.eachCount())
+                return dispatcher.requests.size
+            }
+            val first = backup()
+            val count = dispatcher.paths().count { "/objects/" in it }
+            val objectWrites = dispatcher.requests.filter { "/objects/" in it.path!! && it.method == "PUT" }
+            assertEquals(count, objectWrites.size)
+            assertEquals(count, objectWrites.map { it.path }.distinct().size)
+            edit("daily")
+            val daily = backup()
+            time += 7 * 86400000L
+            val weekly = backup()
+            val marker = "/dav/${WebDavClient.FOLDER}/${HistoryVolumes.GC_MARKER}"
+            assertEquals(time, JSONObject(dispatcher.read(marker).decodeToString()).getLong("completed"))
+            println("objects=$count first=$first daily=$daily weekly=$weekly")
+            assertEquals(701, count)
+            assertTrue("first=$first", first <= count + 20)
+            assertTrue("daily=$daily", daily <= 15)
+            db.testSql.execSQL("UPDATE ask_conversations SET title='two days' WHERE id IN (1,2)")
+            val twoDays = backup(keep = 3)
+            assertTrue("twoDays=$twoDays", twoDays <= 15)
+        }
+    }
+
     @Test fun webDavImmutableObjectsAndCheckpointListingRestoreBothVersions() {
         val objects=mutableMapOf<String,ByteArray>()
         val server=MockWebServer()

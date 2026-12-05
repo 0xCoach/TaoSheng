@@ -136,35 +136,20 @@ class LocalBackupTest {
 
     @Test fun cloudArchiveCanBeImportedAndCloudFailureDoesNotBlockLocal() = runBlocking {
         val server = MockWebServer().apply { start() }
-        var uploaded: ByteArray? = null
-        var fail = true
-        val objects = mutableMapOf<String,ByteArray>()
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse {
-                val path = request.requestUrl!!.encodedPath
-                return when {
-                    fail -> MockResponse().setResponseCode(503)
-                    request.method == "GET" -> objects[path]?.let { MockResponse().setBody(okio.Buffer().write(it)) } ?: MockResponse().setResponseCode(404)
-                    request.method == "HEAD" -> MockResponse().setResponseCode(if(path in objects) 200 else 404)
-                    request.method == "PROPFIND" -> MockResponse().setResponseCode(207).setBody("<d:multistatus xmlns:d='DAV:'/>")
-                    request.method == "PUT" -> { uploaded=request.body.readByteArray();objects[path]=uploaded!!;MockResponse().setResponseCode(201) }
-                    request.method == "MOVE" -> { objects[java.net.URI(request.getHeader("Destination")!!).rawPath]=objects.remove(path)!!;MockResponse().setResponseCode(201) }
-                    request.method == "DELETE" -> { objects.remove(path);MockResponse().setResponseCode(204) }
-                    else -> MockResponse().setResponseCode(204)
-                }
-            }
-        }
+        val remote = BackupWebDavDispatcher()
+        remote.reject = { true }
+        server.dispatcher = remote
         try {
             val cloud = newRepository { WebDavClient(BackupConfig(server.url("/dav/").toString()), "回响", "test@example.com", "test") }
             cloud.setEnabled(true); cloud.setLocalFolder(tree); cloud.setLocalAuto(true)
             assertTrue(cloud.runBackup(true))
             assertFalse(cloud.runLocalBackup(true)); assertNotNull(cloud.local.value.lastAt)
             assertNotNull(cloud.state.value.lastError); assertNull(cloud.local.value.lastError)
-            fail = false; revoked = true
+            remote.reject = { false }; revoked = true
             cloud.runLocalBackup(true)
             assertFalse(cloud.runBackup(true)); assertNotNull(cloud.state.value.lastBackupAt)
             assertEquals(LocalBackupFiles.INACCESSIBLE, cloud.local.value.lastError)
-            assertNotNull(uploaded)
+            assertTrue(remote.paths().any { "/objects/" in it })
             val imported = File(root, "from-cloud.zip")
             assertTrue(cloud.exportTo(Uri.fromFile(imported)).isSuccess)
             assertTrue(cloud.restoreFrom(Uri.fromFile(imported)).isSuccess)

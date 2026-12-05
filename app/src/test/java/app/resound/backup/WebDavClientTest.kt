@@ -50,16 +50,38 @@ class WebDavClientTest {
         client.ensureDirectory()
         assertEquals("PROPFIND", server.takeRequest().method); assertEquals("MKCOL", server.takeRequest().method)
     }
-    @Test fun uploadPublishesOnlyAfterPutAndCleansOwnPart() {
-        repeat(3) { server.enqueue(MockResponse().setResponseCode(201)) }
+    @Test fun successfulMoveConsumesPartWithoutDelete() {
+        repeat(2) { server.enqueue(MockResponse().setResponseCode(201)) }
         val file = File.createTempFile("backup", ".zip").apply { writeText("archive") }
         try { client.upload(file, "resound-2026-10-23-0310.zip") } finally { file.delete() }
-        val put = server.takeRequest(); val move = server.takeRequest(); val delete = server.takeRequest()
+        val put = server.takeRequest(); val move = server.takeRequest()
         assertEquals("PUT", put.method); assertEquals("archive", put.body.readUtf8()); assertTrue(put.path!!.endsWith(".part"))
         assertEquals("MOVE", move.method); assertEquals(put.path, move.path); assertEquals("F", move.getHeader("Overwrite"))
         assertTrue(move.getHeader("Destination")!!.endsWith("0310.zip"))
-        assertEquals("DELETE", delete.method); assertEquals(put.path, delete.path)
+        assertEquals(2, server.requestCount)
     }
+    @Test fun replacesDeviceManifestWhenServerRejectsOverwriteMove() {
+        val dav = BackupWebDavDispatcher().apply { conflictOnOverwrite = true }
+        server.dispatcher = dav
+        val store = client.volumes()
+        val name = "device-archives/${"a".repeat(64)}.json"
+        val path = "/dav/${WebDavClient.FOLDER}/$name"
+        val file = File.createTempFile("manifest", ".json")
+        try {
+            store.put(name, file.apply { writeText("""{"version":1}""") })
+            dav.requests.clear()
+            store.put(name, file.apply { writeText("""{"version":2}""") })
+            val requests = dav.requests.toList()
+            assertEquals(listOf("PUT", "MOVE", "HEAD", "DELETE", "MOVE"), requests.map { it.method })
+            assertEquals("T", requests[1].getHeader("Overwrite"))
+            assertEquals(path, requests[3].path)
+            assertEquals("F", requests[4].getHeader("Overwrite"))
+            assertEquals(requests[1].path, requests[4].path)
+            assertEquals(file.readText(), dav.read(path).decodeToString())
+            assertFalse(dav.paths().any { it.endsWith(".part") })
+        } finally { file.delete() }
+    }
+
     @Test fun failedUploadNeverDeletesFormalBackups() {
         server.enqueue(MockResponse().setResponseCode(507)); server.enqueue(MockResponse().setResponseCode(404))
         val file = File.createTempFile("backup", ".zip")
@@ -79,9 +101,9 @@ class WebDavClientTest {
         assertEquals((1..3).map { "10-%02d-0310.zip".format(it) }.toSet(), deleted)
     }
     @Test fun fixedErrorsNeverExposeServerText() {
-        listOf(401 to "账号或应用密码不对", 507 to "坚果云空间不足", 503 to "坚果云服务器暂时出错，稍后自动重试", 429 to "坚果云限流（请求太频繁），稍后自动重试").forEach { (status, expected) ->
-            // 429/503 会重试 3 次，服务端一直拒绝才报错
-            repeat(if (status in setOf(429, 503)) 4 else 1) { server.enqueue(MockResponse().setResponseCode(status).setBody("secret diagnostic password")) }
+        listOf(401 to "账号或应用密码不对", 507 to "坚果云空间不足", 503 to "网盘限制了请求次数", 429 to "网盘限制了请求次数").forEach { (status, expected) ->
+            // 503 短重试一次，429 直接返回。
+            repeat(if (status == 503) 2 else 1) { server.enqueue(MockResponse().setResponseCode(status).setBody("secret diagnostic password")) }
             try { client.list(); fail() } catch (e: Exception) { assertEquals(expected, backupError(e).human) }
         }
         assertEquals("网络不通", backupError(IOException("private detail")).human)

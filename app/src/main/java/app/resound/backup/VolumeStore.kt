@@ -2,7 +2,7 @@ package app.resound.backup
 
 import java.io.File
 
-/** 所有实现只允许访问备份根目录；put 必须原子发布（WebDAV 临时文件再 MOVE，S3 单次 PUT）。 */
+/** 所有实现只允许访问备份根目录；恢复点必须原子发布，对象按内容哈希寻址。 */
 internal interface VolumeStore {
     fun read(path: String, target: File): Boolean
     fun exists(path: String): Boolean
@@ -13,7 +13,7 @@ internal interface VolumeStore {
     fun files(directory: String): List<VolumeFile> = emptyList()
 }
 
-internal data class VolumeFile(val path: String, val bytes: Long, val modifiedAt: Long)
+internal data class VolumeFile(val path: String, val bytes: Long, val modifiedAt: Long, val etag: String? = null)
 
 private val deviceArchive = Regex("device-archives/[a-f0-9]{64}[.](bin|json)")
 private val contentObject = Regex("objects/[a-f0-9]{64}[.]bin")

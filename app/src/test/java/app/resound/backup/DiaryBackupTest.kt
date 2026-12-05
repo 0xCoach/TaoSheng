@@ -79,8 +79,8 @@ class DiaryBackupTest {
             assertEquals(listOf(today.minusDays(1), today, today.minusDays(1), today), dates)
             assertEquals(failureAt, diagnostic.getLong("lastFailureAt", 0))
             val uploads = requests.filter { it.method == "PUT" && WebDavClient.DIARY_FOLDER in it.requestUrl!!.pathSegments }
-            // 服务端 503 时每份先重试 3 次（共 4 次），之后下一晚各成功 1 次
-            val failing = listOf(today.minusDays(1), today).flatMap { d -> List(4) { "$d.md" } }
+            // 服务端 503 时每份短重试一次，之后下一晚各成功 1 次
+            val failing = listOf(today.minusDays(1), today).flatMap { d -> List(2) { "$d.md" } }
             assertEquals(failing + listOf("${today.minusDays(1)}.md", "$today.md"),
                 uploads.map { it.requestUrl!!.pathSegments.last() })
             assertTrue(uploads.all { it.body.clone().readUtf8().startsWith("# 日记 ") })

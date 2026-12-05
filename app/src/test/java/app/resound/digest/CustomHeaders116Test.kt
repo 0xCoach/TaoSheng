@@ -1,5 +1,6 @@
 package app.resound.digest
 
+import app.resound.testing.takeRequestOrFail
 import android.app.Application
 import android.content.Context
 import app.resound.backup.BackupSettings
@@ -76,16 +77,16 @@ class CustomHeaders116Test {
             val preset = LlmPreset("a", "服务", server.url("/v1").toString(), "model")
             server.enqueue(jsonReply())
             client.chatJson(preset, "automatic-key", "JSON", "{}")
-            val first = server.takeRequest()
+            val first = server.takeRequestOrFail()
             assertEquals("/v1/chat/completions", first.path)
             assertEquals("private-value", first.getHeader("X-Token"))
             assertEquals(listOf("Basic custom"), first.headers.values("Authorization"))
             server.enqueue(MockResponse().setBody("data: {\"choices\":[{\"delta\":{\"content\":\"好\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
             client.streamChat(preset, "", JSONArray(), JSONArray(), {}, { _, _ -> })
-            assertEquals("Basic custom", server.takeRequest().getHeader("Authorization"))
+            assertEquals("Basic custom", server.takeRequestOrFail().getHeader("Authorization"))
             server.enqueue(jsonReply())
             client.chatJson(preset.copy(id = "b"), "other-key", "JSON", "{}")
-            val other = server.takeRequest()
+            val other = server.takeRequestOrFail()
             assertNull(other.getHeader("X-Token")); assertEquals("Bearer other-key", other.getHeader("Authorization"))
         }
     }
@@ -111,8 +112,8 @@ class CustomHeaders116Test {
             server.enqueue(MockResponse().setResponseCode(503)); server.enqueue(jsonReply())
             val p = providers.credentials(primary).first
             settings.failover.chat("测试", p, "", "JSON", "{}", { a, b, c, d -> client.chatJson(a, b, c, d) })
-            assertEquals("Basic primary", server.takeRequest().getHeader("Authorization"))
-            val second = server.takeRequest()
+            assertEquals("Basic primary", server.takeRequestOrFail().getHeader("Authorization"))
+            val second = server.takeRequestOrFail()
             assertEquals("/backup/v1/chat/completions", second.path)
             assertEquals("backup-secret", second.getHeader("X-Api-Key")); assertNull(second.getHeader("Authorization"))
             val unreadable = ServiceHeaders({ error("安全区暂时不可读") }, { _, _ -> }, {})
@@ -133,7 +134,7 @@ class CustomHeaders116Test {
                     settings.saveCustom(server.url(if (mode == CustomEndpointMode.Auto) "/" else expected).toString(), "asr", mode)
                     server.enqueue(MockResponse().setBody("""{"text":"你好"}"""))
                     CustomAsrProvider(settings).recognize(AsrAudio(audio, "ogg", 1000), "old-key") {}
-                    val request = server.takeRequest()
+                    val request = server.takeRequestOrFail()
                     assertEquals(expected, request.path); assertEquals("Basic asr", request.getHeader("Authorization"))
                     assertEquals("asr-secret", request.getHeader("X-Token")); assertNull(request.getHeader("X-Api-Key"))
                 }
@@ -157,7 +158,7 @@ class CustomHeaders116Test {
                     headers = { listOf(HeaderEntry("X-Api-Key", "private-value"), HeaderEntry("X-Speaker", "on")) })
                 val result = provider.recognize(AsrAudio(file, "pcm", 200), "old-key") {}
                 assertNull(result.logId)
-                val request = server.takeRequest()
+                val request = server.takeRequestOrFail()
                 assertEquals("private-value", request.getHeader("X-Api-Key")); assertEquals("on", request.getHeader("X-Speaker"))
             } finally { file.delete() }
         }
@@ -168,11 +169,11 @@ class CustomHeaders116Test {
             val headers = listOf(HeaderEntry("Authorization", "Basic model"), HeaderEntry("Accept", "application/custom"))
             server.enqueue(MockResponse().setBody("""{"data":[{"id":"model"}]}"""))
             assertEquals(listOf("model"), fetchRemoteModels(server.url("/v1").toString(), "old", headers = headers).ids)
-            assertEquals("Basic model", server.takeRequest().getHeader("Authorization"))
+            assertEquals("Basic model", server.takeRequestOrFail().getHeader("Authorization"))
             val checker = LlmBalanceChecker(prefs("llm-balance"), providers(LlmClient(), store()), { _, _ -> })
             server.enqueue(MockResponse().setBody("""{"balance":10}"""))
             checker.fetch(BalanceSource(server.url("/balance").toString(), "old", "balance", headers))
-            val request = server.takeRequest()
+            val request = server.takeRequestOrFail()
             assertEquals("Basic model", request.getHeader("Authorization")); assertEquals("application/custom", request.getHeader("Accept"))
         }
     }

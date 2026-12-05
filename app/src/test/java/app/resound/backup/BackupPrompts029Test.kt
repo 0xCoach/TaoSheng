@@ -1,5 +1,6 @@
 package app.resound.backup
 
+import app.resound.testing.takeRequestOrFail
 import app.resound.data.open
 
 import app.resound.data.testSql
@@ -68,8 +69,8 @@ class BackupPrompts029Test {
         server.enqueue(listing(names.reversed() + listOf("2026-09-01.md", "unrelated.zip", names.last() + ".part")))
         repeat(3) { server.enqueue(MockResponse().setResponseCode(204)) }
         assertEquals(30, client.retain(30))
-        assertEquals("PROPFIND", server.takeRequest().method)
-        val deleted = (0..2).map { server.takeRequest().also { assertEquals("DELETE", it.method) }.requestUrl!!.pathSegments.last() }
+        assertEquals("PROPFIND", server.takeRequestOrFail().method)
+        val deleted = (0..2).map { server.takeRequestOrFail().also { assertEquals("DELETE", it.method) }.requestUrl!!.pathSegments.last() }
         assertEquals(names.take(3).toSet(), deleted.toSet())
     }
     @Test fun parsesTimesSizesEncryptionAndRejectsInvalidNames() {
@@ -123,7 +124,7 @@ class BackupPrompts029Test {
                 calls += "close"; db.close()
             }, restartProcess = { calls += "restart" })
         assertEquals(listOf("close", "restart"), calls)
-        assertEquals("GET", server.takeRequest().method)
+        assertEquals("GET", server.takeRequestOrFail().method)
         BackupRestore.applyPending(context)
         assertFalse(File(context.filesDir, "prompts/digest.md").exists())
         val restored = CaptureDatabase.open(context)

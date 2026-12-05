@@ -1,5 +1,6 @@
 package app.resound.backup
 
+import app.resound.testing.takeRequestOrFail
 import app.resound.data.open
 
 import app.resound.data.testSql
@@ -129,8 +130,8 @@ class LocalBackupTest {
             val cloud = newRepository { client }
             assertTrue(cloud.restoreAllFromCloud().isSuccess)
             assertTrue(restarted)
-            server.takeRequest(); server.takeRequest()
-            assertEquals(listOf("dav", WebDavClient.FOLDER, backup.name), server.takeRequest().requestUrl!!.pathSegments)
+            server.takeRequestOrFail(); server.takeRequestOrFail()
+            assertEquals(listOf("dav", WebDavClient.FOLDER, backup.name), server.takeRequestOrFail().requestUrl!!.pathSegments)
         } finally { server.shutdown() }
     }
 

@@ -1,5 +1,6 @@
 package app.resound.update
 
+import app.resound.testing.takeRequestOrFail
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -35,8 +36,8 @@ class UpdateRemoteTest {
             remote(server).download(fixtureManifest().apk, "0.2.11", file, false) {}
             assertArrayEquals(bytes, file.readBytes())
             assertEquals(2, server.requestCount)
-            assertNull(server.takeRequest().getHeader("Range"))
-            val offset = server.takeRequest().getHeader("Range")!!.removePrefix("bytes=").removeSuffix("-").toInt()
+            assertNull(server.takeRequestOrFail().getHeader("Range"))
+            val offset = server.takeRequestOrFail().getHeader("Range")!!.removePrefix("bytes=").removeSuffix("-").toInt()
             assertTrue(offset in 1 until bytes.size)
         }
     }
@@ -53,7 +54,7 @@ class UpdateRemoteTest {
             assertEquals(UPDATE_INTEGRITY_ERROR, error.human)
             assertEquals(2, server.requestCount)
             assertFalse(file.exists())
-            repeat(2) { assertNull(server.takeRequest().getHeader("Range")) }
+            repeat(2) { assertNull(server.takeRequestOrFail().getHeader("Range")) }
         }
     }
 
@@ -87,7 +88,7 @@ class UpdateRemoteTest {
             remote(server).download(fixtureManifest().apk, "0.2.11", file, false) {}
             assertArrayEquals(bytes, file.readBytes())
             assertEquals(1, server.requestCount)
-            val request = server.takeRequest()
+            val request = server.takeRequestOrFail()
             assertEquals("/v0.2.11/TaoSheng-v0.2.11-arm64.apk", request.path)
             assertNull(request.getHeader("Range"))
         }
@@ -102,8 +103,8 @@ class UpdateRemoteTest {
             remote(server).deviceCards({ accepted = true; true }, listOf(server.url("/cards.json").toString()))
             assertTrue(accepted)
             assertEquals(2, server.requestCount)
-            assertEquals("/cards.json", server.takeRequest().path)
-            assertEquals("/cards.json.sig", server.takeRequest().path)
+            assertEquals("/cards.json", server.takeRequestOrFail().path)
+            assertEquals("/cards.json.sig", server.takeRequestOrFail().path)
         }
     }
 }

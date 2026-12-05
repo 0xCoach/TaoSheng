@@ -1,5 +1,6 @@
 package app.resound.digest
 
+import app.resound.testing.takeRequestOrFail
 import app.resound.data.TranscriptLineEntity
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -27,7 +28,7 @@ class DigestBudget088Test {
             val preset = LlmPreset("custom", "audit", server.url("/v1").toString(), "synthetic")
             val reply = client.chatJson(preset, "", "合成", "合成")
             assertEquals(2L, reply.completionTokens)
-            val request = JSONObject(server.takeRequest().body.readUtf8())
+            val request = JSONObject(server.takeRequestOrFail().body.readUtf8())
             assertEquals(LlmClient.MAX_JSON_OUTPUT_TOKENS, request.getInt("max_tokens"))
             assertTrue(runCatching { client.chatJson(preset, "", "x", "x".repeat(LlmInputBudget.inputChars(preset))) }
                 .exceptionOrNull() is LlmInputLimitException)

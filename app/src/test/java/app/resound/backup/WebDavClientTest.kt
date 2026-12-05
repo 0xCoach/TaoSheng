@@ -1,5 +1,6 @@
 package app.resound.backup
 
+import app.resound.testing.takeRequestOrFail
 import okhttp3.Credentials
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -27,7 +28,7 @@ class WebDavClientTest {
         server.enqueue(response("resound-2026-10-23-0310.zip", "foreign.zip", "回响-2026-10-23-0311.zip.part"))
         server.enqueue(MockResponse().setResponseCode(404))
         assertEquals(listOf("resound-2026-10-23-0310.zip"), client.list())
-        val request = server.takeRequest()
+        val request = server.takeRequestOrFail()
         assertEquals("PROPFIND", request.method); assertEquals("1", request.getHeader("Depth"))
         assertEquals(Credentials.basic("me@example.com", "private-password"), request.getHeader("Authorization"))
     }
@@ -48,13 +49,13 @@ class WebDavClientTest {
     @Test fun missingDirectoryIsCreated() {
         server.enqueue(MockResponse().setResponseCode(404)); server.enqueue(MockResponse().setResponseCode(201))
         client.ensureDirectory()
-        assertEquals("PROPFIND", server.takeRequest().method); assertEquals("MKCOL", server.takeRequest().method)
+        assertEquals("PROPFIND", server.takeRequestOrFail().method); assertEquals("MKCOL", server.takeRequestOrFail().method)
     }
     @Test fun successfulMoveConsumesPartWithoutDelete() {
         repeat(2) { server.enqueue(MockResponse().setResponseCode(201)) }
         val file = File.createTempFile("backup", ".zip").apply { writeText("archive") }
         try { client.upload(file, "resound-2026-10-23-0310.zip") } finally { file.delete() }
-        val put = server.takeRequest(); val move = server.takeRequest()
+        val put = server.takeRequestOrFail(); val move = server.takeRequestOrFail()
         assertEquals("PUT", put.method); assertEquals("archive", put.body.readUtf8()); assertTrue(put.path!!.endsWith(".part"))
         assertEquals("MOVE", move.method); assertEquals(put.path, move.path); assertEquals("F", move.getHeader("Overwrite"))
         assertTrue(move.getHeader("Destination")!!.endsWith("0310.zip"))
@@ -88,16 +89,16 @@ class WebDavClientTest {
         try { client.upload(file, "resound-2026-10-23-0310.zip"); fail() }
         catch (e: BackupFailure) { assertEquals("坚果云空间不足", e.human) }
         finally { file.delete() }
-        assertEquals("PUT", server.takeRequest().method)
-        val delete = server.takeRequest(); assertEquals("DELETE", delete.method); assertTrue(delete.path!!.endsWith(".part"))
+        assertEquals("PUT", server.takeRequestOrFail().method)
+        val delete = server.takeRequestOrFail(); assertEquals("DELETE", delete.method); assertTrue(delete.path!!.endsWith(".part"))
         assertEquals(2, server.requestCount)
     }
     @Test fun onlyOldestExcessBackupsAreDeleted() {
         server.enqueue(response(*(1..10).reversed().map { "resound-2026-10-%02d-0310.zip".format(it) }.toTypedArray()))
         repeat(3) { server.enqueue(MockResponse().setResponseCode(204)) }
-        assertEquals(7, client.retain(7)); server.takeRequest()
+        assertEquals(7, client.retain(7)); server.takeRequestOrFail()
         // 删的是最旧的 3 份；先删哪份不重要
-        val deleted = (1..3).map { server.takeRequest().also { r -> assertEquals("DELETE", r.method) }.path!!.takeLast(14) }.toSet()
+        val deleted = (1..3).map { server.takeRequestOrFail().also { r -> assertEquals("DELETE", r.method) }.path!!.takeLast(14) }.toSet()
         assertEquals((1..3).map { "10-%02d-0310.zip".format(it) }.toSet(), deleted)
     }
     @Test fun fixedErrorsNeverExposeServerText() {
@@ -112,8 +113,8 @@ class WebDavClientTest {
     }
     @Test fun writeProbeCreatesAndRemovesTemporaryFile() {
         server.enqueue(response()); server.enqueue(MockResponse().setResponseCode(201)); server.enqueue(MockResponse().setResponseCode(204))
-        client.testWrite(); server.takeRequest()
-        val put = server.takeRequest(); val delete = server.takeRequest()
+        client.testWrite(); server.takeRequestOrFail()
+        val put = server.takeRequestOrFail(); val delete = server.takeRequestOrFail()
         assertEquals("PUT", put.method); assertEquals("DELETE", delete.method); assertEquals(put.path, delete.path)
     }
     @Test fun legacyFolderIsReadOnlyAndRecognitionIgnoresDisplayName() {
@@ -129,7 +130,7 @@ class WebDavClientTest {
             server.enqueue(MockResponse().setBody("legacy archive"))
             renamed.download(legacy, file)
             assertEquals("legacy archive", file.readText())
-            val request = server.takeRequest()
+            val request = server.takeRequestOrFail()
             assertEquals("GET", request.method)
             assertEquals(listOf("dav", "回响备份", legacy), request.requestUrl!!.pathSegments)
             assertEquals(1, server.requestCount)
@@ -146,12 +147,12 @@ class WebDavClientTest {
             "<d:multistatus xmlns:d='DAV:'><d:response><d:href>$href</d:href>" +
                 "<d:status>HTTP/1.1 200 OK</d:status></d:response></d:multistatus>"))
         assertEquals(listOf(recent, legacy, old), client.backups().map { it.name })
-        server.takeRequest(); server.takeRequest()
+        server.takeRequestOrFail(); server.takeRequestOrFail()
         server.enqueue(response(recent, old, legacy))
         server.enqueue(MockResponse().setResponseCode(204))
         assertEquals(1, client.retain(1))
-        assertEquals(listOf("dav", WebDavClient.FOLDER, ""), server.takeRequest().requestUrl!!.pathSegments)
-        val deleted = server.takeRequest()
+        assertEquals(listOf("dav", WebDavClient.FOLDER, ""), server.takeRequestOrFail().requestUrl!!.pathSegments)
+        val deleted = server.takeRequestOrFail()
         assertEquals("DELETE", deleted.method)
         assertEquals(listOf("dav", WebDavClient.FOLDER, old), deleted.requestUrl!!.pathSegments)
         assertEquals(4, server.requestCount)

@@ -1,5 +1,6 @@
 package app.resound.push
 
+import app.resound.testing.takeRequestOrFail
 import android.app.Application
 import app.resound.context.*
 import app.resound.platform.ZoneHistory
@@ -47,7 +48,7 @@ class DayThreadPush200Test {
             runtime.run(1,manual=false,dayFinal=true).getOrThrow()
             assertEquals(7,server.requestCount)
             repeat(7) {
-                val payload=JSONObject(server.takeRequest().body.readUtf8())
+                val payload=JSONObject(server.takeRequestOrFail().body.readUtf8())
                 assertEquals("day_context",payload.getString("type"));assertTrue(LocalDate.parse(payload.getString("date")) < today)
             }
             runtime.run(1,manual=false,dayFinal=true).getOrThrow()

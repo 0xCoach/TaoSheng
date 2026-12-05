@@ -1,5 +1,6 @@
 package app.resound.transcribe
 
+import app.resound.testing.takeRequestOrFail
 import android.content.Context
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -39,7 +40,7 @@ class CustomFullEndpointTest {
                 val reply = CustomAsrProvider(s).recognize(AsrAudio(file, "ogg", 1000), "") {}
                 assertEquals("你好", reply.sentences.single().text)
                 // 原样请求：不补 /v1，也不补 /audio/transcriptions
-                assertEquals("/v1/speech_to_text", server.takeRequest().path)
+                assertEquals("/v1/speech_to_text", server.takeRequestOrFail().path)
             } finally { file.delete() }
         }
     }
@@ -52,7 +53,7 @@ class CustomFullEndpointTest {
             val file = audio(context)
             try {
                 CustomAsrProvider(s).recognize(AsrAudio(file, "ogg", 1000), "") {}
-                assertEquals("/v1/audio/transcriptions", server.takeRequest().path)
+                assertEquals("/v1/audio/transcriptions", server.takeRequestOrFail().path)
             } finally { file.delete() }
         }
     }
@@ -66,11 +67,11 @@ class CustomFullEndpointTest {
             try {
                 val provider = CustomAsrProvider(s) { listOf("涛声") }
                 provider.recognize(AsrAudio(file, "ogg", 1000), "") {}
-                assertFalse(server.takeRequest().body.readUtf8().contains("name=\"prompt\""))
+                assertFalse(server.takeRequestOrFail().body.readUtf8().contains("name=\"prompt\""))
                 server.enqueue(MockResponse().setBody("""{"text":"你好"}"""))
                 s.setCustomPrompt(true)
                 CustomAsrProvider(s) { listOf("涛声") }.recognize(AsrAudio(file, "ogg", 1000), "") {}
-                assertTrue(server.takeRequest().body.readUtf8().contains("name=\"prompt\""))
+                assertTrue(server.takeRequestOrFail().body.readUtf8().contains("name=\"prompt\""))
             } finally { file.delete() }
         }
     }

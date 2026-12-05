@@ -1,5 +1,6 @@
 package app.resound.ask
 
+import app.resound.testing.takeRequestOrFail
 import app.resound.digest.*
 import kotlinx.coroutines.*
 import okhttp3.OkHttpClient
@@ -30,7 +31,7 @@ class AskStreamTest {
             val reply = LlmClient().streamChat(preset(server), "test-only", JSONArray(), JSONArray().put(JSONObject()), { text += it }, { p, c -> usage = p+c })
             assertEquals("原话", text); assertEquals(11L, usage)
             assertEquals(LlmToolCall("call_1", "search_lines", "{\"keywords\":[\"老王\"]}"), reply.calls.single())
-            val request = JSONObject(server.takeRequest().body.readUtf8())
+            val request = JSONObject(server.takeRequestOrFail().body.readUtf8())
             assertTrue(request.getBoolean("stream")); assertTrue(request.getJSONObject("stream_options").getBoolean("include_usage"))
         } finally { server.shutdown() }
     }
@@ -67,7 +68,7 @@ class AskStreamTest {
         try {
             val result = LlmClient().chatJson(preset(server),"fake","系统","问题")
             assertEquals(2L,result.promptTokens)
-            assertEquals("json_object",JSONObject(server.takeRequest().body.readUtf8()).getJSONObject("response_format").getString("type"))
+            assertEquals("json_object",JSONObject(server.takeRequestOrFail().body.readUtf8()).getJSONObject("response_format").getString("type"))
         } finally { server.shutdown() }
     }
 }

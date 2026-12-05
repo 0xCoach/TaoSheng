@@ -1,5 +1,6 @@
 package app.resound.recordings
 
+import app.resound.testing.takeRequestOrFail
 import android.app.Application
 import android.content.*
 import android.database.Cursor
@@ -119,7 +120,7 @@ class RecordingArchive072Test {
             val row = source(1)
             remote.audio("录音/$today/${row.stem}.ogg", row.file)
             remote.text("录音/$today/${row.stem}.txt", row.text)
-            val requests = (1..server.requestCount).map { server.takeRequest() }
+            val requests = (1..server.requestCount).map { server.takeRequestOrFail() }
             assertEquals(listOf("MKCOL", "MKCOL", "MKCOL", "PUT", "PROPFIND", "MOVE", "PUT"), requests.map { it.method })
             assertEquals("OGG-1", requests[3].body.readUtf8())
             for ((code, expected) in listOf(401 to "坚果云账号或应用密码不对", 507 to "坚果云本月上传流量用完了")) {

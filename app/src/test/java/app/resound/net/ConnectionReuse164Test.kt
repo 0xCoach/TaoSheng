@@ -1,5 +1,6 @@
 package app.resound.net
 
+import app.resound.testing.takeRequestOrFail
 import android.app.Application
 import app.resound.digest.LlmClient
 import app.resound.digest.LlmPreset
@@ -26,7 +27,7 @@ class ConnectionReuse164Test {
             val preset = LlmPreset("test", "test", server.url("/v1").toString(), "test")
             LlmClient().chatJson(preset, "first", "s", "u")
             LlmClient().chatJson(preset.copy(baseUrl = server.url("/other/v1").toString()), "second", "s", "u")
-            val first = server.takeRequest(); val second = server.takeRequest()
+            val first = server.takeRequestOrFail(); val second = server.takeRequestOrFail()
             assertEquals(0, first.sequenceNumber); assertEquals(1, second.sequenceNumber)
             assertEquals("Bearer first", first.getHeader("Authorization"))
             assertEquals("Bearer second", second.getHeader("Authorization"))
@@ -72,7 +73,7 @@ class ConnectionReuse164Test {
                 }
             }
             repeat(2) {
-                val request = server.takeRequest()
+                val request = server.takeRequestOrFail()
                 assertNull(request.getHeader("X-Resound-Local-Socket-Route"))
                 assertEquals("custom", request.getHeader("X-Api-Connect-Id"))
             }

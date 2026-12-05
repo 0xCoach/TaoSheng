@@ -1,5 +1,6 @@
 package app.resound.push
 
+import app.resound.testing.takeRequestOrFail
 import android.app.Application
 import app.resound.night.WeeklyReport
 import kotlinx.coroutines.runBlocking
@@ -31,11 +32,11 @@ class Night203PushTest {
             runtime.nightWeekSource={reports}
             server.enqueue(MockResponse().setResponseCode(204))
             runtime.run(1,manual=false,dayFinal=true).getOrThrow()
-            assertEquals("night_week",JSONObject(server.takeRequest().body.readUtf8()).getString("type"))
+            assertEquals("night_week",JSONObject(server.takeRequestOrFail().body.readUtf8()).getString("type"))
             runtime.run(1,manual=false,dayFinal=true).getOrThrow();assertEquals(1,server.requestCount)
             reports=emptyList();server.enqueue(MockResponse().setResponseCode(204))
             runtime.run(1,manual=false,dayFinal=true).getOrThrow()
-            assertTrue(JSONObject(server.takeRequest().body.readUtf8()).getBoolean("deleted"))
+            assertTrue(JSONObject(server.takeRequestOrFail().body.readUtf8()).getBoolean("deleted"))
             runtime.run(1,manual=false,dayFinal=true).getOrThrow();assertEquals(2,server.requestCount)
         } finally {server.shutdown();dir.deleteRecursively()}
     }

@@ -74,6 +74,8 @@ class TopicRequestContext(val id: Long, val phase: String, val block: Int, val t
 }
 enum class TopicFailureKind { Format, Capacity, Temporary, Permanent }
 class TopicRequestBudgetExceeded : IllegalStateException("本轮请求达到上限，已保存进度，请稍后继续")
+/** 回答写到一半就停了：与长短有关，按容量问题拆小重做，不发修复请求。 */
+class TopicOutputCutOff : IllegalStateException("模型输出未完成")
 data class TopicFailure(val kind: TopicFailureKind, val message: String)
 
 /** 每次模型请求的输出通过业务校验后才保存；进度按原始块计数，拆分重试不虚增覆盖率。 */
@@ -122,6 +124,7 @@ class TopicProcessingSession(private val id: Long, private val source: String, p
                 ) else call(system, user)
                 }
                 val normalized = TopicProcessingRules.normalize(raw)
+                if (TopicJsonRepair.cutOff(normalized)) throw TopicOutputCutOff()
                 candidate = normalized
                 validate(normalized)
                 val text = preview(normalized)

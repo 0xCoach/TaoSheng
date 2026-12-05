@@ -163,6 +163,17 @@ object TopicCardFormat {
  */
 object TopicJsonRepair {
     private fun valid(text: String) = runCatching { Json.parseToJsonElement(text) }.isSuccess
+    /** 回答以 JSON 开头、到结尾还有没收的括号：模型没写完就停了（有的模型此时也报正常结束），按输出未完成处理。 */
+    fun cutOff(raw: String): Boolean {
+        val text = raw.trim()
+        if (!(text.startsWith("{") || text.startsWith("[")) || valid(text)) return false
+        var depth = 0; var inString = false; var escaped = false
+        for (ch in text) {
+            if (inString) { when { escaped -> escaped = false; ch == '\\' -> escaped = true; ch == '"' -> inString = false }; continue }
+            when (ch) { '"' -> inString = true; '{', '[' -> depth++; '}', ']' -> { depth--; if (depth == 0) return false } }
+        }
+        return depth > 0
+    }
     fun repair(raw: String): String {
         val text = raw.trim()
         if (valid(text)) return text

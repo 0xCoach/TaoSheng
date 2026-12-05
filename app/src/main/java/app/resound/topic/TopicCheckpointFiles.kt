@@ -98,6 +98,7 @@ internal fun topicFailure(e: Throwable): TopicFailure = when (e) {
     is app.resound.skills.core.SkillFormatException, is IllegalArgumentException -> TopicFailure(TopicFailureKind.Format, "模型回答格式或字段不符合要求")
     is app.resound.net.NetLlmException -> topicFailure(LlmException(LlmError.valueOf(e.type.name), e.status, truncated = e.truncated))
     is TopicRequestBudgetExceeded -> TopicFailure(TopicFailureKind.Permanent, "本轮请求达到上限，已保存进度，请稍后继续")
+    is TopicOutputCutOff -> TopicFailure(TopicFailureKind.Capacity, "模型输出未完成")
     is LlmInputLimitException -> TopicFailure(TopicFailureKind.Capacity, "本段内容超过模型容量，请换模型后继续")
     is LlmException -> when {
         e.type == LlmError.TooSlow -> TopicFailure(TopicFailureKind.Capacity, e.detail)

@@ -51,6 +51,8 @@ class TopicCardFormatTest {
     @Test fun repairOnlyClosesWhatIsOpen() {
         assertEquals("""{"a":["b"]}""", TopicJsonRepair.repair("""{"a":["b"]"""))
         // 没写完的回答不补，避免把半截内容当成完整结果。
+        assertTrue(TopicJsonRepair.cutOff("{\"events\":[{\"people\":[\"甲\"],\"emoti"))
+        assertFalse(TopicJsonRepair.cutOff("好的")); assertFalse(TopicJsonRepair.cutOff("{\"a\":1}"))
         for (cut in listOf("""{"a":["b""", """{"events":[""", """{"a":1,""")) assertEquals(cut, TopicJsonRepair.repair(cut))
         assertEquals("""{"a":1}""", TopicJsonRepair.repair("""好的：{"a":1} 以上"""))
         assertEquals("{\"a\":1}", TopicJsonRepair.repair("{\"a\":1]"))

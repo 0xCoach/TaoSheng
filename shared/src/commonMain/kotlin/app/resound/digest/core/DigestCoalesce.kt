@@ -1,6 +1,7 @@
 package app.resound.digest.core
 
 import app.resound.digest.*
+import app.resound.digest.core.AnonSpeakers.withoutAnonSpeakers
 import app.resound.net.Obj as JSONObject
 import app.resound.net.Arr as JSONArray
 import kotlin.coroutines.cancellation.CancellationException
@@ -88,7 +89,7 @@ object DigestCoalesce {
             emotion = detail.optStringOrNull("emotion") ?: fallback.emotion,
             intensity = detail.optInt("intensity", 0).takeIf { it in 1..5 } ?: fallback.intensity,
             important = detail.optBoolean("important", false) || fallback.important,
-        )
+        ).withoutAnonSpeakers()
     }.getOrNull()
 
     /**

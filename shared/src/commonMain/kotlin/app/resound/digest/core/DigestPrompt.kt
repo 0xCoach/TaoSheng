@@ -1,6 +1,8 @@
 @file:OptIn(kotlin.time.ExperimentalTime::class)
 package app.resound.digest.core
 
+import app.resound.digest.core.AnonSpeakers.withoutAnonSpeakers
+
 import app.resound.prompts.BuiltinPromptTemplates
 import app.resound.digest.*
 import app.resound.net.Obj as JSONObject
@@ -196,7 +198,7 @@ object DigestPrompt {
                 emotion = e.optStringOrNull("emotion"),
                 intensity = e.optInt("intensity", 0).takeIf { it in 1..5 },
                 important = e.optBoolean("important", false),
-            )
+            ).withoutAnonSpeakers()
         }
         val rawItems = json.optJSONArray("items") ?: JSONArray()
         val items = mutableListOf<ParsedItem>()

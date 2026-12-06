@@ -117,6 +117,11 @@ class ResoundApp : Application() {
                 app.resound.update.UpdateDiagnostics.record(this@ResoundApp, "backup_private cleanup=${e.javaClass.simpleName}")
             }
         }
+        scope.launch {
+            // 旧事件和从备份恢复的事件里的“说话人1”改写为“有人/双方”等中性说法；新整理的事件入库前已改写，扫描通常为空
+            runCatching { app.resound.digest.core.AnonSpeakers.cleanStored(core.database) }
+                .onFailure { app.resound.diagnostics.FailureNotes.record("ResoundApp.kt:anonSpeakers", it) }
+        }
         val searchHistoryPrefs = getSharedPreferences("search-history", MODE_PRIVATE)
         AppGraph.searchHistory = app.resound.search.SearchHistory(
             { searchHistoryPrefs.getString("items", null) },

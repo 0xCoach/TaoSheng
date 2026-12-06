@@ -2,6 +2,7 @@
 package app.resound.digest.core
 
 import app.resound.digest.*
+import app.resound.digest.core.AnonSpeakers.withoutAnonSpeakers
 import app.resound.net.Obj as JSONObject
 import app.resound.net.Arr as JSONArray
 import app.resound.net.NetLlmException as LlmException
@@ -76,7 +77,7 @@ object MergePrompt {
             emotion = detail.optStringOrNull("emotion"),
             intensity = detail.optInt("intensity").takeIf { it in 1..5 },
             important = detail.optBoolean("important"),
-        )
+        ).withoutAnonSpeakers()
         if (event.scene in DigestPrompt.NO_ITEMS_SCENES) return event to emptyList()
         val extracted = response.optJSONArray("items") ?: return event to emptyList()
         val items = (0 until extracted.length()).mapNotNull { index ->

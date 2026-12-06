@@ -110,12 +110,19 @@ internal class PreUpdateBackup(
             copies(target).filter { it != latest }.forEach { check(it.deleteRecursively()) }
         }
 
-        private fun verifyDatabase(file: File) {
+        internal fun verifyDatabase(file: File) {
             check(file.isFile && file.length() > 0) { "snapshot_database_missing" }
-            // 校验旧副本时也不能触发 SQLite 默认的损坏文件删除。
-            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY) { }.use { database ->
-                database.rawQuery("PRAGMA quick_check(1)", null).use { check(it.moveToFirst() && it.getString(0) == "ok") }
-            }
+            // 副本是本应用私有的，读写打开：SQLite 3.44～3.45（安卓 15/16 自带）检查 FTS 表时会执行一次写语句，
+            // 只读打开会让 quick_check 报“无法校验倒排索引”，好副本被误判为坏。
+            // 空的出错处理避免 SQLite 默认删除损坏文件；不建 android_metadata，副本内容不变。
+            try {
+                SQLiteDatabase.openDatabase(file.path, null,
+                    SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS) { }.use { database ->
+                    database.rawQuery("PRAGMA quick_check(1)", null).use {
+                        check(it.moveToFirst() && it.getString(0) == "ok") { "snapshot_quick_check_failed" }
+                    }
+                }
+            } finally { File(file.path + "-journal").delete() } // 系统默认日志模式可能留下空日志文件
         }
     }
 

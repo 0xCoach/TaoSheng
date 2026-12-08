@@ -60,6 +60,8 @@
         android:extractNativeLibs="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.Resound">
+        <!-- 是否允许电脑采样由构建开关 -Pprofileable 决定，见 app/build.gradle.kts -->
+        <profileable android:shell="${profileableShell}" tools:targetApi="29" />
         <!-- ML Kit（截图识字）自带向 Google 上报使用统计的后台任务；只用离线识字，去掉上报，数据不出手机 -->
         <service android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery" tools:node="remove" />
         <service android:name="com.google.android.datatransport.runtime.scheduling.jobscheduling.JobInfoSchedulerService" tools:node="remove" />

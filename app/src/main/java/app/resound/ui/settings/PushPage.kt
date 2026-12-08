@@ -538,7 +538,7 @@ private fun hm(m: Int) = "%d:%02d".format(m / 60, m % 60)
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, format: PushFormat, kind: PushKind, isNew: Boolean, onChange: (PushSubscription) -> Unit) {
+internal fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, format: PushFormat, kind: PushKind, isNew: Boolean, onChange: (PushSubscription) -> Unit) {
     val c = Rs.colors
     val screenTimeOn = if (app.resound.AppGraph.isScreenTimeReady)
         app.resound.AppGraph.screenTimeSettings.enabled.collectAsStateWithLifecycle().value
@@ -547,7 +547,7 @@ private fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, fo
     fun toggleOpen(key: String) { open = if (open == key) null else key }
     // 用户自己改了时间，就不再沿用旧版的共用排程
     fun edit(next: PushSubscription) = onChange(next.copy(legacyTiming = false))
-    val noRecords = "这个通道只能发短消息，推不了；想推这个，用邮件、文件夹、Notion 或自定义接口"
+    val noRecords = "这个通道只能发短消息，推不了"
 
     Block("推什么", "勾选要推的内容，右边是它什么时候推；点一行可以细调") {
         ContentRow("每日回顾", "生成后", sub.dailyReview, onCheck = { edit(sub.copy(dailyReview = it)) })
@@ -611,11 +611,13 @@ private fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, fo
             Text("App 使用记录会推到这个通道，注意保管。", style = RsType.caption, color = c.warning)
         }
 
+        if (!caps.records) Text("想推整理结果和原话，用邮件、文件夹、Notion 或自定义接口。", style = RsType.caption, color = c.textTertiary,
+            modifier = Modifier.padding(start = 40.dp))
         // 录音
         val audioOn = sub.audio != app.resound.push.AudioPush.Off
         ContentRow("录音", if (audioOn) (if (sub.audioWifiOnly && kind != PushKind.LocalFolder) "连 WiFi 时" else "录好后") else "",
             audioOn, note = if (caps.audio) "原始录音文件" + if (sub.audio == app.resound.push.AudioPush.Speech) " · 只推人声" else "" else null,
-            disabledReason = "这个通道收不了文件；推录音用坚果云等网盘文件夹或手机文件夹".takeUnless { caps.audio },
+            disabledReason = "这个通道收不了文件，推录音用网盘或手机文件夹".takeUnless { caps.audio },
             expanded = open == "audio", onOpen = { toggleOpen("audio") },
             onCheck = { edit(sub.copy(audio = if (it) app.resound.push.AudioPush.Speech else app.resound.push.AudioPush.Off)) }) {
             AudioOptions(sub, kind) { edit(it) }
@@ -625,7 +627,8 @@ private fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, fo
     val hasDocs = caps.records && (sub.records.isNotEmpty() || sub.lines != LinesMode.Off)
     // 邮件、Telegram：推当天的或有变化就推时，推过的日子还会变，问一句怎么发更新
     val messageKind = kind == PushKind.Email || kind == PushKind.Telegram
-    val revisable = listOf(sub.recordsTiming, sub.linesTiming).any { it is app.resound.push.PushTiming.OnChange || it is app.resound.push.PushTiming.Today }
+    val revisable = listOfNotNull(sub.recordsTiming.takeIf { sub.records.isNotEmpty() }, sub.linesTiming.takeIf { sub.lines != LinesMode.Off })
+        .any { it is app.resound.push.PushTiming.OnChange || it is app.resound.push.PushTiming.Today }
     if (hasDocs && messageKind && revisable) Block("推过的内容又有改动时") {
         val m = sub.messageUpdate
         RadioRow("只发改了什么", "新增、修改、删除了哪几条，消息短", m == app.resound.push.MessageUpdate.OnlyChanges) {
@@ -683,7 +686,7 @@ private fun ContentRow(
             }
             if (enabled && on && timing.isNotEmpty()) {
                 Text(timing, style = RsType.subhead, color = c.accent, maxLines = 1)
-                if (onOpen != null) Text(if (expanded) " ⌃" else " ›", style = RsType.subhead, color = c.textTertiary)
+                if (onOpen != null && !expanded) Text(" ›", style = RsType.subhead, color = c.textTertiary)
             }
         }
         if (details != null) androidx.compose.animation.AnimatedVisibility(expanded && on && enabled) {

@@ -1,6 +1,7 @@
 package app.resound.push
 
 import app.resound.backup.BackupFailure
+import app.resound.backup.WebDavRateLimit
 
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
@@ -84,6 +85,11 @@ internal object PushErrors {
             causes.any { it is IOException && it !is FileNotFoundException && it !is FileSystemException } -> NETWORK
             else -> return PushFailure(location.internalMessage(), location)
         }
-        return PushFailure(clean(text, values), location)
+        val retryAt = when (error) {
+            is PushFailure -> error.retryAt
+            is WebDavRateLimit -> error.until
+            else -> null
+        }
+        return PushFailure(clean(text, values), location, retryAt)
     }
 }

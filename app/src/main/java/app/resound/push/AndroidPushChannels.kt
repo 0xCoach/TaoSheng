@@ -44,7 +44,9 @@ class AndroidPushChannels internal constructor(
             override fun read(ref: String) = store.read(ref)
             override fun write(ref: String, value: String) = store.write(ref, value)
             override fun remove(ref: String) = store.remove(ref)
-        }, PushTransport(localFolder = { LocalFolderStorage(context, it.getValue("treeUri")) }), { PushRetryScheduler(context).enqueue(it) }, latestReview,
+        }, PushTransport(localFolder = { LocalFolderStorage(context, it.getValue("treeUri")) }, nutstore = { url, account ->
+            if (url.host == app.resound.backup.NutstoreRequests.HOST) app.resound.backup.NutstoreRequests.shared(context).account(account) else null
+        }), { PushRetryScheduler(context).enqueue(it) }, latestReview,
         java.io.File(context.filesDir, "push-state"),
         { id, at, continuation -> RecordPushScheduler(context).enqueue(id, at, continuation) },
         { RecordPushScheduler(context).cancel(it) },

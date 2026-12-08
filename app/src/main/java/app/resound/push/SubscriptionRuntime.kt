@@ -214,7 +214,7 @@ internal class SubscriptionRuntime(
         change(id) {
             it.remove("batchAt"); it.remove("summaryBatch"); it.remove("changeAt"); it.remove("lastPushAt")
             it.remove("timedBatch"); it.remove(EXTRA_BATCH_AT); it.remove("extraBatchContents")
-            it.remove("sleepFromDate")
+            it.remove("sleepFromDate"); it.remove("folderRetryAt")
             additionalDeadlines.forEach(it::remove)
             additionalRecords.forEach { content -> it.remove(SubscriptionPlan.lastKey(content)) }
             SubscriptionPlan.timedContents.forEach { content -> it.remove(SubscriptionPlan.lastKey(content)) }
@@ -304,30 +304,34 @@ internal class SubscriptionRuntime(
         due.optLong(EXTRA_BATCH_AT).takeIf { it > 0 }
             ?: additionalDeadlines.mapNotNull { due.optLong(it).takeIf { at -> at > 0 } }.minOrNull()
 
-    private fun deadline(id: Long): Long? = meta(id).let {
-        listOfNotNull(baseDeadline(it), additionalDeadline(it)).minOrNull()
+    private fun contentDeadline(due: JSONObject): Long? = listOfNotNull(baseDeadline(due), additionalDeadline(due)).minOrNull()
+
+    private fun deadline(id: Long): Long? = meta(id).let { due ->
+        contentDeadline(due)?.let { maxOf(it, due.optLong("folderRetryAt")) }
     }
 
     fun nextPush(channel: PushChannel): NextPush? {
         if (!channel.enabled) return null
         val s = channel.subscription
         val due = meta(channel.id)
-        val at = deadline(channel.id) ?: return null
+        val scheduledAt = contentDeadline(due) ?: return null
+        val at = maxOf(scheduledAt, due.optLong("folderRetryAt"))
+        fun dueForNextRun(key: String) = due.optLong(key) in scheduledAt..at
         val enabled = SubscriptionRules.contents(s)
         val contents = buildSet {
             for (content in SubscriptionPlan.timedContents) if (content in enabled &&
-                (due.optLong(SubscriptionPlan.contentKey(content)) == at ||
-                    s.legacyTiming && (due.optLong("changeAt") == at || due.optLong("scheduleAt") == at) ||
-                    due.optLong("fullAt") == at && (s.legacyTiming ||
+                (dueForNextRun(SubscriptionPlan.contentKey(content)) ||
+                    s.legacyTiming && (dueForNextRun("changeAt") || dueForNextRun("scheduleAt")) ||
+                    dueForNextRun("fullAt") && (s.legacyTiming ||
                         SubscriptionRules.timing(s, content).let { it is PushTiming.OnChange || it is PushTiming.Today }))) add(content)
-            if (additionalDeadline(due) == at) {
+            if (additionalDeadline(due)?.let { it <= at } == true) {
                 val batch = due.optJSONArray("extraBatchContents")
                 if (due.has(EXTRA_BATCH_AT) && batch != null) addAll(batch.strings().map(PushContent::valueOf).filter { it in enabled })
                 else addAll(additionalDue(s, due, at, manual = false))
             }
-            if (due.optLong("summaryAt") == at) addAll(enabled.intersect(due.summaryContents()))
-            if (due.optLong("reminderAt") == at && s.reminders) add(PushContent.Reminders)
-            if (due.optLong("batchAt") == at) {
+            if (dueForNextRun("summaryAt")) addAll(enabled.intersect(due.summaryContents()))
+            if (dueForNextRun("reminderAt") && s.reminders) add(PushContent.Reminders)
+            if (dueForNextRun("batchAt")) {
                 val batch = due.optJSONArray("batchContents")
                 if (batch != null) addAll(batch.strings().map(PushContent::valueOf))
                 else addAll(enabled - additionalContents - setOf(PushContent.Footprint, PushContent.ScreenTime, PushContent.Reminders))
@@ -387,6 +391,7 @@ internal class SubscriptionRuntime(
                 return@withLock false
             }
             val result = runLocked(id, rebuild = false, manual = false, dayFinal = false)
+            if ((result.exceptionOrNull() as? PushFailure)?.retryAt != null) return@withLock false
             // 被限流时隔 10 分钟再续传，ima 的说法是“限频”。
             if (result.exceptionOrNull()?.message?.let { "限流" in it || "太频繁" in it || "限频" in it } == true) {
                 change(id) {
@@ -731,8 +736,19 @@ internal class SubscriptionRuntime(
             PushDiagnostics.record(prefs, channel, PushTopic.DailyMemory, result, trace)
             update(id, false, result)
             log(channel, (if (channel.kind in folderKinds) "同步文件夹 · " else "推送订阅 · ") + (result.getOrNull() ?: "失败"), result.map { Unit })
-            if (result.isSuccess && !dayFinal) { if (manual) queued.remove(id); plan(id, !manual) }
-            else if (manual) {
+            val retryAt = (result.exceptionOrNull() as? PushFailure)?.retryAt
+            if (retryAt != null && !dayFinal) {
+                change(id) { j ->
+                    j.put("folderRetryAt", retryAt)
+                    if (contentDeadline(j) == null) j.put("batchAt", retryAt)
+                }
+                if (manual) queued.remove(id)
+                plan(id, !manual)
+            } else if (result.isSuccess && !dayFinal) {
+                change(id) { it.remove("folderRetryAt") }
+                if (manual) queued.remove(id)
+                plan(id, !manual)
+            } else if (manual) {
                 change(id) { j ->
                     val key = if (j.has(EXTRA_BATCH_AT)) EXTRA_BATCH_AT else "batchAt"
                     j.put(key, now() + 30_000)

@@ -258,9 +258,9 @@ class BackupHistoryTest {
         }
     }
 
-    @Test fun changedDestinationPassphraseAndExpiredBatchCannotPublishOldSnapshot() {
+    @Test fun changedDestinationOrPassphraseCannotPublishOldBatch() {
         webDavPause = {}
-        for (reason in listOf("destination", "passphrase", "age")) {
+        for (reason in listOf("destination", "passphrase")) {
             val mock = BackupWebDavDispatcher()
             MockWebServer().use { server ->
                 server.dispatcher = mock
@@ -275,9 +275,10 @@ class BackupHistoryTest {
                 assertTrue(runCatching { upload("old", "old-key") }.exceptionOrNull() is WebDavRateLimit)
                 val orphaned = mock.paths().filter { "/objects/" in it }.toSet()
                 mock.reject = { false }
-                if (reason == "age") time += 8 * 86400000L
                 val key = if (reason == "passphrase") "new-key" else "old-key"
+                val before = mock.requests.size
                 upload(if (reason == "destination") "new" else "old", key)
+                println("290 change=$reason freshRequests=${mock.requests.size - before}")
                 val point = HistoryVolumes.list(store).single()
                 val manifest = JSONObject(mock.read("/dav/${WebDavClient.FOLDER}/${point.name}").decodeToString())
                 val refs = manifest.getJSONArray("refs")

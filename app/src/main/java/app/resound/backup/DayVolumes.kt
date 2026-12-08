@@ -120,7 +120,8 @@ internal object DayVolumes {
         }
     }
     fun sync(context: Context, database: CaptureDatabase, store: VolumeStore, work: File, passphrase: String?,
-        at: Long = System.currentTimeMillis(), rememberTarget: Boolean = true, checkActive: ()->Unit = {}): BackupSummary {
+        at: Long = System.currentTimeMillis(), rememberTarget: Boolean = true, checkActive: ()->Unit = {},
+        repair: Set<String> = emptySet()): BackupSummary {
         work.mkdirs()
         val old = try { readState(store, work, passphrase) } catch (e: BackupFailure) {
             // 改口令后无法解开旧状态：重新生成全部本机日分卷；不依赖本机缓存。
@@ -142,7 +143,7 @@ internal object DayVolumes {
         val token = UUID.randomUUID().toString()
         // 导入时间、提取项归属和事件策略使用行外元数据，旧读取器可忽略。
         val version = if (CaptureDatabase.VERSION in 47..50) 46 else CaptureDatabase.VERSION
-        val compatible = old?.takeIf { it.encrypted == encrypted && it.manifest.getInt("schema") == version }
+        val compatible = old?.takeIf { it.encrypted == encrypted && it.manifest.getInt("schema") <= version }
         val featureRoot = File(context.applicationInfo.dataDir, BackupArchive.FEATURES)
         val sealed = app.resound.voiceprint.FeatureChanges.drain(featureRoot) { names ->
             runBlocking { DayVolumeJournal.seal(database, names) }
@@ -150,7 +151,11 @@ internal object DayVolumes {
         val (window, rows) = runBlocking {
             database.useReaderConnection { connection ->
                 connection.deferredTransaction {
-                    val window = DayVolumeJournal.window(this, target, compatible?.manifest?.optString("checkpoint").orEmpty(), sealed)
+                    val changes = DayVolumeJournal.window(this, target, compatible?.manifest?.optString("checkpoint").orEmpty(), sealed)
+                    val days = old?.let { entries(it.days) }.orEmpty().filter { it.getString("path") in repair }
+                        .map { it.getString("date") }
+                    val window = changes.copy(dates = changes.dates?.plus(days),
+                        featureNames = changes.featureNames.takeUnless { repair.any { path -> path.startsWith("features/") } })
                     window to DayVolumeRows.write(File(work, "rows"), window.dates, window.stateChanged, checkActive) { sql, args, read ->
                         usePrepared(sql) { it.bindArguments(args); read(it) }
                     }

@@ -10,9 +10,13 @@ class BackupWork(context: Context, params: WorkerParameters) : CoroutineWorker(c
     override suspend fun doWork(): Result {
         val repository = AppGraph.backup as AndroidBackupRepository
         val periodic = inputData.getBoolean("periodic", false)
-        val retry = if (inputData.getBoolean("local", false)) repository.runLocalBackup(periodic)
-            else repository.runBackup(periodic, respectCooldown = true)
-        return if (retry) Result.retry() else Result.success()
+        val local = inputData.getBoolean("local", false)
+        val continuation = inputData.getBoolean("continuation", false)
+        val retry = if (local) repository.runLocalBackup(periodic)
+            else repository.runBackup(periodic, respectCooldown = true, continuation = continuation)
+        if (!retry) return Result.success()
+        if (!local && repository.scheduleContinuation(periodic, continuation, allowOverdue = false)) return Result.success()
+        return Result.retry()
     }
 }
 internal class BackupScheduler(private val context: Context) {
@@ -60,12 +64,22 @@ internal class BackupScheduler(private val context: Context) {
         manager.enqueueUniqueWork(LOCAL_IMMEDIATE, policy(LOCAL_IMMEDIATE),
             OneTimeWorkRequestBuilder<BackupWork>().setInputData(workDataOf("local" to true)).build())
     }
-    fun cancelCloud() { manager.cancelUniqueWork(PERIODIC); manager.cancelUniqueWork(IMMEDIATE) }
+    fun resumeAt(at: Long, periodic: Boolean, continuation: Boolean) {
+        manager.enqueueUniqueWork(CONTINUATION, if (continuation) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<BackupWork>()
+                .setInputData(workDataOf("periodic" to periodic, "continuation" to true))
+                .setInitialDelay((at - System.currentTimeMillis()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.MINUTES).build()).result.get()
+    }
+    fun cancelContinuation() { manager.cancelUniqueWork(CONTINUATION) }
+    fun cancelCloud() { manager.cancelUniqueWork(PERIODIC); manager.cancelUniqueWork(IMMEDIATE); cancelContinuation() }
     fun cancel() { cancelCloud(); manager.cancelUniqueWork(LOCAL_PERIODIC); manager.cancelUniqueWork(LOCAL_IMMEDIATE) }
     companion object {
         const val LOCAL_PERIODIC = "backup-local-periodic"
         const val LOCAL_IMMEDIATE = "backup-local-now"
         const val PERIODIC = "backup-periodic"
         const val IMMEDIATE = "backup-now"
+        const val CONTINUATION = "backup-continuation"
     }
 }

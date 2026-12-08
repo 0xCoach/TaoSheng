@@ -37,6 +37,7 @@ class AndroidBackupRepository internal constructor(
     })
     override val s3Presets: List<S3Preset> get() = CloudPresets.all
     private val scheduler = BackupScheduler(context)
+    private val requests by lazy { NutstoreRequests.shared(context) }
     private val mutable = MutableStateFlow(readState())
     override val state = mutable.asStateFlow()
     private fun readState() = BackupState(prefs.getBoolean("enabled", false), cloud.account,
@@ -78,7 +79,11 @@ class AndroidBackupRepository internal constructor(
     }
     private fun schedule() = scheduler.schedule(state.value.enabled && state.value.hasPassword && state.value.account != null,
         local.value.auto && (downloadsSelected() || prefs.contains("localTree")))
-    init { defaultLocalBackup(); schedule() }
+    init {
+        defaultLocalBackup()
+        schedule()
+        if (state.value.hasPassword) scheduleContinuation(state.value.enabled, false)
+    }
     /**
      * 卡 223：小白不会选文件夹，默认就备份。新装的、以及从没设过任何备份（云端没填、本机没选文件夹）的老用户，
      * 自动存到 Download（下载）/TaoSheng、每晚一次；第一次备份成功后首页提示一次。设过备份的一律不动。只做一次。
@@ -98,9 +103,10 @@ class AndroidBackupRepository internal constructor(
         if (state.value.running) { error("云端备份正在运行，请完成后再修改存储设置"); return }
         try {
             val before = deviceArchiveDestination()
+            val oldBudget = cloud.budget(config, requests)
             cloud.save(kind, account, secret, webDavUrl, s3)
             refresh()
-            if (before != deviceArchiveDestination()) discardPending()
+            if (before != deviceArchiveDestination()) discardPending(oldBudget)
             schedule()
         }
         catch (e: IllegalArgumentException) { error(e.message ?: "云端设置不正确") }
@@ -117,14 +123,18 @@ class AndroidBackupRepository internal constructor(
     }
     @Synchronized override fun setEnabled(enabled: Boolean) {
         check(prefs.edit().putBoolean("enabled", enabled).commit())
+        if (!enabled) cloud.budget(config, requests)?.backupPending(false)
         refresh(); schedule()
+        if (enabled && state.value.hasPassword) scheduleContinuation(true, false)
     }
     @Synchronized override fun setEncryption(passphrase: String?) {
         require(passphrase == null || passphrase.isNotBlank()) { "备份口令不能为空" }
         if (state.value.running) { error("云端备份正在运行，请完成后再修改口令"); return }
         try {
-            discardPending()
+            val previous = runCatching(::backupPassphrase)
+            if (previous.isSuccess && previous.getOrNull() == passphrase) return
             passphrases.write(passphrase)
+            discardPending(keepContinuation = true)
             // 新口令不能依赖旧口令加密的完整包；下一次两端各自开新套。
             check(prefs.edit().remove("base-cloud").remove("base-local").commit())
             error(null)
@@ -148,7 +158,7 @@ class AndroidBackupRepository internal constructor(
         }
     }
     override fun backupNow() { scheduler.runNow() }
-    @Synchronized private fun client(): RemoteStore = clientFactory?.invoke() ?: cloud.remote(config)
+    @Synchronized private fun client(): RemoteStore = clientFactory?.invoke() ?: cloud.remote(config, requests)
     internal fun deviceArchiveDestination(): String? {
         if (!cloud.hasSecret && clientFactory == null) return null
         val identity = "${state.value.cloud}|${state.value.account}|${state.value.webDavUrl}|${state.value.s3}|${config.endpoint}"
@@ -192,59 +202,96 @@ class AndroidBackupRepository internal constructor(
         }
     }
     private val pendingFolder get() = File(context.noBackupFilesDir, "webdav-upload")
-    private fun discardPending() {
+    private fun discardPending(budget: NutstoreRequests.Account? = cloud.budget(config, requests), keepContinuation: Boolean = false) {
         check(pendingFolder.deleteRecursively())
-        check(prefs.edit().remove("limitedSince").remove("limitedUntil").remove("limitedPercent").commit())
+        if (!keepContinuation) {
+            budget?.backupPending(false)
+            scheduler.cancelContinuation()
+        }
+        check(prefs.edit().remove("limitedPercent").apply {
+            if (!keepContinuation) remove("limitedSince").remove("limitedUntil").remove("limitedPeriodic")
+        }.commit())
+    }
+
+    internal fun scheduleContinuation(periodic: Boolean, continuation: Boolean, allowOverdue: Boolean = true): Boolean {
+        val until = prefs.getLong("limitedUntil", 0)
+        if (until == 0L || !allowOverdue && until <= System.currentTimeMillis()) return false
+        val automatic = prefs.getBoolean("limitedPeriodic", periodic)
+        if (!automatic || state.value.enabled) scheduler.resumeAt(until, automatic, continuation)
+        return true
     }
 
     /** 返回是否需要 WorkManager 退避重试。 */
-    internal suspend fun runBackup(periodic: Boolean, respectCooldown: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+    internal suspend fun runBackup(periodic: Boolean, respectCooldown: Boolean = false, continuation: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         gate.withLock {
-            if (periodic && !state.value.enabled) return@withLock false
-            if (respectCooldown && System.currentTimeMillis() < prefs.getLong("limitedUntil", 0)) return@withLock true
+            if (continuation && !prefs.contains("limitedUntil")) return@withLock false
+            val automatic = if (continuation) prefs.getBoolean("limitedPeriodic", periodic) else periodic
+            if (automatic && !state.value.enabled) return@withLock false
+            if (respectCooldown && System.currentTimeMillis() < prefs.getLong("limitedUntil", 0)) {
+                if (!automatic) {
+                    check(prefs.edit().putBoolean("limitedPeriodic", false).commit())
+                    cloud.budget(config, requests)?.backupPending(true)
+                }
+                return@withLock true
+            }
             refresh(true)
             var pending: PendingWebDavBackup? = null
+            var budget: NutstoreRequests.Account? = null
+            var paused = false
             val workspace = File(context.cacheDir, "backup-${UUID.randomUUID()}")
             try {
                 check(workspace.mkdirs())
                 val client = client()
                 val passphrase = backupPassphrase()
                 if (client is WebDavClient) {
+                    budget = client.budget
+                    budget?.backupPending(true)
                     pending = PendingWebDavBackup(pendingFolder, requireNotNull(deviceArchiveDestination()), passphrase)
                 }
                 client.ensureDirectory()
                 ensureActive()
                 val started = System.nanoTime()
-                val summary = HistoryVolumes.sync(context, database, client.volumes(), workspace, passphrase, state.value.keep, pending = pending)
+                val job = currentCoroutineContext().job
+                val summary = HistoryVolumes.sync(context, database, client.volumes(), workspace, passphrase, state.value.keep,
+                    pending = pending, checkActive = job::ensureActive)
                 BackupDiagnostics.success(context, "cloud", started, summary)
                 check(prefs.edit().putLong("lastAt", summary.lastAt!!).putLong("lastBytes", summary.lastUploadBytes!!)
-                    .putInt("count", summary.days).remove("limitedSince").remove("limitedUntil").remove("limitedPercent").remove("error").commit())
+                    .putInt("count", summary.days).remove("limitedSince").remove("limitedUntil").remove("limitedPercent")
+                    .remove("limitedPeriodic").remove("error").commit())
                 LocalOnboarding.backupSucceeded(context)
                 BackupRestore.clearSnapshots(context)
-                if (periodic) syncDiary(client)
+                if (automatic) syncDiary(client)
                 false
             } catch (e: CancellationException) { throw e }
             catch (e: WebDavRateLimit) {
                 val now = System.currentTimeMillis()
                 val since = prefs.getLong("limitedSince", now)
-                val retry = now - since < 6 * 3600000L
+                val until = backupRetryAt(now, since, e)
+                val minutes = ((until - now + 59_999L) / 60_000L).coerceAtLeast(1)
                 val progress = (pending?.percent ?: 0).takeIf { it > 0 } ?: prefs.getInt("limitedPercent", 0)
-                val message = if (retry) "网盘限制了请求次数，已传 ${progress}%，稍后自动继续"
-                    else "网盘持续限流，请改用其他网盘或稍后手动备份"
+                val advice = if (e.server && now - since >= 6 * 3_600_000L) "。持续限流时可改用其他网盘" else ""
+                val message = "网盘限制了请求次数，已传 ${progress}%，约 $minutes 分钟后继续$advice"
                 check(prefs.edit().apply {
-                    if (retry) {
-                        putLong("limitedSince", since)
-                        putLong("limitedUntil", now + 30 * 60000L)
-                        putInt("limitedPercent", progress)
-                    } else {
-                        remove("limitedSince").remove("limitedUntil").remove("limitedPercent")
-                    }
+                    if (e.server) putLong("limitedSince", since)
+                    putLong("limitedUntil", until)
+                    putInt("limitedPercent", progress)
+                    putBoolean("limitedPeriodic", automatic)
                     putString("error", message)
                 }.commit())
-                retry
+                paused = true
+                true
             }
-            catch (e: Exception) { val failure = backupError(e); error(failure.human); failure.retryable }
-            finally { workspace.deleteRecursively(); refresh(false) }
+            catch (e: Exception) {
+                val failure = backupError(e)
+                paused = continuation && failure.retryable
+                if (!paused) check(prefs.edit().remove("limitedUntil").commit())
+                error(failure.human)
+                failure.retryable
+            }
+            finally {
+                if (!paused) budget?.backupPending(false)
+                workspace.deleteRecursively(); refresh(false)
+            }
         }
     }
     /** 日记错误单独记一次诊断，绝不改已成功的备份状态。取消仍正常向上传递。 */
@@ -276,10 +323,13 @@ class AndroidBackupRepository internal constructor(
 
     private fun restoreClient(): RemoteStore {
         val remote = client()
-        return if (remote is WebDavClient) remote.forRestore {
-            for (minutes in 30 downTo 1) {
-                error("网盘限制了请求次数，${minutes} 分钟后继续")
-                Thread.sleep(60000)
+        return if (remote is WebDavClient) remote.forRestore { pause ->
+            val until = pause.until.takeIf { it > 0L } ?: System.currentTimeMillis() + NutstoreRequests.WINDOW_MS
+            while (true) {
+                val remaining = until - System.currentTimeMillis()
+                if (remaining <= 0) break
+                error("网盘限制了请求次数，${(remaining + 59_999) / 60_000} 分钟后继续")
+                Thread.sleep(minOf(60_000L, remaining))
             }
             error(null)
         } else remote

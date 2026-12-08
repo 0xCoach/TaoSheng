@@ -4,12 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CaptureRead173Test {
-    @Test fun observersSelectTwentyOtherwiseTwoHundredMilliseconds() {
-        assertEquals(20, CaptureReadPolicy.durationMillis(true))
-        assertEquals(200, CaptureReadPolicy.durationMillis(false))
+    @Test fun onlyVisibleWaveformKeepsShortReads() {
+        assertEquals(20, CaptureReadPolicy.durationMillis(screenInteractive = true, levelObserved = true))
+        assertEquals(240, CaptureReadPolicy.durationMillis(screenInteractive = false, levelObserved = true))
+        assertEquals(240, CaptureReadPolicy.durationMillis(screenInteractive = true, levelObserved = false))
         for (rate in listOf(8000, 16000, 44100, 48000)) for (channels in 1..2) {
             assertEquals(maxOf(960, rate * channels / 50), CaptureReadPolicy.samples(rate, channels, 20)) // 与改前读取长度相同
-            assertEquals(maxOf(960, rate * channels / 5), CaptureReadPolicy.samples(rate, channels, 200))
+            assertEquals(maxOf(960, rate * channels * 240 / 1000), CaptureReadPolicy.samples(rate, channels, 240))
         }
     }
 
@@ -19,7 +20,7 @@ class CaptureRead173Test {
             val clock = PcmBatchClock(16000, 1) { now }
             var pending = 0
             return buildList {
-                repeat(10_000 / ms) {
+                repeat(12_000 / ms) {
                     now += ms
                     val n = ms * 16
                     clock.readCompleted(n)
@@ -28,8 +29,8 @@ class CaptureRead173Test {
                 }
             }
         }
-        val interactive = times(20)
-        assertEquals(times(200), interactive)
+        val interactive = times(60)
+        assertEquals(times(240), interactive)
         assertEquals(1_000_000L, interactive.first())
         assertEquals(1_000_000L + (interactive.size - 1) * 30, interactive.last())
     }

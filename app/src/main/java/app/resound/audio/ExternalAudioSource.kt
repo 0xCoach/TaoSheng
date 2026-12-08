@@ -14,20 +14,22 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
-class ExternalAudioSource(
+internal class ExternalAudioSource(
     private val context: Context,
     private val device: InputDevice,
     private val port: AudioDeviceInfo,
     private val onOpenChanged: (Boolean) -> Unit = {},
     private val readDurationMillis: () -> Int = { CaptureReadPolicy.INTERACTIVE_MS },
-) : AudioSource, AudioTimeline {
+) : LiveMicSource, AudioTimeline {
     override val id = device.key
     override val displayName = device.name
     override var frameEpochMillis: Long? = null
         private set
-    override fun events(): Flow<AudioEvent> {
+    override fun events() = events(false)
+    override fun captureEvents() = events(true)
+    private fun events(borrowFrames: Boolean): Flow<AudioEvent> {
         val recording = RoutedRecording(context, { port }, device.kind, readDurationMillis, onOpenChanged)
-        return recording.events().onEach { frameEpochMillis = recording.frameEpochMillis }
+        return recording.events(borrowFrames).onEach { frameEpochMillis = recording.frameEpochMillis }
     }
     override val frameArchiveId: String? get() = null
     override fun processed(samples: Int) {}
@@ -43,15 +45,9 @@ internal class RoutedRecording(
     private val onOpenChanged: (Boolean) -> Unit,
 ) {
     private val bluetooth = kind == InputKind.BluetoothCall || kind == InputKind.BluetoothLe
-    // 时间跟帧一起跨 flowOn 通道；只在消费线程暴露当前帧，不能让 IO 线程提前覆盖。
-    private data class TimedEvent(val event: AudioEvent, val epochMillis: Long? = null)
     var frameEpochMillis: Long? = null
         private set
-    fun events(): Flow<AudioEvent> = timedEvents().map { timed ->
-        frameEpochMillis = timed.epochMillis
-        timed.event
-    }
-    private fun timedEvents(): Flow<TimedEvent> = flow {
+    fun events(borrowFrames: Boolean = false): Flow<AudioEvent> = flow {
         fun permitted(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
         if (!permitted(Manifest.permission.RECORD_AUDIO) ||
             bluetooth && Build.VERSION.SDK_INT >= 31 && !permitted(Manifest.permission.BLUETOOTH_CONNECT))
@@ -61,13 +57,21 @@ internal class RoutedRecording(
         // 发现别人要录音就整轮让出（释放录音和通话路由），等别人用完再接回来；手机麦克风由系统自动礼让，不需要这样做。
         while (true) {
             if (bluetooth) while (CaptureHealth.othersRecording(manager)) { report(MicYield.OTHER_APP); delay(1_000) }
-            val yielded = recordOnce(manager)
+            val yielded = recordOnce(manager, borrowFrames)
             if (!yielded) return@flow
         }
-    }.flowOn(Dispatchers.IO)
+    }.catch { error ->
+        // Flow.catch 只处理采集上游错误。切段和写文件的异常仍交给各自调用方。
+        throw when (error) {
+            is CancellationException -> error
+            is SecurityException -> AudioSourceException(AudioSourceException.Reason.NoPermission, error.message)
+            is IllegalArgumentException, is IllegalStateException -> AudioSourceException(AudioSourceException.Reason.Unknown, error.message)
+            else -> error
+        }
+    }
 
     /** 录一轮；蓝牙为别的应用让出话筒时返回 true（外层等别人用完再来），其余结束方式照旧抛异常或返回 false。 */
-    private suspend fun FlowCollector<TimedEvent>.recordOnce(manager: AudioManager): Boolean {
+    private suspend fun FlowCollector<AudioEvent>.recordOnce(manager: AudioManager, borrowFrames: Boolean): Boolean {
         var record: AudioRecord? = null
         var ownsCommunication = false
         var requestedCommunication = false
@@ -92,30 +96,38 @@ internal class RoutedRecording(
                     manager.startBluetoothSco()
                 }
             }
-            val opened = open(port, bluetooth)
-            record = opened
+            val opened = withContext(Dispatchers.IO) { open(port, bluetooth).also { record = it } }
             signals.attach(opened)
             onOpenChanged(true)
             val converter = PcmInputConverter(opened.sampleRate, opened.channelCount)
-            // 只分配一次最大缓冲，每圈读取当前订阅状态；从批量切回声波最多迟 200 ms。
+            // 阻塞读每批切换一次 IO；转换和帧消费在同一协程，帧缓冲可在回调返回后复用。
             val buffer = ShortArray(CaptureReadPolicy.samples(opened.sampleRate, opened.channelCount, CaptureReadPolicy.BATCH_MS))
             val clock = PcmBatchClock(opened.sampleRate, opened.channelCount, System::currentTimeMillis)
+            var borrowed: AudioEvent.Frame? = null
+            val consume: suspend (ShortArray) -> Unit = { samples ->
+                val frame = if (borrowFrames) borrowed ?: AudioEvent.Frame(samples).also { borrowed = it }
+                    else AudioEvent.Frame(samples.copyOf())
+                frameEpochMillis = clock.nextFrame(samples.size)
+                emit(frame)
+            }
             var verified = false
             var routeDeadline = SystemClock.elapsedRealtime() + 2_000
             var lastDataAt = SystemClock.elapsedRealtime()
             val zeros = CaptureHealth.ZeroWatch()
-            val lastReturnAt = java.util.concurrent.atomic.AtomicLong(SystemClock.elapsedRealtime())
+            val readStartedAt = java.util.concurrent.atomic.AtomicLong(0)
             val stalled = java.util.concurrent.atomic.AtomicBoolean(false)
             var yielded = false
             coroutineScope {
                 // 阻塞读在设备不出声时会一直等；看门狗超时没返回就停掉录音让它返回。取消时同样靠它解开阻塞。
                 // 卡 112：让麦期间也要有上限，否则读卡死时永远出不来（原来让麦期间不计时）。
-                val watchdog = launch {
+                val watchdog = launch(Dispatchers.IO) {
                     try {
                         while (true) {
                             delay(500)
+                            val started = readStartedAt.get()
+                            if (started == 0L) continue
                             val limit = if (yieldReason() != null) CaptureHealth.STALL_YIELDING_MS else CaptureHealth.STALL_MS
-                            if (SystemClock.elapsedRealtime() - lastReturnAt.get() > limit) { stalled.set(true); runCatching {
+                            if (SystemClock.elapsedRealtime() - started > limit && readStartedAt.get() == started) { stalled.set(true); runCatching {
                                 // 仅释放/清除临时资源；失败不改变已确定的业务结果，可忽略。
                                  opened.stop() }; break }
                         }
@@ -136,9 +148,14 @@ internal class RoutedRecording(
                             lastDataAt = SystemClock.elapsedRealtime()
                         } else if (wasBusy) routeDeadline = SystemClock.elapsedRealtime() + 2_000
                         val count = CaptureReadPolicy.samples(opened.sampleRate, opened.channelCount, readDurationMillis())
-                        val n = opened.read(buffer, 0, count, AudioRecord.READ_BLOCKING)
-                        if (n > 0 && wait == null) clock.readCompleted(n)
-                        lastReturnAt.set(SystemClock.elapsedRealtime())
+                        val n = withContext(Dispatchers.IO) {
+                            readStartedAt.set(SystemClock.elapsedRealtime())
+                            try {
+                                opened.read(buffer, 0, count, AudioRecord.READ_BLOCKING).also { read ->
+                                    if (read > 0 && wait == null) clock.readCompleted(read)
+                                }
+                            } finally { readStartedAt.set(0) }
+                        }
                         if (stalled.get()) throw AudioSourceException(AudioSourceException.Reason.Disconnected, "输入设备没有送来声音")
                         if (n < 0) throw AudioSourceException(if (n == AudioRecord.ERROR_DEAD_OBJECT)
                             AudioSourceException.Reason.Disconnected else AudioSourceException.Reason.Unknown, "AudioRecord read=$n")
@@ -157,7 +174,7 @@ internal class RoutedRecording(
                                     // 卡 112：读到数据不等于有声音。连续全零超过上限按故障处理，交给采集服务重开。
                                     if (zeros.accept(buffer, n, now))
                                         throw AudioSourceException(AudioSourceException.Reason.Disconnected, CaptureHealth.ZERO_PCM)
-                                    for (frame in converter.accept(buffer, n)) emit(TimedEvent(AudioEvent.Frame(frame), clock.nextFrame(frame.size)))
+                                    converter.consumeFrames(buffer, n, consume)
                                 }
                                 if (SystemClock.elapsedRealtime() - lastDataAt > 2_000)
                                     throw AudioSourceException(AudioSourceException.Reason.Disconnected, "输入设备没有送来声音")
@@ -169,19 +186,11 @@ internal class RoutedRecording(
                 } finally { watchdog.cancel() }
             }
             return yielded
-        } catch (e: SecurityException) {
-            throw AudioSourceException(AudioSourceException.Reason.NoPermission, e.message)
-        } catch (e: IllegalArgumentException) {
-            throw AudioSourceException(AudioSourceException.Reason.Unknown, e.message)
-        } catch (e: IllegalStateException) {
-            // CancellationException 继承 IllegalStateException，必须原样传播。
-            if (e is CancellationException) throw e
-            throw AudioSourceException(AudioSourceException.Reason.Unknown, e.message)
         } finally {
             try {
-                record?.let { runCatching {
-                    // 仅释放/清除临时资源；失败不改变已确定的业务结果，可忽略。
-                     it.stop() }; it.release() }
+                withContext(NonCancellable + Dispatchers.IO) {
+                    record?.let { runCatching { it.stop() }; it.release() }
+                }
             } finally {
                 onOpenChanged(false)
                 if (requestedCommunication) {
@@ -204,8 +213,12 @@ internal class RoutedRecording(
 
     /** 最近一次报给采集服务的让麦原因；每次 events() 都新建 RoutedRecording，所以按实例记即可 */
     private var reported: String? = null
-    private suspend fun FlowCollector<TimedEvent>.report(next: String?) {
-        if (next != reported) { reported = next; emit(TimedEvent(if (next == null) AudioEvent.Available else AudioEvent.Busy(next))) }
+    private suspend fun FlowCollector<AudioEvent>.report(next: String?) {
+        if (next != reported) {
+            reported = next
+            frameEpochMillis = null
+            emit(if (next == null) AudioEvent.Available else AudioEvent.Busy(next))
+        }
     }
 
     @androidx.annotation.RequiresPermission(Manifest.permission.RECORD_AUDIO)

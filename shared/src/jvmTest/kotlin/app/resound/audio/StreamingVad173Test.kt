@@ -32,7 +32,7 @@ class StreamingVad173Test {
         val vad = StreamingVad(sensitivity, model::infer)
         val expected = mutableListOf<Frame>(); val actual = mutableListOf<Frame>()
         val oldConsume: (ShortArray, Boolean, Float) -> Unit = { p, s, r -> expected += Frame(p.toList(), s, r.toRawBits()) }
-        val consume: (ShortArray, Boolean, Float) -> Unit = { p, s, r -> actual += Frame(p.toList(), s, r.toRawBits()) }
+        val consume = StreamingVad.FrameConsumer { p, s, r -> actual += Frame(p.toList(), s, r.toRawBits()) }
         repeat(if (reset) 2 else 1) { round ->
             val input = signal()
             var offset = 0; var chunk = 0

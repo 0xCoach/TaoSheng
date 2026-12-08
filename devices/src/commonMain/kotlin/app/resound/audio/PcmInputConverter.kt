@@ -9,12 +9,33 @@ class PcmInputConverter(private val rate: Int, private val channels: Int) {
     private var channelCount = 0
     private var weighted = 0.0
     private var weight = 0
-    private var frame = ShortArray(480)
+    private val frame = ShortArray(480)
     private var filled = 0
     fun reset() { channelSum = 0; channelCount = 0; weighted = 0.0; weight = 0; filled = 0 }
     fun accept(pcm: ShortArray, count: Int): List<ShortArray> {
-        require(count in 0..pcm.size)
         val result = mutableListOf<ShortArray>()
+        convert(pcm, count) { result.add(it.copyOf()) }
+        return result
+    }
+
+    /** 每次消费完成后立即复用帧，调用者不能保留引用。 */
+    suspend fun consumeFrames(pcm: ShortArray, count: Int, consume: suspend (ShortArray) -> Unit) {
+        convert(pcm, count) { consume(it) }
+    }
+
+    private inline fun convert(pcm: ShortArray, count: Int, consume: (ShortArray) -> Unit) {
+        require(count in 0..pcm.size)
+        if (rate == 16_000 && channels == 1) {
+            var offset = 0
+            while (offset < count) {
+                val copied = minOf(frame.size - filled, count - offset)
+                pcm.copyInto(frame, filled, offset, offset + copied)
+                offset += copied
+                filled += copied
+                if (filled == frame.size) { filled = 0; consume(frame) }
+            }
+            return
+        }
         for (i in 0 until count) {
             channelSum += pcm[i]; channelCount++
             if (channelCount != channels) continue
@@ -27,10 +48,9 @@ class PcmInputConverter(private val rate: Int, private val channels: Int) {
                 if (weight == rate) {
                     frame[filled++] = (weighted / rate).toInt().coerceIn(-32768, 32767).toShort()
                     weighted = 0.0; weight = 0
-                    if (filled == frame.size) { result += frame; frame = ShortArray(480); filled = 0 }
+                    if (filled == frame.size) { filled = 0; consume(frame) }
                 }
             }
         }
-        return result
     }
 }

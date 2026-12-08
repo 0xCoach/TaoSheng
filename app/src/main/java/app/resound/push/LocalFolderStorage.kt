@@ -89,13 +89,12 @@ internal class LocalFolderStorage(private val docs: FolderDocuments) : FolderSto
     private fun writeVerified(path: String, source: () -> InputStream, checkActive: () -> Unit = {}) = available {
         val part = path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" } + ".${path.substringAfterLast('/')}.part"
         val expected = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(65536)
         source().use { input -> docs.write(part).use { out ->
-            val buffer = ByteArray(65536)
             while (true) { checkActive(); val n = input.read(buffer); if (n < 0) break; expected.update(buffer, 0, n); out.write(buffer, 0, n) }
         } }
         val actual = MessageDigest.getInstance("SHA-256")
         checkNotNull(docs.read(part)).use { input ->
-            val buffer = ByteArray(65536)
             while (true) { checkActive(); val n = input.read(buffer); if (n < 0) break; actual.update(buffer, 0, n) }
         }
         check(expected.digest().contentEquals(actual.digest()))

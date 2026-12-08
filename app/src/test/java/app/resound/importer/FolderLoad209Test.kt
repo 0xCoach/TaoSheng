@@ -67,13 +67,12 @@ class FolderLoad209Test {
                 db.capture().segment(SegmentEntity(startAt=at, endAt=at+1000, sourceId="mic", path="mic/$i", sizeBytes=10))
                 runCurrent()
             }
-            stats.current().queries.forEach { (source, q) ->
-                val old = initial[source] ?: DatabaseQueryStats.Query()
-                println("209LOAD $source calls=${q.count-old.count} rows=${q.rows-old.rows} ms=${(q.nanos-old.nanos)/1_000_000}")
+            stats.current().queries.forEach { (source, count) ->
+                println("209LOAD $source calls=${count - (initial[source] ?: 0L)}")
             }
             for (source in listOf("FolderRecordingDao.all", "FolderRecordingDao.observe", "FolderRecordingDao.roundCounts",
                 "ImportRecordDao.observe", "ImportRecordDao.关联行")) {
-                assertEquals(source, initial[source]?.count ?: 0L, stats.current().queries[source]?.count ?: 0L)
+                assertEquals(source, initial[source] ?: 0L, stats.current().queries[source] ?: 0L)
             }
             assertEquals(initialScans, scans)
             println("209LOAD scans=${scans-initialScans} startupScans=$initialScans initial=$initial")

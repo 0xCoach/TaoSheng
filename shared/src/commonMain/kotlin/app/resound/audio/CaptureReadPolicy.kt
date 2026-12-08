@@ -1,12 +1,14 @@
 package app.resound.audio
 
 /** 声波可见时维持交互节奏；无人订阅时合并为每秒约 5 次阻塞读。
- * 200 ms 小于最短的 2 秒健康超时，也把恢复声波/让麦的额外等待限制在一圈内。
+ * 240 ms 恰好容纳 8 个 30 ms 输出帧，也远小于 2 秒的录音健康超时。
  */
 object CaptureReadPolicy {
     const val INTERACTIVE_MS = 20
-    const val BATCH_MS = 200
+    const val BATCH_MS = 240
     fun durationMillis(levelObserved: Boolean) = if (levelObserved) INTERACTIVE_MS else BATCH_MS
+    fun durationMillis(screenInteractive: Boolean, levelObserved: Boolean) =
+        durationMillis(screenInteractive && levelObserved)
     fun samples(rate: Int, channels: Int, durationMillis: Int): Int =
         // 下限 960 是改前的读取长度（16 kHz 单声道约 60 毫秒）：有人看声波时与改前完全一样，不比原来更勤
         maxOf(960, rate * channels * durationMillis.coerceIn(INTERACTIVE_MS, BATCH_MS) / 1000)

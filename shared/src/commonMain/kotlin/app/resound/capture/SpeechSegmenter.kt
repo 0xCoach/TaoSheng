@@ -6,6 +6,10 @@ class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int 
     interface Sink {
         fun begin(startSample: Long)
         fun write(samples: ShortArray)
+        /** 同步写入 PCM 源区间。完整帧、切段边界和写入后都不能持有原缓冲。 */
+        fun write(samples: ShortArray, offset: Int, count: Int) {
+            write(if (offset == 0 && count == samples.size) samples else samples.copyOfRange(offset, offset + count))
+        }
         fun confirmed() {}
         fun playback(samples: Long) {}
         fun speakerRange(fromSample: Long, untilSample: Long) {}
@@ -47,8 +51,7 @@ class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int 
             val room = (CaptureTuning.MAX_SEGMENT_SAMPLES - (cursor - start)).toInt()
             val untilSilence = if (speech) Int.MAX_VALUE else CaptureTuning.END_SILENCE_SAMPLES - silence
             val count = minOf(pcm.size - offset, room, untilSilence)
-            val part = pcm.copyOfRange(offset, offset + count)
-            sink.write(part)
+            sink.write(pcm, offset, count)
             newSamples += count
             if (playing) {
                 playbackSamples += count

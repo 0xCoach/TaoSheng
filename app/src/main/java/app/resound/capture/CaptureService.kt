@@ -89,7 +89,7 @@ class CaptureService : Service() {
         alive = true
         instance = this
         folderImports()?.recordingChanged()
-        // 播放状态取 AppGraph 应用级单例；服务存活期间保持订阅，让回调与轮询保持活跃，
+        // 播放状态取 AppGraph 应用级单例；服务存活期间保持订阅，让系统回调保持活跃，
         // 首次观测包含来源与设置；销毁时订阅随 scope.cancel 一起取消。
         scope.launch {
             val current = app.database.invalidationTracker.createFlow("playback_rows").map {
@@ -353,8 +353,7 @@ class CaptureService : Service() {
             var timeline: AudioTimeline? = null
             var retryMs = CaptureTuning.MIC_RETRY_MS
             try {
-                // 卡 173：没人看声波时每 200 毫秒读一批，有人看时保持原节奏
-                val readMillis = { CaptureReadPolicy.durationMillis(controller.levelObserved) }
+                val readMillis = { CaptureReadPolicy.durationMillis(screenInteractive, controller.levelObserved) }
                 val source: AudioSource = if (route.device.kind == InputKind.Phone) MicAudioSource(this, micClock::setOpen, readMillis)
                 else if (route.device.kind == InputKind.CardDevice) app.cardDevices.audioSource(route.device.key)
                 else ExternalAudioSource(this, route.device,
@@ -369,7 +368,35 @@ class CaptureService : Service() {
                     var diagnosticAt = SystemClock.elapsedRealtime()
                     var diagnosticPeak = 0f
                     var speechSamples = 0L
-                    source.events().collect { event ->
+                    var sampleAt = 0L
+                    val phone = route.device.kind == InputKind.Phone
+                    val consume = StreamingVad.FrameConsumer { pcm, speech, level ->
+                        if (phone) {
+                            // 一批内连续多帧共享读完时刻，夜间窗口仍以每帧首样本定位。
+                            nightCapture?.accept(pcm, speech, sampleAt)
+                            sampleAt += pcm.size * 1000L / AudioSource.SAMPLE_RATE
+                        }
+                        val cutter = checkNotNull(segmenter)
+                        cutter.accept(pcm, speech, AppGraph.playback.current.speakerPlaying)
+                        val next = if (cutter.active) CaptureState.Recording else CaptureState.Listening
+                        // 状态和采样在此线程串行；人声状态切换不改变 running 区间。
+                        if (state != next) { state = next; controller.update(next) }
+                        val showLevel = screenInteractive && controller.levelObserved
+                        val elapsed = if (showLevel || sensitivity.boostDetection) SystemClock.elapsedRealtime() else 0L
+                        if (sensitivity.boostDetection) {
+                            diagnosticPeak = maxOf(diagnosticPeak, level)
+                            if (speech) speechSamples += pcm.size
+                            if (elapsed - diagnosticAt >= 10_000) {
+                                android.util.Log.i("MicSensitivity", "kind=${route.device.kind} peakRms=${String.format(java.util.Locale.US, "%.6f", diagnosticPeak)} speechMs=${speechSamples * 1000 / AudioSource.SAMPLE_RATE}")
+                                diagnosticAt = elapsed; diagnosticPeak = 0f; speechSamples = 0
+                            }
+                        }
+                        if (showLevel) {
+                            levelPeak = maxOf(levelPeak, level)
+                            if (elapsed - levelAt >= 50) { controller.level(levelPeak); levelPeak = 0f; levelAt = elapsed }
+                        } else levelPeak = 0f
+                    }
+                    ((source as? LiveMicSource)?.captureEvents() ?: source.events()).collect { event ->
                         when (event) {
                             is AudioEvent.Busy -> {
                                 // 让出麦克风期间：正在录的片段按正常结束收尾，恢复后从新片段开始计时
@@ -405,32 +432,12 @@ class CaptureService : Service() {
                             zeroAlerted = false; zeroFails = 0
                             CaptureNotifications.cancelSilentMic(this@CaptureService)
                         }
-                        val cutter = segmenter ?: SpeechSegmenter(app.segmentFiles.sink(
-                            timeline?.frameEpochMillis ?: (System.currentTimeMillis() - frame.size * 1000L / AudioSource.SAMPLE_RATE),
-                            timeline?.frameArchiveId ?: source.id, sensitivity.minSpeechSamples),
-                            sensitivity.minSpeechSamples).also { segmenter = it }
-                        vad.accept(frame) { pcm, speech, level ->
-                            if (route.device.kind == InputKind.Phone) nightCapture?.accept(pcm, speech, System.currentTimeMillis() - pcm.size / 16)
-                            cutter.accept(pcm, speech, AppGraph.playback.current.speakerPlaying)
-                            val next = if (cutter.active) CaptureState.Recording else CaptureState.Listening
-                            // 状态和采样在此线程串行；人声状态切换不改变 running 区间。
-                            if (state != next) { state = next; controller.update(next) }
-                            val showLevel = screenInteractive && controller.levelObserved
-                            val elapsed = if (showLevel || sensitivity.boostDetection) SystemClock.elapsedRealtime() else 0L
-                            if (sensitivity.boostDetection) {
-                                diagnosticPeak = maxOf(diagnosticPeak, level)
-                                if (speech) speechSamples += pcm.size
-                                if (elapsed - diagnosticAt >= 10_000) {
-                                    android.util.Log.i("MicSensitivity", "kind=${route.device.kind} peakRms=${String.format(java.util.Locale.US, "%.6f", diagnosticPeak)} speechMs=${speechSamples * 1000 / AudioSource.SAMPLE_RATE}")
-                                    diagnosticAt = elapsed; diagnosticPeak = 0f; speechSamples = 0
-                                }
-                            }
-                            // 每 50 毫秒报一次这段时间里的最大音量，界面据此画真实波形
-                            if (showLevel) {
-                                levelPeak = maxOf(levelPeak, level)
-                                if (elapsed - levelAt >= 50) { controller.level(levelPeak); levelPeak = 0f; levelAt = elapsed }
-                            } else levelPeak = 0f
+                        if (segmenter == null) {
+                            sampleAt = timeline?.frameEpochMillis ?: (System.currentTimeMillis() - frame.size * 1000L / AudioSource.SAMPLE_RATE)
+                            segmenter = SpeechSegmenter(app.segmentFiles.sink(sampleAt,
+                                timeline?.frameArchiveId ?: source.id, sensitivity.minSpeechSamples), sensitivity.minSpeechSamples)
                         }
+                        vad.accept(frame, consume)
                         timeline?.processed(frame.size)
                     }
                 }

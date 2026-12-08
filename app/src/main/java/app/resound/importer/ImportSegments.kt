@@ -21,6 +21,8 @@ internal class ImportSegments(private val folder: File, private val id: String, 
     internal data class Piece(val pcm: File, val start: Long, val end: Long, val index: Int)
     val ready = ArrayDeque<Piece>()
     private var output: OutputStream? = null
+    private val pcmBytes = ByteBuffer.allocate(CaptureTuning.PRE_ROLL_SAMPLES * 2).order(ByteOrder.LITTLE_ENDIAN)
+    private val pcmShorts = pcmBytes.asShortBuffer()
     private var pcm: File? = null
     private var start = 0L
     private var index = 0
@@ -30,9 +32,11 @@ internal class ImportSegments(private val folder: File, private val id: String, 
         pcm = File(folder, "$id-${index++}.pcm")
         output = pcm!!.outputStream().buffered()
     }
-    override fun write(samples: ShortArray) {
-        val bytes = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-        bytes.asShortBuffer().put(samples); output!!.write(bytes.array())
+    override fun write(samples: ShortArray) = write(samples, 0, samples.size)
+    override fun write(samples: ShortArray, offset: Int, count: Int) {
+        pcmShorts.clear()
+        pcmShorts.put(samples, offset, count)
+        output!!.write(pcmBytes.array(), 0, count * 2)
     }
     override fun end(endSample: Long, keep: Boolean) {
         output?.close(); output = null

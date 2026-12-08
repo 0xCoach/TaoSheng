@@ -193,14 +193,16 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
             spans.clear()
             playbackSamples = 0; savedMillis = -1000
         }
-        override fun write(samples: ShortArray) {
-            var start = 0
-            while (start < samples.size) {
-                val count = minOf(samples.size - start, pcmShorts.capacity())
+        override fun write(samples: ShortArray) = write(samples, 0, samples.size)
+        override fun write(samples: ShortArray, offset: Int, count: Int) {
+            var start = offset
+            val end = offset + count
+            while (start < end) {
+                val length = minOf(end - start, pcmShorts.capacity())
                 pcmShorts.clear()
-                pcmShorts.put(samples, start, count)
-                output!!.write(pcmBytes.array(), 0, count * 2)
-                start += count
+                pcmShorts.put(samples, start, length)
+                output!!.write(pcmBytes.array(), 0, length * 2)
+                start += length
             }
         }
         override fun confirmed() {

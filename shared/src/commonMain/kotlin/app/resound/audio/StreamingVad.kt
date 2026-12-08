@@ -9,13 +9,19 @@ import kotlin.math.sqrt
  */
 class StreamingVad(
     private val sensitivity: VadSensitivity,
-    private val inference: (FloatArray, FloatArray) -> Float,
+    private val inference: Inference,
 ) {
+    fun interface Inference { fun run(input: FloatArray, state: FloatArray): Float }
+
+    fun interface FrameConsumer {
+        fun accept(pcm: ShortArray, speech: Boolean, rms: Float)
+    }
+
     private val state = FloatArray(256)
     private val history = FloatArray(64)
     private val pending = ShortArray(512)
     private var size = 0
-    private val input = FloatArray(576)
+    private val input = FloatArray(INPUT_SIZE)
 
     /** 离线批处理复用模型，但不同录音不能共享循环状态、上下文或待处理尾帧。 */
     fun reset() {
@@ -26,11 +32,11 @@ class StreamingVad(
         input.fill(0f)
     }
 
-    fun accept(frame: ShortArray, consume: (ShortArray, Boolean, Float) -> Unit) {
+    fun accept(frame: ShortArray, consume: FrameConsumer) {
         accept(frame, 0, frame.size, consume)
     }
 
-    private fun accept(frame: ShortArray, from: Int, until: Int, consume: (ShortArray, Boolean, Float) -> Unit) {
+    private fun accept(frame: ShortArray, from: Int, until: Int, consume: FrameConsumer) {
         var offset = from
         while (offset < until) {
             val count = minOf(512 - size, until - offset)
@@ -38,29 +44,32 @@ class StreamingVad(
             offset += count; size += count
             if (size == 512) {
                 val pcm = pending
-                val rms = sqrt(pcm.sumOf { val n = it / 32768.0; n * n } / pcm.size).toFloat()
+                var energy = 0L
+                for (sample in pcm) energy += sample.toInt() * sample
+                val rms = (sqrt(energy.toDouble() / pcm.size) / 32768.0).toFloat()
                 history.copyInto(input)
                 val gain = sensitivity.detectionGain(rms)
                 pcm.forEachIndexed { i, value -> input[64 + i] = (value / 32768f * gain).coerceIn(-1f, 1f) }
                 val probability = if (rms < sensitivity.rmsGate) {
-                    // 被门限跳过的时间不能留下陈旧的循环网络状态。
+                    // 被固定门限跳过的时间不能留下陈旧的循环网络状态。
                     state.fill(0f)
                     0f
-                } else inference(input, state)
+                } else inference.run(input, state)
                 input.copyInto(history, 0, 512, 576)
-                consume(pcm, probability >= sensitivity.speechThreshold, rms.coerceIn(0f, 1f))
+                consume.accept(pcm, probability >= sensitivity.speechThreshold, rms)
                 size = 0
             }
         }
     }
 
     /** 离线文件尾部补零只用于 VAD 推理，写出的仍是实际样本，避免丢尾音或延长时间。 */
-    fun finish(consume: (ShortArray, Boolean, Float) -> Unit) {
+    fun finish(consume: FrameConsumer) {
         if (size == 0) return
         val actual = size
         pending.fill(0, actual)
         // 从同一个缓冲补齐；尾帧回调仍交付独立的实际长度数组。
-        accept(pending, actual, 512) { frame, speech, rms -> consume(frame.copyOf(actual), speech, rms) }
+        accept(pending, actual, 512) { frame, speech, rms -> consume.accept(frame.copyOf(actual), speech, rms) }
     }
 
+    private companion object { const val INPUT_SIZE = 576 }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import app.resound.transcribe.local.LocalModels
 import app.resound.transcribe.local.ModelVerification
 import app.resound.audio.SileroVad
+import app.resound.audio.StreamingVad
 import com.k2fsa.sherpa.onnx.*
 import java.io.File
 
@@ -56,7 +57,7 @@ class LocalSpeakerDiarizer(private val context: Context) : AutoCloseable {
             var offset = 0
             val speech = mutableListOf<IntRange>()
             SileroVad(context).use { vad ->
-                val consume: (ShortArray, Boolean, Float) -> Unit = { frame, voiced, _ ->
+                val consume = StreamingVad.FrameConsumer { frame, voiced, _ ->
                     if (voiced) speech += offset until offset + frame.size
                     offset += frame.size
                 }

@@ -25,13 +25,13 @@ class DatabaseQuery209Test {
     @Test fun sixWindowsAndTopTen() {
         var now = 0L
         val stats = DatabaseQueryStats { now }
-        stats.query("过期", 1, 1)
+        stats.query("过期")
         now += 3_600_000
-        repeat(11) { stats.query("来源-$it ", it * 1_000_000L, it.toLong()) }
+        repeat(11) { index -> repeat(index + 1) { stats.query("来源-$index") } }
         val report = stats.dump()
         assertFalse("过期" in report)
         assertFalse("来源-0 " in report)
-        assertTrue("10 毫秒  10 行" in report)
+        assertTrue("来源-10  11 次" in report)
     }
 
     // 单线程对照排除 Room 调度和写入噪声；使用真实驱动，走通用 DAO 归因路径。
@@ -58,7 +58,7 @@ class DatabaseQuery209Test {
                 val b = batch(measured) + batch(measured)
                 val c = batch(plain)
                 println("209MICRO baselineNs=${a+c} instrumentedNs=$b queries=20000")
-                assertEquals(30_000L, stats.current().queries.values.single().count)
+                assertEquals(30_000L, stats.current().queries.values.single())
             }
         }
     }
@@ -93,8 +93,8 @@ class DatabaseQuery209Test {
                 val elapsed = cpuNanos() - begin
                 if (measure) {
                     val b = stats.current()
-                    assertEquals(330L, b.queries.getValue("CaptureDao.segments").rows)
-                    assertEquals(330L, b.queries.getValue("FolderRecordingDao.get").count)
+                    assertEquals(330L, b.queries.getValue("CaptureDao.segments"))
+                    assertEquals(330L, b.queries.getValue("FolderRecordingDao.get"))
                     assertTrue(b.tables.getValue("segments") > 0)
                     assertFalse(stats.dump().contains("隐私"))
                 }

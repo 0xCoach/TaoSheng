@@ -2,6 +2,7 @@ package app.resound.envsound
 
 import android.content.Context
 import app.resound.audio.SileroVad
+import app.resound.audio.StreamingVad
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -18,7 +19,7 @@ internal class EnvSoundGapExtractor(private val context: Context) {
         try {
             vad.reset()
             val collector = EnvSoundGaps.Collector()
-            val consume: (ShortArray, Boolean, Float) -> Unit = { frame, speech, _ ->
+            val consume = StreamingVad.FrameConsumer { frame, speech, _ ->
                 coroutine.ensureActive()
                 collector.accept(frame.size, speech)
             }

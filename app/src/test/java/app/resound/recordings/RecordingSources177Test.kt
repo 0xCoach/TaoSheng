@@ -70,8 +70,8 @@ class RecordingSources177Test {
             assertEquals(expected, actual.map { it.eventTitle to it.excluded })
             assertEquals(1, actual.first().row.lines.size)
             val after = stats.current().queries
-            fun queries(name: String) = (after[name]?.count ?: 0) - (before[name]?.count ?: 0)
-            val oldCalls = listOf("TranscribeDao.exportEvents", "EnvSoundDao.get").sumOf { before.getValue(it).count }
+            fun queries(name: String) = (after[name] ?: 0) - (before[name] ?: 0)
+            val oldCalls = listOf("TranscribeDao.exportEvents", "EnvSoundDao.get").sumOf { before.getValue(it) }
             val newNames = listOf("TranscribeDao.recordingEvents", "TranscribeDao.recordingEventsByIds", "EnvSoundDao.excludedRecordingIds")
             assertEquals(1610L, oldCalls)
             assertEquals(0L, queries("TranscribeDao.exportEvents") + queries("EnvSoundDao.get"))

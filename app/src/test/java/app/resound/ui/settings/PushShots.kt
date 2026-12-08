@@ -54,12 +54,18 @@ class PushShots {
     @Test fun localFolderDark() = shot("push-local-dark", "手机文件夹", true)
     @Test fun notion() = shot("push-notion", "Notion", false)
     @Test fun email() = shot("push-email", "邮件", false)
-    @Test fun emailRecordsOpen() = editor("push-editor-email", app.resound.push.PushKind.Email, "整理结果")
+    @Test fun emailEditor() = editor("push-editor-email", app.resound.push.PushKind.Email, null)
+    @Test fun emailRecordsDetail() = editor("push-detail-records", app.resound.push.PushKind.Email, PushDetail.Records)
+    @Test fun todayTimeDetail() = editor("push-detail-today", app.resound.push.PushKind.Notion, PushDetail.RecordsTime,
+        app.resound.push.PushTiming.Today(listOf(12 * 60, 22 * 60), setOf(1, 2, 3, 4, 5)))
+    @Test fun audioDetail() = editor("push-detail-audio", app.resound.push.PushKind.MarkdownFolder, PushDetail.Audio)
     @Test fun folderEditor() = editor("push-editor-folder", app.resound.push.PushKind.MarkdownFolder, null)
-    @Test fun webhookEditor() = editor("push-editor-webhook", app.resound.push.PushKind.Webhook, "原话")
+    @Test fun webhookEditor() = editor("push-editor-webhook", app.resound.push.PushKind.Webhook, null)
+    @Test fun wecomEditor() = editor("push-editor-wecom", app.resound.push.PushKind.WeCom, null)
+    @Test fun emailEditorDark() = editor("push-editor-email-dark", app.resound.push.PushKind.Email, null, dark = true)
 
     /** 只画“推什么”设置区，整段完整，可选先展开某一行 */
-    private fun editor(name: String, kind: app.resound.push.PushKind, expand: String?) {
+    private fun editor(name: String, kind: app.resound.push.PushKind, detail: PushDetail?, timing: app.resound.push.PushTiming? = null, dark: Boolean = false) {
         val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
         val context = compose.activity
         val repo = AndroidPushChannels(context.getSharedPreferences("p", Context.MODE_PRIVATE), context.getSharedPreferences("o", Context.MODE_PRIVATE),
@@ -69,16 +75,17 @@ class PushShots {
                 override fun remove(ref: String) = Unit
             }, PushTransport(), {})
         compose.setContent {
-            ResoundTheme(ThemeMode.Light) {
-                var sub by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(app.resound.push.PushSubscription.defaults(kind)) }
-                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(app.resound.ui.theme.Rs.colors.background).padding(16.dp),
-                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(16.dp)) {
-                    SubscriptionEditor(sub, repo.capabilities(kind), app.resound.push.PushFormat.Markdown, kind, isNew = true) { sub = it }
+            ResoundTheme(if (dark) ThemeMode.Dark else ThemeMode.Light) {
+                var sub by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(app.resound.push.PushSubscription.defaults(kind)
+                    .let { s -> timing?.let { s.copy(recordsTiming = it) } ?: s }.let { s -> if (kind == app.resound.push.PushKind.MarkdownFolder) s.copy(audio = app.resound.push.AudioPush.Speech, footprint = true) else s }) }
+                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(app.resound.ui.theme.Rs.colors.elevated).padding(20.dp),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                    if (detail != null) SubscriptionDetail(detail, sub, kind) { sub = it }
+                    else SubscriptionEditor(sub, repo.capabilities(kind), app.resound.push.PushFormat.Markdown, kind, isNew = true) { sub = it }
                 }
             }
         }
         compose.waitForIdle()
-        expand?.let { compose.onNodeWithText(it).performClick(); compose.waitForIdle() }
         val bmp = compose.runOnUiThread {
             val v = compose.activity.window.decorView
             Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888).also { v.draw(android.graphics.Canvas(it)) }

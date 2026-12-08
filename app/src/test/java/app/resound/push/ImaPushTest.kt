@@ -54,7 +54,6 @@ class ImaPushTest {
         val folders = mutableMapOf("0" to page("note_folder_infos", JSONArray().put(folder("f1", "涛声"))))
         val folderNotes = mutableMapOf<Pair<String, String>, JSONObject>()
         var staleFolder: String? = null
-        var useNotebookAliases = false
         var recent = JSONArray()
         var listEnd = true
         var search = JSONArray()
@@ -72,9 +71,6 @@ class ImaPushTest {
                 fun ok(data: JSONObject) = MockResponse().setResponseCode(200).setBody(JSONObject().put("code", 0).put("msg", "成功").put("data", data).toString())
                 fun refuse(msg: String, code: Int = 210006) = MockResponse().setResponseCode(200).setBody(JSONObject().put("code", code).put("msg", msg).toString())
                 if (refuseAuth) return MockResponse().setResponseCode(401).setBody(JSONObject().put("code", 200002).put("msg", "skill auth failed").toString())
-                if (useNotebookAliases && path in setOf("list_note_folder_by_cursor", "list_note_by_folder_id")) {
-                    return MockResponse().setResponseCode(404)
-                }
                 refuseAll?.let { return refuse(it) }
                 return when (path) {
                     "import_doc" -> if (staleFolder != null && body.optString("folder_id") == staleFolder) {
@@ -85,11 +81,9 @@ class ImaPushTest {
                     "append_doc" -> refuseAppend?.let { refuse(it) } ?: run {
                         val id = body.getString("note_id"); notes[id] = notes[id].orEmpty() + body.getString("content"); ok(JSONObject().put("note_id", id))
                     }
-                    "list_note" -> ok(folderNotes[body.getString("folder_id") to body.getString("cursor")]
-                        ?: JSONObject().put("note_book_list", recent).put("is_end", listEnd))
-                    "list_note_folder_by_cursor", "list_notebook" -> folders[body.getString("cursor")]?.let(::ok) ?: refuse("无效游标")
-                    "list_note_by_folder_id" -> ok(folderNotes[body.getString("folder_id") to body.getString("cursor")]
-                        ?: page("note_book_list", JSONArray()))
+                    "list_note" -> ok(if (body.getString("folder_id").isEmpty()) JSONObject().put("note_book_list", recent).put("is_end", listEnd)
+                        else folderNotes[body.getString("folder_id") to body.getString("cursor")] ?: page("note_book_list", JSONArray()))
+                    "list_notebook" -> folders[body.getString("cursor")]?.let(::ok) ?: refuse("无效游标")
                     "search_note" -> ok(JSONObject().put("search_note_infos", search))
                     else -> refuse("unknown $path")
                 }
@@ -114,7 +108,7 @@ class ImaPushTest {
     @Test fun plainAndDayNotesGoToOfficialApiWithCredentialHeadersAndNotebook() = runBlocking {
         Ima().use { f ->
             f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, message.copy(title = "测试推送", body = "## 内容\n**重点**", topic = null)).getOrThrow()
-            assertEquals(listOf("list_note_folder_by_cursor", "import_doc"), f.calls.map { it.first })
+            assertEquals(listOf("list_notebook", "import_doc"), f.calls.map { it.first })
             assertEquals("0", f.calls.first().second.getString("cursor"))
             assertEquals(20, f.calls.first().second.getInt("limit"))
             val create = f.calls.last()
@@ -159,14 +153,14 @@ class ImaPushTest {
             f.refuseAppend = "笔记已被删除"
             val rebuilt = daily(append = "新增", noteId = "n7")
             f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, rebuilt).getOrThrow()
-            assertEquals(listOf("append_doc", "list_note_folder_by_cursor", "list_note_by_folder_id", "list_note", "import_doc"), f.calls.drop(1).map { it.first })
+            assertEquals(listOf("append_doc", "list_notebook", "list_note", "list_note", "import_doc"), f.calls.drop(1).map { it.first })
             assertEquals("n2", rebuilt.memory!!.getString("imaNoteId"))
             assertEquals("# 每日记忆文档 · $date\n\n正文", f.notes.getValue("n2"))
             // 追加被拒但笔记还在（限频、断网）：照常报错，不另建一篇
             f.recent = JSONArray().put(JSONObject().put("note_id", "n2").put("title", message.title))
             val error = f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, daily(append = "新增", noteId = "n2")).exceptionOrNull()!!
             assertTrue(error.message!!.contains("笔记已被删除"))
-            assertEquals(listOf("append_doc", "list_note_folder_by_cursor", "list_note_by_folder_id", "list_note"), f.calls.drop(6).map { it.first })
+            assertEquals(listOf("append_doc", "list_notebook", "list_note", "list_note"), f.calls.drop(6).map { it.first })
         }
     }
 
@@ -196,7 +190,7 @@ class ImaPushTest {
             f.refuseAuth = false; f.refuseImport = "ImportDoc Markdown2Json fail"
             assertEquals("ima 笔记：ImportDoc Markdown2Json fail",
                 f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, message).exceptionOrNull()!!.message)
-            assertEquals(listOf("list_note_folder_by_cursor", "import_doc"), f.calls.drop(1).map { it.first })
+            assertEquals(listOf("list_notebook", "import_doc"), f.calls.drop(1).map { it.first })
         }
     }
 
@@ -213,7 +207,7 @@ class ImaPushTest {
             val repo = channels(f)
             val id = repo.save(null, PushKind.Ima, "测试", ima + ("folder" to " 笔记本 "), emptySet(), PushFormat.Markdown, false).getOrThrow()
             repeat(2) { repo.test(id).getOrThrow() }
-            assertEquals(listOf("0", "p2", "p3"), f.calls.filter { it.first == "list_note_folder_by_cursor" }.map { it.second.getString("cursor") })
+            assertEquals(listOf("0", "p2", "p3"), f.calls.filter { it.first == "list_notebook" }.map { it.second.getString("cursor") })
             assertEquals(listOf("first", "first"), f.calls.filter { it.first == "import_doc" }.map { it.second.getString("folder_id") })
             val logs = repo.logs(2).first()
             assertEquals(2, logs.size)
@@ -227,7 +221,7 @@ class ImaPushTest {
             f.newTransport().send(channel, ima, message).getOrThrow()
             f.folders["0"] = Ima.page("note_folder_infos", JSONArray().put(Ima.folder("f2", "新笔记本")))
             f.transport.send(channel, ima + ("folder" to "新笔记本"), message).getOrThrow()
-            assertEquals(listOf("list_note_folder_by_cursor", "import_doc", "import_doc", "list_note_folder_by_cursor", "import_doc"), f.calls.map { it.first })
+            assertEquals(listOf("list_notebook", "import_doc", "import_doc", "list_notebook", "import_doc"), f.calls.map { it.first })
             assertEquals(listOf("f1", "f1", "f2"), f.calls.filter { it.first == "import_doc" }.map { it.second.getString("folder_id") })
         }
     }
@@ -236,7 +230,7 @@ class ImaPushTest {
         Ima(prefs()).use { f ->
             val result = f.transport.send(channel, ima + ("folder" to " 不存在 "), daily())
             assertEquals("ima 里没有叫『不存在』的笔记本，请检查名字或先在 ima 里建好", result.exceptionOrNull()?.message)
-            assertEquals(listOf("list_note_folder_by_cursor"), f.calls.map { it.first })
+            assertEquals(listOf("list_notebook"), f.calls.map { it.first })
         }
     }
 
@@ -246,12 +240,12 @@ class ImaPushTest {
             f.staleFolder = "f1"
             f.folders["0"] = Ima.page("note_folder_infos", JSONArray().put(Ima.folder("f2", "涛声")))
             f.transport.send(channel, ima, message).getOrThrow()
-            assertEquals(listOf("import_doc", "list_note_folder_by_cursor", "import_doc"), f.calls.drop(2).map { it.first })
+            assertEquals(listOf("import_doc", "list_notebook", "import_doc"), f.calls.drop(2).map { it.first })
             assertEquals("f2", f.calls.last().second.getString("folder_id"))
             f.staleFolder = "f2"
             val error = f.transport.send(channel, ima, message).exceptionOrNull()?.message
             assertEquals("ima 笔记：文件夹不存在", error)
-            assertEquals(listOf("import_doc", "list_note_folder_by_cursor", "import_doc"), f.calls.drop(5).map { it.first })
+            assertEquals(listOf("import_doc", "list_notebook", "import_doc"), f.calls.drop(5).map { it.first })
             assertEquals(setOf("n1", "n2"), f.notes.keys)
         }
     }
@@ -263,26 +257,13 @@ class ImaPushTest {
                 JSONArray().put(JSONObject().put("note_id", "inside").put("title", message.title)))
             f.recent = JSONArray().put(JSONObject().put("note_id", "outside").put("title", message.title))
             f.transport.send(channel, ima, daily(append = "新增")).getOrThrow()
-            assertEquals(listOf("list_note_folder_by_cursor", "list_note_by_folder_id", "list_note_by_folder_id", "append_doc"), f.calls.map { it.first })
+            assertEquals(listOf("list_notebook", "list_note", "list_note", "append_doc"), f.calls.map { it.first })
             assertEquals("inside", f.calls.last().second.getString("note_id"))
             f.folderNotes.clear()
             f.transport.send(channel, ima, daily(append = "新增")).getOrThrow()
-            assertEquals(listOf("list_note_by_folder_id", "list_note", "append_doc"), f.calls.drop(4).map { it.first })
+            assertEquals(listOf("list_note", "list_note", "append_doc"), f.calls.drop(4).map { it.first })
             assertEquals("outside", f.calls.last().second.getString("note_id"))
             assertFalse(f.calls.last().second.has("folder_id"))
-        }
-    }
-
-    @Test fun officialListAliasesKeepNotebookScopingWhenTheCardPathsReturn404() = runBlocking {
-        Ima(prefs()).use { f ->
-            f.useNotebookAliases = true
-            f.folderNotes["f1" to ""] = Ima.page("note_book_list",
-                JSONArray().put(JSONObject().put("note_id", "inside").put("title", message.title)))
-            f.transport.send(channel, ima, daily(append = "新增")).getOrThrow()
-            assertEquals(listOf("list_note_folder_by_cursor", "list_notebook", "list_note_by_folder_id", "list_note", "append_doc"),
-                f.calls.map { it.first })
-            assertEquals("f1", f.calls[3].second.getString("folder_id"))
-            assertEquals("inside", f.calls.last().second.getString("note_id"))
         }
     }
 

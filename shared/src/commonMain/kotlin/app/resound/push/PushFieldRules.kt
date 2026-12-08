@@ -13,7 +13,7 @@ object PushFieldRules {
             "QQ/163 在邮箱设置里开启 SMTP 后获取授权码；Gmail 用应用专用密码；Outlook 个人邮箱暂不支持", true), f("to", "收件人", "一个邮箱地址"))
         PushKind.Notion -> listOf(f("token", "Integration Token", "数据库需共享给此 Integration", true), f("databaseId", "数据库 ID", "32 位 ID 或数据库链接"))
         PushKind.Ima -> listOf(f("clientId", "Client ID", "在 ima.qq.com/agent-interface 获取", true), f("apiKey", "API Key", "同一页面获取，只显示一次；过期后要重新获取", true),
-            f("folder", "笔记本", "可选，填 ima 里已有的笔记本名称；留空放默认位置"))
+            f("folder", "笔记本", "可选。想放进专门的笔记本，先在 ima 里新建，再把名字填在这里；留空放进「全部笔记」"))
         PushKind.LocalFolder -> listOf(f("treeUri", "文件夹", "通过系统文件夹选择器取得持久授权"), f("displayName", "文件夹名称", "系统显示名"))
         PushKind.MarkdownFolder -> listOf(f("url", "WebDAV 地址", "默认 https://dav.jianguoyun.com/dav/"), f("account", "账号", "填坚果云账号即可，Obsidian 用 Remotely Save 等插件同步这个文件夹"),
             f("password", "应用密码", "坚果云安全选项中添加应用", true), f("folder", "文件夹", "默认 Resound-Memory；用 Obsidian 可改成库里的文件夹"))

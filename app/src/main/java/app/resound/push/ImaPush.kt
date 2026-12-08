@@ -21,23 +21,15 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
         val key = channelId?.let(::notebookKey)
         val account = key?.let { sha256(clientId) }
 
-        fun call(path: String, payload: JSONObject, alias: String? = null): JSONObject {
+        fun call(path: String, payload: JSONObject): JSONObject {
             val request = Request.Builder().url("https://ima.qq.com/openapi/note/v1/$path")
                 .header("ima-openapi-clientid", clientId)
                 .header("ima-openapi-apikey", values.getValue("apiKey")).post(payload.body()).build()
-            val response = http.execute(request, setOf(401, 404))
+            val response = http.execute(request, setOf(401))
             if (response.code == 401) throw PushFailure(AUTH)
-            val json = try { JSONObject(response.text) }
-            catch (_: JSONException) {
-                if (response.code == 404 && alias != null) return call(alias, payload)
-                throw PushFailure(if (response.code == 404) PushErrors.status(404) else PushErrors.INVALID_RESPONSE)
-            }
+            val json = try { JSONObject(response.text) } catch (_: JSONException) { throw PushFailure(PushErrors.INVALID_RESPONSE) }
             val code = json.opt("code") as? Number
             if (code?.toInt() in NOTEBOOK_GONE_CODES) throw NotebookGone(PushFailure(PushErrors.refused(PushKind.Ima, json, values)))
-            if (response.code == 404) {
-                if (alias != null) return call(alias, payload)
-                throw PushFailure(PushErrors.status(404))
-            }
             if (code?.toDouble() != 0.0) throw PushFailure(PushErrors.refused(PushKind.Ima, json, values))
             return json
         }
@@ -60,7 +52,8 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
         fun lookupNotebook(): Notebook {
             val ids = linkedSetOf<String>()
             for (page in pages("0") { cursor ->
-                call("list_note_folder_by_cursor", pageRequest(cursor), alias = "list_notebook").data()
+                // 官方技能（ima-skills 1.1.10）的笔记本列表接口；旧接口 list_note_folder_by_cursor 返回嵌套结构，两种都能读。
+                call("list_notebook", pageRequest(cursor)).data()
             }) {
                 val rows = page.rows("note_folder_infos", "note_book_folders")
                 for (row in rows) {
@@ -110,7 +103,7 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
             if (name.isNotEmpty()) {
                 val found = inNotebook { id ->
                     pages("") { cursor ->
-                        call("list_note_by_folder_id", pageRequest(cursor).put("folder_id", id), alias = "list_note").data()
+                        call("list_note", pageRequest(cursor).put("folder_id", id).put("sort_type", 0)).data()
                     }.firstNotNullOfOrNull { page -> exact(page.rows("note_book_list"), title) }
                 }
                 if (found != null) return found

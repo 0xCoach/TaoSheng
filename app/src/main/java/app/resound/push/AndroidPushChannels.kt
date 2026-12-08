@@ -227,11 +227,11 @@ class AndroidPushChannels internal constructor(
 
     @Synchronized private fun saveLocked(id: Long?, kind: PushKind, name: String, input: Map<String, String>, topics: Set<PushTopic>, format: PushFormat,
         memoryWithLines: Boolean, subscription: PushSubscription? = null, linked: Boolean = false): Result<Long> {
+        val gate = id?.let { subscriptions.lockIfIdle(it) ?: return Result.failure(PushFailure("正在同步，请完成后再修改")) }
         val createdRefs = mutableListOf<String>()
         var stored = false
         return try {
             val rows = readChannels()
-            if (id != null && subscriptions.status(id).value.running) throw PushFailure("正在同步，请完成后再修改")
             val old = rows.find { it.getLong("id") == id }
             if (id != null && old == null) throw PushFailure("通道不存在，请重新打开")
             if (name.isBlank()) throw PushFailure("请填写通道名称")
@@ -290,6 +290,8 @@ class AndroidPushChannels internal constructor(
                 FailureNotes.record("push/AndroidPushChannels.kt:215", it)
             } }
             Result.failure(if (e is PushFailure) e else PushFailure("通道保存失败，请重试"))
+        } finally {
+            gate?.unlock()
         }
     }
 
@@ -309,9 +311,9 @@ class AndroidPushChannels internal constructor(
             throw PushFailure("通道设置保存失败，请重试") }
     }
     @Synchronized override fun delete(id: Long) {
+        val gate = subscriptions.lockIfIdle(id) ?: throw PushFailure("正在同步，请完成后再删除通道")
         try {
             val rows = readChannels()
-            if (subscriptions.status(id).value.running) throw PushFailure("正在同步，请完成后再删除通道")
             persist(rows.filterNot { it.getLong("id") == id })
             cancelSubscription(id)
             subscriptions.forget(id)
@@ -322,7 +324,10 @@ class AndroidPushChannels internal constructor(
                 .keys.forEach { outbox.edit().remove(it).commit() }
         } catch (caught: Exception) {
             FailureNotes.record("push/AndroidPushChannels.kt:241", caught)
-            throw if (caught is PushFailure) caught else PushFailure("通道删除失败，请重试") }
+            throw if (caught is PushFailure) caught else PushFailure("通道删除失败，请重试")
+        } finally {
+            gate.unlock()
+        }
     }
 
     override suspend fun test(id: Long): Result<String> {
@@ -555,12 +560,12 @@ class AndroidPushChannels internal constructor(
             }?.getString("date")
             if (date != null) {
                 val day = java.time.LocalDate.parse(date)
-                if (!subscriptions.retryDocument(channel, values, day)) return@run Attempt(Result.success(Unit), message)
+                if (!subscriptions.retryDocument(channel.id, day)) return@run Attempt(Result.success(Unit), message)
                 snapshot = message.copy(memory = null, memoryDate = date, body = "$date 的记忆文档")
                 Result.success(Unit)
             } else transport.send(channel.kind, channel.format, values, snapshot)
         } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { trace.exception = e.javaClass.simpleName; Result.failure(if (e is PushFailure) e else PushFailure("记忆文档读取失败，请稍后重试")) }
+        catch (e: Exception) { Result.failure(PushErrors.failure(e, values)) }
         PushDiagnostics.record(prefs, channel, message.topic, result, trace)
         record(channel, snapshot, result, sensitiveValues(values))
         Attempt(result, snapshot)

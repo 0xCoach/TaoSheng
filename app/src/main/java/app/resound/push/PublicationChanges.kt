@@ -195,7 +195,7 @@ internal class PublicationChanges(private val database: CaptureDatabase) {
             refreshEvidence(this)
             val (identity,rev)=usePrepared("SELECT id,rev FROM publication_clock") { it.step(); it.getText(0) to it.getLong(1) }
             val prefix="$identity/$zone/"
-            val prior=previous?.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)?.toLongOrNull()
+            val prior = previous?.takeIf { it.startsWith(prefix) }?.removePrefix(prefix)?.toLongOrNull()?.takeIf { it in 1L until rev }
             val days=prior?.let { usePrepared("SELECT lo,hi FROM publication_days WHERE rev>?") { c ->
                 c.bindLong(1,it)
                 buildSet {

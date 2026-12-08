@@ -34,7 +34,7 @@ internal fun dayThreadPayload(thread: DayThread, zones: ZoneHistory): JSONObject
 
 internal data class PreparedDay(val date: LocalDate, val thread: DayThread, val section: String, val hash: String, val segments: Set<Long>, val recordingRanges: Map<Long, RecordingSpan> = emptyMap())
 internal fun publicationThreadDates(due: List<LocalDate>, saved: JSONObject?, changed: Set<LocalDate>?, today: LocalDate): List<LocalDate> {
-    val archived = if (changed == null) saved?.keys()?.asSequence()?.map(LocalDate::parse)?.toList().orEmpty()
+    val archived = if (changed == null) saved?.keys()?.asSequence()?.mapNotNull(::publicationDate)?.toList().orEmpty()
         else changed.filter { saved?.has(it.toString()) == true }
     return (due + archived).distinct().filter { it < today }
 }
@@ -59,8 +59,9 @@ internal suspend fun prepareDayThreads(
         val old = previous?.optString("thread")?.takeIf { it.isNotEmpty() }?.let { Json.decodeFromString<DayThread>(it) }
         val thread = if (frozen && old != null) {
             val live = input.input.events.map { it.id }.toSet()
+            val segments = previous.optJSONArray("segments")
             val removed = old.entries.any { it.kind == ThreadKind.Event && it.eventIds.any { id -> id !in live } } ||
-                previous.getJSONArray("segments").let { ids -> (0 until ids.length()).any { ids.getLong(it) !in input.segmentIds } }
+                (0 until (segments?.length() ?: 0)).any { segments?.optString(it)?.toLongOrNull()?.let { id -> id !in input.segmentIds } == true }
             val ranges = previous.optJSONObject("recordingRanges")
             val removedRanges = ranges?.keys()?.asSequence()?.filter { it.toLong() !in input.segmentIds }?.map { key ->
                 val range = ranges.getJSONArray(key); RecordingSpan(range.getLong(0), range.getLong(1))

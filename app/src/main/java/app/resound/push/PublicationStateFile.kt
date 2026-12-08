@@ -73,7 +73,7 @@ internal class PublicationStateFile(
         // 保留通道发现入口，历史隐私删除依赖它。只有 SQLite 已成功提交才替换旧文件。
         if (!legacy.exists() || legacy.length()>2) {
             val marker = File(legacy.path+".tmp")
-            marker.writeText("{}")
+            PushErrors.localState { marker.writeText("{}") }
             check(marker.renameTo(legacy))
         }
     }
@@ -146,7 +146,13 @@ internal class PublicationStateFile(
             }
         }
     }
-    fun discardDeferrals() = use { db -> db.execSQL("DELETE FROM receipt WHERE section='deferralCounts'") }
+    fun discard(section: String) = use { db -> db.execSQL("DELETE FROM receipt WHERE section=?", arrayOf(section)) }
+    fun folderFileCount() = use { db ->
+        db.rawQuery("SELECT COUNT(*) FROM receipt WHERE section='files' AND k!='README.md' AND k NOT LIKE '周报/%'", null).use {
+            it.moveToFirst()
+            it.getInt(0)
+        }
+    }
     fun all() = load("1",emptyArray())
     fun dates(days: Set<String>) {
         for (batch in days.chunked(200)) {

@@ -83,6 +83,8 @@ object PreferenceBackupPolicy {
         "redo-jobs" to "重做任务和执行进度",
         "redo-ui" to "收起过的撤销提示，跟本机重做快照走",
         "segment-codec" to "本机编码器兼容性探测和崩溃标记",
+        "speaker-app-history" to "本机最近外放来源与最后观测时间，只供外放设置选择 App",
+        "speaker-diagnostics" to "本机外放判定诊断，只进问题记录，不备份",
         "setup" to "本机后台权限的人工确认；不能代替新手机授权",
         "strong-reminders" to "正在响铃的提醒内容和重复响铃状态",
         "things" to "寻物历史扫描初始化水位",

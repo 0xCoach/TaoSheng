@@ -13,8 +13,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
 object PlaybackPolicy {
@@ -23,6 +25,15 @@ object PlaybackPolicy {
     /** 判定在共用层 speakerMedia；这里保留原签名，既有测试用真实安卓常量锁住同一条路径。 */
     fun speaker(usage: Int, routedType: Int?, outputs: List<Int>) = speakerMedia(usage, routedType, outputs)
 }
+
+internal data class PlaybackObservation(
+    val state: PlaybackState,
+    val speakerRoute: Boolean,
+    val musicActive: Boolean,
+    val volumeZero: Boolean,
+    val configs: List<PlaybackConfigSnapshot>,
+)
+
 /**
  * 公共回调列出的是“还没释放”的播放器，不只是正在出声的：很多应用暂停、切走后播放器仍挂着，
  * 只看列表会一直当成在外放。所以列表只用来判断“会不会走扬声器”，
@@ -61,11 +72,12 @@ class PlaybackMonitor(context: Context, scope: CoroutineScope) {
         }
     }.stateIn(scope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null)
 
-    val updates = observed.filterNotNull()
-    val current get() = observed.value ?: PlaybackState(false, false)
+    internal val observations = observed.filterNotNull()
+    val updates = observations.map { it.state }.distinctUntilChanged()
+    val current get() = observed.value?.state ?: PlaybackState(false, false)
 
     @Suppress("DEPRECATION")
-    private fun compute(): PlaybackState {
+    private fun compute(): PlaybackObservation {
         val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { device -> device.type }
         val exposesRoute = Build.VERSION.SDK_INT >= 33
         val configs = manager.activePlaybackConfigurations.map { configuration ->
@@ -74,7 +86,8 @@ class PlaybackMonitor(context: Context, scope: CoroutineScope) {
         }
         val playing = manager.isMusicActive
         val volume = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        return playbackState(configs, outputs, playing, volume)
+        val speakerRoute = configs.any { speakerMedia(it.usage, it.routedType, outputs) }
+        return PlaybackObservation(playbackState(configs, outputs, playing, volume), speakerRoute, playing, volume == 0, configs)
     }
     private companion object { const val ACTIVE_CHECK_MS = 500L }
 }

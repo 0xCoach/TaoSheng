@@ -18,6 +18,14 @@ class PlaybackSettings285Test {
     private val context get() = RuntimeEnvironment.getApplication()
     private val prefs get() = context.getSharedPreferences("transcribe", 0)
 
+    @Test fun freshDefaultDoesNotOverrideSavedDigestOrLegacyChoices() {
+        assertEquals(PlaybackMode.NoRecord, playbackSettings(prefs).preferences.value.mode)
+        prefs.edit().putString("playbackMode", "Digest").commit()
+        assertEquals(PlaybackMode.Digest, playbackSettings(prefs).preferences.value.mode)
+        prefs.edit().remove("playbackMode").putBoolean("skipPlayback", true).commit()
+        assertEquals(PlaybackMode.Skip, playbackSettings(prefs).preferences.value.mode)
+    }
+
     @Test fun oldAndUnknownChoicesReadSafely() {
         prefs.edit().putString("playbackMode", "Skip").putString("playbackApp.a", "Future").commit()
         assertEquals(PlaybackOverride.Skip, playbackSettings(prefs).preferences.value.rule("a"))
@@ -26,6 +34,15 @@ class PlaybackSettings285Test {
         assertEquals(PlaybackMode.Digest, restored.mode)
         assertEquals(PlaybackOverride.Digest, restored.rule("a"))
         assertEquals(PlaybackOverride.Transcribe, restored.rule("b"))
+    }
+
+    @Test fun preFourChoiceBackupRestoresItsChoiceOverAFreshInstall() {
+        prefs.edit().putBoolean("includePlaybackDigest", true).commit()
+        BackupSettings.capture(context, context.cacheDir)
+        prefs.edit().clear().commit()
+        assertEquals(PlaybackMode.NoRecord, playbackSettings(prefs).preferences.value.mode)
+        BackupSettings.apply(context, context.cacheDir)
+        assertEquals(PlaybackMode.Digest, playbackSettings(prefs).preferences.value.mode)
     }
 
     @Test fun noRecordBackupRoundTripsAndOldReadersSeeKnownNames() {

@@ -13,7 +13,7 @@ class AndroidScreenEventSource(private val context: Context) : ScreenEventSource
     override fun permitted(): Boolean = guess.permitted()
 
     override suspend fun since(from: Long, until: Long): List<RawScreenEvent> = buildList {
-        val query = stats.queryEvents(from, until)
+        val query = stats.queryEvents(from, until) ?: return@buildList
         val cursor = UsageEvents.Event()
         while (query.getNextEvent(cursor)) {
             val name = cursor.packageName ?: continue
@@ -22,4 +22,7 @@ class AndroidScreenEventSource(private val context: Context) : ScreenEventSource
     }
 
     override suspend fun appNames(pkgs: Set<String>): Map<String, String> = appLabels(context, pkgs)
+
+    internal fun foregroundMillis(from: Long, until: Long): Map<String, Long> =
+        stats.queryAndAggregateUsageStats(from, until).mapValues { it.value.totalTimeInForeground }
 }

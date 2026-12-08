@@ -37,8 +37,8 @@ import java.io.File
 class PlaybackCard285Test {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun normalFont() = checkCard(1f, listOf(4))
-    @Test fun largestFont() = checkCard(2f, listOf(2, 2))
+    @Test fun normalFont() = checkCard(1f, listOf(1, 1, 1, 1))
+    @Test fun largestFont() = checkCard(2f, listOf(1, 1, 1, 1))
 
     private fun checkCard(scale: Float, rowSizes: List<Int>) {
         AppGraph.playbackSettings = PlaybackSettingsStore(PlaybackPreferences(PlaybackMode.NoRecord)) {}
@@ -65,7 +65,8 @@ class PlaybackCard285Test {
         }
         val rows = bounds.groupBy { it.top }
         assertEquals(rowSizes, rows.values.map { it.size })
-        rows.values.forEach { row -> assertEquals(row.sortedBy { it.left }, row) }
+        // 对比表一档一行，从上到下按 不录音 → 照常记录 排
+        assertEquals(bounds.sortedBy { it.top }, bounds)
 
         val dir = System.getenv("PLAYBACK_285_SHOTS")?.let(::File) ?: return
         dir.mkdirs()

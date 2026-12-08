@@ -2,6 +2,7 @@ package app.resound.ui.transcript
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,26 +65,17 @@ internal fun PlaybackSkipCard() {
     Text("手机用扬声器放视频、音乐时，麦克风会录到这些声音。只有「不录音」会暂停麦克风，其余三档都会录下来",
         style = RsType.caption, color = c.textSecondary)
     Spacer(Modifier.height(12.dp))
-    // 四个等宽；字体调大后一行放不下，改成两行两列
-    val rows = if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.15f) modeOrder.chunked(2) else listOf(modeOrder)
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        rows.forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { m -> ChoicePill(modeTitle.getValue(m), prefs.mode == m, Modifier.weight(1f)) { settings.setDefault(m) } }
-            }
-        }
-    }
-    Spacer(Modifier.height(12.dp))
-    StepStrip(steps(prefs.mode))
+    ModeTable(prefs.mode) { settings.setDefault(it) }
     Text(
         when (prefs.mode) {
-            PlaybackMode.NoRecord -> "外放时暂停录音，停播两秒后接着录。外放期间身边有人说话也不会录下来"
-            PlaybackMode.Skip -> "录音保留，可以回听；不转成文字。原话页里可以单段选择转写"
-            PlaybackMode.Transcribe -> "转成原话，标成“外放”；不整理成事件和回顾"
-            PlaybackMode.Digest -> "和其他声音一样转写、整理。视频里的话标成“外放”，不会当成你说的"
+            PlaybackMode.NoRecord -> "外放时麦克风暂停，停播两秒后接着录；外放期间身边有人说话也不会录下来"
+            PlaybackMode.Skip -> "录音保留，可以回听，不转成文字；原话页里可以单段选择转写"
+            PlaybackMode.Transcribe -> "转成原话，标成“外放”；不进事件和回顾"
+            PlaybackMode.Digest -> "和其他声音一样处理；视频里的话标成“外放”，不会当成你说的"
         },
-        style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 8.dp),
+        style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 10.dp),
     )
+
     // 最近两周外放过的 App（按时长），加上已经设过例外的
     val recent by produceState(emptyList<Pair<String, String>>(), prefs.apps.keys) {
         val now = System.currentTimeMillis()
@@ -125,21 +117,42 @@ internal fun PlaybackSkipCard() {
     }
 }
 
-/** 录音 · 转写 · 整理 三格：做到的亮起，没做的淡出并划掉 */
+/**
+ * 四档对比表，表本身就是选择器：每行一档，三列“录音 / 转写 / 整理”打勾；点一行选中。
+ * 阶梯一眼可见：每往下一档多做一步。
+ */
 @Composable
-private fun StepStrip(done: Int) {
+private fun ModeTable(selected: PlaybackMode, onSelect: (PlaybackMode) -> Unit) {
     val c = Rs.colors
-    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.fill).padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceEvenly) {
-        listOf("录音", "转写", "整理").forEachIndexed { i, label ->
-            val on = i < done
-            val tint by androidx.compose.animation.animateColorAsState(if (on) c.accent else c.textTertiary, label = "step")
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (on) "✓" else "–", style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = tint)
-                Spacer(Modifier.width(4.dp))
-                Text(label, style = RsType.subhead.copy(
-                    textDecoration = if (on) null else androidx.compose.ui.text.style.TextDecoration.LineThrough),
-                    color = if (on) c.text else c.textTertiary)
+    // 大字体时列宽和表头只放大到 1.3 倍，给左边档位名留出位置；表头用小字，不截断
+    val fs = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val capped = minOf(fs, 1.3f)
+    val cell = Modifier.width(48.dp * capped)
+    val head = RsType.caption.copy(fontSize = RsType.caption.fontSize * (capped / fs))
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.weight(1f))
+            listOf("录音", "转写", "整理").forEach {
+                Text(it, style = head, color = c.textTertiary, modifier = cell, softWrap = false,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1)
+            }
+        }
+        modeOrder.forEach { m ->
+            val on = m == selected
+            val bg by androidx.compose.animation.animateColorAsState(if (on) c.accentSoft else androidx.compose.ui.graphics.Color.Transparent, label = "modeRow")
+            val edge by androidx.compose.animation.animateColorAsState(if (on) c.accent else androidx.compose.ui.graphics.Color.Transparent, label = "modeEdge")
+            Row(Modifier.fillMaxWidth().padding(top = 4.dp).clip(RoundedCornerShape(12.dp)).background(bg)
+                .border(1.5.dp, edge, RoundedCornerShape(12.dp)).springClick { onSelect(m) }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(modeTitle.getValue(m), style = RsType.body.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal),
+                    color = if (on) c.text else c.textSecondary, modifier = Modifier.weight(1f), maxLines = 1)
+                repeat(3) { i ->
+                    val done = i < steps(m)
+                    Text(if (done) "✓" else "–", style = RsType.body.copy(fontWeight = if (done) FontWeight.SemiBold else FontWeight.Normal),
+                        color = if (done) (if (on) c.accent else c.textSecondary) else c.textTertiary, modifier = cell,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                }
             }
         }
     }

@@ -36,6 +36,7 @@ class RoomPrivacyActions(
     private val archiveFiles: suspend (Long,Long,suspend (List<String>) -> ForgetResult) -> ForgetResult = { _,_,block -> block(emptyList()) },
     private val onErased: suspend () -> Unit = {},
     private val recordingPrivacy: suspend (List<Long>, suspend () -> ForgetResult) -> ForgetResult = { _, block -> block() },
+    private val forgetPlaybackSources: (Long, Long) -> Unit = { _, _ -> },
 ) : PrivacyActions, SegmentDeleter {
     private val gate = Mutex()
     private val dao = db.privacy()
@@ -120,6 +121,7 @@ class RoomPrivacyActions(
             onStage(EventDeletionPhase.WaitingForDatabase)
             val files = mutableListOf<Pair<SegmentEntity, List<TranscriptLineEntity>>>()
             val nightSpeech = mutableListOf<Pair<Long, Long>>()
+            val playbackRanges = mutableListOf<Pair<Long, Long>>()
             val selected = select()
             val result = recordingPrivacy(selected.map { it.id }) { db.writeTransaction {
                 onStage(EventDeletionPhase.Records)
@@ -174,6 +176,7 @@ class RoomPrivacyActions(
                 }
                 // 无录音事件没有段区间，屏幕清理与打点一样走明确事件区间；有多段时仍只清各段，不把段与段之间一并删掉。
                 val screenRanges = ranges.ifEmpty { listOfNotNull(explicitRange) }
+                playbackRanges += screenRanges
                 for ((from, until) in screenRanges) {
                     db.screenTime().deleteEvents(from, until)
                     db.screenTime().forgetPlayback(from, until)
@@ -200,6 +203,7 @@ class RoomPrivacyActions(
                 (app.resound.AppGraph.night as? app.resound.night.AndroidNight)?.store?.forgetSpeech(nightSpeech)
             }.onFailure { FailureNotes.record("privacy/night-speech", it) }
             try {
+                for ((from, until) in playbackRanges) forgetPlaybackSources(from, until)
                 onErased()
             } finally {
                 onStage(EventDeletionPhase.Files)

@@ -20,9 +20,12 @@ import app.resound.importer.AndroidFolderImports
 import app.resound.audio.*
 import app.resound.data.HeartbeatEntity
 import app.resound.data.AppPowerEntity
+import app.resound.screentime.PlaybackListenerService
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.UUID
@@ -41,6 +44,9 @@ class CaptureService : Service() {
     private val controller get() = app.controller
     private var capture: Job? = null
     @Volatile private var speakerPause: Boolean? = null
+    private var speakerSource: PlaybackSource? = null
+    private var lastPlaybackObservation: PlaybackObservation? = null
+    private var playbackRule = PlaybackOverride.Default
     private var resumeTimer: Job? = null
     private var heartbeat: Job? = null
     private var initialized = false
@@ -78,35 +84,66 @@ class CaptureService : Service() {
     private var nightCapture: app.resound.night.NightCapture? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun observePlayback() {
+        // 声音状态没变时也要检查会话过期与前台切换；音频监视器的订阅和轮询方式保持原样。
+        val observations = AppGraph.playback.observations.transformLatest { observation ->
+            emit(observation)
+            while (observation.state.speakerPlaying) {
+                delay(1_000)
+                emit(observation)
+            }
+        }
+        combine(observations, PlaybackListenerService.activeSources, AppGraph.playbackSettings.preferences) {
+            observation, sessions, prefs ->
+            val at = System.currentTimeMillis()
+            val elapsed = SystemClock.elapsedRealtime()
+            val audible = observation.state.speakerPlaying
+            val attribution = if (audible) {
+                val media = resolvePlaybackSource(sessions, null, elapsed)
+                if (media.sessionKey != null) media
+                else resolvePlaybackSource(emptyList(), app.foregroundPlayback.current(at), elapsed)
+            } else null
+            val source = attribution?.source
+            val previous = speakerSource
+            speakerSource = source
+            lastPlaybackObservation = observation
+            playbackRule = prefs.rule(source?.pkg)
+            val before = app.playbackSession.canRemember
+            val identity = attribution?.sessionKey ?: source?.let { "${it.kind}:${it.pkg.orEmpty()}" }
+            app.playbackSession.update(observation.state.playing, audible, identity, playbackRule, at)
+            if (initialized && before != app.playbackSession.canRemember) refreshOngoing()
+            source?.pkg?.let { pkg ->
+                runCatching { AppGraph.playbackApps.record(pkg, at, source != previous) }.onFailure {
+                    FailureNotes.record("capture/playback-app-history", it)
+                }
+            }
+            reportPlayback(at)
+            audible && playbackRule == PlaybackOverride.NoRecord
+        }.stablePlaybackPause().catch { e ->
+            FailureNotes.record("capture/speaker-pause", e)
+            emit(false)
+        }.collect { pause ->
+            speakerPause = pause
+            if (pause) capture?.cancel()
+            if (initialized) commands.trySend(Command(Intent().setAction(RECHECK)))
+        }
+    }
+
+    private fun reportPlayback(at: Long) {
+        val observation = lastPlaybackObservation ?: return
+        runCatching {
+            app.playbackDiagnostics.record(at, observation, speakerSource, playbackRule, controller.status.value.isSpeakerPause)
+        }.onFailure { FailureNotes.record("capture/playback-diagnostics", it) }
+    }
+
     override fun onCreate() {
         super.onCreate()
         nightCapture = (AppGraph.night as? app.resound.night.AndroidNight)?.capture(scope)
         alive = true
         instance = this
         folderImports()?.recordingChanged()
-        // 播放状态取 AppGraph 应用级单例；服务存活期间保持订阅，让回调与轮询保持活跃，
-        // 首次观测包含来源与设置；销毁时订阅随 scope.cancel 一起取消。
-        scope.launch {
-            val current = app.database.invalidationTracker.createFlow("playback_rows").map {
-                app.database.screenTime().openPlaybacks().maxByOrNull { it.lastSeenAt }
-            }
-            kotlinx.coroutines.flow.combine(AppGraph.playback.updates, current,
-                AppGraph.playbackSettings.preferences) { state, row, prefs ->
-                val rule = prefs.rule(row?.pkg)
-                val before = app.playbackSession.canRemember
-                app.playbackSession.update(state.playing, state.speakerPlaying, row?.sessionKey, rule, System.currentTimeMillis())
-                if (initialized && before != app.playbackSession.canRemember) refreshOngoing()
-                state.speakerPlaying && rule == PlaybackOverride.NoRecord
-            }.stablePlaybackPause().catch { e ->
-                // 外放判定出错时照常录音：宁可录到外放，也不能让麦克风一直不开。
-                FailureNotes.record("capture/speaker-pause", e)
-                emit(false)
-            }.collect { pause ->
-                speakerPause = pause
-                if (pause) capture?.cancel()
-                if (initialized) commands.trySend(Command(Intent().setAction(RECHECK)))
-            }
-        }
+        scope.launch { observePlayback() }
         // 3 秒内还没拿到外放状态（系统回调异常等），按“不在外放”开始录音，之后状态到了再按规则暂停。
         scope.launch {
             kotlinx.coroutines.delay(3_000)
@@ -155,7 +192,7 @@ class CaptureService : Service() {
     private suspend fun handle(intent: Intent) {
         if (intent.action == RECHECK && (!initialized || !store.prefs.getBoolean("enabled", false))) return
         if (intent.action == REMEMBER_PLAYBACK) {
-            if (initialized && AppGraph.playback.current.speakerPlaying) app.playbackSession.remember(System.currentTimeMillis())
+            if (initialized && speakerSource != null) app.playbackSession.remember(System.currentTimeMillis())
             refreshOngoing()
             return
         }
@@ -405,7 +442,7 @@ class CaptureService : Service() {
                             sensitivity.minSpeechSamples).also { segmenter = it }
                         vad.accept(frame) { pcm, speech, level ->
                             if (route.device.kind == InputKind.Phone) nightCapture?.accept(pcm, speech, System.currentTimeMillis() - pcm.size / 16)
-                            cutter.accept(pcm, speech, AppGraph.playback.current.speakerPlaying)
+                            cutter.accept(pcm, speech, speakerSource)
                             val next = if (cutter.active) CaptureState.Recording else CaptureState.Listening
                             // 状态和采样在此线程串行；人声状态切换不改变 running 区间。
                             if (state != next) { state = next; controller.update(next) }
@@ -461,6 +498,7 @@ class CaptureService : Service() {
         if (initialized && running(state) != running(next)) beat()
         nightCapture?.captureState(when(next) { CaptureState.Paused -> detail ?: if(quietName != null) "停录时段内没有记录" else "已暂停录音"; CaptureState.MicBusy -> "麦克风被占用"; else -> null })
         state = next; controller.update(next, until, busyDetail = detail, quietName = quietName)
+        reportPlayback(System.currentTimeMillis())
     }
     private fun folderImports() = if (AppGraph.isFolderImportReady)
         AppGraph.folderImports as? AndroidFolderImports else null

@@ -172,7 +172,7 @@ internal class SmtpSender(private val sockets: SmtpSockets = SmtpSockets(), priv
             if (message.memory == null) return headers + if (format == PushFormat.Text) part("text/plain", message.rendered(format)) else part("text/html",
                 markdownHtml(message.rendered(PushFormat.Markdown)))
             val boundary = "resound-${UUID.randomUUID()}"
-            val filename = "记忆-${message.memory.getString("date")}.md"
+            val filename = message.memory.optString("fileName").ifBlank { "记忆-${message.memory.getString("date")}.md" }
             val encodedFilename = java.net.URLEncoder.encode(filename, "UTF-8").replace("+", "%20")
             return headers + "Content-Type: multipart/mixed; boundary=\"$boundary\"\r\n\r\n--$boundary\r\n" +
                 part("text/plain", "${message.body}\n\n完整记忆见附件") + "--$boundary\r\n" +

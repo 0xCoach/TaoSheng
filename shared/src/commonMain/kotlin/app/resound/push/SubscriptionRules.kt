@@ -5,7 +5,13 @@ package app.resound.push
 import kotlinx.datetime.*
 import kotlin.time.Instant
 
+internal val sleepDocumentKinds = setOf(PushKind.LocalFolder, PushKind.MarkdownFolder, PushKind.Notion, PushKind.Ima, PushKind.Webhook)
+internal val summaryOnlyKinds = setOf(PushKind.PushPlus, PushKind.WeCom, PushKind.ServerChan, PushKind.Feishu, PushKind.DingTalk)
+
 object SubscriptionRules {
+    fun currentTiming(timing: PushTiming): PushTiming =
+        if (timing is PushTiming.Yesterday) PushTiming.Today(listOf(timing.at)) else timing
+
     fun timing(trigger: RecordTrigger): PushTiming = when (trigger) {
         is RecordTrigger.OnChange -> PushTiming.OnChange(trigger.minGapMinutes)
         is RecordTrigger.Schedule -> PushTiming.Today(trigger.times, trigger.weekdays)
@@ -24,6 +30,8 @@ object SubscriptionRules {
     fun timing(s: PushSubscription, content: PushContent): PushTiming? = when (content) {
         PushContent.Records -> s.recordsTiming.takeIf { s.records.isNotEmpty() }
         PushContent.Lines -> s.linesTiming.takeIf { s.lines != LinesMode.Off }
+        PushContent.Topics -> currentTiming(s.topicsTiming).takeIf { s.topics }
+        PushContent.Things -> currentTiming(s.thingsTiming).takeIf { s.things }
         else -> null
     }
 
@@ -36,6 +44,9 @@ object SubscriptionRules {
         if (s.reminders) add(PushContent.Reminders)
         if (s.footprint) add(PushContent.Footprint)
         if (s.screenTime) add(PushContent.ScreenTime)
+        if (s.sleep) add(PushContent.Sleep)
+        if (s.topics) add(PushContent.Topics)
+        if (s.things) add(PushContent.Things)
     }
 
     fun migrate(topics: Set<PushTopic>, lines: Boolean) = PushSubscription(
@@ -68,13 +79,16 @@ object SubscriptionRules {
             is RecordTrigger.Schedule -> require(t.times.isNotEmpty() && t.times.all { it in 0..1439 } && t.weekdays.all { it in 1..7 }) { "请填写有效的时刻和星期" }
             RecordTrigger.Manual -> Unit
         }
-        for (t in listOf(s.recordsTiming, s.linesTiming)) when (t) {
+        require(s.sleepAt == null || s.sleepAt in 0..1439) { "睡眠推送时刻须为 0～1439 分钟" }
+        for (t in listOf(s.recordsTiming, s.linesTiming, s.topicsTiming, s.thingsTiming)) when (t) {
             is PushTiming.OnChange -> require(t.minGapMinutes >= 5) { "最短间隔至少 5 分钟" }
             is PushTiming.Today -> require(t.times.isNotEmpty() && t.times.all { it in 0..1439 } && t.weekdays.all { it in 1..7 }) { "请填写有效的时刻和星期" }
             is PushTiming.Yesterday -> require(t.at in 0..1439) { "时刻须为 0～1439 分钟" }
             PushTiming.Manual -> Unit
         }
         return s.copy(audio = if (c.audio) s.audio else AudioPush.Off, records = if (c.records) s.records else emptySet(), lines = if (c.records) s.lines else LinesMode.Off,
+            topics = c.records && s.topics, topicsTiming = currentTiming(s.topicsTiming),
+            things = c.records && s.things, thingsTiming = currentTiming(s.thingsTiming),
             incremental = c.incremental && s.incremental, fullCheckAt = s.fullCheckAt.takeIf { c.incremental && s.incremental })
     }
     fun tighten(s: PushSubscription, kind: PushKind, c: PushCapabilities): PushSubscription {

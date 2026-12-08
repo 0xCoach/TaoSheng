@@ -35,6 +35,10 @@ interface ThingDao {
     @Query("SELECT * FROM things WHERE deleted = 0 ORDER BY updatedAt DESC, id DESC") suspend fun allThings(): List<ThingRow>
     @Query("SELECT * FROM thing_records ORDER BY at DESC, id DESC") suspend fun allRecords(): List<ThingRecordRow>
     @Query("SELECT * FROM things WHERE id = :id AND deleted = 0") suspend fun thing(id: Long): ThingRow?
+    @Query("SELECT * FROM thing_records WHERE thingId=:id AND status='Accepted' ORDER BY at DESC,id DESC LIMIT 1")
+    suspend fun latestAccepted(id: Long): ThingRecordRow?
+    @Query("SELECT place FROM thing_records WHERE thingId=:id AND status='Accepted' AND action='Placed' AND place IS NOT NULL ORDER BY at DESC,id DESC LIMIT 1")
+    suspend fun lastPlace(id: Long): String?
     @Query("SELECT * FROM thing_records WHERE id = :id") suspend fun record(id: Long): ThingRecordRow?
     @Insert suspend fun insert(row: ThingRow): Long
     @Insert suspend fun insertRecord(row: ThingRecordRow): Long

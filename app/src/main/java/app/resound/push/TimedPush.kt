@@ -108,7 +108,7 @@ internal class TimedPush(
         if (selection.contents.isEmpty()) return packet
         val since = if (rebuild) null else state.timedSince(s, today)
         val lower = listOfNotNull(since, s.rangeDays?.let { today.minusDays(it - 1L) }).maxOrNull()
-        val config = sha256(s.copy(trigger = RecordTrigger.Manual).toString() + history.changes + history.zoneAt(0).id)
+        val config = sha256(s.ordinaryConfig().copy(trigger = RecordTrigger.Manual).toString() + history.changes + history.zoneAt(0).id)
         val checkpoints = JSONObject()
         val targets = sortedMapOf<LocalDate, MutableMap<PushContent, Boolean>>()
         val previousDates by lazy { state.timedDates() }
@@ -143,6 +143,8 @@ internal class TimedPush(
         }
         packet.json.put("checkpoints", checkpoints)
         state.loadDays(targets.keys)
+        if (s.sleep && channel.kind in folderKinds + setOf(PushKind.Notion, PushKind.Ima))
+            state.extraRows("sleepPush", targets.keys.map(LocalDate::toString))
         val fileNames = mutableSetOf<String>()
         val included = linkedSetOf<PushContent>()
         for ((date, scopes) in targets) {
@@ -254,13 +256,15 @@ internal class TimedPush(
 
     private fun daily(date: LocalDate, row: JSONObject): String? {
         val values = parts(row, listOf(PushContent.DailyReview, PushContent.Records, PushContent.SkillCards))
-        if (values.isEmpty()) return null
+        val sleep = state.sentSleep(channel, date)
+        if (values.isEmpty() && sleep == null) return null
         val title = row.optJSONObject(PushContent.Records.name)?.optString("title")?.takeIf(String::isNotBlank) ?: "$date · 当日记录"
         val caption = "本文时间为 ${history.caption(date.toKotlinLocalDate())}"
         val markdown = MemoryFolder.card("每日记录", date.toString(), "回顾、时间线、当天条目、技能卡片", title,
             values.sumOf { it.optInt("count") }, (listOf(caption) + values.map { it.getString("body") }).joinToString("\n\n"))
         val thread = row.optJSONObject(PushContent.Records.name)?.optString("thread")?.takeIf(String::isNotBlank)
-        return if (thread == null) markdown else replaceDayThread(markdown, thread)
+        val document = if (thread == null) markdown else replaceDayThread(markdown, thread)
+        return if (sleep == null) document else withSleepSection(document, sleep)
     }
 
     private fun folderDay(packet: TimedPacket, paths: MutableSet<String>, date: LocalDate, row: JSONObject, selected: Set<PushContent>) {
@@ -334,8 +338,10 @@ internal class TimedPush(
             return
         }
         if (changed.isEmpty() && (channel.kind != PushKind.Notion || current.isEmpty())) {
-            if (channel.kind == PushKind.Notion && previousRecords.isNotEmpty()) packet.messages.put(date.toString(), JSONObject().put("delete", true))
-            return
+            if (channel.kind != PushKind.Notion || state.sentSleep(channel, date) == null) {
+                if (channel.kind == PushKind.Notion && previousRecords.isNotEmpty()) packet.messages.put(date.toString(), JSONObject().put("delete", true))
+                return
+            }
         }
         if (channel.kind !in documentKinds) {
             for (content in selected.intersect(summaries)) {

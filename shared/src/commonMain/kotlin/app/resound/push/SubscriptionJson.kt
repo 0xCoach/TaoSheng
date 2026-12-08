@@ -27,6 +27,12 @@ object SubscriptionJson {
         put("audio", s.audio.name); put("audioWithText", s.audioWithText); put("audioWifiOnly", s.audioWifiOnly)
         put("footprint", s.footprint); put("footprintAt", s.footprintAt)
         put("screenTime", s.screenTime); put("screenTimeAt", s.screenTimeAt)
+        if (!s.legacyTiming || includeLegacyContent || s.sleep || s.sleepAt != null || s.topics || s.things ||
+            s.topicsTiming != PushTiming.OnChange() || s.thingsTiming != PushTiming.OnChange()) {
+            put("sleep", s.sleep); put("sleepAt", s.sleepAt?.let(::JsonPrimitive) ?: JsonNull)
+            put("topics", s.topics); put("topicsTiming", encodeTiming(SubscriptionRules.currentTiming(s.topicsTiming)))
+            put("things", s.things); put("thingsTiming", encodeTiming(SubscriptionRules.currentTiming(s.thingsTiming)))
+        }
         if (!s.legacyTiming || includeLegacyContent) {
             put("legacyTiming", s.legacyTiming)
             put("dailyReview", if (s.legacyTiming) s.summaries else s.dailyReview)
@@ -51,14 +57,14 @@ object SubscriptionJson {
         }
     }
 
-    fun read(j: JsonObject, kind: PushKind? = null): PushSubscription {
+    fun read(j: JsonObject, kind: PushKind? = null, legacySleep: Boolean = false): PushSubscription {
         fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
         fun JsonObject.flag(key: String, default: Boolean? = null): Boolean = when (val value = get(key)?.jsonPrimitive?.content?.lowercase()) {
             "true" -> true; "false" -> false; else -> default ?: error("Invalid boolean: $key ($value)")
         }
         fun JsonObject.number(key: String): Int? = get(key)?.takeUnless { it == JsonNull }?.jsonPrimitive?.content?.let { it.toIntOrNull() ?: it.toDouble().toInt() }
         val t = j.getValue("trigger").jsonObject
-        val legacy = PushSubscription(j.flag("summaries"), j.flag("reminders"),
+        val base = PushSubscription(j.flag("summaries"), j.flag("reminders"),
             j.getValue("records").jsonArray.map { RecordKind.valueOf(it.jsonPrimitive.content) }.toSet(), LinesMode.valueOf(j.text("lines")),
             when (t.text("type")) {
                 "change" -> RecordTrigger.OnChange(t.number("gap") ?: error("Missing gap"))
@@ -90,6 +96,14 @@ object SubscriptionJson {
                 else -> default
             }
         }
+        val legacy = base.copy(
+            sleep = j.flag("sleep", legacySleep && kind in sleepDocumentKinds),
+            sleepAt = j.number("sleepAt")?.coerceIn(0, 1439),
+            topics = j.flag("topics", false) && kind !in summaryOnlyKinds,
+            topicsTiming = SubscriptionRules.currentTiming(timing("topicsTiming", base.topicsTiming)),
+            things = j.flag("things", false) && kind !in summaryOnlyKinds,
+            thingsTiming = SubscriptionRules.currentTiming(timing("thingsTiming", base.thingsTiming)),
+        )
         if ("recordsTiming" in j || "linesTiming" in j) return legacy.copy(
             dailyReview = j.flag("dailyReview", legacy.summaries),
             weeklyReview = j.flag("weeklyReview", legacy.summaries),

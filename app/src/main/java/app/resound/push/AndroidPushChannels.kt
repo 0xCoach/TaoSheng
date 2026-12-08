@@ -34,6 +34,7 @@ class AndroidPushChannels internal constructor(
     stateDirectory: java.io.File = java.io.File(System.getProperty("java.io.tmpdir"), "push-${UUID.randomUUID()}"),
     private val enqueueSubscription: (Long, Long, Boolean) -> Unit = { _, _, _ -> },
     private val cancelSubscription: (Long) -> Unit = {},
+    private val legacySleep: () -> Boolean = { false },
 ) : PushChannels {
     constructor(context: Context, latestReview: suspend () -> DailyReview? = { null }) : this(
         context.getSharedPreferences("push", Context.MODE_PRIVATE),
@@ -47,6 +48,9 @@ class AndroidPushChannels internal constructor(
         java.io.File(context.filesDir, "push-state"),
         { id, at, continuation -> RecordPushScheduler(context).enqueue(id, at, continuation) },
         { RecordPushScheduler(context).cancel(it) },
+        { if (app.resound.AppGraph.isNightReady) app.resound.AppGraph.night.settings.value.includeInPush
+          else app.resound.platform.SharedJson.decodeFromString<app.resound.night.NightSettings>(
+              context.getSharedPreferences("night", Context.MODE_PRIVATE).getString("settings", "{}") ?: "{}").includeInPush },
     )
 
     internal var audioPush: RecordingAudioPush? = null
@@ -117,9 +121,9 @@ class AndroidPushChannels internal constructor(
             catch (caught: Exception) { FailureNotes.record("push/AndroidPushChannels.kt:audio-refresh", caught) }
         } }
         val summaries = if (s.legacyTiming) s.summaries else SubscriptionRules.hasSummaries(s)
-        if (s.audio != AudioPush.Off && !summaries && !s.reminders && s.records.isEmpty() && s.lines == LinesMode.Off && !s.footprint && !s.screenTime)
+        if (s.audio != AudioPush.Off && !summaries && !s.reminders && s.records.isEmpty() && s.lines == LinesMode.Off && !s.footprint && !s.screenTime && !s.sleep && !s.topics && !s.things)
             return Result.success("录音已加入推送队列，将按网络与充电设置执行")
-        val other = summaries || s.reminders || s.records.isNotEmpty() || s.lines != LinesMode.Off
+        val other = summaries || s.reminders || s.records.isNotEmpty() || s.lines != LinesMode.Off || s.sleep || s.topics || s.things
         val extras = mutableListOf<Result<String>>()
         if (s.footprint) extras += pushFootprintNow(id)
         if (s.screenTime) extras += pushScreenTimeNow(id)
@@ -210,14 +214,14 @@ class AndroidPushChannels internal constructor(
             if (!row.has("subscription")) {
                 val oldTopics = row.getJSONArray("topics").strings().map { PushTopic.valueOf(it) }.toSet()
                 val subscription = Subscriptions.tighten(Subscriptions.migrate(oldTopics, row.optBoolean("memoryWithLines")), capabilities(kind))
-                row.put("subscription", Subscriptions.json(subscription, includeLegacyContent = true)).put("topics", storedTopics(subscription))
+                row.put("subscription", Subscriptions.json(subscription.copy(sleep = migratedSleep(kind)), includeLegacyContent = true)).put("topics", storedTopics(subscription))
                     .put("memoryWithLines", subscription.lines != LinesMode.Off).put("useLinkedNutstore", row.optBoolean("useLinkedNutstore"))
                 changed = true
             }
             val saved = row.getJSONObject("subscription")
             val baseline = kind.sendsDocumentMessages && !row.optBoolean("messageDocuments")
-            if (baseline || !saved.has("recordsTiming")) {
-                val subscription = Subscriptions.read(saved, kind).let {
+            if (baseline || !saved.has("recordsTiming") || !saved.has("sleep")) {
+                val subscription = Subscriptions.read(saved, kind, !saved.has("sleep") && migratedSleep(kind)).let {
                     if (baseline && it.legacyTiming)
                         it.copy(incremental = true, fullCheckAt = null, messageUpdate = MessageUpdate.OnlyChanges)
                     else it
@@ -233,6 +237,9 @@ class AndroidPushChannels internal constructor(
         if (changed) check(edit.putString("channels", JSONArray(rows).toString()).commit())
         rows
     }
+    private fun migratedSleep(kind: PushKind): Boolean = kind in summaryDocumentKinds && runCatching(legacySleep)
+        .onFailure { FailureNotes.record("push/legacy-sleep-setting", it) }.getOrDefault(false)
+
     private fun readLogs(): List<PushLog> = array("logs").let { a -> List(a.length()) { i ->
         val row = a.getJSONObject(i)
         PushLog(row.getLong("id"), row.getLong("channelId"), row.getString("channelName"), row.getLong("at"),

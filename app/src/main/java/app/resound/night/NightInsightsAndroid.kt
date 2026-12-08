@@ -62,7 +62,7 @@ class NightInsightsAndroid(private val context: Context,private val owner: Andro
             dao.week(NightWeekRow(report.weekStart.toString(),json.encodeToString(report),json.encodeToString(state)))
             val polished=polish(report)
             repository.finishWeek(polished,state)
-            if(owner.settings.value.includeInPush)NightNotifications.show(context,"night-week-${report.weekStart}","上周的夜里周报已整理好")
+            if (AppGraph.isPushReady && AppGraph.push.channels.first().any { it.enabled && it.subscription.sleep }) NightNotifications.show(context,"night-week-${report.weekStart}","上周的夜里周报已整理好")
             owner.store.notifyChanged()
         }
     }

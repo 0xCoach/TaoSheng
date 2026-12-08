@@ -34,7 +34,8 @@ internal class NotionPush(private val http: PushHttp) {
             properties.keys().asSequence().firstOrNull { responseJson { properties.getJSONObject(it).optString("type") } == "title" }
                 ?.also { titles[key] = it } ?: throw PushFailure(PushErrors.INVALID_RESPONSE)
         }
-        val daily = message.memory
+        val data = message.memory
+        val daily = data?.takeIf { it.optString("type") == "daily_memory" || archiveOnly || !it.has("type") && it.has("date") }
         val title = if (daily == null) truncate(message.title, 2000) else "${daily.getString("date")} 的记忆文档"
         val oldPages = mutableListOf<String>()
         if (daily != null) {
@@ -52,7 +53,7 @@ internal class NotionPush(private val http: PushHttp) {
         }
         fun archiveOldPages() = oldPages.forEach { call("pages/$it", "PATCH", JSONObject().put("archived", true)) }
         if (archiveOnly) return archiveOldPages()
-        val blocks = if (daily != null) blocks(daily.getString("markdown"), true) else blocks(message.rendered(if (format == PushFormat.Text) format else PushFormat.Markdown), false).take(90)
+        val blocks = if (data != null) blocks(data.getString("markdown"), true) else blocks(message.rendered(if (format == PushFormat.Text) format else PushFormat.Markdown), false).take(90)
         val page = call("pages", "POST", JSONObject().put("parent", JSONObject().put("database_id", database))
             .put("properties", JSONObject().put(property, JSONObject().put("title", rich(title))))
             .put("children", JSONArray(blocks.take(90))))

@@ -153,13 +153,17 @@ internal class PublicationStateFile(
             it.getInt(0)
         }
     }
-    fun all() = load("1",emptyArray())
+    fun all(excluding: Set<String> = emptySet()) {
+        if (excluding.isEmpty()) load("1", emptyArray())
+        else load("section NOT IN (${excluding.joinToString { "?" }})", excluding.toTypedArray())
+    }
     fun sectionKeys(section: String): Set<String> = use { db ->
         db.rawQuery("SELECT k FROM receipt WHERE section=?", arrayOf(section)).use { c ->
             buildSet { while (c.moveToNext()) add(c.getString(0)) }
         }
     }
-    fun timedDays() = load("section='timedDays'", emptyArray())
+    fun loadSection(section: String) = load("section=?", arrayOf(section))
+    fun timedDays() = loadSection("timedDays")
     fun dates(days: Set<String>) {
         for (batch in days.chunked(200)) {
             val params=batch.joinToString { "?" }

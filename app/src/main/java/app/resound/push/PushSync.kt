@@ -48,7 +48,10 @@ internal enum class PublicationCursor(prefix: String) {
 
 /** 保存本通道的指纹与已发布模板；模板记录上次成功投递的内容。绝不存凭据。 */
 internal class PushSyncState(private val file: File, indexed: Boolean=false, partial: Boolean=false) {
-    private val groups = listOf("records", "recordDates", "files", "templates", "dayThreads", "nightWeeks", "timedDays")
+    private val extraGroups = setOf("sleepPush", "topicPush", "thingPush", "topicPushPaths")
+    private val groups = listOf("records", "recordDates", "files", "templates", "dayThreads", "nightWeeks", "timedDays") + extraGroups
+    private val loadedExtraKeys = mutableMapOf<String, MutableSet<String>>()
+    private val loadedExtraSections = mutableSetOf<String>()
     private fun readLegacy(file: File): JSONObject = try {
         (if (file.exists()) JSONObject(PushErrors.localState { file.readText() }) else JSONObject()).also { j ->
             listOf("files", "records", "templates").forEach { if (j.has(it)) j.getJSONObject(it) }
@@ -103,7 +106,7 @@ internal class PushSyncState(private val file: File, indexed: Boolean=false, par
     fun useDestination(identity: String, pendingBaseline: Long): Boolean {
         val switched = json.has("destination") && json.opt("destination") != identity
         if (switched) {
-            loadAll()
+            index?.all()
             for (key in json.keys().asSequence().toList()) {
                 val section = json.optJSONObject(key)
                 if (key in groups && section != null) section.keys().asSequence().toList().forEach(section::remove)
@@ -116,7 +119,7 @@ internal class PushSyncState(private val file: File, indexed: Boolean=false, par
         return switched
     }
 
-    fun loadAll() { index?.all() }
+    fun loadAll() { index?.all(excluding = extraGroups) }
     fun loadDays(dates: Set<LocalDate>) {
         val days=dates.map(LocalDate::toString)
         index?.keys("timedDays", days)
@@ -125,6 +128,23 @@ internal class PushSyncState(private val file: File, indexed: Boolean=false, par
         val nightPaths = days.map { app.resound.night.NightWeeks.path(kotlinx.datetime.LocalDate.parse(it)) }
         loadPaths(folderDocumentPaths(dates) + nightPaths)
     }
+    fun extraRows(section: String, keys: Collection<String>?): JSONObject {
+        if (section !in loadedExtraSections && index != null) {
+            if (keys == null) {
+                index.loadSection(section)
+                loadedExtraSections += section
+            } else {
+                val loaded = loadedExtraKeys.getOrPut(section, ::mutableSetOf)
+                val missing = keys.filterNot { it in loaded }
+                index.keys(section, missing)
+                loaded.addAll(missing)
+            }
+        }
+        return json.optJSONObject(section) ?: JSONObject().also { json.put(section, it) }
+    }
+    fun nightWeekDates() = (index?.sectionKeys("nightWeeks") ?: json.optJSONObject("nightWeeks")?.keys()?.asSequence()?.toSet().orEmpty())
+        .mapNotNull(::publicationDate).toSet()
+
     fun loadPaths(paths: Collection<String>) {
         for (section in listOf("templates", "files")) index?.keys(section,paths)
     }
@@ -248,11 +268,14 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
         // 本地指纹表也按白名单校验，避免恢复/损坏状态把删除扩大到用户目录。
         fun owned(path: String): Boolean = path in setOf("README.md", "recent-days-index.md", "starred-highlights.md", "todos-and-appointments.md", "ideas.md", "decisions-and-facts.md") ||
             path.matches(Regex("(?:daily|transcripts)/[0-9]{4}-[0-9]{2}/[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Za-z]{3}_(?:daily-record|transcript)\\.md")) ||
+            path == "物品.md" || path.matches(topicFile) ||
             path.matches(Regex("周报/[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])[.]md")) ||
             path.matches(Regex("weekly/[0-9]{4}-W[0-9]{2}_[0-9]{4}-[0-9]{4}_weekly-review\\.md")) ||
             path.matches(Regex("summaries/[0-9]{4}-[0-9]{2}/[0-9]{4}-[0-9]{2}-[0-9]{2}_(?:DailyReview|SkillCards)\\.md")) ||
             path.matches(Regex("archive/[0-9]{4}/(?:ideas|decisions-and-facts)\\.md"))
 
+        private val topicFile = Regex("""专题/[^\\/:*?"<>|\p{Cntrl}]+[.]md""")
+        private fun additionalPath(path: String) = path == "物品.md" || path.startsWith("专题/") || path.startsWith("周报/")
         fun counted(path: String) = path != "README.md" && !path.startsWith("周报/")
         private val readmeCount = Regex("(?m)^条数: [0-9]+$")
     }
@@ -263,7 +286,9 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
         require(limit in 1..20)
         val rebuilding = state.json.optBoolean("rebuilding") && (deleteWithin == null || state.json.optBoolean("scopedRebuild"))
         val stale = if (!PushTrace.current()?.skipped.isNullOrEmpty()) emptySet() else state.files.keys().asSequence().filter { path ->
-            (deleteWithin == null || path in deleteWithin) && owned(path) && (rebuilding || path !in files)
+            val scoped = deleteWithin?.let { path in it } ?: !additionalPath(path)
+            scoped && owned(path) && (rebuilding || path !in files) &&
+                (deleteWithin != null || SLEEP_MARKER !in state.templates.optString(path))
         }.toSet()
         val outgoing = files["README.md"]?.let { readme ->
             val count = state.folderFileCount() - stale.count(::counted) + files.keys.count { path ->

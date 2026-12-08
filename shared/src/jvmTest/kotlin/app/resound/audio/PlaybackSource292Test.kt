@@ -19,21 +19,22 @@ class PlaybackSource292Test {
         assertEquals(PlaybackAttribution(PlaybackSource("music", PlaybackSourceKind.Session), "music:1"), result)
     }
 
-    @Test fun oldSessionDoesNotStealForegroundAndAppSwitchUpdatesTheResult() {
-        val sessions = listOf(signal("podcast", now - 65_001), signal("zero", 0), signal("future", now + 1))
-        val first = resolvePlaybackSource(sessions, foreground.pkg, now)
-        val next = resolvePlaybackSource(sessions, "shop", now)
-        assertEquals(PlaybackAttribution(foreground), first)
-        assertEquals(PlaybackAttribution(PlaybackSource("shop", PlaybackSourceKind.Foreground)), next)
+    @Test fun longPlayingSessionKeepsItsRuleAndPausedSessionYieldsToForeground() {
+        // 连续播放很久不再上报状态的会话仍算在播，规则不会中途变
+        val playing = listOf(signal("podcast", now - 3_600_000))
+        assertEquals(PlaybackSource("podcast", PlaybackSourceKind.Session), resolvePlaybackSource(playing, foreground.pkg, now).source)
+        assertEquals(PlaybackSource("podcast", PlaybackSourceKind.Session), resolvePlaybackSource(playing, null, now).source)
+        // 暂停但没释放的旧会话不抢来源：亮屏按前台 App，切 App 跟着变
+        val paused = listOf(signal("podcast", now - 10, false))
+        assertEquals(PlaybackAttribution(foreground), resolvePlaybackSource(paused, foreground.pkg, now))
+        assertEquals(PlaybackAttribution(PlaybackSource("shop", PlaybackSourceKind.Foreground)), resolvePlaybackSource(paused, "shop", now))
     }
 
-    @Test fun withoutPermissionOrAfterSessionExpiryTheDefaultApplies() {
-        val sessions = listOf(signal("podcast", now - 65_000))
-        assertEquals("podcast", resolvePlaybackSource(sessions, null, now).source.pkg)
-        val expired = resolvePlaybackSource(sessions, null, now + 1)
-        assertEquals(PlaybackAttribution(PlaybackSource.Unknown), expired)
+    @Test fun withoutAnyPlayingSessionOrForegroundTheDefaultApplies() {
+        val unknown = resolvePlaybackSource(listOf(signal("podcast", now, false)), null, now)
+        assertEquals(PlaybackAttribution(PlaybackSource.Unknown), unknown)
         val prefs = PlaybackPreferences(apps = mapOf("podcast" to PlaybackOverride.Digest))
-        assertEquals(PlaybackOverride.NoRecord, prefs.rule(expired.source.pkg))
+        assertEquals(PlaybackOverride.NoRecord, prefs.rule(unknown.source.pkg))
     }
 
     @Test fun attributedRecordingUsesSamePackageForRulesAndLabels() {

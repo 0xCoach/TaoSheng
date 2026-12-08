@@ -9,10 +9,22 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 
+/** 只保存运行时位置，异常消息及其原因可能带上用户数据。 */
+internal class PushExceptionLocation(error: Throwable) {
+    val type = error.javaClass.simpleName.ifEmpty { error.javaClass.name }
+    val stack = error.stackTrace.take(5)
+
+    fun internalMessage(): String {
+        val frame = stack.firstOrNull { it.className.startsWith("app.resound.") } ?: stack.firstOrNull()
+        val location = frame?.let { "${it.fileName ?: it.className.substringAfterLast('.')}:${it.lineNumber.takeIf { line -> line > 0 } ?: "?"}" } ?: "位置未知"
+        return "程序内部出错（$type @ $location）"
+    }
+}
+
 /** 每次推送独立，随协程切线程传播；仅收集类别和数量，不保存内容。 */
 internal class PushTrace {
     var stage = "打包本地数据"
-    var exception = ""
+    var exception: PushExceptionLocation? = null
     val skipped = linkedSetOf<String>()
     val notices = linkedSetOf<String>()
     fun success(text: String) = if (skipped.isEmpty()) text else "已推送；有 ${skipped.size} 条记录格式异常，已跳过"
@@ -33,7 +45,7 @@ internal inline fun <T> localRecord(kind: String, id: Long, block: () -> T): T? 
 catch (e: kotlinx.coroutines.CancellationException) { throw e }
 catch (e: Exception) {
     if (e !is org.json.JSONException && e !is IllegalArgumentException && e !is ClassCastException && e !is java.time.DateTimeException) throw e
-    PushTrace.current()?.apply { skipped += "$kind:$id"; exception = e.javaClass.simpleName }
+    PushTrace.current()?.apply { skipped += "$kind:$id"; exception = PushExceptionLocation(e) }
     null
 }
 
@@ -43,8 +55,9 @@ internal fun <T> responseJson(block: () -> T): T {
     trace?.stage = "解析回复"
     return try { block().also { if (previous != null) trace.stage = previous } }
     catch (e: org.json.JSONException) {
-        trace?.exception = e.javaClass.simpleName
-        throw PushFailure(PushErrors.INVALID_RESPONSE)
+        val location = PushExceptionLocation(e)
+        trace?.exception = location
+        throw PushFailure(PushErrors.INVALID_RESPONSE, location)
     }
 }
 
@@ -52,26 +65,30 @@ internal object PushDiagnostics {
     @Synchronized fun record(prefs: SharedPreferences, channel: PushChannel, topic: PushTopic?, result: Result<*>, trace: PushTrace) {
         // 不导出远端自定义原因（可能回显请求内容），仅导出固定错误及异常类型。
         val error = result.exceptionOrNull()?.message.orEmpty()
-        val fixed = (listOf(PushErrors.INVALID_URL, PushErrors.TIMEOUT) +
+        val fixed = (listOf(PushErrors.INVALID_URL, PushErrors.TIMEOUT, PushErrors.NETWORK) +
             (300..599).map { PushErrors.status(it, channel.kind == PushKind.MarkdownFolder) })
             .firstOrNull { error == it || error.startsWith("$it；") }
         val safe = when {
             fixed != null -> fixed
             error == PushErrors.INVALID_RESPONSE -> error
+            error == trace.exception?.internalMessage() -> error
             error.matches(Regex("本地有 [0-9]+ 条记录格式异常，无法生成推送内容")) -> error
             result.isFailure -> "推送失败（详细原因请在本机推送日志查看）"
             else -> trace.success("已推送")
         }
         val entry = JSONObject().put("at", Instant.now().toString()).put("kind", channel.kind.name)
             .put("channelId", channel.id).put("topic", topic?.name ?: "Test").put("ok", result.isSuccess)
-            .put("result", safe).put("stage", trace.stage).put("exception", trace.exception)
+            .put("result", safe).put("stage", trace.stage).put("exception", trace.exception?.type.orEmpty())
+            .put("stack", JSONArray(trace.exception?.stack.orEmpty().map { frame ->
+                JSONObject().put("class", frame.className).put("method", frame.methodName).put("line", frame.lineNumber)
+            }))
             .put("skipped", trace.skipped.size).put("categories", JSONObject(trace.skipped.groupingBy { it.substringBefore(':') }.eachCount()))
             .put("notices", JSONArray(trace.notices.toList()))
         val old = runCatching { JSONArray(prefs.getString("diagnostics", "[]")) }.onFailure {
             FailureNotes.record("push/PushDiagnostics.kt:68", it)
         }.getOrDefault(JSONArray())
         val ring = JSONArray().put(entry)
-        repeat(minOf(29, old.length())) { ring.put(old.getJSONObject(it)) }
+        repeat(minOf(29, old.length())) { old.optJSONObject(it)?.let(ring::put) }
         check(prefs.edit().putString("diagnostics", ring.toString()).commit())
     }
     fun dump(prefs: SharedPreferences): String = buildString {
@@ -95,6 +112,6 @@ internal object PushDiagnostics {
             appendLine("类型=${kind.name} 格式=$format 记录=${s?.records} 摘要=${s?.summaries} 提醒=${s?.reminders} 原话=${s?.lines} 上次结果=${last?.optString("result") ?: "暂无诊断"}")
         }
         appendLine("最近 30 次推送日志")
-        repeat(minOf(30, logs.length())) { appendLine(logs.getJSONObject(it).toString()) }
+        repeat(minOf(30, logs.length())) { logs.optJSONObject(it)?.let { appendLine(it.toString()) } }
     }
 }

@@ -8,6 +8,12 @@ import java.time.LocalDate
 internal class CategoryDocuments(private val database: File) {
     private fun <T> use(block: (SQLiteDatabase) -> T): T = SQLiteDatabase.openOrCreateDatabase(database, null).use(block)
 
+    fun initialized(): Boolean = use { db ->
+        db.rawQuery("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('category_row','category_pending')", null).use {
+            it.moveToFirst() && it.getInt(0) == 2
+        }
+    }
+
     fun update(rows: List<MemoryFolder.CategoryRow>, days: Set<LocalDate>?, alsoRefresh: Set<String>): Set<String> = use { db ->
         db.beginTransaction()
         try {

@@ -61,7 +61,7 @@ class YesterdayDocumentTest {
         }
         override fun deleteNotionDay(values: Map<String, String>, date: String) = Unit
         override fun syncFolder(values: Map<String, String>, state: PushSyncState, files: Map<String, String>, category: Boolean,
-                                now: Long, limit: Int, partial: Boolean) = FolderSync(this, state).run(files, category, now, limit, partial)
+                                now: Long, limit: Int, deleteWithin: Set<String>?) = FolderSync(this, state).run(files, category, now, limit, deleteWithin)
         override fun directories(path: String) = Unit
         override fun delete(path: String) { files.remove(path) }
         override fun put(path: String, content: String, state: PushSyncState) { checkDelivery(); written += path to content; files[path] = content }
@@ -189,7 +189,7 @@ class YesterdayDocumentTest {
         event(3, clock)
         ordinary()
         assertEquals(listOf("$yesterday"), output.messages.map { it.getString("date") })
-        assertFalse(runtime.retryDocument(channel, emptyMap(), date))
+        assertFalse(runtime.retryDocument(channel.id, date))
 
         clock = at(date.plusDays(1), 9)
         event(4, clock)

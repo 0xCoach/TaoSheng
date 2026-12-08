@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-internal class PushFailure(message: String) : IOException(message)
+internal class PushFailure(message: String, val location: PushExceptionLocation? = null) : IOException(message)
 internal data class PushMessage(val title: String, val body: String, val topic: PushTopic?, val deepLink: String?, val at: Long,
     val review: DailyReview? = null, val memory: JSONObject? = null,
     val memoryDate: String? = null, val memoryWithLines: Boolean = false,
@@ -59,7 +59,7 @@ internal data class PushMessage(val title: String, val body: String, val topic: 
 internal interface SubscriptionDelivery {
     suspend fun send(kind: PushKind, format: PushFormat, values: Map<String, String>, message: PushMessage): Result<Unit>
     fun syncFolder(values: Map<String, String>, state: PushSyncState, files: Map<String, String>, category: Boolean,
-                   now: Long, limit: Int = 20, partial: Boolean = false): SyncBatch
+                   now: Long, limit: Int = 20, deleteWithin: Set<String>? = null): SyncBatch
     fun deleteNotionDay(values: Map<String, String>, date: String)
 }
 
@@ -70,12 +70,13 @@ internal class PushTransport(private val client: OkHttpClient = OkHttpClient(), 
     private val notion = NotionPush(http)
     private val ima = ImaPush(http)
     private val folder = MarkdownFolderPush(http)
-    override fun syncFolder(values: Map<String, String>, state: PushSyncState, files: Map<String, String>, category: Boolean, now: Long, limit: Int, partial: Boolean): SyncBatch {
+    override fun syncFolder(values: Map<String, String>, state: PushSyncState, files: Map<String, String>, category: Boolean,
+                            now: Long, limit: Int, deleteWithin: Set<String>?): SyncBatch {
         return classified(values) {
             val local = values["treeUri"] != null
             PushFields.validate(if (local) PushKind.LocalFolder else PushKind.MarkdownFolder, values)
             val remote = if (local) localFolder(values) else linkedS3(values, client)?.let { S3FolderRemote(it, values.getValue("folder")) } ?: FolderRemote(values, http)
-            FolderSync(remote, state).run(files, category, now, limit,partial)
+            FolderSync(remote, state).run(files, category, now, limit, deleteWithin)
         }
     }
     internal fun checkLocalFolder(values: Map<String, String>) { classified(values) { localFolder(values).probe() } }

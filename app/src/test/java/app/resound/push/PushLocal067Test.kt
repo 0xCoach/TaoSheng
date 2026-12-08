@@ -79,7 +79,7 @@ class PushLocal067Test {
             PushTrace.run { trace ->
                 val result = PushTransport(client).send(PushKind.PushPlus, PushFormat.Text, mapOf("token" to "fake-token"), PushMessage("测试", "内容", null, null, at))
                 assertEquals(PushErrors.INVALID_RESPONSE, result.exceptionOrNull()!!.message)
-                assertEquals("解析回复", trace.stage); assertEquals("JSONException", trace.exception)
+                assertEquals("解析回复", trace.stage); assertEquals("JSONException", trace.exception?.type)
             }
             assertFalse(PushErrors.failure(org.json.JSONException("local"), emptyMap()).message!!.contains("服务返回"))
         }

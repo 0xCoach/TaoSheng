@@ -1,5 +1,7 @@
 package app.resound.capture
 
+import app.resound.audio.PlaybackSource
+
 /** 纯 Kotlin，保留精确的 1 秒前滚；五分钟硬切保留一秒重叠，不丢样本。 */
 class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int = CaptureTuning.MIN_SPEECH_SAMPLES) {
     init { require(minSpeechSamples > 0) }
@@ -13,11 +15,11 @@ class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int 
         fun confirmed() {}
         fun playback(samples: Long) {}
         fun speakerRange(fromSample: Long, untilSample: Long) {}
+        fun speakerRange(fromSample: Long, untilSample: Long, source: PlaybackSource) = speakerRange(fromSample, untilSample)
         fun end(endSample: Long, keep: Boolean)
     }
     private val preRoll = PreRoll()
     private var playbackSamples = 0L
-    private var playing = false
     private var newSamples = 0L
     private var continuationSegment = false
     private var trailingSpeech = 0
@@ -29,8 +31,10 @@ class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int 
     var active = false
         private set
 
-    fun accept(pcm: ShortArray, speech: Boolean, playback: Boolean = false) {
-        playing = playback
+    fun accept(pcm: ShortArray, speech: Boolean, playback: Boolean = false) =
+        accept(pcm, speech, PlaybackSource.Unknown.takeIf { playback })
+
+    fun accept(pcm: ShortArray, speech: Boolean, playbackSource: PlaybackSource?) {
         require(pcm.isNotEmpty())
         if (!active && speech) {
             start = cursor - preRoll.size
@@ -42,7 +46,7 @@ class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int 
             preRoll.clear()
         }
         if (!active) {
-            preRoll.append(pcm, 0, pcm.size, playing)
+            preRoll.append(pcm, 0, pcm.size, playbackSource)
             cursor += pcm.size
             return
         }
@@ -53,13 +57,13 @@ class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int 
             val count = minOf(pcm.size - offset, room, untilSilence)
             sink.write(pcm, offset, count)
             newSamples += count
-            if (playing) {
+            if (playbackSource != null) {
                 playbackSamples += count
-                sink.speakerRange(cursor, cursor + count)
+                sink.speakerRange(cursor, cursor + count, playbackSource)
             }
             sink.playback(playbackSamples)
             trailingSpeech = if (speech) (trailingSpeech + count).coerceAtMost(CaptureTuning.PRE_ROLL_SAMPLES) else 0
-            preRoll.append(pcm, offset, count, playing)
+            preRoll.append(pcm, offset, count, playbackSource)
             cursor += count
             offset += count
             if (speech) {
@@ -81,7 +85,7 @@ class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int 
                     reportPreRoll()
                     sink.playback(playbackSamples)
                 } else if (offset < pcm.size) {
-                    preRoll.append(pcm, offset, pcm.size - offset, playing)
+                    preRoll.append(pcm, offset, pcm.size - offset, playbackSource)
                     cursor += pcm.size - offset
                     return
                 }
@@ -110,36 +114,37 @@ class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int 
 
     private fun reportPreRoll() {
         playbackSamples = 0L
-        var run = -1
+        var run = 0
+        var previous: PlaybackSource? = null
         for (i in 0 until preRoll.size) {
-            val on = preRoll.playingAt(i)
-            if (on) playbackSamples++
-            if (on && run < 0) run = i
-            if (!on && run >= 0) {
-                sink.speakerRange(start + run, start + i)
-                run = -1
+            val source = preRoll.sourceAt(i)
+            if (source != null) playbackSamples++
+            if (source != previous) {
+                previous?.let { sink.speakerRange(start + run, start + i, it) }
+                run = i
+                previous = source
             }
         }
-        if (run >= 0) sink.speakerRange(start + run, start + preRoll.size)
+        previous?.let { sink.speakerRange(start + run, start + preRoll.size, it) }
     }
 
-    /** 原始 PCM 和外放标志共用环形游标，按帧批量写入。 */
+    /** 原始 PCM 和外放来源共用环形游标，按帧批量写入。 */
     private class PreRoll {
         private val pcm = ShortArray(CaptureTuning.PRE_ROLL_SAMPLES)
-        private val playback = BooleanArray(pcm.size)
+        private val playback = arrayOfNulls<PlaybackSource>(pcm.size)
         private var next = 0
         var size = 0
             private set
         private val first get() = (next - size + pcm.size) % pcm.size
 
-        fun append(source: ShortArray, offset: Int, count: Int, playing: Boolean) {
+        fun append(source: ShortArray, offset: Int, count: Int, playbackSource: PlaybackSource?) {
             val kept = minOf(count, pcm.size)
             val start = offset + count - kept
             val tail = minOf(kept, pcm.size - next)
             source.copyInto(pcm, next, start, start + tail)
-            playback.fill(playing, next, next + tail)
+            playback.fill(playbackSource, next, next + tail)
             source.copyInto(pcm, 0, start + tail, start + kept)
-            playback.fill(playing, 0, kept - tail)
+            playback.fill(playbackSource, 0, kept - tail)
             next = (next + kept) % pcm.size
             size = minOf(size + kept, pcm.size)
         }
@@ -153,7 +158,7 @@ class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int 
             }
         }
 
-        fun playingAt(index: Int) = playback[(first + index) % pcm.size]
+        fun sourceAt(index: Int) = playback[(first + index) % pcm.size]
 
         fun clear() {
             size = 0

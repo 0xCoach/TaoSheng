@@ -1,9 +1,11 @@
 package app.resound.capture
 
+import app.resound.audio.PlaybackConfigSnapshot
 import app.resound.audio.PlaybackState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -20,14 +22,16 @@ class PlaybackMonitor291Test {
     @Test fun callbacksPublishStartRouteChangesAndStopWithoutWaitingForFallback() = runTest {
         val changes = Channel<Unit>(Channel.CONFLATED)
         val observed = mutableListOf<PlaybackState>()
-        var sample = PlaybackSample(idle, false)
+        var sample = observation(idle, false)
         var reads = 0
-        backgroundScope.launch { playbackUpdates(changes) { reads++; sample }.distinctUntilChanged().collect { observed += it } }
+        backgroundScope.launch {
+            playbackUpdates(changes) { reads++; sample }.map { it.state }.distinctUntilChanged().collect { observed += it }
+        }
         runCurrent()
         advanceTimeBy(10_000)
         assertEquals(1, reads)
         for (state in listOf(speaker, headset, speaker, idle)) {
-            sample = PlaybackSample(state, true) // 停播后配置仍可能挂着
+            sample = observation(state, true) // 停播后配置仍可能挂着
             changes.trySend(Unit)
             runCurrent()
             assertEquals(state, observed.last())
@@ -39,21 +43,31 @@ class PlaybackMonitor291Test {
     @Test fun shortSettlingCatchesDelayedStartThenSlowFallbackCatchesMissingStopEvent() = runTest {
         val changes = Channel<Unit>(Channel.CONFLATED)
         val observed = mutableListOf<PlaybackState>()
-        var sample = PlaybackSample(idle, true)
+        var sample = observation(idle, true)
         var reads = 0
-        backgroundScope.launch { playbackUpdates(changes) { reads++; sample }.distinctUntilChanged().collect { observed += it } }
+        backgroundScope.launch {
+            playbackUpdates(changes) { reads++; sample }.map { it.state }.distinctUntilChanged().collect { observed += it }
+        }
         runCurrent()
-        sample = PlaybackSample(speaker, true)
+        sample = observation(speaker, true)
         advanceTimeBy(500); runCurrent()
         assertEquals(listOf(idle, speaker), observed)
         advanceTimeBy(500); runCurrent()
         assertEquals(3, reads)
 
-        sample = PlaybackSample(idle, true)
+        sample = observation(idle, true)
         advanceTimeBy(2_999); runCurrent()
         assertEquals(3, reads)
         advanceTimeBy(1); runCurrent()
         assertEquals(listOf(idle, speaker, idle), observed)
         assertEquals(4, reads)
     }
+
+    private fun observation(state: PlaybackState, hasPlayers: Boolean) = PlaybackObservation(
+        state = state,
+        speakerRoute = state.speakerPlaying,
+        musicActive = state.playing,
+        volumeZero = false,
+        configs = if (hasPlayers) listOf(PlaybackConfigSnapshot(usage = 1, routedType = null)) else emptyList(),
+    )
 }

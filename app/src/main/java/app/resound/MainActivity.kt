@@ -201,6 +201,7 @@ class MainActivity : ComponentActivity() {
                                         }
                                     }
                                     SettingsPage.Capture -> VerifyScreen(capture, stats, setup, bottom)
+                                    SettingsPage.Playback -> app.resound.ui.transcript.PlaybackSoundPage(bottom)
                                     SettingsPage.Devices -> app.resound.ui.verify.DevicesPage(bottom)
                                     SettingsPage.Advanced -> app.resound.ui.verify.AdvancedPage(stats, bottom)
                                     SettingsPage.Transcript -> TranscriptScreen(transcripts, transcribeSettings, bottom)

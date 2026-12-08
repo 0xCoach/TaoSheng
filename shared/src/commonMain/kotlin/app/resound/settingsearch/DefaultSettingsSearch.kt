@@ -40,10 +40,14 @@ internal object SettingsIndex {
             item("暂停时长", "pause-length", "暂停多久 半小时 一小时 两小时")
             item("录音输入", "input", "手机麦克风 蓝牙耳机 领夹麦 大疆 Type-C 看视频没声音")
             item("语音输入记录", "voice-input", "输入法 无障碍 微信打字 口述")
-            item("外放跳过", "playback", "听歌 看视频 扬声器 外放不录")
             item("文件夹导入", "folder-import", "自动导入 导入录音 外部录音 通话录音 电话录音 录音笔")
             item("原声保留", "audio-retention", "录音保留 音频删除 存多久 空间")
             item("录音包导出", "recording-pack", "导出录音 打包 压缩包 原始录音 下载 备份录音")
+        }
+        page("Playback", "外放声音", "手机外放 扬声器 放视频 听歌 外放不录 录到视频") {
+            item("外放时怎么处理", "playback", "不录音 不转写 不整理 照常记录 暂停录音 外放跳过")
+            item("按 App 设置", "playback-apps", "抖音 快手 视频号 淘宝 单独设置 例外")
+            item("记录播放标题", "playback-title", "播放标题 节目名 通知使用权 外放来源")
         }
         page("Transcript", "语音转写", "原话与转写 文字 识别 听写 转文字") {
             item("转写服务", "asr", "豆包 SenseVoice 本地转写 云端转写")
@@ -52,12 +56,11 @@ internal object SettingsIndex {
             item("失败重试", "retry", "没转成 转写失败 重转 卡住")
             item("热词识别", "hotwords", "热词 纠错 错字 人名 术语")
             item("区分说话人", "speakers", "多人分段 谁说的 分人 说话人")
-            item("记录播放标题", "playback-title", "播放标题 节目名 通知使用权 外放来源")
         }
         page("EnvSound", "环境声音", "环境音识别 背景声音 声音分类 环境识别") {
             item("开启环境音识别", "env-enabled", "环境模型 环境开关 声音模型")
-            item("跳过纯音乐和环境音", "skip-noise", "音乐 噪音 不转写 鸟叫")
-            item("疑似影视外放", "tv-audio", "电视剧 电影 配乐 外放人声")
+            item("纯音乐和环境音", "skip-noise", "音乐 噪音 不转写 鸟叫 跳过 只标记")
+            item("电视等其他设备的影视声", "tv-audio", "电视剧 电影 配乐 疑似影视外放 电脑 别人手机")
             item("记下环境", "env-tags", "下雨 键盘 宠物 车流")
             item("记下特别声音", "special-sounds", "婴儿哭 敲门 狗叫 警笛")
             item("在卡片和回顾里显示", "env-summary", "显示环境 隐藏环境 回顾声音")

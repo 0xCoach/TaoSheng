@@ -3,6 +3,7 @@ package app.resound.backup
 import android.content.Context
 import app.resound.digest.SecretStore
 import app.resound.diagnostics.FailureNotes
+import app.resound.transcribe.migratePlayback
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -129,6 +130,11 @@ internal object BackupSettings {
             if (name !in prefs) return@forEach
             val edit = context.getSharedPreferences(name, 0).edit()
             val entries = settings.getJSONObject(name)
+            if (name == "transcribe" && !entries.has("playbackMode")) {
+                val skip = entries.optJSONObject("skipPlayback")?.opt("value") as? Boolean
+                val digest = entries.optJSONObject("includePlaybackDigest")?.opt("value") as? Boolean
+                if (skip != null || digest != null) edit.putString("playbackMode", migratePlayback(skip, digest).name)
+            }
             if (name == "backup" && !entries.has("cloud")) edit.putString("cloud", CloudKind.Nutstore.name)
             // 老备份只记录树 URI，不能误沿用当前手机的下载目录选择。
             if (name == "backup" && entries.has("localTree") && !entries.has("localDownloads")) edit.putBoolean("localDownloads", false)

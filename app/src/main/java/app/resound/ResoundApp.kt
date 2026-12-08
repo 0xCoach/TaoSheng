@@ -31,6 +31,7 @@ import app.resound.privacy.ForgetResult
 import app.resound.privacy.PrivacyCleanupWorker
 import app.resound.recordings.attachRecordingArchive
 import app.resound.screentime.AndroidScreenEventSource
+import app.resound.screentime.ForegroundPlaybackSource
 import app.resound.screentime.PlaybackQueries
 import app.resound.screentime.PlaybackRecorder
 import app.resound.screentime.PlaybackTitleSettings
@@ -63,6 +64,9 @@ class ResoundApp : Application() {
     val store by lazy { CaptureStore(this, database.capture()) }
     val quietSchedule by lazy { AndroidQuietSchedule(store.prefs, arm = { AndroidQuietSchedule.arm(this, it) }, changed = CaptureService::recheck) }
     val playbackSession = PlaybackSession()
+    internal val playbackDiagnostics by lazy { PlaybackDiagnostics(this) }
+    internal lateinit var foregroundPlayback: ForegroundPlaybackSource
+        private set
     val segmentFiles by lazy { SegmentFiles(this, database.capture(), scope, AppGraph.playbackSettings,
         { from, until -> app.resound.screentime.PlaybackQueries(database.screenTime()).duringCapture(from, until, System.currentTimeMillis()) }, { at -> playbackSession.remembers(at) }) }
     internal lateinit var topics: app.resound.topic.TopicFeature
@@ -234,6 +238,10 @@ class ResoundApp : Application() {
             },
             scheduleCleanup = { PrivacyCleanupWorker.enqueue(this) },
             archiveFiles = ::deleteFromDeviceArchives,
+            forgetPlaybackSources = { from, until ->
+                AppGraph.playbackApps.forget(from, until)
+                playbackDiagnostics.forget(from, until)
+            },
         )
         PrivacyCleanupWorker.start(this)
         AppGraph.privacy = privacyActions
@@ -489,7 +497,9 @@ class ResoundApp : Application() {
             val lines = dao.linesForRedo(id)
             if (lines.isEmpty()) return@PlaybackSentences emptyList()
             val tracks = situation.devicePlayback(lines.minOf { it.startAt }, lines.maxOf { it.endAt })
-            playbackLabels(dao.playbackMillis(listOf(id)), lines.map { it.snapshot() }, tracks).values.toList()
+            val labels = playbackLabels(dao.playbackMillis(listOf(id)), lines.map { it.snapshot() }, tracks).values
+            val installedNames = appLabels(this, labels.mapNotNull { it.appName }.toSet())
+            labels.map { label -> installedNames[label.appName]?.let { label.copy(appName = it) } ?: label }
         }
 
         val prefs = getSharedPreferences("screen-time", MODE_PRIVATE)
@@ -522,7 +532,7 @@ class ResoundApp : Application() {
             }
             add("com.android.systemui")
         }
-        AppGraph.screenTimeReader = ScreenTimeQueries(
+        val screenTime = ScreenTimeQueries(
             history, puller, settings,
             permitted = events::permitted,
             playbackPermitted = { packageName in NotificationManagerCompat.getEnabledListenerPackages(this) },
@@ -531,6 +541,9 @@ class ResoundApp : Application() {
             playbackQueries = playback,
             titlesAllowed = { titles.enabled.value },
         )
+        AppGraph.screenTimeReader = screenTime
+        foregroundPlayback = ForegroundPlaybackSource(this, events, excludedPackages + packageName)
+        AppGraph.playbackApps = PlaybackAppRepository(this, events, screenTime, clock)
         scope.launch {
             settings.enabled.collect { enabled ->
                 ScreenTimePullWorker.schedule(this@ResoundApp, enabled)

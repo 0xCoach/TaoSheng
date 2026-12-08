@@ -457,9 +457,10 @@ private fun NightPhoneBand(date: LocalDate, screen: List<Int>?, night: app.resou
     val dayEnd = remember(date) { date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() }
     val phone = phoneTint(c); val empty = c.separator.fade(0.5f)
     val sleep = app.resound.ui.night.SleepColor; val snore = app.resound.ui.night.SnoreColor
-    val pulse by androidx.compose.animation.core.rememberInfiniteTransition(label = "nightLive").animateFloat(0.45f, 1f,
-        androidx.compose.animation.core.infiniteRepeatable<Float>(androidx.compose.animation.core.tween(1100), androidx.compose.animation.core.RepeatMode.Reverse), label = "pulse")
     val live = night.parts.any { it.live }
+    // 只有正在记的那一夜才闪；不在记时不建无限动画，免得亮屏时每帧白白重画
+    val pulse = if (live) androidx.compose.animation.core.rememberInfiniteTransition(label = "nightLive").animateFloat(0.45f, 1f,
+        androidx.compose.animation.core.infiniteRepeatable<Float>(androidx.compose.animation.core.tween(1100), androidx.compose.animation.core.RepeatMode.Reverse), label = "pulse") else null
     androidx.compose.foundation.Canvas(Modifier.fillMaxWidth().height(14.dp).pointerInput(night, screen) {
         detectTapGestures { o ->
             val at = dayStart + ((o.x / size.width) * (dayEnd - dayStart)).toLong()
@@ -486,7 +487,7 @@ private fun NightPhoneBand(date: LocalDate, screen: List<Int>?, night: app.resou
                 app.resound.night.NightDays.Kind.Snore -> snore
                 app.resound.night.NightDays.Kind.Awake -> phone
             }
-            val alpha = if (live && p.live && p.end == last) pulse else 1f
+            val alpha = if (live && p.live && p.end == last) pulse?.value ?: 1f else 1f
             drawRect(base.copy(alpha = base.alpha * alpha), androidx.compose.ui.geometry.Offset(a, top), androidx.compose.ui.geometry.Size(b - a, bh))
         }
     }

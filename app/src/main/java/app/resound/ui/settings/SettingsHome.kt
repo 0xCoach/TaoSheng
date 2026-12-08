@@ -64,7 +64,7 @@ import kotlinx.coroutines.withContext
 private object Tints {
     // 记录：暖色系
     val capture = Color(0xFFF07B2E); val devices = Color(0xFFF2994A); val transcript = Color(0xFFE0A030)
-    val voiceprint = Color(0xFFE06A50); val env = Color(0xFFD4A017); val location = Color(0xFFC9643A)
+    val voiceprint = Color(0xFFE06A50); val playback = Color(0xFFE5853A); val env = Color(0xFFD4A017); val location = Color(0xFFC9643A)
     val screenTime = Color(0xFFB07048); val night = Color(0xFF6E6AD8)
     // 整理：紫蓝系
     val model = Color(0xFF7C5CC4); val credits = Color(0xFFE8A317); val skills = Color(0xFF5B5BD6); val push = Color(0xFF3B82C4)
@@ -180,6 +180,11 @@ internal fun SettingsList(
                 }
                 SRow(SettingsGlyph.Mic, Tints.capture, SettingsPage.Capture.title, captureLine,
                     alert = if (status.state == CaptureState.Stopped || status.state == CaptureState.NoPermission) c.critical else null) { onOpen(SettingsPage.Capture) }
+                // 卡 292：录到手机外放时用户先到“记录”里找，紧挨录音管理
+                if (runCatching { AppGraph.playbackSettings }.isSuccess) {
+                    Divider()
+                    SRow(SettingsGlyph.Speaker, Tints.playback, SettingsPage.Playback.title, app.resound.ui.transcript.playbackSummary()) { onOpen(SettingsPage.Playback) }
+                }
                 if (AppGraph.isDevicesReady) {
                     Divider()
                     SRow(SettingsGlyph.Device, Tints.devices, SettingsPage.Devices.title, app.resound.ui.verify.devicesSummary()) { onOpen(SettingsPage.Devices) }

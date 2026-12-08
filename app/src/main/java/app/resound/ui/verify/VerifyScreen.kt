@@ -109,7 +109,7 @@ fun VerifyScreen(
     // 设置搜索命中时先滚到对应区块（区块自己再亮一下描边）
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val order = buildList {
-        add(listOf("permissions", "pause-length", "playback"))
+        add(listOf("permissions", "pause-length"))
         if (g.isQuietScheduleReady) add(listOf("quiet"))
         if (g.isInputsReady) add(listOf("input"))
         if (g.isDevicesReady) add(emptyList())
@@ -125,7 +125,7 @@ fun VerifyScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding + 24.dp),
         verticalArrangement = Arrangement.spacedBy(22.dp),
     ) {
-        item { Box(Modifier.settingsAnchor("permissions", "pause-length", "playback")) { StatusCard(capture) } }
+        item { Box(Modifier.settingsAnchor("permissions", "pause-length")) { StatusCard(capture) } }
         // 卡 210：录音存多久、打包导出属于录音本身，从“语音转写”挪来
         if (app.resound.AppGraph.isOriginalAudioReady || app.resound.AppGraph.isRecordingPackerReady)
             item { Box(Modifier.settingsAnchor("audio-retention", "recording-pack")) { RecordingStoreSection() } }

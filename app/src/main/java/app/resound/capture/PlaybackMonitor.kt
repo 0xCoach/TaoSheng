@@ -13,9 +13,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -26,7 +28,22 @@ object PlaybackPolicy {
     fun speaker(usage: Int, routedType: Int?, outputs: List<Int>) = speakerMedia(usage, routedType, outputs)
 }
 
-/** 播放配置或设备变化立即重算；播放器挂起、系统少发事件时由低频检查补足。 */
+internal data class PlaybackObservation(
+    val state: PlaybackState,
+    val speakerRoute: Boolean,
+    val musicActive: Boolean,
+    val volumeZero: Boolean,
+    val configs: List<PlaybackConfigSnapshot>,
+)
+
+/**
+ * 公共回调列出的是“还没释放”的播放器，不只是正在出声的：很多应用暂停、切走后播放器仍挂着，
+ * 只看列表会一直当成在外放。所以列表只用来判断“会不会走扬声器”，
+ * 真正在不在出声另问系统 isMusicActive。本 App 当前没有音频播放器。
+ *
+ * 播放配置或设备变化立即重算，同时发布播放状态和诊断快照。有播放配置时，事件后每隔 500 毫秒
+ * 短查两次，再每隔 3 秒兜底。没有播放配置时只等回调。最后一个订阅者离开时注销回调。
+ */
 class PlaybackMonitor(context: Context, scope: CoroutineScope) {
     private val manager = context.getSystemService(AudioManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
@@ -52,22 +69,24 @@ class PlaybackMonitor(context: Context, scope: CoroutineScope) {
         }
     }.stateIn(scope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null)
 
-    val updates = observed.filterNotNull()
-    val current get() = observed.value ?: PLAYBACK_IDLE
+    internal val observations = observed.filterNotNull()
+    val updates = observations.map { it.state }.distinctUntilChanged()
+    val current get() = observed.value?.state ?: PLAYBACK_IDLE
 
     @Suppress("DEPRECATION")
-    private fun compute(): PlaybackSample {
+    private fun compute(): PlaybackObservation {
         val active = manager.activePlaybackConfigurations
-        if (active.isEmpty()) return PlaybackSample(PLAYBACK_IDLE, false)
-        if (!manager.isMusicActive) return PlaybackSample(PLAYBACK_IDLE, true)
-        val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { device -> device.type }
         val exposesRoute = Build.VERSION.SDK_INT >= 33
         val configs = active.map { configuration ->
             val route = if (exposesRoute) configuration.audioDeviceInfo?.type else null
             PlaybackConfigSnapshot(configuration.audioAttributes.usage, route)
         }
+        val playing = manager.isMusicActive
         val volume = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        return PlaybackSample(playbackState(configs, outputs, true, volume), true)
+        val outputs = if (configs.isEmpty()) emptyList() else
+            manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
+        val speakerRoute = configs.any { speakerMedia(it.usage, it.routedType, outputs) }
+        return PlaybackObservation(playbackState(configs, outputs, playing, volume), speakerRoute, playing, volume == 0, configs)
     }
 }
 
@@ -76,14 +95,12 @@ private const val PLAYBACK_SETTLE_MS = 500L
 private const val PLAYBACK_SETTLE_CHECKS = 2
 private const val PLAYBACK_FALLBACK_MS = 3_000L
 
-internal data class PlaybackSample(val state: PlaybackState, val hasPlayers: Boolean)
-
-internal fun playbackUpdates(changes: ReceiveChannel<Unit>, read: () -> PlaybackSample) = flow {
+internal fun playbackUpdates(changes: ReceiveChannel<Unit>, read: () -> PlaybackObservation) = flow {
     var quickChecks = PLAYBACK_SETTLE_CHECKS
     while (true) {
-        val sample = read()
-        emit(sample.state)
-        if (!sample.hasPlayers) {
+        val observation = read()
+        emit(observation)
+        if (observation.configs.isEmpty()) {
             changes.receive()
             quickChecks = PLAYBACK_SETTLE_CHECKS
         } else {

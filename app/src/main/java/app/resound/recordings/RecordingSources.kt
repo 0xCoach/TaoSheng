@@ -37,7 +37,11 @@ internal class RecordingSources(private val database: CaptureDatabase, private v
         return loadSince(range?.startMillis() ?: Long.MIN_VALUE, range?.endMillis() ?: Long.MAX_VALUE)
     }
     suspend fun loadSince(start: Long, end: Long = Long.MAX_VALUE, extraIds: Set<Long> = emptySet()): List<RecordingSource> {
-        val rows = queries.load(start, end, extraIds)
+        return decorate(queries.load(start, end, extraIds))
+    }
+    suspend fun loadIds(ids: Set<Long>): List<RecordingSource> = decorate(queries.loadIds(ids))
+
+    private suspend fun decorate(rows: List<RecordingSourceData>): List<RecordingSource> {
         val calls = rows.mapNotNull { it.row.segment.importRecordId }.distinct().chunked(500)
             .flatMap { database.imports().callIds(it) }.toSet()
         return rows.map { RecordingSource(it.row, it.excluded, it.eventTitle, it.row.segment.importRecordId in calls) }

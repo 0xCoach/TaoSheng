@@ -75,16 +75,15 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
     }
     data class Catalog(val files: Map<String, String>, val dayPaths: Set<String>)
 
-    suspend fun catalog(input: PushSnapshot, s: PushSubscription): Catalog =
-        EnvSoundPresentation.prefetched(input.events) { generateFiles(input, s) }
-    private suspend fun generateFiles(input: PushSnapshot, s: PushSubscription): Catalog {
+    suspend fun catalog(input: PushSnapshot, s: PushSubscription): Catalog {
         val data = input.validated()
         val files = sortedMapOf<String, String>()
         val events = data.documentEvents(s)
         val days = dates(data, s)
         val dayPaths = days.mapTo(mutableSetOf(), ::dailyPath)
         data.lines.map { date(it.startAt) }.filter { it in days }.forEach { dayPaths.add(transcriptPath(it)) }
-        files.putAll(weekly(data.reviews.filter { it.type != "daily" }))
+        val weeklyReviews = data.reviews.filter { it.type != "daily" }
+        if (weeklyReviews.isNotEmpty()) files.putAll(EnvSoundPresentation.prefetched(data.events) { weekly(weeklyReviews) })
         if (s.layout == FolderLayout.ByCategory) {
             files["recent-days-index.md"] = card("索引", "最近30天", "每天一行", "最近 30 天", 30, (0L..29L).map { today.minusDays(it) }.joinToString("\n") { d ->
                 val es = events.filter { date(it.startAt) == d }

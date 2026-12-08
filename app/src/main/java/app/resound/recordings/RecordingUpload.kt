@@ -33,6 +33,11 @@ internal class RecordingUploadState(private val file: File, scoped: Boolean = fa
         loadDates(rows.mapTo(mutableSetOf()) { it.day.toString() })
         loadIds(rows.map { it.id })
     }
+    fun verifiedIds(ids: Set<Long>) = index.verifiedIds(ids)
+    fun recordedDay(id: Long): LocalDate? = records.optJSONObject(id.toString())?.let {
+        val day = it.optString("day").ifBlank { it.optString("path").split('/').getOrNull(1).orEmpty() }
+        day.takeIf(String::isNotEmpty)?.let(LocalDate::parse)
+    }
     fun outstandingDays() = index.dirty()
     val json = index.json
     val records: JSONObject = json.getJSONObject("records")
@@ -63,16 +68,23 @@ internal class RecordingUploadState(private val file: File, scoped: Boolean = fa
         return (!uploaded(row.id) && row.file.isFile) ||
             (uploaded(row.id) && RecordingKeepRules.perSegment(s) && row.completed && r.optString("textHash") != sha256(row.text))
     }
+    fun pendingIds(rows: List<RecordingSource>, s: PushSubscription, today: LocalDate): List<Long> =
+        candidates(rows, s, today).filter { pending(it, s) }.map { it.id }
+
     fun status(rows: List<RecordingSource>, s: PushSubscription, now: Long): AudioPushStatus {
-        if (s.audio == AudioPush.Off) return AudioPushStatus(0, 0, 0, null, null, null)
         val today = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate()
+        return status(s, today, pendingIds(rows, s, today).size)
+    }
+
+    fun status(s: PushSubscription, today: LocalDate, pendingCount: Int): AudioPushStatus {
+        if (s.audio == AudioPush.Off) return AudioPushStatus(0, 0, 0, null, null, null)
         val daily = json.optJSONObject("daily") ?: JSONObject()
         index.month(today.toString().take(7))
         index.month(today.minusDays(6).toString().take(7))
         val monthBytes = daily.keys().asSequence().filter { it.startsWith(today.toString().take(7)) }.sumOf { daily.getLong(it) }
         val weekBytes = (0L..6L).sumOf { daily.optLong(today.minusDays(it).toString()) }
         return AudioPushStatus(index.verified(),
-            candidates(rows, s, today).count { pending(it, s) }, monthBytes, (weekBytes * 30.0 / 7).toLong(),
+            pendingCount, monthBytes, (weekBytes * 30.0 / 7).toLong(),
             json.optLong("lastAt").takeIf { it > 0 }, json.optString("error").takeIf { it.isNotBlank() })
     }
     fun account(bytes: Long, now: Long) {

@@ -94,7 +94,8 @@ internal class PublicationStateFile(
             db.execSQL("DELETE FROM receipt WHERE section IN ('records','dailyHash')")
             db.execSQL("UPDATE total SET n=0")
             json.put("destination",newDestination)
-            for(key in listOf("since","statusCursor","audioCursor"))json.remove(key)
+            for (key in listOf("since","statusCursor","audioCursor","statusSegmentCursor","audioSegmentCursor",
+                "statusSegmentPending","audioSegmentPending")) json.remove(key)
             val meta=metadata()
             db.execSQL("UPDATE meta SET value=?",arrayOf(meta))
             db.setTransactionSuccessful()
@@ -176,6 +177,17 @@ internal class PublicationStateFile(
         buildSet { while(c.moveToNext())add(c.getString(0)) }
     } }
     fun verified() = use { db -> db.rawQuery("SELECT n FROM total",null).use { it.moveToFirst();it.getInt(0) } }
+    fun verifiedIds(ids: Set<Long>): Set<Long> = if (ids.isEmpty()) emptySet() else use { db ->
+        buildSet {
+            for (batch in ids.chunked(400)) {
+                val placeholders = batch.joinToString { "?" }
+                db.rawQuery("SELECT k FROM receipt WHERE section='records' AND verified=1 AND k IN ($placeholders)",
+                    batch.map(Long::toString).toTypedArray()).use { cursor ->
+                    while (cursor.moveToNext()) add(cursor.getLong(0))
+                }
+            }
+        }
+    }
     fun pathUsed(path: String) = use { db -> db.rawQuery("SELECT 1 FROM receipt WHERE path=? LIMIT 1",arrayOf(path)).use { it.moveToFirst() } }
 
     fun save() {

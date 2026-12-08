@@ -3,7 +3,10 @@ package app.resound.recordings
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
+import androidx.sqlite.driver.AndroidSQLiteDriver
 import app.resound.data.*
+import app.resound.diagnostics.DatabaseQueryStats
+import app.resound.diagnostics.QueryStatsDriver
 import app.resound.envsound.EnvSoundRow
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
@@ -23,6 +26,63 @@ import java.util.TimeZone
 @Config(sdk = [29], manifest = Config.NONE, application = Application::class)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class RecordingSources177Test {
+    @Test fun recordingMetadataMatchesPerRecordingSemanticsWithBoundedQueries() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val stats = DatabaseQueryStats { 0 }
+        val db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java)
+            .setDriver(QueryStatsDriver(AndroidSQLiteDriver(), stats)).build()
+        val root = File(context.cacheDir, "recordings291")
+        val at = 1_735_689_600_000L
+        try {
+            val segments = (1L..805L).map { id ->
+                SegmentEntity(id, at + id * 3000, at + id * 3000 + 2000, "mic", File(root, "$id.ogg").path, 5,
+                    if (id == 6L) "SkippedEnv" else "Done")
+            }
+            val dao = db.transcribe()
+            db.writeTransaction {
+                segments.forEach { db.capture().segment(it) }
+                fun event(id: Long, start: Long, end: Long, scene: String) =
+                    MemoryEventEntity(id, start, end, scene, "合成标题$id", "", "[]", "[]", null, null, null, false, false, at, "test")
+                db.memory().insertEvent(event(1, at - 864_000_000, at - 864_000_000 + 5000, "媒体"))
+                db.memory().insertEvent(event(2, at + 3000, at + 8000, "会议"))
+                db.memory().insertEvent(event(3, at, at + 9000, "媒体").copy(deleted = true))
+                dao.insertLines(listOf(
+                    TranscriptLineEntity(segmentId = 1, startAt = at + 3000, endAt = at + 5000, text = "合成", speakerTag = null, eventId = 1),
+                    TranscriptLineEntity(segmentId = 2, startAt = at + 6000, endAt = at + 8000, text = "合成", speakerTag = null, eventId = 3),
+                ))
+                fun sound(id: Long, verdict: String, restored: Boolean = false, wrong: Boolean = false) =
+                    EnvSoundRow(id, at, at + 2000, File(root, "$id.ogg").path, verdict, null, "", "", "{}",
+                        skipped = true, markMedia = false, restored = restored, reportedWrong = wrong)
+                db.envSound().insert(sound(3, "Media", restored = true))
+                db.envSound().insert(sound(4, "Media", wrong = true))
+                db.envSound().insert(sound(5, "Skipped", restored = true))
+            }
+            val expected = segments.map { s ->
+                val env = db.envSound().get(s.id)
+                val events = dao.exportEvents(s.id, s.startAt, s.endAt)
+                (events.minByOrNull { it.startAt }?.title) to (events.any { it.scene == "媒体" } ||
+                    s.status == "SkippedEnv" || env?.let { !it.reportedWrong && (it.verdict == "Media" || it.skipped && !it.restored) } == true)
+            }
+            val before = stats.current().queries
+            val sources = RecordingSources(db, root)
+            val actual = sources.load()
+            assertEquals(segments.map { it.id }, actual.map { it.id })
+            assertEquals(expected, actual.map { it.eventTitle to it.excluded })
+            assertEquals(1, actual.first().row.lines.size)
+            val after = stats.current().queries
+            fun queries(name: String) = (after[name]?.count ?: 0) - (before[name]?.count ?: 0)
+            val oldCalls = listOf("TranscribeDao.exportEvents", "EnvSoundDao.get").sumOf { before.getValue(it).count }
+            val newNames = listOf("TranscribeDao.recordingEvents", "TranscribeDao.recordingEventsByIds", "EnvSoundDao.excludedRecordingIds")
+            assertEquals(1610L, oldCalls)
+            assertEquals(0L, queries("TranscribeDao.exportEvents") + queries("EnvSoundDao.get"))
+            assertEquals(5L, newNames.sumOf(::queries))
+            println("291 recording metadata: legacy=$oldCalls calls, batched=${newNames.sumOf(::queries)} calls")
+            val metadata = sources.metadata(true)
+            assertEquals(expected, metadata.map { it.eventTitle to it.excluded })
+            assertTrue(metadata.all { it.row.lines.isEmpty() })
+        } finally { db.close() }
+    }
+
     @Test fun card214IncludesCallAndOrdinaryImportsOnlyForPushSources() = runBlocking {
         val context: Context = RuntimeEnvironment.getApplication()
         val db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).allowMainThreadQueries().build()

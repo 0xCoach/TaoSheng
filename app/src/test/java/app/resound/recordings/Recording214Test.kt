@@ -2,6 +2,8 @@ package app.resound.recordings
 
 import android.app.Application
 import android.content.Context
+import androidx.room.Room
+import androidx.sqlite.driver.AndroidSQLiteDriver
 import app.resound.data.*
 import app.resound.push.*
 import kotlinx.coroutines.*
@@ -13,6 +15,7 @@ import org.junit.Assert.*
 import org.junit.runner.RunWith
 import org.robolectric.*
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.SQLiteMode
 import java.io.File
 import java.time.*
 
@@ -107,6 +110,111 @@ class Recording214Test {
         context.getSharedPreferences("214outbox",0),object:PushSecrets {
             override fun read(ref:String)=""; override fun write(ref:String,value:String){}; override fun remove(ref:String){}
         },PushTransport(),{},stateDirectory=File(root,"push"))
+
+    private fun database() = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java)
+        .setDriver(AndroidSQLiteDriver()).build()
+
+    @Test @SQLiteMode(SQLiteMode.Mode.NATIVE)
+    fun heldRefreshKeepsEligibilityAndOnlyReadsChangedOrNewSegments() = runBlocking {
+        val db = database()
+        try {
+            val rows = (1L..3L).map { id ->
+                row(id).row.segment.let { it.copy(startAt = it.startAt + id * 6000, endAt = it.endAt + id * 6000) }
+            }
+            rows.forEach { db.capture().segment(it) }
+            val overlapping = rows[1]
+            db.memory().insertEvent(MemoryEventEntity(11, overlapping.startAt, overlapping.endAt, "会议", "合成事件",
+                "", "[]", "[]", null, null, null, false, false, now, "test"))
+            db.transcribe().insertLines(listOf(TranscriptLineEntity(segmentId = 1, startAt = rows.first().startAt,
+                endAt = rows.first().endAt, text = "合成原话", speakerTag = null, eventId = 11)))
+            val channels = channels()
+            channels.saveWithSubscription(null, PushKind.LocalFolder, "测试",
+                mapOf("treeUri" to "content://test/tree/folder", "displayName" to "folder"),
+                PushSubscription(audio = AudioPush.All, excludeMedia = true, backfillDays = null), PushFormat.Markdown, false).getOrThrow()
+            val sources = RecordingSources(db, root)
+            val loads = mutableListOf<Set<Long>>()
+            val runtime = RecordingAudioPush(context, channels, { error("保留核算不读全范围") },
+                changes = RecordingSourceChanges(db), byIds = { ids -> loads += ids; sources.loadIds(ids) }, now = { now })
+            val all = setOf(1L, 2L, 3L)
+            assertEquals(all, runtime.protectedIds(all))
+            repeat(3) { assertEquals(all, runtime.protectedIds(all)) }
+            db.transcribe().update(rows.last().copy(sentMillis = 123))
+            assertEquals(all, runtime.protectedIds(all))
+            assertEquals(listOf(all), loads)
+            db.writeSql("UPDATE memory_events SET scene='媒体' WHERE id=11")
+            assertEquals(setOf(3L), runtime.protectedIds(all))
+            assertEquals(listOf(all, setOf(1L, 2L)), loads)
+            db.memory().hideEvent(11)
+            assertEquals(all, runtime.protectedIds(all))
+            assertEquals(listOf(all, setOf(1L, 2L), setOf(1L, 2L)), loads)
+        } finally { db.close() }
+    }
+
+    @Test @SQLiteMode(SQLiteMode.Mode.NATIVE)
+    fun audioCursorSurvivesRestartAndRewritesCompleteDailyTextAfterEditAndPrivacyDelete() = runBlocking {
+        val db = database()
+        try {
+            val channels = channels()
+            val subscription = PushSubscription(audio = AudioPush.All, audioText = AudioText.Both, backfillDays = null)
+            val id = channels.saveWithSubscription(null, PushKind.LocalFolder, "测试",
+                mapOf("treeUri" to "content://test/tree/folder", "displayName" to "folder"),
+                subscription, PushFormat.Markdown, false).getOrThrow()
+            for (key in 1L..3L) {
+                val data = row(key).row
+                db.capture().segment(data.segment)
+                db.transcribe().insertLines(data.lines.map { it.copy(text = "段落$key") })
+            }
+            var clock = now - 1000
+            val sources = RecordingSources(db, root)
+            var full = 0
+            var days = 0
+            val idLoads = mutableListOf<Set<Long>>()
+            val remote = Remote()
+            fun runtime() = RecordingAudioPush(context, channels,
+                { (start, extras) -> full++; sources.loadSince(start, extraIds = extras) }, { _, _ -> remote }, {},
+                changes = RecordingSourceChanges(db), byIds = { keys -> idLoads += keys; sources.loadIds(keys) },
+                daySource = { start, end -> days++; sources.loadSince(start, end) }, now = { clock })
+
+            val daily = RecordingKeepRules.dailyPath(day.toString())
+            assertFalse(runtime().run(id))
+            assertEquals(3, remote.audio)
+            assertFalse(remote.texts.containsKey(daily))
+            assertFalse(runtime().run(id))
+            assertEquals(1, full)
+            assertTrue(idLoads.isEmpty())
+            assertEquals(0, days)
+
+            clock = now
+            assertFalse(runtime().run(id))
+            assertEquals(1, days)
+            for (key in 1L..3L) assertTrue(remote.texts.getValue(daily).contains("段落$key"))
+            db.writeSql("UPDATE transcript_lines SET text='修改段落' WHERE id=2")
+            assertFalse(runtime().run(id))
+            assertEquals(listOf(setOf(2L)), idLoads)
+            assertEquals(2, days)
+            assertTrue(remote.texts.getValue(daily).contains("修改段落"))
+            assertTrue(remote.texts.getValue(daily).contains("段落1"))
+            assertTrue(remote.texts.getValue(daily).contains("段落3"))
+            assertFalse(remote.texts.getValue(daily).contains("：段落2"))
+
+            val deleting = runtime()
+            deleting.withPrivacy(listOf(1)) {
+                db.transcribe().deleteSegmentRow(1)
+                app.resound.privacy.ForgetResult(1, 0, 0, 0)
+            }
+            assertFalse(deleting.run(id))
+            assertEquals(listOf(setOf(2L), setOf(1L)), idLoads)
+            assertEquals(3, days)
+            assertEquals(1, full)
+            assertEquals(3, remote.audio)
+            val final = remote.texts.getValue(daily)
+            assertTrue(final.contains("修改段落") && final.contains("段落3"))
+            assertFalse(final.contains("段落1"))
+            assertEquals(3, deleting.pendingDeletes.first().count { it.manual })
+            assertTrue(remote.deleted.isEmpty())
+        } finally { db.close() }
+    }
+
     @Test fun privacyNeverDeletesRemoteEvenWithOldSwitchOn() = runBlocking {
         // 远端文件一律不自动删：旧设置 audioPrivacyDelete=true 也只列清单，不探测、不删除；逐字稿在下次上传时重写。
         val channels=channels()

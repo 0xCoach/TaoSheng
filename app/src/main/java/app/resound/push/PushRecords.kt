@@ -1,6 +1,6 @@
 package app.resound.push
 
-import app.resound.skills.card
+import app.resound.skills.storedCard
 
 import androidx.room.*
 import app.resound.data.*
@@ -37,7 +37,7 @@ internal data class PushSnapshot(
             if (s.summaries) cards.filter { c ->
                 c.deletedAt == null && included(c.at) && localRecord("card", c.id) {
                     org.json.JSONArray(c.evidenceJson).strings().mapNotNull(String::toLongOrNull).all { id -> origins.containsKey(id) && (origins[id] == null ||
-                        origins[id] in ids) }.also { if (it) c.card() }
+                        origins[id] in ids) }.also { if (it) c.storedCard() }
                 } == true
             } else emptyList(),
             if (s.summaries) reviews.filter { r -> localRecord("review", r.id) {
@@ -99,6 +99,6 @@ internal suspend fun PushDao.snapshot(start: Long, withLines: Boolean, extraOrig
 /** 非订阅调用也逐条验证；重复生成文档时由 trace 的记录键去重计数。 */
 internal suspend fun PushSnapshot.validated(): PushSnapshot = copy(
     events = events.filter { e -> localRecord("event", e.id) { org.json.JSONArray(e.pointsJson).strings(); org.json.JSONArray(e.peopleJson).strings(); true } == true },
-    cards = cards.filter { c -> localRecord("card", c.id) { c.card(); true } == true },
+    cards = cards.filter { c -> localRecord("card", c.id) { c.storedCard(); true } == true },
     reviews = reviews.filter { r -> localRecord("review", r.id) { LocalDate.parse(r.startDate); LocalDate.parse(r.endDate); org.json.JSONArray(r.sectionsJson).objects(); true } == true },
 )

@@ -29,6 +29,9 @@ data class AsrAttemptEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, v
 data class SegmentWithLines(@Embedded val segment: SegmentEntity,
     @Relation(parentColumn = "id", entityColumn = "segmentId") val lines: List<TranscriptLineEntity>)
 
+data class RecordingEvent(val id: Long, val startAt: Long, val endAt: Long, val scene: String, val title: String)
+data class RecordingEventLink(val segmentId: Long, val eventId: Long)
+
 data class QueueCounts(val pending: Int, val failed: Int, val running: Boolean)
 data class VoiceprintCounts(val processed: Int, val pending: Int)
 data class AsrUsageTotals(val todayMillis: Long, val totalMillis: Long)
@@ -68,6 +71,17 @@ abstract class TranscribeDao {
         AND startAt < :until AND endAt > :from) OR id IN
         (SELECT eventId FROM transcript_lines WHERE segmentId = :segmentId))""")
     abstract suspend fun exportEvents(segmentId: Long, from: Long, until: Long): List<MemoryEventEntity>
+
+    @Query("""SELECT id,startAt,endAt,scene,title FROM memory_events WHERE deleted=0
+        AND startAt >= :from - COALESCE((SELECT duration FROM history_bounds WHERE source='memory_events'),1e25)
+        AND startAt < :until AND endAt > :from ORDER BY startAt,id""")
+    abstract suspend fun recordingEvents(from: Long, until: Long): List<RecordingEvent>
+
+    @Query("SELECT id,startAt,endAt,scene,title FROM memory_events WHERE deleted=0 AND id IN (:ids)")
+    abstract suspend fun recordingEventsByIds(ids: List<Long>): List<RecordingEvent>
+
+    @Query("SELECT DISTINCT segmentId,eventId FROM transcript_lines WHERE segmentId IN (:ids) AND eventId IS NOT NULL")
+    abstract suspend fun recordingEventLinks(ids: List<Long>): List<RecordingEventLink>
 
     /** 只导出仍有效的待办与约定，已合并或忽略的旧项不再展示。 */
     @Query("""SELECT * FROM memory_items WHERE eventId IN (:eventIds)

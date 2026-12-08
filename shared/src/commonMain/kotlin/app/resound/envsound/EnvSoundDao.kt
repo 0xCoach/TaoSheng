@@ -16,6 +16,9 @@ data class EnvSoundRow(@PrimaryKey val segmentId: Long, val startAt: Long, val e
 interface EnvSoundDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insert(row: EnvSoundRow)
     @Query("SELECT * FROM env_sounds WHERE segmentId = :id") suspend fun get(id: Long): EnvSoundRow?
+    @Query("""SELECT segmentId FROM env_sounds WHERE segmentId IN (:ids) AND reportedWrong=0
+        AND (verdict='Media' OR (skipped=1 AND restored=0))""")
+    suspend fun excludedRecordingIds(ids: List<Long>): List<Long>
     @Query("SELECT MAX(segmentId) FROM env_sounds") suspend fun lastSegmentId(): Long?
     @Query("SELECT * FROM env_sounds WHERE segmentId > :after AND segmentId <= :through ORDER BY segmentId LIMIT :limit")
     suspend fun historyBatch(after: Long, through: Long, limit: Int): List<EnvSoundRow>

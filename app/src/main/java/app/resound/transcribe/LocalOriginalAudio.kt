@@ -40,10 +40,11 @@ class LocalOriginalAudio(
     /** 仅统计按原规则可清理而被推录音闸门扣住的文件。 */
     internal suspend fun refreshHeld() { trim(retentionDays.value, !keepStarred.value, false) }
     private fun publishHeld(rows: List<SegmentEntity>, held: Set<Long>, timestamp: Long, retention: Int) {
-        val data = rows.map { s -> app.resound.recordings.KeepRecording(s.id,
-            Instant.ofEpochMilli(s.startAt).atZone(ZoneId.systemDefault()).toLocalDate().toString(), File(s.path).length(),
+        val zone = ZoneId.systemDefault()
+        val data = rows.filter { it.id in held }.map { s -> app.resound.recordings.KeepRecording(s.id,
+            Instant.ofEpochMilli(s.startAt).atZone(zone).toLocalDate().toString(), File(s.path).length(),
             (s.completedAt ?: s.firstFailedAt ?: timestamp) + retention * 86_400_000L) }
-        heldIds = rows.filter { it.id in held }.mapTo(mutableSetOf()) { it.id }
+        heldIds = data.mapTo(mutableSetOf()) { it.id }
         heldSummary.value = app.resound.recordings.RecordingKeepRules.summary(data, held, timestamp)
         val names = keepChannels()
         keepStatus.value = app.resound.recordings.KeepStatus(names, names.isNotEmpty())

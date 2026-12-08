@@ -48,7 +48,7 @@ internal enum class PublicationCursor(prefix: String) {
 
 /** 保存本通道的指纹与已发布模板；模板记录上次成功投递的内容。绝不存凭据。 */
 internal class PushSyncState(private val file: File, indexed: Boolean=false, partial: Boolean=false) {
-    private val groups = listOf("records", "recordDates", "files", "templates", "dayThreads", "nightWeeks")
+    private val groups = listOf("records", "recordDates", "files", "templates", "dayThreads", "nightWeeks", "timedDays")
     private fun readLegacy(file: File): JSONObject = try {
         (if (file.exists()) JSONObject(PushErrors.localState { file.readText() }) else JSONObject()).also { j ->
             listOf("files", "records", "templates").forEach { if (j.has(it)) j.getJSONObject(it) }
@@ -119,6 +119,7 @@ internal class PushSyncState(private val file: File, indexed: Boolean=false, par
     fun loadAll() { index?.all() }
     fun loadDays(dates: Set<LocalDate>) {
         val days=dates.map(LocalDate::toString)
+        index?.keys("timedDays", days)
         index?.keys("dayThreads",days)
         index?.keys("nightWeeks",days)
         val nightPaths = days.map { app.resound.night.NightWeeks.path(kotlinx.datetime.LocalDate.parse(it)) }
@@ -129,6 +130,20 @@ internal class PushSyncState(private val file: File, indexed: Boolean=false, par
     }
     fun sentDays(): Set<LocalDate> = files.keys().asSequence().mapNotNull(::dailyReceiptDate).toSet()
     fun folderFileCount(): Int = index?.folderFileCount() ?: files.keys().asSequence().count { FolderSync.counted(it) }
+    val timedDays: JSONObject get() = json.optJSONObject("timedDays") ?: JSONObject().also { json.put("timedDays", it) }
+    val timedCheckpoints: JSONObject get() =
+        json.optJSONObject("timedCheckpoints") ?: JSONObject().also { json.put("timedCheckpoints", it) }
+    fun timedDates(): Set<LocalDate> {
+        val keys = index?.sectionKeys("timedDays") ?: timedDays.keys().asSequence().toSet()
+        return keys.mapNotNullTo(sortedSetOf(), ::publicationDate)
+    }
+    fun loadTimedDays() { index?.timedDays() }
+    fun categoryReceiptPaths() = (index?.sectionKeys("files") ?: files.keys().asSequence().toSet()).filter {
+        it in setOf("starred-highlights.md", "todos-and-appointments.md", "ideas.md", "decisions-and-facts.md") || it.startsWith("archive/")
+    }
+    fun timedSince(s: PushSubscription, today: LocalDate): LocalDate? =
+        if (json.has("since")) publicationDate(json.opt("since"))
+        else s.backfillDays?.let { today.minusDays((it.toLong() - 1).coerceAtLeast(0)) }
     fun loadRecordDates(dates:Set<LocalDate>) = index?.recordDates(dates.mapTo(mutableSetOf(),LocalDate::toString))
     fun recordDate(value: JSONObject,zone: java.time.ZoneId): LocalDate = when {
         value.has("startDate") -> LocalDate.parse(value.getString("startDate"))
@@ -235,6 +250,7 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
             path.matches(Regex("(?:daily|transcripts)/[0-9]{4}-[0-9]{2}/[0-9]{4}-[0-9]{2}-[0-9]{2}-[A-Za-z]{3}_(?:daily-record|transcript)\\.md")) ||
             path.matches(Regex("周报/[0-9]{4}-W(?:0[1-9]|[1-4][0-9]|5[0-3])[.]md")) ||
             path.matches(Regex("weekly/[0-9]{4}-W[0-9]{2}_[0-9]{4}-[0-9]{4}_weekly-review\\.md")) ||
+            path.matches(Regex("summaries/[0-9]{4}-[0-9]{2}/[0-9]{4}-[0-9]{2}-[0-9]{2}_(?:DailyReview|SkillCards)\\.md")) ||
             path.matches(Regex("archive/[0-9]{4}/(?:ideas|decisions-and-facts)\\.md"))
 
         fun counted(path: String) = path != "README.md" && !path.startsWith("周报/")
@@ -245,7 +261,7 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
     fun run(files: Map<String, String>, category: Boolean, now: Long, limit: Int = 20, deleteWithin: Set<String>? = null): SyncBatch {
         require(files.keys.all(::owned))
         require(limit in 1..20)
-        val rebuilding = deleteWithin == null && state.json.optBoolean("rebuilding")
+        val rebuilding = state.json.optBoolean("rebuilding") && (deleteWithin == null || state.json.optBoolean("scopedRebuild"))
         val stale = if (!PushTrace.current()?.skipped.isNullOrEmpty()) emptySet() else state.files.keys().asSequence().filter { path ->
             (deleteWithin == null || path in deleteWithin) && owned(path) && (rebuilding || path !in files)
         }.toSet()
@@ -275,7 +291,7 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
         var deleted = 0; var updated = 0
         stale.take(20).forEach { path -> remote.delete(path); state.files.remove(path); state.templates.remove(path); state.save(); deleted++ }
         if (stale.size > 20) return SyncBatch(0, deleted, true)
-        if (rebuilding) { state.json.remove("rebuilding"); state.save() }
+        if (rebuilding) { state.json.remove("rebuilding"); state.json.remove("scopedRebuild"); state.save() }
         val changed = files.filter { (path, content) -> state.files.optJSONObject(path)?.optString("sourceHash") != sha256(content) }
         changed.entries.take(limit).forEach { (path, template) ->
             val content = template.replace(MemoryFolder.UPDATED, MemoryFolder.updatedText(now))

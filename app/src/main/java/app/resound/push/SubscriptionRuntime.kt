@@ -22,7 +22,6 @@ import java.util.concurrent.ConcurrentHashMap
 
 internal val PushKind.sendsDocumentMessages: Boolean get() = this == PushKind.Email || this == PushKind.Telegram
 internal fun messageBaselineKey(id: Long) = "message-document-baseline-$id"
-private val folderKinds = setOf(PushKind.LocalFolder, PushKind.MarkdownFolder)
 
 /** 每通道串行；失败不推进指纹/触发游标，Worker 自身指数退避。 */
 internal class SubscriptionRuntime(
@@ -47,6 +46,10 @@ internal class SubscriptionRuntime(
         gate(id).withLock {
             val (channel, values) = resolve(id) ?: return@withLock false
             val s = channel.subscription
+            if (!s.legacyTiming) {
+                // 旧发件箱里的日文档必须服从现在的订阅；真正的重试走当前批次回执。
+                return@withLock false
+            }
             val zones = app.resound.platform.HistoricalZones.history()
             val at = now()
             val today = day(at, zone())
@@ -115,9 +118,9 @@ internal class SubscriptionRuntime(
             val s = channel.subscription
             val localZone = zone()
             val today = day(upgradeAt, localZone)
-            val through = if (s.rangeDays == 1) today.minusDays(1) else today
+            val through = if (s.rangeDays == 1 || s.migratedYesterday) today.minusDays(1) else today
             val since = if (state.json.has("since")) state.since(s, today) else null
-            val lower = listOfNotNull(since, s.rangeDays?.let { through.minusDays(it - 1L) }).maxOrNull()
+            val lower = if (s.migratedYesterday) through else listOfNotNull(since, s.rangeDays?.let { through.minusDays(it - 1L) }).maxOrNull()
             val historical = app.resound.platform.HistoricalZones.history()
             val dates = publicationDates(lower, through, s)
             state.loadDays(dates)
@@ -205,10 +208,14 @@ internal class SubscriptionRuntime(
         File(directory, "$id.json").delete()
         android.database.sqlite.SQLiteDatabase.deleteDatabase(File(directory,"$id.receipts"))
         prefs.edit().remove(messageBaselineKey(id)).commit()
-        change(id) { it.remove("batchAt"); it.remove("summaryBatch"); it.remove("changeAt"); it.remove("lastPushAt") }
+        change(id) {
+            it.remove("batchAt"); it.remove("summaryBatch"); it.remove("changeAt"); it.remove("lastPushAt")
+            it.remove("timedBatch")
+            SubscriptionPlan.timedContents.forEach { content -> it.remove(SubscriptionPlan.lastKey(content)) }
+        }
     }
     private fun hasRecords(s: PushSubscription) = SubscriptionPlan.hasRecords(s)
-    private fun JSONObject.times() = (SubscriptionPlan.deadlines + "lastRecordsAt" + "lastSummaryAt").filter { has(it) }.associateWith { optLong(it) }
+    private fun JSONObject.times() = (SubscriptionPlan.deadlines + SubscriptionPlan.history).filter { has(it) }.associateWith { optLong(it) }
     private fun JSONObject.isDue(key: String, at: Long) = optLong(key) in 1L..at
     private fun JSONObject.applyTimes(edits: Map<String, Long?>) {
         edits.forEach { (key, value) -> if (value == null) remove(key) else put(key, value) }
@@ -216,17 +223,81 @@ internal class SubscriptionRuntime(
     fun configure(channel: PushChannel, fresh: Boolean) {
         if (fresh) queued.remove(channel.id)
         change(channel.id) { j ->
-            if (fresh) j.remove("summaryBatch")
+            if (fresh) { j.remove("summaryBatch"); j.remove("summaryContents") }
             j.applyTimes(SubscriptionPlan.configure(channel.subscription, fresh, j.times(), NowMillis(now)) { zone().id })
         }
         plan(channel.id)
     }
-    fun changed(channel: PushChannel, summary: Boolean = false) {
+    fun changed(channel: PushChannel, summary: Boolean = false,
+        contents: Set<PushContent> = if (summary) SubscriptionPlan.summaries else SubscriptionPlan.timedContents.toSet()) {
         if (!channel.enabled) return
-        change(channel.id) { j -> j.applyTimes(SubscriptionPlan.changed(channel.subscription, summary, j.times(), { status(channel.id).value.running }, NowMillis(now))) }
+        val s = channel.subscription
+        val requested = if (summary) contents.intersect(SubscriptionRules.contents(s)) else contents
+        if (requested.isEmpty()) return
+        change(channel.id) { j ->
+            if (summary && !s.legacyTiming) {
+                val pending = if (j.has("summaryAt")) j.summaryContents() else emptySet()
+                j.put("summaryContents", JSONArray((pending + requested).map { it.name }))
+            }
+            j.applyTimes(SubscriptionPlan.changed(s, summary, j.times(), { status(channel.id).value.running }, NowMillis(now), contents))
+        }
         plan(channel.id)
     }
-    private fun deadline(id: Long): Long? = SubscriptionPlan.deadline(meta(id).times())
+    private fun deadline(id: Long): Long? = meta(id).let {
+        if (it.optBoolean("timedBatch")) it.optLong("batchAt").takeIf { at -> at > 0 }
+        else SubscriptionPlan.deadline(it.times())
+    }
+
+    fun nextPush(channel: PushChannel): NextPush? {
+        if (!channel.enabled) return null
+        val s = channel.subscription
+        val due = meta(channel.id)
+        val at = deadline(channel.id) ?: return null
+        val enabled = SubscriptionRules.contents(s)
+        val contents = buildSet {
+            for (content in SubscriptionPlan.timedContents) if (content in enabled &&
+                (due.optLong(SubscriptionPlan.contentKey(content)) == at ||
+                    s.legacyTiming && (due.optLong("changeAt") == at || due.optLong("scheduleAt") == at) ||
+                    due.optLong("fullAt") == at && (s.legacyTiming ||
+                        SubscriptionRules.timing(s, content).let { it is PushTiming.OnChange || it is PushTiming.Today }))) add(content)
+            if (due.optLong("summaryAt") == at) addAll(enabled.intersect(due.summaryContents()))
+            if (due.optLong("reminderAt") == at && s.reminders) add(PushContent.Reminders)
+            if (due.optLong("batchAt") == at) {
+                val batch = due.optJSONArray("batchContents")
+                if (batch != null) addAll(batch.strings().map(PushContent::valueOf))
+                else addAll(enabled - setOf(PushContent.Footprint, PushContent.ScreenTime, PushContent.Reminders))
+            }
+        }
+        return NextPush(at, contents)
+    }
+
+    suspend fun preview(channel: PushChannel): PushPreview = withContext(Dispatchers.IO) {
+        gate(channel.id).withLock {
+            val at = now()
+            val zone = zone()
+            val original = channel.subscription
+            val timing = if (channel.kind.sendsDocumentMessages && original.rangeDays == 1)
+                PushTiming.Yesterday(0) else SubscriptionRules.timing(original.trigger)
+            val s = if (original.legacyTiming) original.copy(legacyTiming = false,
+                recordsTiming = timing, linesTiming = timing, dailyReview = original.summaries,
+                weeklyReview = original.summaries, skillCards = original.summaries,
+                messageUpdate = if (original.incremental) MessageUpdate.OnlyChanges else MessageUpdate.WholeDay) else original
+            val file = File(directory, "${channel.id}.json")
+            val indexed = publicationChanges != null && File(directory, "${channel.id}.receipts").exists()
+            val state = PushSyncState(file, indexed, partial = indexed)
+            val selection = TimedSelection.select(s, JSONObject(), at, zone, manual = true)
+            val pending = state.json.optJSONObject("timedPending")?.takeUnless { it.optBoolean("completed") }
+            val packet = if (pending == null) prepareTimed(channel.copy(subscription = s), state, selection, at, zone,
+                manual = true, rebuild = false, resume = false) else TimedPacket(pending)
+            state.loadPaths(packet.deletePaths.strings() + "README.md")
+            val preview = packet.preview(state, channel.format)
+            val due = meta(channel.id)
+            val reminderData = if (s.reminders && due.isDue("reminderAt", at)) reminderSource?.invoke() else null
+            val upcoming = reminderData?.let { reminders(channel, it, due, at) }.orEmpty().filter { it.at <= at }
+            if (upcoming.isEmpty()) preview else preview.copy(contents = preview.contents + PushContent.Reminders,
+                entries = preview.entries + upcoming.take(5).map { PushPreviewEntry("待办提醒", it.text.lines().take(18)) })
+        }
+    }
     private fun plan(id: Long, continuation: Boolean = false) {
         if (channelById(id)?.enabled != true || status(id).value.running) return
         deadline(id)?.let { at ->
@@ -273,6 +344,11 @@ internal class SubscriptionRuntime(
             val result = try {
                 val (_, values) = resolve(id) ?: throw PushFailure("通道不存在")
                 val s = channel.subscription
+                if (!s.legacyTiming) {
+                    val timed = runTimed(channel, values, started, manual, rebuild, dayFinal)
+                    more = timed.second
+                    Result.success(trace.success(timed.first + if (more) "，余下内容已排队" else ""))
+                } else {
                 if (!hasRecords(s) && !s.summaries && !s.reminders) throw PushFailure("请先选择要推送的内容")
                 if (manual && !dayFinal) change(id) { if (!it.has("batchAt")) it.put("batchAt", started + 30_000L) }
                 val due = meta(id)
@@ -606,6 +682,7 @@ internal class SubscriptionRuntime(
                     reminderSchedule(channel, reminderData)
                 }
                 Result.success(trace.success(description + if (more) "，余下文件已排队" else ""))
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { Result.failure(PushErrors.failure(e, emptyMap())) }
             finally { update(id, false) }
@@ -616,6 +693,157 @@ internal class SubscriptionRuntime(
             else if (manual) { change(id) { it.put("batchAt", now() + 30_000) }; plan(id) }
             result
         }
+
+    private suspend fun prepareTimed(channel: PushChannel, state: PushSyncState, selection: TimedSelection, at: Long,
+        localZone: ZoneId, manual: Boolean, rebuild: Boolean, resume: Boolean): TimedPacket {
+        val history = app.resound.platform.HistoricalZones.history()
+        return TimedPush(channel, state, at, localZone, history, publicationDates, { date, lines ->
+            archiveSource(date, lines, manual, history)
+        }, publicationChanges, resume) { date, timeline ->
+            val loader = dayThreadSource
+            if (loader == null || channel.kind !in folderKinds + PushKind.Notion || date >= day(at, localZone)) null
+            else {
+                val input = loader(date, timeline, channel.subscription, history, false)
+                val thread = app.resound.context.DayThreads.build(input.input, history)
+                "$DAY_THREAD_MARKER\n本文时间为 ${history.caption(date.toKotlinLocalDate())}\n\n" +
+                    app.resound.context.DayThreads.markdown(thread, history) + "\n$DAY_THREAD_END"
+            }
+        }.prepare(selection, manual, rebuild)
+    }
+
+    private suspend fun runTimed(channel: PushChannel, values: Map<String, String>, started: Long, manual: Boolean,
+        rebuild: Boolean, dayFinal: Boolean): Pair<String, Boolean> {
+        val id = channel.id
+        val s = channel.subscription
+        if (dayFinal) return "已检查每日线索" to false
+        val state = openState(channel, values)
+        val localZone = zone()
+        var due = meta(id)
+        var reminderCount = 0
+        if (s.reminders && due.isDue("reminderAt", started)) {
+            reminderSource?.invoke()?.let { data ->
+                for (reminder in reminders(channel, data, due, started).filter { it.at <= started }) {
+                    transport.send(channel.kind, channel.format, values,
+                        PushMessage("待办提醒", reminder.text, PushTopic.TodoReminder, null, started)).getOrThrow()
+                    change(id) { acknowledgeReminder(id, it, reminder.keys, started) }
+                    reminderCount++
+                }
+                reminderSchedule(channel, data)
+            } ?: change(id) { it.remove("reminderAt") }
+            due = meta(id)
+        }
+        var pending = state.json.optJSONObject("timedPending")
+        val resumed = pending != null
+        if (pending == null) {
+            val selection = TimedSelection.select(s, due, started, localZone, manual)
+            if (selection.contents.isEmpty()) {
+                change(id) { it.remove("batchAt"); it.remove("timedBatch"); it.remove("batchContents") }
+                return (if (reminderCount > 0) "推了 $reminderCount 条提醒" else "没有待推送的内容") to false
+            }
+            if (!state.json.has("since")) state.since(s, day(started, localZone))
+            pending = prepareTimed(channel, state, selection, started, localZone, manual, rebuild, resume = true).json
+            pending.put("selected", JSONArray(selection.contents.keys.map { it.name }))
+            state.json.put("timedPending", pending)
+            state.save()
+        }
+        val packet = TimedPacket(pending)
+        val at = pending.getLong("started")
+        if (!due.optBoolean("timedBatch")) change(id) {
+            it.put("batchAt", started).put("timedBatch", true).put("batchContents", packet.contents)
+        }
+        val description = if (pending.optBoolean("completed")) "已完成推送" else deliverTimed(channel, values, state, packet, at)
+        if (description == null) {
+            change(id) {
+                it.put("batchAt", now() + 30_000)
+                it.put("timedBatch", true).put("batchContents", packet.contents)
+            }
+            return "已同步一批文件" to true
+        }
+        val originalDue = pending.getJSONObject("due")
+        val selected = pending.getJSONArray("selected").strings().map(PushContent::valueOf)
+        change(id) { j ->
+            j.remove("batchAt"); j.remove("timedBatch"); j.remove("batchContents")
+            for (content in SubscriptionPlan.timedContents.intersect(selected.toSet())) {
+                val key = SubscriptionPlan.contentKey(content)
+                val t = SubscriptionRules.timing(s, content) ?: continue
+                val deadline = originalDue.optLong(key)
+                j.put(SubscriptionPlan.lastKey(content), at)
+                when (t) {
+                    is PushTiming.OnChange -> {
+                        val current = j.optLong(key)
+                        if (current in 1L..at && current == deadline) j.remove(key)
+                        else if (current > 0) j.put(key, SubscriptionPlan.onChangeAt(t, at, current))
+                    }
+                    else -> {
+                        val future = j.optLong(key)
+                        val manualCovered = manual && t is PushTiming.Yesterday && future > at &&
+                            day(future, localZone) == day(at, localZone)
+                        if (deadline > 0 && future == deadline || manualCovered) {
+                            val after = if (t is PushTiming.Yesterday) future else now()
+                            j.put(key, SubscriptionPlan.next(t, after, localZone.id))
+                        }
+                    }
+                }
+            }
+            if (selected.any { it in SubscriptionPlan.summaries }) {
+                if (j.optLong("summaryAt") == originalDue.optLong("summaryAt")) {
+                    j.remove("summaryAt")
+                    j.remove("summaryContents")
+                }
+                j.put("lastSummaryAt", at)
+            }
+            if (originalDue.has("fullAt") && j.optLong("fullAt") == originalDue.optLong("fullAt")) {
+                j.put("fullAt", s.fullCheckAt?.let { SubscriptionPlan.next(PushTiming.Today(listOf(it)), now(), localZone.id) })
+            }
+        }
+        state.json.remove("timedPending")
+        state.save()
+        if (resumed && manual) return runTimed(channel, values, started, manual, rebuild, dayFinal)
+        return description to false
+    }
+
+    private suspend fun deliverTimed(channel: PushChannel, values: Map<String, String>, state: PushSyncState,
+        packet: TimedPacket, at: Long): String? {
+        val description = if (channel.kind in folderKinds && packet.files.length() + packet.deletePaths.length() > 0) {
+            val paths = packet.deletePaths.strings().toSet()
+            state.loadPaths(paths + "README.md")
+            if (packet.json.optBoolean("rebuild") && !packet.json.optBoolean("rebuildStarted")) {
+                state.json.put("rebuilding", true).put("scopedRebuild", true)
+                packet.json.put("rebuildStarted", true)
+                state.save()
+            }
+            val batch = transport.syncFolder(values, state, packet.files.texts(), channel.subscription.layout == FolderLayout.ByCategory,
+                at, deleteWithin = paths)
+            if (batch.more) return null
+            batch.description
+        } else {
+            var count = 0
+            for ((key, row) in packet.messages.entries().toList()) {
+                if (row.optBoolean("delete")) transport.deleteNotionDay(values, key)
+                else {
+                    val message = PushMessage.from(row)
+                    transport.send(channel.kind, channel.format, values, message).getOrThrow()
+                    if (channel.kind == PushKind.Ima && message.memory?.optString("type") == "daily_memory") {
+                        val path = MemoryFolder.dailyPath(LocalDate.parse(key))
+                        val records = packet.days.optJSONObject(key)?.entries()?.flatMap { (_, part) ->
+                            part.optJSONObject("records")?.entries() ?: emptySequence()
+                        }?.associate { (id, record) -> id to sha256(canonical(record)) }.orEmpty()
+                        state.files.put(path, JSONObject().put("records", JSONObject(records))
+                            .put("noteId", message.memory.optString("imaNoteId")))
+                    }
+                }
+                packet.messages.remove(key)
+                state.save()
+                count++
+            }
+            "推了 $count 项内容"
+        }
+        for ((key, row) in packet.days.entries()) state.timedDays.put(key, row)
+        packet.json.optJSONObject("checkpoints")?.entries()?.forEach { (key, value) -> state.timedCheckpoints.put(key, value) }
+        packet.json.put("completed", true)
+        state.save()
+        return description
+    }
 
     private fun mergeRecentIndex(files: MutableMap<String, String>, state: PushSyncState, dates: Set<LocalDate>) {
         val path = "recent-days-index.md"

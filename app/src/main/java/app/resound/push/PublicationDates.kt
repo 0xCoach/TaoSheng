@@ -30,11 +30,18 @@ internal suspend fun CaptureDatabase.publicationDates(from: LocalDate?, through:
         for (field in listOf("createdAt", "doneAt", "dueAt")) timestamps("memory_items", field)
     }
     if (s.lines != LinesMode.Off) timestamps("transcript_lines", "startAt")
-    if (s.summaries) {
+    if (if (s.legacyTiming) s.summaries else s.skillCards) {
         readSql("SELECT DISTINCT date FROM skill_cards WHERE date BETWEEN ? AND ?", arrayOf(from?.toEpochDay() ?: Long.MIN_VALUE, through.toEpochDay())) { rows ->
             while (rows.step()) dates += LocalDate.ofEpochDay(rows.getLong(0))
         }
-        readSql("SELECT DISTINCT startDate FROM reviews WHERE endDate >= ? AND startDate <= ?", arrayOf(from?.toString().orEmpty(), through.toString())) { rows ->
+    }
+    if (if (s.legacyTiming) s.summaries else s.dailyReview || s.weeklyReview) {
+        val type = when {
+            s.legacyTiming || s.dailyReview && s.weeklyReview -> ""
+            s.dailyReview -> " AND type='daily'"
+            else -> " AND type!='daily'"
+        }
+        readSql("SELECT DISTINCT startDate FROM reviews WHERE endDate >= ? AND startDate <= ?$type", arrayOf(from?.toString().orEmpty(), through.toString())) { rows ->
             while (rows.step()) runCatching { LocalDate.parse(rows.getText(0)) }.getOrNull()?.let(dates::add)
         }
     }

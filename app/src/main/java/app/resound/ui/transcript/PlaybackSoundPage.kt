@@ -28,7 +28,7 @@ fun PlaybackSoundPage(bottomPadding: Dp) {
     val c = Rs.colors
     Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding + 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        RsCard(Modifier.animateContentSize().settingsAnchor("playback", "playback-apps", "playback-title"), padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
+        RsCard(Modifier.animateContentSize().settingsAnchor("playback", "playback-apps", "playback-title", "playback-title-digest"), padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
             PlaybackSkipCard()
             PlaybackTitleCard()
         }

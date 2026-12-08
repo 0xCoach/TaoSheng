@@ -35,6 +35,8 @@ class AndroidDigestSettings internal constructor(
     override fun setIncludeSituation(on: Boolean) = preferences.setIncludeSituation(on)
     override val includeAppPlayback get() = preferences.includeAppPlayback
     override fun setIncludeAppPlayback(on: Boolean) = preferences.setIncludeAppPlayback(on)
+    override val includePlaybackTitles get() = preferences.includePlaybackTitles
+    override fun setIncludePlaybackTitles(on: Boolean) = preferences.setIncludePlaybackTitles(on)
     val pauseMinutes get() = preferences.pauseMinutes
     val maxWaitMinutes get() = preferences.maxWaitMinutes
     val intervalMinutes get() = preferences.intervalMinutes

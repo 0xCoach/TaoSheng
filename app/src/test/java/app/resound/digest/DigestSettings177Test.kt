@@ -61,4 +61,20 @@ class DigestSettings177Test {
         assertFalse(first.includeAppPlayback.value)
         assertFalse(AndroidDigestSettings(context, LlmClient()).includeAppPlayback.value)
     }
+
+    /** 卡 292：节目名拆成单独开关；没存过时沿用旧合并开关，之后两个互不影响 */
+    @Test fun playbackTitlesSwitchInheritsOldCombinedSwitchThenIsIndependent() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("digest", 0)
+        prefs.edit().clear().putBoolean("includeAppPlayback", false).commit()
+        val upgraded = AndroidDigestSettings(context, LlmClient())
+        assertFalse(upgraded.includePlaybackTitles.value)
+        upgraded.setIncludePlaybackTitles(true)
+        assertFalse(upgraded.includeAppPlayback.value)
+        val reopened = AndroidDigestSettings(context, LlmClient())
+        assertTrue(reopened.includePlaybackTitles.value)
+        assertFalse(reopened.includeAppPlayback.value)
+        prefs.edit().clear().commit()
+        assertTrue(AndroidDigestSettings(context, LlmClient()).includePlaybackTitles.value)
+    }
 }

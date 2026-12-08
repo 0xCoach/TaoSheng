@@ -67,12 +67,28 @@ internal fun PlaybackTitleCard() {
     if (saveError) {
         Text("保存失败，请重试", style = RsType.caption, color = c.warning)
     }
-    Text(
-        "整理时是否带上节目名，在 设置 → 屏幕时间 页底部调整",
-        style = RsType.caption,
-        color = c.textTertiary,
-        modifier = Modifier.padding(top = 8.dp),
-    )
+    // 卡 292：节目名“记不记”和“发不发给大模型”放在同一处
+    if (titleOn && app.resound.AppGraph.isDigestSettingsReady) {
+        val sendTitles by app.resound.AppGraph.digestSettings.includePlaybackTitles.collectAsStateWithLifecycle()
+        var sendError by remember { mutableStateOf(false) }
+        Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("整理时带上节目名", style = RsType.body, color = c.text)
+                Text(if (sendTitles) "整理、问问时把记下的节目名发给你设置的大模型，写事件更准"
+                    else "不发节目名；整理时只标「手机在外放」",
+                    style = RsType.caption, color = c.textSecondary)
+            }
+            RsToggle(sendTitles) { on ->
+                sendError = false
+                try { app.resound.AppGraph.digestSettings.setIncludePlaybackTitles(on) }
+                catch (e: IllegalStateException) {
+                    app.resound.diagnostics.FailureNotes.record("ui/include-playback-titles-save", e)
+                    sendError = true
+                }
+            }
+        }
+        if (sendError) Text("保存失败，请重试", style = RsType.caption, color = c.warning)
+    }
     if (titleOn && !listenerOn) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("需要通知使用权才能记下正在播放什么", style = RsType.caption, color = c.textSecondary, modifier = Modifier.weight(1f))

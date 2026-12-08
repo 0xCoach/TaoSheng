@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -76,44 +77,99 @@ internal fun PlaybackSkipCard() {
         style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 10.dp),
     )
 
-    // 最近两周外放过的 App（按时长），加上已经设过例外的
+    // 列表：已设过例外的 + 最近两周外放过的（本版起录音服务记录的扬声器外放，加上旧的媒体会话记录）+ 本次刚添加的
+    val appsRepo = remember { app.resound.AppGraph.takeIf { it.isPlaybackAppsReady }?.playbackApps }
+    var added by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
     val recent by produceState(emptyList<Pair<String, String>>(), prefs.apps.keys) {
         val now = System.currentTimeMillis()
+        val speaker = runCatching { appsRepo?.recentSpeakerApps() }.getOrNull().orEmpty().map { it.pkg to it.name }
         val played = runCatching { app.resound.AppGraph.screenTimeReader?.sessions(now - 14 * 86_400_000L, now)?.devicePlayback }.getOrNull().orEmpty()
         val byTime = played.groupBy { it.pkg }.map { (pkg, rows) -> Triple(pkg, rows.first().name, rows.sumOf { it.until - it.from }) }.sortedByDescending { it.third }
-        val names = byTime.associate { it.first to it.second }
-        value = (byTime.map { it.first } + prefs.apps.keys).distinct().take(12).map { it to (names[it] ?: it.substringAfterLast('.')) }
+        val names = (byTime.associate { it.first to it.second } + speaker.toMap())
+        val custom = prefs.apps.filterValues { it != PlaybackOverride.Default }.keys
+        value = (custom + speaker.map { it.first } + byTime.map { it.first }).distinct().take(12)
+            .map { it to (names[it] ?: it.substringAfterLast('.')) }
     }
-    if (recent.isNotEmpty()) {
-        Spacer(Modifier.height(14.dp))
-        Text("按 App", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textSecondary)
-        var open by remember { mutableStateOf<String?>(null) }
-        recent.forEach { (pkg, name) ->
-            val rule = prefs.apps[pkg] ?: PlaybackOverride.Default
-            Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(12.dp))
-                .background(if (open == pkg) c.fill else androidx.compose.ui.graphics.Color.Transparent)) {
-                Row(Modifier.fillMaxWidth().springClick { open = if (open == pkg) null else pkg }.padding(horizontal = 6.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    AppIcon(pkg, name, 24)
-                    Spacer(Modifier.width(10.dp))
-                    Text(name, style = RsType.body, color = c.text, modifier = Modifier.weight(1f), maxLines = 1)
-                    Text(if (rule == PlaybackOverride.Default) "跟默认 · ${modeTitle.getValue(prefs.mode)}" else ruleTitle.getValue(rule),
-                        style = RsType.subhead, color = if (rule == PlaybackOverride.Default) c.textTertiary else c.accent)
+    val shown = (recent + added).distinctBy { it.first }
+    var open by remember { mutableStateOf<String?>(null) }
+    if (shown.isEmpty() && appsRepo == null) return
+    Spacer(Modifier.height(18.dp))
+    Text("按 App 单独设置", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textSecondary)
+    shown.forEach { (pkg, name) ->
+        val rule = prefs.apps[pkg] ?: PlaybackOverride.Default
+        Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(12.dp))
+            .background(if (open == pkg) c.fill else androidx.compose.ui.graphics.Color.Transparent)) {
+            Row(Modifier.fillMaxWidth().springClick { open = if (open == pkg) null else pkg }.padding(horizontal = 6.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                AppIcon(pkg, name, 24)
+                Spacer(Modifier.width(10.dp))
+                Text(name, style = RsType.body, color = c.text, modifier = Modifier.weight(1f), maxLines = 1)
+                Text(if (rule == PlaybackOverride.Default) "跟默认 · ${modeTitle.getValue(prefs.mode)}" else ruleTitle.getValue(rule),
+                    style = RsType.subhead, color = if (rule == PlaybackOverride.Default) c.textTertiary else c.accent)
+            }
+            AnimatedVisibility(open == pkg) {
+                Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 6.dp, end = 6.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ruleOrder.forEach { r ->
+                        ChoicePill(ruleTitle.getValue(r), rule == r, Modifier.width(80.dp)) {
+                            settings.setApp(pkg, r); open = null
+                        }
+                    }
                 }
-                AnimatedVisibility(open == pkg) {
-                    Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 6.dp, end = 6.dp, bottom = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ruleOrder.forEach { r ->
-                            ChoicePill(ruleTitle.getValue(r), rule == r, Modifier.width(80.dp)) {
-                                settings.setApp(pkg, r); open = null
+            }
+        }
+    }
+    if (appsRepo != null) AddAppRow(appsRepo, exclude = shown.map { it.first }.toSet()) { pkg, name ->
+        added = added + (pkg to name); open = pkg
+    }
+    Text("刷视频多的 App 可以单独设成「不录音」；「不算外放」用于某个 App 总被误当成在外放",
+        style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 6.dp))
+}
+
+/** “添加 App”：展开后列出手机上的 App（按最近常用排在前），可搜名字；点一个加进上面的列表并直接展开它的选项 */
+@Composable
+private fun AddAppRow(repo: app.resound.capture.PlaybackAppRepository, exclude: Set<String>, onPick: (String, String) -> Unit) {
+    val c = Rs.colors
+    var expanded by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    val all by produceState<List<app.resound.capture.PlaybackApp>?>(null, expanded) {
+        if (expanded && value == null) value = runCatching { repo.launchableApps() }.getOrDefault(emptyList())
+    }
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(12.dp)).springClick { expanded = !expanded; query = "" }
+        .padding(horizontal = 6.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (expanded) "收起" else "＋ 添加 App", style = RsType.body, color = c.accent)
+    }
+    AnimatedVisibility(expanded) {
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.fill).padding(10.dp)) {
+            androidx.compose.foundation.text.BasicTextField(query, { query = it }, singleLine = true,
+                textStyle = RsType.body.copy(color = c.text),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(c.accent),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.card).padding(horizontal = 12.dp, vertical = 10.dp),
+                decorationBox = { inner ->
+                    Box { if (query.isEmpty()) Text("搜索 App 名字", style = RsType.body, color = c.textTertiary); inner() }
+                })
+            val list = all
+            when {
+                list == null -> Text("正在读取…", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(8.dp))
+                else -> {
+                    val q = query.trim()
+                    val hits = list.filter { it.pkg !in exclude && (q.isEmpty() || it.name.contains(q, ignoreCase = true)) }
+                    if (hits.isEmpty()) Text("没有找到", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(8.dp))
+                    // 列表可能上百个，限高内滚动
+                    androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp).padding(top = 6.dp)) {
+                        items(hits.size, key = { hits[it].pkg }) { i ->
+                            val a = hits[i]
+                            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).springClick { onPick(a.pkg, a.name); expanded = false }
+                                .padding(horizontal = 6.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                AppIcon(a.pkg, a.name, 24)
+                                Spacer(Modifier.width(10.dp))
+                                Text(a.name, style = RsType.body, color = c.text, maxLines = 1)
                             }
                         }
                     }
                 }
             }
         }
-        Text("刷视频多的 App 可以单独设成「不录音」；「不算外放」用于某个 App 总被误当成在外放",
-            style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 6.dp))
     }
 }
 

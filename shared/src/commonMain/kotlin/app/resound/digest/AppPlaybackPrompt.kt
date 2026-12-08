@@ -2,7 +2,7 @@ package app.resound.digest
 
 /**
  * 整理提示词与问问工具里的 App / 节目名读取门控。
- * 「整理时带上 App 与播放信息」关时连查询都不做；基础「外放：手机在外放」仍由 SituationPrompt 按片段外放时长输出。
+ * 卡 292 起拆成两个开关：「整理时带上在用的 App」（屏幕时间页）管前台 App，「整理时带上节目名」（外放声音页）管节目名；关时连查询都不做；基础「外放：手机在外放」仍由 SituationPrompt 按片段外放时长输出。
  */
 fun allowAppPlaybackInPrompt(titleEnabled: Boolean, includeAppPlayback: Boolean): Boolean =
     titleEnabled && includeAppPlayback

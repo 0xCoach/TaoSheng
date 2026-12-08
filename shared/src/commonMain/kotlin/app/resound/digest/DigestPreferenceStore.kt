@@ -22,12 +22,19 @@ class DigestPreferenceStore(
         check(saveBoolean("includeSituation", on))
         _includeSituation.value = on
     }
-    /** 整理时把 App 与节目标题发给大模型；默认开，与地点/环境开关互不影响。 */
+    /** 整理、问问时把当时在用的 App 发给大模型；默认开，与地点/环境开关互不影响。键名沿用旧的合并开关。 */
     private val _includeAppPlayback = MutableStateFlow(readBoolean("includeAppPlayback", true))
     val includeAppPlayback = _includeAppPlayback.asStateFlow()
     fun setIncludeAppPlayback(on: Boolean) {
         check(saveBoolean("includeAppPlayback", on))
         _includeAppPlayback.value = on
+    }
+    /** 卡 292：节目名单独一个开关（放在“外放声音”页）。没存过时沿用旧的合并开关，升级后行为不变。 */
+    private val _includePlaybackTitles = MutableStateFlow(readBoolean("includePlaybackTitles", readBoolean("includeAppPlayback", true)))
+    val includePlaybackTitles = _includePlaybackTitles.asStateFlow()
+    fun setIncludePlaybackTitles(on: Boolean) {
+        check(saveBoolean("includePlaybackTitles", on))
+        _includePlaybackTitles.value = on
     }
     /** 两句话之间停多久算这段对话结束（分钟）；结束后才整理，避免一件事被切成两半 */
     private val _pauseMinutes = MutableStateFlow(readInt("pauseMinutes", DEFAULT_PAUSE).coerceIn(PAUSE_RANGE))

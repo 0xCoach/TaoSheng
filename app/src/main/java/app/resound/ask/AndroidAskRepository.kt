@@ -68,7 +68,9 @@ fun createAskRepository(
         zone = TimeZone.of(ZoneId.systemDefault().id),
         includeAppPlayback = { AppGraph.digestSettingsIfReady?.includeAppPlayback?.value == true },
         screenEnabled = { AppGraph.screenTimeSettingsIfReady?.enabled?.value == true },
-        playbackTitlesEnabled = { AppGraph.playbackTitleSettingsIfReady?.enabled?.value == true },
+        // 卡 292：节目名另有“整理时带上节目名”开关
+        playbackTitlesEnabled = { AppGraph.playbackTitleSettingsIfReady?.enabled?.value == true &&
+            AppGraph.digestSettingsIfReady?.includePlaybackTitles?.value == true },
     )
     val legacy = androidToolSearch(placeTools, usageHistory)
     val status = AskPlanningStatusReader(context, database)

@@ -54,7 +54,7 @@ class LocalSituationLookup internal constructor(
                 devicePlayback = { from, until ->
                     if (!app.resound.digest.allowAppPlaybackInPrompt(
                             AppGraph.isPlaybackTitleReady && AppGraph.playbackTitleSettings.enabled.value,
-                            AppGraph.isDigestSettingsReady && AppGraph.digestSettings.includeAppPlayback.value,
+                            AppGraph.isDigestSettingsReady && AppGraph.digestSettings.includePlaybackTitles.value,
                         )) emptyList()
                     else AppGraph.playbackQueries?.overlapping(from, until).orEmpty()
                 })

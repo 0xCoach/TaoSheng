@@ -11,6 +11,8 @@ interface DigestSettings {
     /** 整理时把 App 与节目标题发给大模型（默认开）；关掉后提示词只保留「手机在外放」 */
     val includeAppPlayback: kotlinx.coroutines.flow.StateFlow<Boolean> get() = kotlinx.coroutines.flow.MutableStateFlow(true)
     fun setIncludeAppPlayback(on: Boolean) {}
+    val includePlaybackTitles: kotlinx.coroutines.flow.StateFlow<Boolean> get() = kotlinx.coroutines.flow.MutableStateFlow(true)
+    fun setIncludePlaybackTitles(on: Boolean) {}
     fun headers(presetId: String): List<HeaderEntry> = emptyList()
     fun saveHeaders(presetId: String, headers: List<HeaderEntry>) {}
     val presets: List<LlmPreset>

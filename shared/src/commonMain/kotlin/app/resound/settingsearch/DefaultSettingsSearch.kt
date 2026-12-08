@@ -44,10 +44,11 @@ internal object SettingsIndex {
             item("原声保留", "audio-retention", "录音保留 音频删除 存多久 空间")
             item("录音包导出", "recording-pack", "导出录音 打包 压缩包 原始录音 下载 备份录音")
         }
-        page("Playback", "外放声音", "手机外放 扬声器 放视频 刷视频 听歌 音乐 抖音 外放不录 录到视频 录到外放") {
+        page("Playback", "外放声音", "手机外放 扬声器 刷视频 抖音 录到视频 录到外放") {
             item("外放时怎么处理", "playback", "不录音 不转写 不整理 照常记录 暂停录音 外放跳过")
-            item("按 App 设置", "playback-apps", "抖音 快手 视频号 淘宝 小红书 B站 单独设置 例外")
+            item("按 App 设置", "playback-apps", "快手 视频号 淘宝 小红书 单独设置 添加App")
             item("记录播放标题", "playback-title", "播放标题 节目名 通知使用权 外放来源")
+            item("整理时带上节目名", "playback-title-digest", "节目名 大模型 隐私 发送")
         }
         page("Transcript", "语音转写", "原话与转写 文字 识别 听写 转文字") {
             item("转写服务", "asr", "豆包 SenseVoice 本地转写 云端转写")
@@ -73,7 +74,7 @@ internal object SettingsIndex {
         }
         page("ScreenTime", "屏幕时间", "手机使用 App 用时 玩手机 使用时长") {
             item("记录屏幕时间", "screen-time-enabled", "使用情况访问 采集开关 授权")
-            item("整理时带上 App 与播放信息", "include-app-playback", "节目名 播放标题 隐私 大模型")
+            item("整理时带上在用的 App", "include-app-playback", "在用 App 隐私 大模型")
             item("首页显示屏幕用时", "screen-time-home", "首页 节奏图 手机使用条")
             item("事件上显示当时在用", "screen-time-event", "当时在用 事件 App")
         }

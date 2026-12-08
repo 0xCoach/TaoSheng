@@ -155,8 +155,8 @@ private fun IncludeAppPlaybackCard() {
     val includeApp by AppGraph.digestSettings.includeAppPlayback.collectAsStateWithLifecycle()
     var appSaveError by remember { mutableStateOf(false) }
     RsCard {
-        SwitchRow("整理时带上 App 与播放信息",
-            "整理、问问时把当时在用的 App 和节目名发给你设置的大模型，分场景更准；关掉就不发，仍会标“手机在外放”", includeApp) { on ->
+        SwitchRow("整理时带上在用的 App",
+            "整理、问问时把当时在用的 App 发给你设置的大模型，分场景更准；关掉就不发。节目名在「外放声音」里单独设置", includeApp) { on ->
             appSaveError = false
             try {
                 AppGraph.digestSettings.setIncludeAppPlayback(on)

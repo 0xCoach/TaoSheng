@@ -49,6 +49,9 @@ android {
             require(it.matches(Regex("[1-9][0-9]*"))) { "previewNumber 必须为正整数" }
             "-preview.$it"
         } ?: "")
+        // 负责人手机长期装的“可采样版”：-Pprofileable 打开后电脑可用 simpleperf 等现场采样；
+        // 包名、签名、版本号与正式版相同，覆盖安装不动数据。默认关闭，对外发布的包不带。
+        manifestPlaceholders["profileableShell"] = providers.gradleProperty("profileable").isPresent.toString()
         // 只给小米 14 Pro 用：只打包 64 位 ARM 的原生库
         ndk { abiFilters += "arm64-v8a" }
     }

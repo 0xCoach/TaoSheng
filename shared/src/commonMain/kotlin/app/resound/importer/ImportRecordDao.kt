@@ -7,7 +7,11 @@ import androidx.room.*
 import androidx.sqlite.SQLiteConnection
 import app.resound.data.SegmentEntity
 import app.resound.data.TranscriptLineEntity
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 
 @Entity(tableName = "import_records", indices = [Index(value = ["pendingId"], unique = true), Index("startAt"), Index("cardId"), Index("importedAt")])
 data class ImportRecordRow(
@@ -38,14 +42,23 @@ abstract class ImportRecordDao {
     @Update abstract suspend fun update(row: ImportRecordRow)
     @Query("SELECT * FROM import_records WHERE id = :id") abstract suspend fun get(id: Long): ImportRecordRow?
     @Query("SELECT * FROM import_records WHERE pendingId = :id") abstract suspend fun byPending(id: String): ImportRecordRow?
+    @Query("SELECT EXISTS(SELECT 1 FROM import_records r WHERE " + SUMMARY_CANDIDATE + ")")
+    protected abstract fun observeSummaryCandidates(): Flow<Boolean>
+
     @Query("""SELECT r.id, r.revision,
         COALESCE((SELECT GROUP_CONCAT(status, ',') FROM
             (SELECT status FROM segments WHERE importRecordId = r.id ORDER BY id)), '') AS statuses FROM import_records r
-        WHERE r.ingestComplete = 1 AND r.summaryRequested = 1 AND r.status != 'Summarizing'
+        WHERE """ + SUMMARY_CANDIDATE + """
         AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.importRecordId = r.id
             AND (s.status IN ('Pending', 'Running') OR (s.status = 'Done' AND s.voiceprintProcessedAt IS NULL)))
         ORDER BY r.startAt, r.id""")
-    abstract fun observeSummaryReady(): Flow<List<ImportSummaryReady>>
+    protected abstract fun observeReadyWithSegments(): Flow<List<ImportSummaryReady>>
+
+    /** 没有待整理的导入时，手机录音写入 segments 无需重算导入进度。 */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeSummaryReady(): Flow<List<ImportSummaryReady>> = observeSummaryCandidates().distinctUntilChanged()
+        .flatMapLatest { if (it) observeReadyWithSegments() else flowOf(emptyList()) }
+        .distinctUntilChanged()
     @Transaction @Query("SELECT * FROM import_records ORDER BY startAt, id")
     abstract fun observe(): Flow<List<ImportRecordWithSegments>>
     @Transaction @Query("SELECT * FROM import_records WHERE id = :id")
@@ -70,6 +83,8 @@ abstract class ImportRecordDao {
             revision = old.revision + 1, summaryRequested = true))
     }
 }
+
+private const val SUMMARY_CANDIDATE = "r.ingestComplete = 1 AND r.summaryRequested = 1 AND r.status != 'Summarizing'"
 
 /** 覆盖失败段删除、隐私删除等所有 SQL 删段入口；同事务撤销包含已删原话的纪要。 */
 object ImportRecordSchema {

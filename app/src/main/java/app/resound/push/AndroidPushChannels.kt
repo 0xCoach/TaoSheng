@@ -142,11 +142,16 @@ class AndroidPushChannels internal constructor(
     override suspend fun rebuild(id: Long) = subscriptions.run(id, rebuild = true)
     override fun status(id: Long): Flow<PushChannelStatus> = subscriptions.status(id)
     internal suspend fun recordsChanged(reminders: Boolean = true) {
-        val snapshot = if (reminders && channels.value.any { it.enabled && it.subscription.reminders }) subscriptions.reminderSource?.invoke() else null
-        channels.value.forEach { channel ->
-            subscriptions.changed(channel)
-            if (snapshot != null) subscriptions.reminderSchedule(channel, snapshot)
+        fun reschedule(snapshot: PushSnapshot?) {
+            channels.value.forEach { channel ->
+                subscriptions.changed(channel)
+                if (snapshot != null && channel.enabled && channel.subscription.reminders)
+                    subscriptions.reminderSchedule(channel, snapshot)
+            }
         }
+        val local = phoneReminders
+        if (reminders && local != null) local.refresh(onSnapshot = ::reschedule)
+        else reschedule(null)
     }
     internal suspend fun restoreSubscriptions() {
         for (channel in channels.value) {

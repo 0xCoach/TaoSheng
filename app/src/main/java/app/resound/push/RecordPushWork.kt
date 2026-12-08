@@ -73,7 +73,6 @@ internal fun AndroidPushChannels.attachSubscriptions(context: Context, database:
     scope.launch(Dispatchers.IO) {
         AppGraph.memory.appointmentReminders.collect {
             recordsChanged()
-            phoneReminders?.refresh()
         }
     }
     scope.launch(Dispatchers.IO) {
@@ -93,8 +92,6 @@ internal suspend fun AndroidPushChannels.observeRecordPush(database: CaptureData
     val reminders = java.util.concurrent.atomic.AtomicBoolean(false)
     merge(records, reminderTables, privacyChanges.receiveAsFlow().map { true })
         .onEach { if (it) reminders.set(true) }.debounce(1000).collect {
-            val refresh = reminders.getAndSet(false)
-            recordsChanged(refresh)
-            if (refresh) phoneReminders?.refresh()
+            recordsChanged(reminders.getAndSet(false))
         }
 }

@@ -157,6 +157,8 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
     fun sink(epoch: Long, sourceId: String = "mic", minSpeechSamples: Int = CaptureTuning.MIN_SPEECH_SAMPLES): SpeechSegmenter.Sink = object : SpeechSegmenter.Sink {
         private var file: File? = null
         private var output: OutputStream? = null
+        private val pcmBytes = ByteBuffer.allocate(CaptureTuning.PRE_ROLL_SAMPLES * 2).order(ByteOrder.LITTLE_ENDIAN)
+        private val pcmShorts = pcmBytes.asShortBuffer()
         private var playbackSamples = 0L
         private var savedMillis = -1000L
         private fun savePlayback() {
@@ -192,9 +194,14 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
             playbackSamples = 0; savedMillis = -1000
         }
         override fun write(samples: ShortArray) {
-            val bytes = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-            bytes.asShortBuffer().put(samples)
-            output!!.write(bytes.array())
+            var start = 0
+            while (start < samples.size) {
+                val count = minOf(samples.size - start, pcmShorts.capacity())
+                pcmShorts.clear()
+                pcmShorts.put(samples, start, count)
+                output!!.write(pcmBytes.array(), 0, count * 2)
+                start += count
+            }
         }
         override fun confirmed() {
             output!!.flush()

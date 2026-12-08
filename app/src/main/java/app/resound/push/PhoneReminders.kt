@@ -28,10 +28,11 @@ internal class PhoneReminders(
     private val ledger: ReminderLedger? = null,
 ) {
     private val gate = Mutex()
-    suspend fun refresh(send: Boolean = false): Boolean = gate.withLock {
+    suspend fun refresh(send: Boolean = false, onSnapshot: (PushSnapshot) -> Unit = {}): Boolean = gate.withLock {
         val legacy=prefs.getString("sent",null)?.let(::JSONObject)
         val sent=if (ledger==null) legacy ?: JSONObject() else JSONObject()
         val snapshot = source()
+        onSnapshot(snapshot)
         onRefresh(snapshot)
         val config=settings()
         val zone=ZoneId.systemDefault()

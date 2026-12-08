@@ -51,9 +51,14 @@ class CaptureService : Service() {
     private val session = UUID.randomUUID().toString()
     private val micClock = MicOpenClock(SystemClock::elapsedRealtime)
     private val chargeEpoch = java.util.concurrent.atomic.AtomicLong(0)
+    @Volatile private var screenInteractive = true
     private val powerReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context?, intent: Intent?) {
-            if (intent?.action != Intent.ACTION_SCREEN_ON) chargeEpoch.incrementAndGet()
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_ON -> screenInteractive = true
+                Intent.ACTION_SCREEN_OFF -> screenInteractive = false
+                Intent.ACTION_POWER_CONNECTED, Intent.ACTION_POWER_DISCONNECTED -> chargeEpoch.incrementAndGet()
+            }
             if (intent?.action == Intent.ACTION_SCREEN_ON || intent?.action == Intent.ACTION_POWER_CONNECTED) {
                 // 补跑失败不能影响录音服务；下一段录音或周期转写会兜底
                 scope.launch(Dispatchers.IO) { runCatching { app.resumeWaitingTranscriptionBatch(intent.action) } }
@@ -117,8 +122,9 @@ class CaptureService : Service() {
         }
         registerReceiver(powerReceiver, android.content.IntentFilter().apply {
             addAction(Intent.ACTION_POWER_CONNECTED); addAction(Intent.ACTION_POWER_DISCONNECTED)
-            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF)
         })
+        screenInteractive = getSystemService(PowerManager::class.java).isInteractive
         scope.launch {
             try { for (command in commands) {
                 try { handle(command.intent); command.completion?.complete(Unit) }
@@ -409,7 +415,8 @@ class CaptureService : Service() {
                             val next = if (cutter.active) CaptureState.Recording else CaptureState.Listening
                             // 状态和采样在此线程串行；人声状态切换不改变 running 区间。
                             if (state != next) { state = next; controller.update(next) }
-                            val elapsed = SystemClock.elapsedRealtime()
+                            val showLevel = screenInteractive && controller.levelObserved
+                            val elapsed = if (showLevel || sensitivity.boostDetection) SystemClock.elapsedRealtime() else 0L
                             if (sensitivity.boostDetection) {
                                 diagnosticPeak = maxOf(diagnosticPeak, level)
                                 if (speech) speechSamples += pcm.size
@@ -418,9 +425,11 @@ class CaptureService : Service() {
                                     diagnosticAt = elapsed; diagnosticPeak = 0f; speechSamples = 0
                                 }
                             }
-                            levelPeak = maxOf(levelPeak, level)
                             // 每 50 毫秒报一次这段时间里的最大音量，界面据此画真实波形
-                            if (elapsed - levelAt >= 50) { controller.level(levelPeak); levelPeak = 0f; levelAt = elapsed }
+                            if (showLevel) {
+                                levelPeak = maxOf(levelPeak, level)
+                                if (elapsed - levelAt >= 50) { controller.level(levelPeak); levelPeak = 0f; levelAt = elapsed }
+                            } else levelPeak = 0f
                         }
                         timeline?.processed(frame.size)
                     }

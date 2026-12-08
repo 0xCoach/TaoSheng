@@ -182,6 +182,22 @@ class DayVolumesTest {
         compareWithFull()
     }
 
+    @Test fun triggerUpgradeKeepsCheckpointsAndTracksUpdateReplaceAcrossDays() {
+        add(1, "2020-05-01")
+        add(2, "2021-06-02")
+        add(3, "2022-07-03")
+        sync()
+        DayVolumes.sync(context, db, DirectoryVolumeStore(work()), work(), null)
+        val sql = db.testSql
+        sql.execSQL("UPDATE volume_structure SET triggers=substr(triggers,3)")
+        sql.execSQL("UPDATE OR REPLACE ask_conversations SET id=2,createdAt=? WHERE id=1", arrayOf(at("2024-11-05")))
+        writes.clear()
+        sync(now + 1000)
+        assertEquals(listOf("days/resound-day-2024-11-05.zip"), writes.filter { it.startsWith("days/") })
+        sql.query("SELECT COUNT(*) FROM volume_checkpoints").use { it.moveToFirst(); assertEquals(2, it.getInt(0)) }
+        compareWithFull()
+    }
+
     @Test fun trackedTablesCoverEveryExportedColumnAndOperation() {
         sync()
         assertEquals(CaptureDatabase.VERSION, db.testSql.version)

@@ -149,10 +149,14 @@ class TableObservers182Test {
         assertEquals(2,withTimeout(3000) { input.todayCount.first { it == 2 } })
     }
     @Test fun importReadinessMatchesOldFilterAndIgnoresNonImportWrites() = runBlocking {
+        val probe=Probe(db.imports().observeSummaryReady());assertTrue(probe.next().isEmpty())
+        val before = selects.get()
+        repeat(30) { segment(100L + it) }
+        assertNull(withTimeoutOrNull(150) { probe.reads.receive() })
+        assertEquals(before, selects.get())
+
         val record=ImportRecordRow(pendingId="r",fileName="合成",kind="Meeting",startAt=0,endAt=10000,byChannel=false,ingestComplete=true)
         val id=db.imports().insert(record);val s=segment(1,"Pending",record=id)
-        val probe=Probe(db.imports().observeSummaryReady());assertTrue(probe.next().isEmpty())
-        segment(2);probe.unchanged()
         db.transcribe().update(s.copy(status="Done",voiceprintProcessedAt=1))
         val actual=probe.next()
         val old=db.imports().observe().first().filter { it.row.ingestComplete && it.row.summaryRequested && it.row.status!="Summarizing" && it.segments.none { s -> s.status in setOf("Pending","Running") || s.status=="Done" && s.voiceprintProcessedAt==null } }.map { ImportSummaryReady(it.row.id,it.row.revision,it.segments.sortedBy { s -> s.id }.joinToString(",") { s -> s.status }) }
@@ -160,6 +164,8 @@ class TableObservers182Test {
         // Failed -> Empty 可能没有 Pending 中间态；仍须再次唤醒自动恢复纪要。
         db.transcribe().update(s.copy(status="Failed"));assertEquals("Failed",probe.next().single().statuses)
         db.transcribe().update(s.copy(status="Empty"));assertEquals("Empty",probe.next().single().statuses)
+        db.imports().update(requireNotNull(db.imports().get(id)).copy(summaryRequested = false))
+        assertTrue(probe.next().isEmpty())
     }
     @Test fun topicProgressStartsOnlyForPendingAndCompletionWakesImmediately() = runBlocking {
         val dao=db.topics();val pending=MutableStateFlow(emptyList<Long>());val subscribed=AtomicInteger();val changes=Channel<List<TopicSegmentProgress>>(Channel.UNLIMITED)

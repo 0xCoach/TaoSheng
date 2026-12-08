@@ -9,6 +9,8 @@ class SpeechSegmenterTest {
         val parts = mutableListOf<Part>()
         override fun begin(startSample: Long) { parts += Part(startSample) }
         override fun write(samples: ShortArray) { parts.last().samples.addAll(samples.toList()) }
+        val speakerSpans = mutableListOf<Pair<Long, Long>>()
+        override fun speakerRange(fromSample: Long, untilSample: Long) { speakerSpans += fromSample to untilSample }
         override fun end(endSample: Long, keep: Boolean) { parts.last().end = endSample; parts.last().keep = keep }
     }
     @Test fun retainsExactlyOneSecondBeforeSpeech() {
@@ -29,6 +31,21 @@ class SpeechSegmenterTest {
         s.accept(ShortArray(31_999), false); assertTrue(s.active)
         s.accept(shortArrayOf(0), false); assertFalse(s.active)
         assertEquals(80_000L, out.parts.single().end)
+    }
+    @Test fun preRollKeepsPlaybackRangesWhenTheBufferWraps() {
+        val out = Output()
+        val s = SpeechSegmenter(out)
+        s.accept(ShortArray(6000) { 1 }, false, playback = true)
+        s.accept(ShortArray(6000) { 2 }, false)
+        s.accept(ShortArray(6000) { 3 }, false, playback = true)
+        s.accept(ShortArray(16_000) { 4 }, true)
+        s.finish()
+        assertEquals(2000L, out.parts.single().start)
+        assertEquals(listOf(2000L to 6000L, 12_000L to 18_000L), out.speakerSpans)
+        assertArrayEquals(
+            ShortArray(4000) { 1 } + ShortArray(6000) { 2 } + ShortArray(6000) { 3 },
+            out.parts.single().samples.take(16_000).toShortArray(),
+        )
     }
     @Test fun discardsCoughDespitePreRollAndTrailingSilence() {
         val out = Output(); val s = SpeechSegmenter(out)

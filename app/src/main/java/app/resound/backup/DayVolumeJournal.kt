@@ -52,17 +52,21 @@ internal object DayVolumeJournal {
             buildSet { while (cursor.step()) add(cursor.getText(0)) }
         }
         executeSql("CREATE TABLE IF NOT EXISTS volume_structure(fingerprint TEXT, triggers TEXT, since INTEGER NOT NULL)")
-        val expected = triggers.joinToString(",")
-        val matches = usePrepared("SELECT 1 FROM volume_structure WHERE fingerprint=? AND triggers=?") {
-            it.bindText(1, fingerprint); it.bindText(2, expected); it.step()
+        val legacy = triggers.joinToString(",")
+        val expected = "2:$legacy"
+        val tracking = usePrepared("SELECT triggers,since FROM volume_structure WHERE fingerprint=?") {
+            it.bindText(1, fingerprint)
+            if (it.step()) it.getText(0) to it.getLong(1) else null
         }
-        if (matches && installed == triggers) return@with
+        if (tracking?.first == expected && installed == triggers) return@with
+        // 仅替换完整旧日志的触发器时，旧日期水位与快照仍然有效。
+        val previousSince = tracking?.takeIf { it.first == legacy && installed == triggers }?.second
         executeSql("CREATE TABLE IF NOT EXISTS volume_clock(epoch INTEGER NOT NULL)")
         executeSql("INSERT INTO volume_clock SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM volume_clock)")
         executeSql("CREATE TABLE IF NOT EXISTS volume_changes(bucket TEXT PRIMARY KEY NOT NULL, rev INTEGER NOT NULL)")
         executeSql("CREATE INDEX IF NOT EXISTS volume_changes_rev ON volume_changes(rev)")
         executeSql("CREATE TABLE IF NOT EXISTS volume_checkpoints(target TEXT PRIMARY KEY, token TEXT NOT NULL, revision INTEGER NOT NULL)")
-        executeSql("DELETE FROM volume_checkpoints")
+        if (previousSince == null) executeSql("DELETE FROM volume_checkpoints")
         for (name in installed) executeSql("DROP TRIGGER `" + name.replace("`", "``") + "`")
         for (table in tables) {
             val column = DayVolumeRows.dated[table]
@@ -75,12 +79,13 @@ internal object DayVolumeJournal {
             }.map { index ->
                 usePrepared("PRAGMA index_info(`$index`)") { c -> buildList { while (c.step()) add(c.getText(2)) } }
             }
-            fun mark(value: String) = """UPDATE volume_changes SET rev=(SELECT epoch FROM volume_clock)
-                WHERE bucket=$value AND rev < (SELECT epoch FROM volume_clock);
+            fun mark(value: String, ifChanged: String = "1") = """UPDATE volume_changes SET rev=(SELECT epoch FROM volume_clock)
+                WHERE ($ifChanged) AND bucket=$value AND rev < (SELECT epoch FROM volume_clock);
                 INSERT INTO volume_changes(bucket,rev) SELECT $value,epoch FROM volume_clock
-                WHERE $value IS NOT NULL AND NOT EXISTS(SELECT 1 FROM volume_changes WHERE bucket=$value);"""
+                WHERE ($ifChanged) AND $value IS NOT NULL AND NOT EXISTS(SELECT 1 FROM volume_changes WHERE bucket=$value);"""
             for (op in operations) {
-                val update = if (op == "UPDATE") " OF " + fields.map { it.first }.filter { DayVolumeRows.exported(table, it) }
+                val isUpdate = op == "UPDATE"
+                val update = if (isUpdate) " OF " + fields.map { it.first }.filter { DayVolumeRows.exported(table, it) }
                     .joinToString { "`$it`" } else ""
                 val statements = buildString {
                     if (op != "INSERT") appendLine(mark(bucket(column, "OLD")))
@@ -89,18 +94,23 @@ internal object DayVolumeJournal {
                         if (column != null) for (key in (unique + listOf(primary)).distinct()) {
                             if (column in key) continue
                             val lookup = key.joinToString(" AND ") { "r.`$it`=NEW.`$it`" }
-                            val old = "(SELECT ${bucket(column, "r")} FROM `$table` r WHERE $lookup)"
-                            // 值在 DELETE / INSERT 期间均来自业务表，不受日志变化影响。
-                            appendLine(mark(old))
+                            val prior = "(SELECT ${bucket(column, "r")} FROM `$table` r WHERE $lookup)"
+                            // UPDATE 的键没变时，命中的旧行已由 OLD 记过。
+                            val changed = if (isUpdate) key.joinToString(" OR ") { "OLD.`$it` IS NOT NEW.`$it`" } else "1"
+                            appendLine(mark(prior, changed))
                         }
-                        appendLine(mark(bucket(column, "NEW")))
+                        val newBucket = bucket(column, "NEW")
+                        // 日期来源没改时只标记一次，全局表的 UPDATE 总是同一桶。
+                        if (!isUpdate) appendLine(mark(newBucket))
+                        else if (column != null) appendLine(mark(newBucket, "NEW.`$column` IS NOT OLD.`$column`"))
                     }
                 }
                 executeSql("CREATE TRIGGER volume_${table}_$op BEFORE $op$update ON `$table` BEGIN $statements END")
             }
         }
         executeSql("DELETE FROM volume_structure")
-        executeSql("INSERT INTO volume_structure SELECT ?,?,epoch FROM volume_clock", arrayOf(fingerprint, expected))
+        executeSql("INSERT INTO volume_structure SELECT ?,?,COALESCE(?,epoch) FROM volume_clock",
+            arrayOf(fingerprint, expected, previousSince))
     }
 
     data class Window(val revision: Long, val dates: Set<String>?, val stateChanged: Boolean, val featureNames: Set<String>?)

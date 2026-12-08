@@ -11,8 +11,7 @@ class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int 
         fun speakerRange(fromSample: Long, untilSample: Long) {}
         fun end(endSample: Long, keep: Boolean)
     }
-    private val preRoll = ArrayDeque<Short>()
-    private val playbackHistory = ArrayDeque<Boolean>()
+    private val preRoll = PreRoll()
     private var playbackSamples = 0L
     private var playing = false
     private var newSamples = 0L
@@ -33,13 +32,13 @@ class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int 
             start = cursor - preRoll.size
             active = true
             sink.begin(start)
-            if (preRoll.isNotEmpty()) sink.write(preRoll.toShortArray())
+            if (preRoll.size > 0) sink.write(preRoll.audio())
             reportPreRoll()
             sink.playback(playbackSamples)
-            preRoll.clear(); playbackHistory.clear()
+            preRoll.clear()
         }
         if (!active) {
-            remember(pcm)
+            preRoll.append(pcm, 0, pcm.size, playing)
             cursor += pcm.size
             return
         }
@@ -57,7 +56,7 @@ class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int 
             }
             sink.playback(playbackSamples)
             trailingSpeech = if (speech) (trailingSpeech + count).coerceAtMost(CaptureTuning.PRE_ROLL_SAMPLES) else 0
-            remember(part)
+            preRoll.append(pcm, offset, count, playing)
             cursor += count
             offset += count
             if (speech) {
@@ -75,11 +74,11 @@ class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int 
                     continuationSegment = true
                     voiced = tailSpeech
                     sink.begin(start)
-                    sink.write(preRoll.toShortArray())
+                    sink.write(preRoll.audio())
                     reportPreRoll()
                     sink.playback(playbackSamples)
                 } else if (offset < pcm.size) {
-                    remember(pcm.copyOfRange(offset, pcm.size))
+                    preRoll.append(pcm, offset, pcm.size - offset, playing)
                     cursor += pcm.size - offset
                     return
                 }
@@ -103,26 +102,59 @@ class SpeechSegmenter(private val sink: Sink, private val minSpeechSamples: Int 
         voiced = 0
         silence = 0
         playbackSamples = 0; newSamples = 0; continuationSegment = false; confirmed = false
-        if (clearHistory) { preRoll.clear(); playbackHistory.clear(); trailingSpeech = 0 }
+        if (clearHistory) { preRoll.clear(); trailingSpeech = 0 }
     }
 
     private fun reportPreRoll() {
-        playbackSamples = playbackHistory.count { it }.toLong()
+        playbackSamples = 0L
         var run = -1
-        playbackHistory.forEachIndexed { i, on ->
+        for (i in 0 until preRoll.size) {
+            val on = preRoll.playingAt(i)
+            if (on) playbackSamples++
             if (on && run < 0) run = i
             if (!on && run >= 0) {
                 sink.speakerRange(start + run, start + i)
                 run = -1
             }
         }
-        if (run >= 0) sink.speakerRange(start + run, start + playbackHistory.size)
+        if (run >= 0) sink.speakerRange(start + run, start + preRoll.size)
     }
 
-    private fun remember(pcm: ShortArray) {
-        pcm.forEach {
-            preRoll.addLast(it); playbackHistory.addLast(playing)
-            if (preRoll.size > CaptureTuning.PRE_ROLL_SAMPLES) { preRoll.removeFirst(); playbackHistory.removeFirst() }
+    /** 原始 PCM 和外放标志共用环形游标，按帧批量写入。 */
+    private class PreRoll {
+        private val pcm = ShortArray(CaptureTuning.PRE_ROLL_SAMPLES)
+        private val playback = BooleanArray(pcm.size)
+        private var next = 0
+        var size = 0
+            private set
+        private val first get() = (next - size + pcm.size) % pcm.size
+
+        fun append(source: ShortArray, offset: Int, count: Int, playing: Boolean) {
+            val kept = minOf(count, pcm.size)
+            val start = offset + count - kept
+            val tail = minOf(kept, pcm.size - next)
+            source.copyInto(pcm, next, start, start + tail)
+            playback.fill(playing, next, next + tail)
+            source.copyInto(pcm, 0, start + tail, start + kept)
+            playback.fill(playing, 0, kept - tail)
+            next = (next + kept) % pcm.size
+            size = minOf(size + kept, pcm.size)
+        }
+
+        fun audio(): ShortArray {
+            val start = first
+            val tail = minOf(size, pcm.size - start)
+            return ShortArray(size).also { output ->
+                pcm.copyInto(output, 0, start, start + tail)
+                pcm.copyInto(output, tail, 0, size - tail)
+            }
+        }
+
+        fun playingAt(index: Int) = playback[(first + index) % pcm.size]
+
+        fun clear() {
+            size = 0
+            next = 0
         }
     }
 }

@@ -7,6 +7,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.buffer
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.File
@@ -17,7 +18,7 @@ import java.util.concurrent.TimeUnit
 internal data class BackupConfig(val endpoint: String = "https://dav.jianguoyun.com/dav/", val label: String = "坚果云")
 internal open class BackupFailure(val human: String, val retryable: Boolean = false) : IOException(human)
 private class WebDavConflict(message: String) : BackupFailure(message)
-internal class WebDavRateLimit : BackupFailure("网盘限制了请求次数", true)
+internal class WebDavRateLimit(val until: Long = 0, val server: Boolean = false) : BackupFailure("网盘限制了请求次数", true)
 
 internal fun backupError(e: Exception): BackupFailure = when (e) {
     is BackupFailure -> e
@@ -32,12 +33,14 @@ internal var webDavPause: (Long) -> Unit = { Thread.sleep(it) }
 internal class WebDavClient(
     private val config: BackupConfig, @Suppress("UNUSED_PARAMETER") appName: String, private val account: String, private val password: String,
     private val client: OkHttpClient = OkHttpClient.Builder().followRedirects(false)
-        .followSslRedirects(false).callTimeout(10, TimeUnit.MINUTES).build(),
-    private val restoreWait: (() -> Unit)? = null,
+        .followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(10, TimeUnit.MINUTES).build(),
+    private val restoreWait: ((WebDavRateLimit) -> Unit)? = null,
+    val budget: NutstoreRequests.Account? = null,
 ) : RemoteStore {
-    fun forRestore(wait: () -> Unit) = WebDavClient(config, "", account, password, client, wait)
+    fun forRestore(wait: (WebDavRateLimit) -> Unit) = WebDavClient(config, "", account, password, client, wait, budget)
     private val label = config.label
     private val root = config.endpoint.toHttpUrl()
+    private val nutstore = budget != null || root.host == NutstoreRequests.HOST
     // 云端目录和文件名用英文，避免中文在各家 WebDAV 里编码不一致；旧的中文目录只读，用于恢复以前的备份
     private val directory = folder(FOLDER)
     private val legacyDirectory = folder("回响备份")
@@ -52,7 +55,7 @@ internal class WebDavClient(
             try { return execute(method, target, body, headers) }
             catch (limited: WebDavRateLimit) {
                 val wait = restoreWait ?: throw limited
-                wait()
+                wait(limited)
             }
         }
     }
@@ -60,11 +63,12 @@ internal class WebDavClient(
         val request = Request.Builder().url(target).header("Authorization", auth).method(method, body)
         headers.forEach { (key, value) -> request.header(key, value) }
         val call = request.build()
-        var response = client.newCall(call).execute()
+        fun send(): Response { budget?.request(); return client.newCall(call).execute() }
+        var response = send()
         if (response.code == 503) {
             response.close()
             webDavPause(1000)
-            response = client.newCall(call).execute()
+            response = send()
         }
         if (response.isSuccessful) return response
         val code = response.code
@@ -75,8 +79,8 @@ internal class WebDavClient(
             507 -> BackupFailure("${label}空间不足")
             404 -> BackupFailure("备份目录不存在")
             409 -> WebDavConflict("${label}操作失败")
-            429 -> WebDavRateLimit()
-            503 -> if (label == "坚果云" || root.host == "dav.jianguoyun.com") WebDavRateLimit()
+            429 -> budget?.rejected() ?: WebDavRateLimit(server = true)
+            503 -> if (label == "坚果云" || nutstore) budget?.rejected() ?: WebDavRateLimit(server = true)
                 else BackupFailure("${label}服务器暂时出错，稍后自动重试", true)
             408, in 500..599 -> BackupFailure("${label}服务器暂时出错，稍后自动重试", true)
             else -> BackupFailure("${label}操作失败")
@@ -95,14 +99,25 @@ internal class WebDavClient(
         }.getOrDefault(emptyList()))
             .sortedWith(compareByDescending<RemoteBackup> { it.at }.thenByDescending { it.name })
     }
-    private fun listIn(dir: HttpUrl): List<RemoteBackup> = listFilesIn(dir).mapNotNull { item ->
+    private fun listIn(dir: HttpUrl): List<RemoteBackup> = listFilesIn(dir).files.mapNotNull { item ->
         metadata(item.path, item.bytes)?.takeIf { folderOf(it.name) == dir }
     }.sortedWith(compareByDescending<RemoteBackup> { it.at }.thenByDescending { it.name })
-    private fun listFilesIn(dir: HttpUrl): List<VolumeFile> = request("PROPFIND", dir, "".toRequestBody(), mapOf("Depth" to "1")).use { response ->
+    private data class Listing(val files: List<VolumeFile>, val folders: Set<String>, val responses: Int)
+
+    private fun listFilesIn(dir: HttpUrl): Listing = request("PROPFIND", dir, "".toRequestBody(), mapOf("Depth" to "1")).use { response ->
         // Android 自带 PullParser；不用各 Android 版本支持不一致的 DOM 安全 feature。
         val parser = XmlPullParserFactory.newInstance().apply { isNamespaceAware = true }.newPullParser()
         val names = linkedMapOf<String, VolumeFile>()
-        response.body!!.byteStream().use { input ->
+        val folders = mutableSetOf<String>()
+        var responses = 0
+        val body = object : okio.ForwardingSource(response.body!!.source()) {
+            private var total = 0L
+            override fun read(sink: okio.Buffer, byteCount: Long): Long = super.read(sink, byteCount).also {
+                if (it > 0) total += it
+                require(total <= 64L * 1024 * 1024)
+            }
+        }
+        body.buffer().inputStream().use { input ->
             parser.setInput(input, "UTF-8")
             var href: String? = null
             var collection = false
@@ -116,15 +131,16 @@ internal class WebDavClient(
             var propSuccess = false
             var inPropstat = false
             var inResponse = false
-            var events = 0
             while (true) {
                 val event = parser.nextToken()
-                require(++events < 200_000)
                 require(event != XmlPullParser.DOCDECL) // 禁止 DTD / 外部实体。
                 if (event == XmlPullParser.END_DOCUMENT) break
                 if (parser.namespace != "DAV:") continue
                 if (event == XmlPullParser.START_TAG) when (parser.name) {
-                    "response" -> { inResponse = true; href = null; etag = null; collection = false; success = false; size = 0L; modified = 0L }
+                    "response" -> {
+                        require(++responses <= 100_001)
+                        inResponse = true; href = null; etag = null; collection = false; success = false; size = 0L; modified = 0L
+                    }
                     "href" -> if (inResponse) href = parser.nextText()
                     "collection" -> if (inResponse) collection = true
                     "propstat" -> { inPropstat = true; propEtag = null; propSuccess = false; propSize = 0L; propModified = 0L }
@@ -146,18 +162,19 @@ internal class WebDavClient(
                 }
                 if (event == XmlPullParser.END_TAG && parser.name == "response") {
                     val resolved = href?.let(dir::resolve)
-                    val name = resolved?.pathSegments?.lastOrNull()
+                    val segments = resolved?.pathSegments.orEmpty().let { if (it.lastOrNull() == "") it.dropLast(1) else it }
+                    val name = segments.lastOrNull()
                     // 按解码后的路径比：服务器返回的编码大小写、中文写法各不相同（坚果云就会用小写编码）
                     val inDirectory = resolved != null && resolved.scheme == dir.scheme && resolved.host == dir.host && resolved.port == dir.port &&
-                        resolved.pathSegments.dropLast(1) == dir.pathSegments.dropLast(1)
-                    if (!collection && success && !name.isNullOrEmpty() && inDirectory) {
-                        names[name] = VolumeFile(name,size,modified,etag)
+                        segments.dropLast(1) == dir.pathSegments.dropLast(1)
+                    if (success && !name.isNullOrEmpty() && inDirectory) {
+                        if (collection) folders += name else names[name] = VolumeFile(name,size,modified,etag)
                     }
                     inResponse = false
                 }
             }
         }
-        names.values.toList()
+        Listing(names.values.toList(), folders, responses)
     }
 
     override fun upload(file: File, name: String) {
@@ -213,14 +230,20 @@ internal class WebDavClient(
         }
         private val absentDirectories = mutableSetOf<HttpUrl>()
         private val knownDirectories = mutableSetOf<HttpUrl>()
+        private fun subdirectory(path: String) = directory.newBuilder().apply {
+            path.split('/').forEach { addPathSegment(it) }
+            addPathSegment("")
+        }.build()
         private fun parents(path: String) {
-            if ('/' !in path) return
-            val dir = directory.newBuilder().addPathSegment(path.substringBefore('/')).addPathSegment("").build()
-            if (dir in knownDirectories) return
-            if (dir in absentDirectories || !missing { request("PROPFIND", dir, "".toRequestBody(), mapOf("Depth" to "0")).close() })
-                request("MKCOL", dir).close()
-            absentDirectories -= dir
-            knownDirectories += dir
+            val ancestors = path.split('/').dropLast(1)
+            for (depth in 1..ancestors.size) {
+                val dir = subdirectory(ancestors.take(depth).joinToString("/"))
+                if (dir in knownDirectories) continue
+                if (dir in absentDirectories || !missing { request("PROPFIND", dir, "".toRequestBody(), mapOf("Depth" to "0")).close() })
+                    request("MKCOL", dir).close()
+                absentDirectories -= dir
+                knownDirectories += dir
+            }
         }
         override fun read(path: String, target: File): Boolean = missing {
             request("GET", target(path)).use { response ->
@@ -232,15 +255,19 @@ internal class WebDavClient(
             }
         }
         override fun exists(path: String) = missing { request("HEAD", target(path)).close() }
+        override fun putContentObject(path: String, source: File): String? {
+            require(objectPath(path))
+            parents(path)
+            return request("PUT", target(path), source.asRequestBody()).use { it.header("ETag") }
+        }
         override fun put(path: String, source: File) {
+            if (objectPath(path)) { putContentObject(path, source); return }
             parents(path)
             val destination = target(path)
-            if (objectPath(path)) {
-                request("PUT", destination, source.asRequestBody()).close()
-                return
-            }
+            val part = if (historyPath(path)) "resound-point-${historyId(path)}.part"
+                else destination.pathSegments.last() + ".${UUID.randomUUID()}.part"
             val temporary = destination.newBuilder().setPathSegment(destination.pathSegments.lastIndex,
-                destination.pathSegments.last() + ".${UUID.randomUUID()}.part").build()
+                part).build()
             try {
                 request("PUT", temporary, source.asRequestBody()).close()
                 val headers = mapOf("Destination" to destination.toString(), "Overwrite" to "T")
@@ -254,7 +281,7 @@ internal class WebDavClient(
                     request("MOVE", temporary, headers = headers + ("Overwrite" to "F")).close()
                 }
             } catch (e: Exception) {
-                runCatching { request("DELETE", temporary).close() }
+                if (e !is WebDavRateLimit) runCatching { request("DELETE", temporary).close() }
                 throw e
             }
         }
@@ -271,14 +298,50 @@ internal class WebDavClient(
         }
         override fun files(directory: String): List<VolumeFile> {
             require(directory in setOf("history", "objects", "device-archives"))
-            val dir = this@WebDavClient.directory.newBuilder().addPathSegment(directory).addPathSegment("").build()
-            return try { listFilesIn(dir).also { knownDirectories += dir }.filter { volumePath("$directory/${it.path}") }.map { it.copy(path="$directory/${it.path}") } }
+            if (directory == "objects") return objectInventory().files.values.toList()
+            return listing(directory).files
+        }
+
+        private fun listing(path: String): Listing {
+            val dir = subdirectory(path)
+            return try {
+                val listed = listFilesIn(dir)
+                knownDirectories += dir
+                absentDirectories -= dir
+                listed.copy(files = listed.files.map { it.copy(path = "$path/${it.path}") }.filter { volumePath(it.path) })
+            }
             catch(e: BackupFailure) {
                 if (e.human != "备份目录不存在") throw e
                 knownDirectories -= dir
                 absentDirectories += dir
-                emptyList()
+                Listing(emptyList(), emptySet(), 0)
             }
+        }
+
+        override fun objectInventory(): ObjectInventory {
+            val incomplete = mutableSetOf<String>()
+            fun objects(path: String) = listing(path).also {
+                if (nutstore && it.responses >= NUTSTORE_LIST_LIMIT - 1) incomplete += path
+            }.files
+            val files = objects("objects")
+            if (!nutstore) return ObjectInventory(files)
+            val pages = listing(OBJECT_PAGES).folders.filter { it.matches(objectPage) }
+            return ObjectInventory(files + pages.flatMap { objects("$OBJECT_PAGES/$it") }, incomplete)
+        }
+
+        override fun allocateObjects(inventory: ObjectInventory): (String) -> String {
+            if (!nutstore) return super.allocateObjects(inventory)
+            val existing = inventory.files.values.associate { requireNotNull(objectHash(it.path)) to it.path }
+            val counts = inventory.files.keys.filter { it.startsWith("$OBJECT_PAGES/") }
+                .groupingBy { it.substringAfter('/').substringBefore('/').toInt() }.eachCount()
+            var page = counts.keys.maxOrNull() ?: 1
+            var count = counts[page] ?: 0
+            val allocated = mutableMapOf<String, String>()
+            return { hash -> existing[hash] ?: allocated.getOrPut(hash) {
+                if (count >= OBJECTS_PER_PAGE) { page++; count = 0 }
+                count++
+                "$OBJECT_PAGES/$page/$hash.bin"
+            } }
         }
     }
 
@@ -293,5 +356,7 @@ internal class WebDavClient(
         const val FOLDER = "Resound-Backup"
         const val DIARY_FOLDER = "Resound-Diary"
         const val PREFIX = "resound"
+        private const val NUTSTORE_LIST_LIMIT = 750
+        private const val OBJECTS_PER_PAGE = 500
     }
 }

@@ -103,7 +103,7 @@ internal class PushSyncState(private val file: File, indexed: Boolean=false, par
 }
 
 internal class FolderRemote(private val values: Map<String, String>, http: PushHttp) : FolderStorage {
-    private val http = http.context(PushKind.MarkdownFolder, values)
+    private val http = http.context(PushKind.MarkdownFolder, values, combineFolder = true)
     private val root = PushFields.default(values, "url", "https://dav.jianguoyun.com/dav/").toHttpUrl()
     private val folder = values.getValue("folder").split('/')
     private val directories = mutableSetOf<String>()

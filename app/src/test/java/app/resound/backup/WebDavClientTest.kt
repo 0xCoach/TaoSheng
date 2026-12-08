@@ -46,6 +46,24 @@ class WebDavClientTest {
         assertEquals(listOf("回响-2026-10-24-1237-23965-abcdef12.zip", "回响-2026-10-24-1238-00001-abcdef12.zip", "回响-2026-10-24-1239-00002-abcdef12.zip"),
             client.list())
     }
+
+    @Test fun longListingIsLimitedByResponsesRatherThanXmlEvents() {
+        val directory = "/dav/${WebDavClient.FOLDER}/objects/"
+        val count = 10_001
+        val xml = buildString {
+            append("<d:multistatus xmlns:d='DAV:'>")
+            repeat(count) { n ->
+                val name = n.toString(16).padStart(64, '0') + ".bin"
+                append("<d:response><d:href>$directory$name</d:href><d:propstat><d:prop>")
+                append("<d:getcontentlength>4</d:getcontentlength><d:getetag>etag</d:getetag>")
+                repeat(8) { append("<d:ignored>value</d:ignored>") }
+                append("</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>")
+            }
+            append("</d:multistatus>")
+        }
+        server.enqueue(MockResponse().setResponseCode(207).setBody(xml))
+        assertEquals(count, client.volumes().files("objects").size)
+    }
     @Test fun missingDirectoryIsCreated() {
         server.enqueue(MockResponse().setResponseCode(404)); server.enqueue(MockResponse().setResponseCode(201))
         client.ensureDirectory()

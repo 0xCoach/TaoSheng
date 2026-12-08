@@ -1,6 +1,7 @@
 package app.resound.push
 
 import app.resound.backup.BackupFailure
+import app.resound.backup.WebDavRateLimit
 
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
@@ -69,6 +70,11 @@ internal object PushErrors {
             causes.any { it is ConnectException || it is NoRouteToHostException } -> "连不上 $host:$port：确认电脑上的接收服务已启动、端口正确；局域网/Tailscale 地址需手机和电脑在同一网络"
             else -> "推送失败（${error.javaClass.simpleName}）：检查通道设置"
         }
-        return PushFailure(clean(text, values))
+        val retryAt = when (error) {
+            is PushFailure -> error.retryAt
+            is WebDavRateLimit -> error.until
+            else -> null
+        }
+        return PushFailure(clean(text, values), retryAt)
     }
 }

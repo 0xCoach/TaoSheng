@@ -1,6 +1,7 @@
 package app.resound.push
 
 import app.resound.diagnostics.FailureNotes
+import app.resound.backup.NutstoreRequests
 
 import app.resound.review.DailyReview
 
@@ -21,7 +22,7 @@ import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
-internal class PushFailure(message: String) : IOException(message)
+internal class PushFailure(message: String, val retryAt: Long? = null) : IOException(message)
 internal data class PushMessage(val title: String, val body: String, val topic: PushTopic?, val deepLink: String?, val at: Long,
     val review: DailyReview? = null, val memory: JSONObject? = null,
     val memoryDate: String? = null, val memoryWithLines: Boolean = false,
@@ -65,8 +66,9 @@ internal interface SubscriptionDelivery {
 
 internal class PushTransport(private val client: OkHttpClient = OkHttpClient(), private val smtp: SmtpSender = SmtpSender(),
     private val now: () -> Long = System::currentTimeMillis,
-    private val localFolder: (Map<String, String>) -> LocalFolderStorage = { throw PushFailure("文件夹不可用，请重新选择") }) : SubscriptionDelivery {
-    private val http = PushHttp(client)
+    private val localFolder: (Map<String, String>) -> LocalFolderStorage = { throw PushFailure("文件夹不可用，请重新选择") },
+    nutstore: (HttpUrl, String) -> NutstoreRequests.Account? = { _, _ -> null }) : SubscriptionDelivery {
+    private val http = PushHttp(client, nutstore = nutstore)
     private val notion = NotionPush(http)
     private val ima = ImaPush(http)
     private val folder = MarkdownFolderPush(http)
@@ -237,8 +239,17 @@ internal data class PushResponse(val code: Int, val text: String, val etag: Stri
     fun json(): JSONObject = responseJson { JSONObject(text) }
 }
 internal class PushHttp(client: OkHttpClient, private val kind: PushKind? = null,
-    private val values: Map<String, String> = emptyMap()) {
-    fun context(kind: PushKind, values: Map<String, String>) = PushHttp(client, kind, values)
+    private val values: Map<String, String> = emptyMap(),
+    private val nutstore: (HttpUrl, String) -> NutstoreRequests.Account? = { _, _ -> null },
+    private val combineFolder: Boolean = false) {
+    fun context(kind: PushKind, values: Map<String, String>, combineFolder: Boolean = false) =
+        PushHttp(client, kind, values, nutstore, combineFolder)
+    private var folderStarted = false
+    private val budget by lazy {
+        if (kind == PushKind.MarkdownFolder) nutstore(
+            PushFields.default(values, "url", "https://${NutstoreRequests.HOST}/dav/").toHttpUrl(), values.getValue("account"),
+        ) else null
+    }
     private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .callTimeout(10, TimeUnit.SECONDS).connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build()
     fun execute(request: Request, allowed: Set<Int> = emptySet(), readBody: Boolean = true): PushResponse = try {
@@ -247,31 +258,37 @@ internal class PushHttp(client: OkHttpClient, private val kind: PushKind? = null
     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { throw PushErrors.failure(e, values, request.url.toString()) }
 
-    private fun executeRaw(request: Request, allowed: Set<Int>, readBody: Boolean): PushResponse = client.newCall(request).execute().use { response ->
-        if (!response.isSuccessful && response.code !in allowed) {
-            val conclusion = PushErrors.status(response.code, kind == PushKind.MarkdownFolder)
-            // 非成功响应也可能包含服务原因；只读有限字节，绝不回显原响应。
-            val json = runCatching { JSONObject(response.peekBody(65536).string()) }.onFailure {
-                FailureNotes.record("push/PushTransport.kt:233", it)
-            }.getOrNull()
-            val reason = if (kind != null && kind !in setOf(PushKind.Webhook, PushKind.MarkdownFolder) && json != null)
-                PushErrors.refused(kind, json, values) else null
-            throw PushFailure(conclusion + (reason?.let { "；$it" } ?: ""))
-        }
-        val body = if (readBody) response.body else null
-        val text = if (body == null) "" else {
-            if (body.contentLength() > 65536) throw PushFailure("推送服务响应过大")
-            val output = java.io.ByteArrayOutputStream()
-            val input = body.byteStream()
-            val buffer = ByteArray(4096)
-            while (output.size() < 65536) {
-                val n = input.read(buffer, 0, minOf(buffer.size, 65536 - output.size()))
-                if (n < 0) break
-                output.write(buffer, 0, n)
+    private fun executeRaw(request: Request, allowed: Set<Int>, readBody: Boolean): PushResponse {
+        val budget = budget
+        budget?.request(firstFolderRequest = combineFolder && !folderStarted)
+        folderStarted = true
+        return client.newCall(request).execute().use { response ->
+            if (budget != null && (response.code == 429 || response.code == 503)) throw budget.rejected()
+            if (!response.isSuccessful && response.code !in allowed) {
+                val conclusion = PushErrors.status(response.code, kind == PushKind.MarkdownFolder)
+                // 非成功响应也可能包含服务原因；只读有限字节，绝不回显原响应。
+                val json = runCatching { JSONObject(response.peekBody(65536).string()) }.onFailure {
+                    FailureNotes.record("push/PushTransport.kt:233", it)
+                }.getOrNull()
+                val reason = if (kind != null && kind !in setOf(PushKind.Webhook, PushKind.MarkdownFolder) && json != null)
+                    PushErrors.refused(kind, json, values) else null
+                throw PushFailure(conclusion + (reason?.let { "；$it" } ?: ""))
             }
-            if (output.size() == 65536) throw PushFailure("推送服务响应过大")
-            output.toString("UTF-8")
+            val body = if (readBody) response.body else null
+            val text = if (body == null) "" else {
+                if (body.contentLength() > 65536) throw PushFailure("推送服务响应过大")
+                val output = java.io.ByteArrayOutputStream()
+                val input = body.byteStream()
+                val buffer = ByteArray(4096)
+                while (output.size() < 65536) {
+                    val n = input.read(buffer, 0, minOf(buffer.size, 65536 - output.size()))
+                    if (n < 0) break
+                    output.write(buffer, 0, n)
+                }
+                if (output.size() == 65536) throw PushFailure("推送服务响应过大")
+                output.toString("UTF-8")
+            }
+            PushResponse(response.code, text, response.header("ETag"))
         }
-        PushResponse(response.code, text, response.header("ETag"))
     }
 }

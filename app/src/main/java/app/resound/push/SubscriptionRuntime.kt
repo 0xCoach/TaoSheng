@@ -184,7 +184,7 @@ internal class SubscriptionRuntime(
         File(directory, "$id.json").delete()
         android.database.sqlite.SQLiteDatabase.deleteDatabase(File(directory,"$id.receipts"))
         prefs.edit().remove(messageBaselineKey(id)).commit()
-        change(id) { it.remove("batchAt"); it.remove("changeAt"); it.remove("lastPushAt") }
+        change(id) { it.remove("batchAt"); it.remove("changeAt"); it.remove("lastPushAt"); it.remove("folderRetryAt") }
     }
     private fun hasRecords(s: PushSubscription) = SubscriptionPlan.hasRecords(s)
     private fun JSONObject.times() = (SubscriptionPlan.deadlines + "lastRecordsAt" + "lastSummaryAt").filter { has(it) }.associateWith { optLong(it) }
@@ -201,7 +201,9 @@ internal class SubscriptionRuntime(
         change(channel.id) { j -> j.applyTimes(SubscriptionPlan.changed(channel.subscription, summary, j.times(), { status(channel.id).value.running }, NowMillis(now))) }
         plan(channel.id)
     }
-    private fun deadline(id: Long): Long? = SubscriptionPlan.deadline(meta(id).times())
+    private fun deadline(id: Long): Long? = meta(id).let { meta ->
+        SubscriptionPlan.deadline(meta.times())?.let { maxOf(it, meta.optLong("folderRetryAt")) }
+    }
     private fun plan(id: Long, continuation: Boolean = false) {
         if (channelById(id)?.enabled != true || status(id).value.running) return
         deadline(id)?.let { at ->
@@ -216,6 +218,7 @@ internal class SubscriptionRuntime(
         if (channelById(id)?.enabled != true) return false
         if ((deadline(id) ?: Long.MAX_VALUE) > now()) { plan(id, true); return false }
         val result = run(id, manual = false)
+        if ((result.exceptionOrNull() as? PushFailure)?.retryAt != null) return false
         // 卡 210：被坚果云等限流时不按 30 秒起的指数退避猛试（日志里 17:59/18:01/18:05 连撞），隔 10 分钟再续传；ima 的说法是“限频”
         if (result.exceptionOrNull()?.message?.let { "限流" in it || "太频繁" in it || "限频" in it } == true) {
             change(id) { it.put("batchAt", now() + THROTTLE_MS) }
@@ -589,13 +592,27 @@ internal class SubscriptionRuntime(
                 }
                 Result.success(trace.success(description + if (more) "，余下文件已排队" else ""))
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { if (trace.exception.isEmpty()) trace.exception = e.javaClass.simpleName; Result.failure(PushFailure(if (e is PushFailure) e
-                .message ?: "同步失败" else "同步失败，请检查网络和通道配置")) }
+            catch (e: Exception) {
+                if (trace.exception.isEmpty()) trace.exception = e.javaClass.simpleName
+                Result.failure(if (e is PushFailure) e else PushFailure("同步失败，请检查网络和通道配置"))
+            }
             finally { update(id, false) }
             PushDiagnostics.record(prefs, channel, PushTopic.DailyMemory, result, trace)
             update(id, false, result)
             log(channel, (if (channel.kind in setOf(PushKind.MarkdownFolder, PushKind.LocalFolder)) "同步文件夹 · " else "推送订阅 · ") + (result.getOrNull() ?: "失败"), result.map { Unit })
-            if (result.isSuccess && !dayFinal) { if (manual) queued.remove(id); plan(id, !manual) }
+            val retryAt = (result.exceptionOrNull() as? PushFailure)?.retryAt
+            if (retryAt != null && !dayFinal) {
+                change(id) {
+                    it.put("folderRetryAt", retryAt)
+                    if (SubscriptionPlan.deadline(it.times()) == null || manual) it.put("batchAt", retryAt)
+                }
+                if (manual) queued.remove(id)
+                plan(id, !manual)
+            } else if (result.isSuccess && !dayFinal) {
+                change(id) { it.remove("folderRetryAt") }
+                if (manual) queued.remove(id)
+                plan(id, !manual)
+            }
             else if (manual) { change(id) { it.put("batchAt", now() + 30_000) }; plan(id) }
             result
           }

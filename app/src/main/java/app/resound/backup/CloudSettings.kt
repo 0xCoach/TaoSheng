@@ -83,10 +83,16 @@ internal class CloudSettings(private val prefs: SharedPreferences, private val s
             CloudKind.S3 -> mapOf("cloudKind" to "S3", "s3" to s3Json(CloudAddress.s3(s3 ?: throw BackupFailure("请填写 S3 设置"))).toString(), "url" to s3!!.endpoint)
         }
     }
-    fun remote(config: BackupConfig): RemoteStore {
+    fun budget(config: BackupConfig, requests: NutstoreRequests): NutstoreRequests.Account? {
+        val url = when (kind) { CloudKind.Nutstore -> config.endpoint; CloudKind.WebDav -> webDavUrl; CloudKind.S3 -> null }
+        return account?.takeIf { url?.toHttpUrlOrNull()?.host == NutstoreRequests.HOST }?.let(requests::account)
+    }
+
+    fun remote(config: BackupConfig, requests: NutstoreRequests? = null): RemoteStore {
         val values = credentials(config) ?: throw BackupFailure("请先填写当前云端存储的账号和密钥")
         return if (kind == CloudKind.S3) S3Client(s3!!, values.getValue("account"), values.getValue("password"))
-        else WebDavClient(BackupConfig(values.getValue("url"), if (kind == CloudKind.Nutstore) "坚果云" else "WebDAV"), "", values.getValue("account"), values.getValue("password"))
+        else WebDavClient(BackupConfig(values.getValue("url"), if (kind == CloudKind.Nutstore) "坚果云" else "WebDAV"), "",
+            values.getValue("account"), values.getValue("password"), budget = requests?.let { budget(config, it) })
     }
 }
 

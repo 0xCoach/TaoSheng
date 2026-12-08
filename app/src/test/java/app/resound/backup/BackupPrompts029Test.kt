@@ -181,8 +181,10 @@ class BackupPrompts029Test {
         val snapshot = File(context.noBackupFilesDir, "before-restore/keep.zip").apply { parentFile!!.mkdirs(); writeText("snapshot") }
         repository.setEncryption("test-only"); repository.setEnabled(true)
         assertTrue(repository.state.value.encrypted)
+        val beforeFirst = requests.size
         assertTrue(repository.runBackup(true)); assertTrue(snapshot.exists())
-        assertEquals("网盘限制了请求次数，已传 0%，稍后自动继续", repository.state.value.lastError)
+        val firstRequests = requests.size - beforeFirst
+        assertEquals("网盘限制了请求次数，已传 0%，约 30 分钟后继续", repository.state.value.lastError)
         assertTrue(repository.remoteBackups().getOrThrow().isEmpty())
         assertFalse(requests.any { it.method == "PUT" && WebDavClient.DIARY_FOLDER in it.requestUrl!!.pathSegments })
         val beforeCooldown = requests.size
@@ -190,10 +192,18 @@ class BackupPrompts029Test {
         assertEquals(beforeCooldown, requests.size)
         context.getSharedPreferences("backup", 0).edit()
             .putLong("limitedSince", System.currentTimeMillis() - 7 * 3600000L).commit()
-        assertFalse(repository.runBackup(true))
-        assertEquals("网盘持续限流，请改用其他网盘或稍后手动备份", repository.state.value.lastError)
+        val beforeLongLimit = requests.size
+        assertTrue(repository.runBackup(true))
+        val longLimitRequests = requests.size - beforeLongLimit
+        assertTrue(repository.state.value.lastError.orEmpty().contains("约 60 分钟后继续"))
+        assertTrue(repository.state.value.lastError.orEmpty().contains("可改用其他网盘"))
+        assertTrue(repository.scheduleContinuation(true, false))
+        val retry = androidx.work.WorkManager.getInstance(context).getWorkInfosForUniqueWork(BackupScheduler.CONTINUATION).get().single()
+        assertTrue(retry.nextScheduleTimeMillis - System.currentTimeMillis() in 3_580_000L..3_600_000L)
         remote.failBackupUploads = false
+        val beforeResume = requests.size
         assertFalse(repository.runBackup(true)); assertNull(repository.state.value.lastError)
+        println("290 continuous limit first=$firstRequests late=$longLimitRequests resumed=${requests.size - beforeResume}")
         assertFalse(snapshot.exists())
         val encryptedPoint = repository.remoteBackups().getOrThrow().first()
         assertTrue(encryptedPoint.encrypted)
@@ -201,7 +211,7 @@ class BackupPrompts029Test {
         assertFalse(repository.state.value.encrypted)
         assertFalse(repository.runBackup(true)); assertNull(repository.state.value.lastError)
         val points = repository.remoteBackups().getOrThrow()
-        assertEquals(3, points.size)
+        assertEquals(2, points.size)
         val plainPoint = points.single { !it.encrypted }
         assertFalse(plainPoint.encrypted)
         // 卡 039 后扩展名属于逻辑分卷；远端 .bin 对象须由恢复点的引用定位。

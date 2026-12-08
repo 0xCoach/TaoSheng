@@ -44,6 +44,7 @@ enum class SettingsGlyph(val path: String) {
     Check("M6 12.5l4 4 8-9"),
     Bolt("M13 3L5 13.5h6L10 21l8-10.5h-6z"),
     Alert("M12 7v6 M12 17v.01"),
+    Book("M5 5a2 2 0 0 1 2-2h11v15H7a2 2 0 0 0-2 2z M5 20a2 2 0 0 0 2 2h11v-4 M9 7h6 M9 10.5h4"),
 }
 
 /** 线条图标（不带底色） */

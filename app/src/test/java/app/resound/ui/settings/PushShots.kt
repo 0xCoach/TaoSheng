@@ -77,7 +77,7 @@ class PushShots {
         compose.setContent {
             ResoundTheme(if (dark) ThemeMode.Dark else ThemeMode.Light) {
                 var sub by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(app.resound.push.PushSubscription.defaults(kind)
-                    .let { s -> timing?.let { s.copy(recordsTiming = it) } ?: s }.let { s -> if (kind == app.resound.push.PushKind.MarkdownFolder) s.copy(audio = app.resound.push.AudioPush.Speech, footprint = true) else s }) }
+                    .let { s -> timing?.let { s.copy(recordsTiming = it) } ?: s }.let { s -> if (kind == app.resound.push.PushKind.MarkdownFolder) s.copy(audio = app.resound.push.AudioPush.Speech, footprint = true, topics = true, things = true, sleep = true) else s }) }
                 androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.background(app.resound.ui.theme.Rs.colors.elevated).padding(20.dp),
                     verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
                     if (detail != null) SubscriptionDetail(detail, sub, kind) { sub = it }

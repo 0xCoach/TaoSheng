@@ -15,7 +15,13 @@ internal class PushTrace {
     var exception = ""
     val skipped = linkedSetOf<String>()
     val notices = linkedSetOf<String>()
-    fun success(text: String) = if (skipped.isEmpty()) text else "已推送；有 ${skipped.size} 条记录格式异常，已跳过"
+    private val deliveryNotices = linkedSetOf<String>()
+    fun deliveryNotice(text: String) {
+        notices += text
+        deliveryNotices += text
+    }
+    fun withDeliveryNotices(text: String) = (listOf(text) + deliveryNotices).joinToString("；")
+    fun success(text: String) = withDeliveryNotices(if (skipped.isEmpty()) text else "已推送；有 ${skipped.size} 条记录格式异常，已跳过")
     fun requireContent(count: Int) {
         if (count == 0 && skipped.isNotEmpty()) throw PushFailure("本地有 ${skipped.size} 条记录格式异常，无法生成推送内容")
     }

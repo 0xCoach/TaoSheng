@@ -43,7 +43,8 @@ class AndroidPushChannels internal constructor(
             override fun read(ref: String) = store.read(ref)
             override fun write(ref: String, value: String) = store.write(ref, value)
             override fun remove(ref: String) = store.remove(ref)
-        }, PushTransport(localFolder = { LocalFolderStorage(context, it.getValue("treeUri")) }), { PushRetryScheduler(context).enqueue(it) }, latestReview,
+        }, PushTransport(imaNotebookPrefs = context.getSharedPreferences("push", Context.MODE_PRIVATE),
+            localFolder = { LocalFolderStorage(context, it.getValue("treeUri")) }), { PushRetryScheduler(context).enqueue(it) }, latestReview,
         java.io.File(context.filesDir, "push-state"),
         { id, at, continuation -> RecordPushScheduler(context).enqueue(id, at, continuation) },
         { RecordPushScheduler(context).cancel(it) },
@@ -280,8 +281,17 @@ class AndroidPushChannels internal constructor(
             persist(rows.filterNot { it.getLong("id") == channelId } + row)
             stored = true
             old?.let(::removeSecrets)
-            if (old != null && (old.getString("kind") != kind.name || canonical(old.getJSONObject("values")) != canonical(plain) || old
-                .optBoolean("useLinkedNutstore") != actualLinked)) subscriptions.reset(channelId)
+            if (old != null) {
+                val oldKind = PushKind.valueOf(old.getString("kind"))
+                if (oldKind == PushKind.Ima && (kind != PushKind.Ima || previous["folder"] != configured["folder"] ||
+                    previous["clientId"] != configured["clientId"])) transport.forgetImaNotebook(channelId)
+                // 同账号换笔记本只影响今后的新建，保留已发笔记的编号和记录指纹。
+                val destinationChanged = if (oldKind == PushKind.Ima && kind == PushKind.Ima) {
+                    previous["clientId"] != configured["clientId"]
+                } else oldKind != kind || canonical(old.getJSONObject("values")) != canonical(plain) ||
+                    old.optBoolean("useLinkedNutstore") != actualLinked
+                if (destinationChanged) subscriptions.reset(channelId)
+            }
             cancelSubscription(channelId)
             subscriptions.configure(publicChannel(row), true)
             Result.success(channelId)
@@ -315,6 +325,7 @@ class AndroidPushChannels internal constructor(
             persist(rows.filterNot { it.getLong("id") == id })
             cancelSubscription(id)
             subscriptions.forget(id)
+            transport.forgetImaNotebook(id)
             rows.find { it.getLong("id") == id }?.let(::removeSecrets)
             outbox.all.filterValues { value -> runCatching { JSONObject(value as String).getLong("channelId") == id }.onFailure {
                 FailureNotes.record("push/AndroidPushChannels.kt:239", it)
@@ -558,11 +569,11 @@ class AndroidPushChannels internal constructor(
                 if (!subscriptions.retryDocument(channel, values, day)) return@run Attempt(Result.success(Unit), message)
                 snapshot = message.copy(memory = null, memoryDate = date, body = "$date 的记忆文档")
                 Result.success(Unit)
-            } else transport.send(channel.kind, channel.format, values, snapshot)
+            } else transport.send(channel, values, snapshot)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { trace.exception = e.javaClass.simpleName; Result.failure(if (e is PushFailure) e else PushFailure("记忆文档读取失败，请稍后重试")) }
         PushDiagnostics.record(prefs, channel, message.topic, result, trace)
-        record(channel, snapshot, result, sensitiveValues(values))
+        record(channel, snapshot, result, sensitiveValues(values), trace)
         Attempt(result, snapshot)
     }
 
@@ -630,12 +641,14 @@ class AndroidPushChannels internal constructor(
         }
     }
 
-    @Synchronized private fun record(channel: PushChannel, message: PushMessage, result: Result<Unit>, sensitive: Collection<String>) {
+    @Synchronized private fun record(channel: PushChannel, message: PushMessage, result: Result<Unit>, sensitive: Collection<String>,
+        trace: PushTrace? = null) {
         val logs = array("logs")
         val now = System.currentTimeMillis()
         val id = maxOf(now, if (logs.length() > 0) logs.getJSONObject(0).getLong("id") + 1 else 0)
+        val title = redact(message.title, sensitive)
         val entry = JSONObject().put("id", id).put("channelId", channel.id).put("channelName", redact(channel.name, sensitive))
-            .put("at", now).put("topic", message.topic?.name ?: JSONObject.NULL).put("title", redact(message.title, sensitive))
+            .put("at", now).put("topic", message.topic?.name ?: JSONObject.NULL).put("title", trace?.withDeliveryNotices(title) ?: title)
             .put("ok", result.isSuccess).put("error", result.exceptionOrNull()?.message ?: JSONObject.NULL)
         val ring = JSONArray().put(entry)
         repeat(minOf(logs.length(), 99)) { ring.put(logs.getJSONObject(it)) }

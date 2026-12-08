@@ -247,8 +247,14 @@ internal class SubscriptionRuntime(
                 val messageChannel = channel.kind.sendsDocumentMessages
                 val incrementalMessages = messageChannel && s.incremental && !rebuild
                 var partialDay=dayFinal && indexed && !rebuild && !state.json.optBoolean("rebuilding")
-                val identity = sha256(channel.kind.name + canonical(JSONObject(values.filterKeys { it in setOf("account", "url", "folder", "treeUri", "databaseId", "chatId", "to", "cloudKind", "s3") })))
-                if (state.json.has("destination") && state.json.getString("destination") != identity) {
+                val imaChannel = channel.kind == PushKind.Ima
+                val previousDestination = state.json.optString("destination")
+                val identity = if (imaChannel) {
+                    values["clientId"]?.takeIf(String::isNotBlank)?.let { "ima:" + sha256(it) } ?: previousDestination
+                } else sha256(channel.kind.name + canonical(JSONObject(values.filterKeys { it in setOf("account", "url", "folder", "treeUri", "databaseId", "chatId", "to", "cloudKind", "s3") })))
+                // 旧版 ima 状态以笔记本名称识别目的地，升级时保留已有笔记的推送回执。
+                if (previousDestination.isNotEmpty() && previousDestination != identity &&
+                    (!imaChannel || previousDestination.startsWith("ima:"))) {
                     partialDay=false
                     state.loadAll()
                     state.files.keys().asSequence().toList().forEach { state.files.remove(it) }
@@ -393,7 +399,7 @@ internal class SubscriptionRuntime(
                     return days.load(date, section, notes)
                 }
                 if (reminders.isNotEmpty() && !attachReminder) for (reminder in reminders) {
-                    transport.send(channel.kind, channel.format, values,
+                    transport.send(channel, values,
                         PushMessage("待办提醒", reminder.text, PushTopic.TodoReminder, null, started)).getOrThrow()
                     change(id) { acknowledgeReminder(id, it, reminder.keys, started) }
                 }
@@ -513,7 +519,7 @@ internal class SubscriptionRuntime(
                         if (!full || summaryOnly) {
                             val delta = RecordDelta.changes(selected, previous)
                             val count = delta.getJSONArray("changes").length()
-                            if (count > 0) transport.send(channel.kind, channel.format, values, PushMessage("整理结果变化", "", PushTopic.DailyMemory, null, started, memory = delta)).getOrThrow()
+                            if (count > 0) transport.send(channel, values, PushMessage("整理结果变化", "", PushTopic.DailyMemory, null, started, memory = delta)).getOrThrow()
                             state.acknowledgeRecords(selected,zone(),summaryOnly)
                             if (summaryOnly) state.json.put("summaryDatesReady",true) else state.json.put("recordDatesReady",true)
                             "推了 $count 条变化"
@@ -621,7 +627,7 @@ internal class SubscriptionRuntime(
             val transcript = MemoryFolder.transcriptPath(date)
             suspend fun deliver(payload: JSONObject, updated: Boolean = false) {
                 val prefix = if (updated) "更新 · " else ""
-                transport.send(channel.kind, channel.format, values, PushMessage("${prefix}每日记忆文档 · $date",
+                transport.send(channel, values, PushMessage("${prefix}每日记忆文档 · $date",
                     "$prefix$date 的记忆文档", PushTopic.DailyMemory, null, at, memory = payload)).getOrThrow()
             }
             if (packet != null) {
@@ -638,7 +644,7 @@ internal class SubscriptionRuntime(
                     PushKind.Webhook -> {
                         val removed = JSONObject().put("type", "daily_memory_removed").put("date", date).put("deleted", true)
                             .put("version", 1).put("app", "resound").put("markdown", "当天已无记录或已移出订阅范围")
-                        transport.send(channel.kind, channel.format, values, PushMessage("移除每日记忆 · $date", "",
+                        transport.send(channel, values, PushMessage("移除每日记忆 · $date", "",
                             PushTopic.DailyMemory, null, at, memory = removed)).getOrThrow()
                     }
                     else -> continue

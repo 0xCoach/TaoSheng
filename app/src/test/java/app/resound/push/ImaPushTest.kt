@@ -2,7 +2,9 @@ package app.resound.push
 
 import android.app.Application
 import android.content.Context
+import android.content.SharedPreferences
 import app.resound.data.*
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -35,6 +37,8 @@ class ImaPushTest {
     private val at = date.atTime(10, 0).atZone(zone).toInstant().toEpochMilli()
     private val ima = mapOf("clientId" to "fake-client-id", "apiKey" to "fake-api-key", "folder" to "涛声")
     private val message = PushMessage("每日记忆文档 · $date", "$date 的记忆文档", PushTopic.DailyMemory, null, at)
+    private val channel = PushChannel(1, PushKind.Ima, "测试", true, setOf(PushTopic.DailyMemory), PushFormat.Markdown, "")
+    private fun prefs() = context.getSharedPreferences(UUID.randomUUID().toString(), 0)
     private fun daily(markdown: String = "# 每日记忆文档 · $date\n\n正文", append: String? = null, noteId: String? = null): PushMessage {
         val memory = JSONObject().put("type", "daily_memory").put("date", "$date").put("markdown", markdown)
         append?.let { memory.put("imaAppend", it) }
@@ -45,8 +49,12 @@ class ImaPushTest {
         "[\"采用模拟服务\"]", "[\"我\"]", null, null, null, true, false, at, "test", true, at)
 
     /** 假的 ima 笔记接口：记下每篇笔记的内容；recent 是最近修改的那一页，search 决定按标题能搜到什么。 */
-    private class Ima : AutoCloseable {
+    private class Ima(private val notebookPrefs: SharedPreferences? = null) : AutoCloseable {
         val notes = mutableMapOf<String, String>()
+        val folders = mutableMapOf("0" to page("note_folder_infos", JSONArray().put(folder("f1", "涛声"))))
+        val folderNotes = mutableMapOf<Pair<String, String>, JSONObject>()
+        var staleFolder: String? = null
+        var useNotebookAliases = false
         var recent = JSONArray()
         var listEnd = true
         var search = JSONArray()
@@ -64,37 +72,58 @@ class ImaPushTest {
                 fun ok(data: JSONObject) = MockResponse().setResponseCode(200).setBody(JSONObject().put("code", 0).put("msg", "成功").put("data", data).toString())
                 fun refuse(msg: String, code: Int = 210006) = MockResponse().setResponseCode(200).setBody(JSONObject().put("code", code).put("msg", msg).toString())
                 if (refuseAuth) return MockResponse().setResponseCode(401).setBody(JSONObject().put("code", 200002).put("msg", "skill auth failed").toString())
+                if (useNotebookAliases && path in setOf("list_note_folder_by_cursor", "list_note_by_folder_id")) {
+                    return MockResponse().setResponseCode(404)
+                }
                 refuseAll?.let { return refuse(it) }
                 return when (path) {
-                    "import_doc" -> refuseImport?.let { refuse(it, 210003) } ?: run {
+                    "import_doc" -> if (staleFolder != null && body.optString("folder_id") == staleFolder) {
+                        refuse("文件夹不存在", 310001)
+                    } else refuseImport?.let { refuse(it, 210003) } ?: run {
                         val id = "n${notes.size + 1}"; notes[id] = body.getString("content"); ok(JSONObject().put("note_id", id))
                     }
                     "append_doc" -> refuseAppend?.let { refuse(it) } ?: run {
                         val id = body.getString("note_id"); notes[id] = notes[id].orEmpty() + body.getString("content"); ok(JSONObject().put("note_id", id))
                     }
-                    "list_note" -> ok(JSONObject().put("note_book_list", recent).put("is_end", listEnd))
+                    "list_note" -> ok(folderNotes[body.getString("folder_id") to body.getString("cursor")]
+                        ?: JSONObject().put("note_book_list", recent).put("is_end", listEnd))
+                    "list_note_folder_by_cursor", "list_notebook" -> folders[body.getString("cursor")]?.let(::ok) ?: refuse("无效游标")
+                    "list_note_by_folder_id" -> ok(folderNotes[body.getString("folder_id") to body.getString("cursor")]
+                        ?: page("note_book_list", JSONArray()))
                     "search_note" -> ok(JSONObject().put("search_note_infos", search))
                     else -> refuse("unknown $path")
                 }
             }
         }; start() }
         // 保留并检查生产请求的地址，再只在测试里转到本地假服务器。
-        val transport = PushTransport(OkHttpClient.Builder().addInterceptor { chain ->
+        fun newTransport() = PushTransport(OkHttpClient.Builder().addInterceptor { chain ->
             originals += chain.request()
             chain.proceed(chain.request().newBuilder().url(server.url(chain.request().url.encodedPath)).build())
-        }.build())
+        }.build(), imaNotebookPrefs = notebookPrefs)
+        val transport = newTransport()
         override fun close() = server.shutdown()
+
+        companion object {
+            fun page(field: String, rows: JSONArray, next: String? = null): JSONObject =
+                JSONObject().put(field, rows).put("is_end", next == null).put("next_cursor", next)
+            fun folder(id: String, name: String, type: Int = 0, status: Int = 0): JSONObject =
+                JSONObject().put("folder_id", id).put("name", name).put("folder_type", type).put("status", status)
+        }
     }
 
     @Test fun plainAndDayNotesGoToOfficialApiWithCredentialHeadersAndNotebook() = runBlocking {
         Ima().use { f ->
             f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, message.copy(title = "测试推送", body = "## 内容\n**重点**", topic = null)).getOrThrow()
-            val create = f.calls.single()
+            assertEquals(listOf("list_note_folder_by_cursor", "import_doc"), f.calls.map { it.first })
+            assertEquals("0", f.calls.first().second.getString("cursor"))
+            assertEquals(20, f.calls.first().second.getInt("limit"))
+            val create = f.calls.last()
             assertEquals("import_doc", create.first)
             assertEquals(1, create.second.getInt("content_format"))
             assertEquals("# 测试推送\n\n## 内容\n**重点**", create.second.getString("content"))
-            assertEquals("涛声", create.second.getString("folder_name"))
-            val request = f.originals.single()
+            assertEquals("f1", create.second.getString("folder_id"))
+            assertFalse(create.second.has("folder_name"))
+            val request = f.originals.last()
             assertEquals("https://ima.qq.com/openapi/note/v1/import_doc", request.url.toString())
             assertEquals("POST", request.method)
             assertEquals("fake-client-id", request.header("ima-openapi-clientid"))
@@ -104,16 +133,17 @@ class ImaPushTest {
             val day = daily("# 标题\n\n正文")
             f.transport.send(PushKind.Ima, PushFormat.Markdown, ima - "folder", day).getOrThrow()
             // 没有笔记编号：先在最近的笔记里按标题找一次，找不到才新建
-            assertEquals(listOf("import_doc", "list_note", "import_doc"), f.calls.map { it.first })
+            assertEquals(listOf("list_note", "import_doc"), f.calls.drop(2).map { it.first })
             assertEquals("# 标题\n\n正文", f.calls.last().second.getString("content"))
             assertFalse(f.calls.last().second.has("folder_name"))
+            assertFalse(f.calls.last().second.has("folder_id"))
             assertEquals("n2", day.memory!!.getString("imaNoteId"))
 
             // 凭证放在请求头里：缺了、带换行或非 ASCII 都不发请求
             listOf(ima - "apiKey", ima + ("apiKey" to "密钥"), ima + ("apiKey" to "fake-api-key\r\nX-Injected: 1")).forEach { values ->
                 assertTrue(f.transport.send(PushKind.Ima, PushFormat.Markdown, values, message).isFailure)
             }
-            assertEquals(3, f.calls.size)
+            assertEquals(4, f.calls.size)
         }
     }
 
@@ -129,44 +159,164 @@ class ImaPushTest {
             f.refuseAppend = "笔记已被删除"
             val rebuilt = daily(append = "新增", noteId = "n7")
             f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, rebuilt).getOrThrow()
-            assertEquals(listOf("append_doc", "list_note", "import_doc"), f.calls.drop(1).map { it.first })
+            assertEquals(listOf("append_doc", "list_note_folder_by_cursor", "list_note_by_folder_id", "list_note", "import_doc"), f.calls.drop(1).map { it.first })
             assertEquals("n2", rebuilt.memory!!.getString("imaNoteId"))
             assertEquals("# 每日记忆文档 · $date\n\n正文", f.notes.getValue("n2"))
             // 追加被拒但笔记还在（限频、断网）：照常报错，不另建一篇
             f.recent = JSONArray().put(JSONObject().put("note_id", "n2").put("title", message.title))
             val error = f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, daily(append = "新增", noteId = "n2")).exceptionOrNull()!!
             assertTrue(error.message!!.contains("笔记已被删除"))
-            assertEquals(listOf("append_doc", "list_note"), f.calls.drop(4).map { it.first })
+            assertEquals(listOf("append_doc", "list_note_folder_by_cursor", "list_note_by_folder_id", "list_note"), f.calls.drop(6).map { it.first })
         }
     }
 
     @Test fun findsTheExactTitleAmongRecentNotesThenBySearch() = runBlocking {
         Ima().use { f ->
+            val allNotes = ima - "folder"
             f.recent = JSONArray().put(JSONObject().put("note_id", "other").put("title", "${message.title} 备份"))
-            f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, daily(append = "新增")).getOrThrow()
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, allNotes, daily(append = "新增")).getOrThrow()
             // 标题相近的不算；笔记不到一页时列表已是全部，不用再搜，直接新建
             assertEquals(listOf("list_note", "import_doc"), f.calls.map { it.first })
             f.recent.put(JSONObject().put("note_id", "recent").put("title", message.title))
-            f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, daily(append = "新增")).getOrThrow()
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, allNotes, daily(append = "新增")).getOrThrow()
             assertEquals(listOf("list_note", "append_doc"), f.calls.drop(2).map { it.first }); assertEquals("recent", f.calls.last().second.getString("note_id"))
             // 笔记超过一页：列表里没有的更早笔记再按标题搜
             f.recent = JSONArray(); f.listEnd = false
             f.search = JSONArray().put(JSONObject().put("note_book_info", JSONObject().put("note_id", "old").put("title", message.title)))
-            f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, daily(append = "新增")).getOrThrow()
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, allNotes, daily(append = "新增")).getOrThrow()
             assertEquals(listOf("list_note", "search_note", "append_doc"), f.calls.drop(4).map { it.first }); assertEquals("old", f.calls.last().second.getString("note_id"))
         }
     }
 
-    @Test fun wrongCredentialsAndUnknownNotebookAreExplained() = runBlocking {
+    @Test fun wrongCredentialsAndUnrelatedImportErrorAreExplained() = runBlocking {
         Ima().use { f ->
             f.refuseAuth = true
             assertEquals("ima 笔记：Client ID 或 API Key 不对或已过期，到 ima.qq.com/agent-interface 重新获取",
                 f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, message).exceptionOrNull()!!.message)
             f.refuseAuth = false; f.refuseImport = "ImportDoc Markdown2Json fail"
-            assertEquals("ima 笔记：ImportDoc Markdown2Json fail；填了笔记本时，多半是这个笔记本在 ima 里不存在",
+            assertEquals("ima 笔记：ImportDoc Markdown2Json fail",
                 f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, message).exceptionOrNull()!!.message)
-            // 没填笔记本就不往这上面引
-            assertEquals("ima 笔记：ImportDoc Markdown2Json fail", f.transport.send(PushKind.Ima, PushFormat.Markdown, ima - "folder", message).exceptionOrNull()!!.message)
+            assertEquals(listOf("list_note_folder_by_cursor", "import_doc"), f.calls.drop(1).map { it.first })
+        }
+    }
+
+    @Test fun matchesAllNotebookPagesAndRecordsDuplicateInPushLog() = runBlocking {
+        Ima(prefs()).use { f ->
+            f.folders["0"] = Ima.page("note_folder_infos", JSONArray()
+                .put(Ima.folder("system", "笔记本", type = 1))
+                .put(Ima.folder("deleted", "笔记本", status = 1))
+                .put(Ima.folder("uncategorized", "笔记本", type = 2)), next = "p2")
+            f.folders["p2"] = Ima.page("note_folder_infos", JSONArray()
+                .put(Ima.folder("similar", "笔记本备份"))
+                .put(Ima.folder("first", " 笔记本 ")), next = "p3")
+            f.folders["p3"] = Ima.page("note_folder_infos", JSONArray().put(Ima.folder("second", "笔记本")))
+            val repo = channels(f)
+            val id = repo.save(null, PushKind.Ima, "测试", ima + ("folder" to " 笔记本 "), emptySet(), PushFormat.Markdown, false).getOrThrow()
+            repeat(2) { repo.test(id).getOrThrow() }
+            assertEquals(listOf("0", "p2", "p3"), f.calls.filter { it.first == "list_note_folder_by_cursor" }.map { it.second.getString("cursor") })
+            assertEquals(listOf("first", "first"), f.calls.filter { it.first == "import_doc" }.map { it.second.getString("folder_id") })
+            val logs = repo.logs(2).first()
+            assertEquals(2, logs.size)
+            assertTrue(logs.all { it.ok && "ima 里有多个同名笔记本" in it.title })
+        }
+    }
+
+    @Test fun notebookCacheSurvivesTransportRecreationAndUsesTheNewName() = runBlocking {
+        Ima(prefs()).use { f ->
+            f.transport.send(channel, ima, message).getOrThrow()
+            f.newTransport().send(channel, ima, message).getOrThrow()
+            f.folders["0"] = Ima.page("note_folder_infos", JSONArray().put(Ima.folder("f2", "新笔记本")))
+            f.transport.send(channel, ima + ("folder" to "新笔记本"), message).getOrThrow()
+            assertEquals(listOf("list_note_folder_by_cursor", "import_doc", "import_doc", "list_note_folder_by_cursor", "import_doc"), f.calls.map { it.first })
+            assertEquals(listOf("f1", "f1", "f2"), f.calls.filter { it.first == "import_doc" }.map { it.second.getString("folder_id") })
+        }
+    }
+
+    @Test fun unknownNotebookFailsWithoutImportingToTheDefaultLocation() = runBlocking {
+        Ima(prefs()).use { f ->
+            val result = f.transport.send(channel, ima + ("folder" to " 不存在 "), daily())
+            assertEquals("ima 里没有叫『不存在』的笔记本，请检查名字或先在 ima 里建好", result.exceptionOrNull()?.message)
+            assertEquals(listOf("list_note_folder_by_cursor"), f.calls.map { it.first })
+        }
+    }
+
+    @Test fun refreshesAStaleNotebookIdAtMostOnce() = runBlocking {
+        Ima(prefs()).use { f ->
+            f.transport.send(channel, ima, message).getOrThrow()
+            f.staleFolder = "f1"
+            f.folders["0"] = Ima.page("note_folder_infos", JSONArray().put(Ima.folder("f2", "涛声")))
+            f.transport.send(channel, ima, message).getOrThrow()
+            assertEquals(listOf("import_doc", "list_note_folder_by_cursor", "import_doc"), f.calls.drop(2).map { it.first })
+            assertEquals("f2", f.calls.last().second.getString("folder_id"))
+            f.staleFolder = "f2"
+            val error = f.transport.send(channel, ima, message).exceptionOrNull()?.message
+            assertEquals("ima 笔记：文件夹不存在", error)
+            assertEquals(listOf("import_doc", "list_note_folder_by_cursor", "import_doc"), f.calls.drop(5).map { it.first })
+            assertEquals(setOf("n1", "n2"), f.notes.keys)
+        }
+    }
+
+    @Test fun findsTheNotebookNoteBeforeFallingBackToTheLegacyNote() = runBlocking {
+        Ima(prefs()).use { f ->
+            f.folderNotes["f1" to ""] = Ima.page("note_book_list", JSONArray(), next = "older")
+            f.folderNotes["f1" to "older"] = Ima.page("note_book_list",
+                JSONArray().put(JSONObject().put("note_id", "inside").put("title", message.title)))
+            f.recent = JSONArray().put(JSONObject().put("note_id", "outside").put("title", message.title))
+            f.transport.send(channel, ima, daily(append = "新增")).getOrThrow()
+            assertEquals(listOf("list_note_folder_by_cursor", "list_note_by_folder_id", "list_note_by_folder_id", "append_doc"), f.calls.map { it.first })
+            assertEquals("inside", f.calls.last().second.getString("note_id"))
+            f.folderNotes.clear()
+            f.transport.send(channel, ima, daily(append = "新增")).getOrThrow()
+            assertEquals(listOf("list_note_by_folder_id", "list_note", "append_doc"), f.calls.drop(4).map { it.first })
+            assertEquals("outside", f.calls.last().second.getString("note_id"))
+            assertFalse(f.calls.last().second.has("folder_id"))
+        }
+    }
+
+    @Test fun officialListAliasesKeepNotebookScopingWhenTheCardPathsReturn404() = runBlocking {
+        Ima(prefs()).use { f ->
+            f.useNotebookAliases = true
+            f.folderNotes["f1" to ""] = Ima.page("note_book_list",
+                JSONArray().put(JSONObject().put("note_id", "inside").put("title", message.title)))
+            f.transport.send(channel, ima, daily(append = "新增")).getOrThrow()
+            assertEquals(listOf("list_note_folder_by_cursor", "list_notebook", "list_note_by_folder_id", "list_note", "append_doc"),
+                f.calls.map { it.first })
+            assertEquals("f1", f.calls[3].second.getString("folder_id"))
+            assertEquals("inside", f.calls.last().second.getString("note_id"))
+        }
+    }
+
+    private fun channels(f: Ima, directory: File = temp.newFolder()): AndroidPushChannels =
+        AndroidPushChannels(prefs(), prefs(), object : PushSecrets {
+            private val secrets = mutableMapOf<String, String>()
+            override fun read(ref: String) = secrets[ref].orEmpty()
+            override fun write(ref: String, value: String) { secrets[ref] = value }
+            override fun remove(ref: String) { secrets.remove(ref) }
+        }, f.transport, {}, stateDirectory = directory)
+
+    @Test fun changingTheNotebookKeepsTheLegacyNoteIdAndAppendHistory() = runBlocking {
+        Ima(prefs()).use { f ->
+            val directory = temp.newFolder()
+            val repo = channels(f, directory)
+            val sub = PushSubscription.ForAgents.copy(backfillDays = null, fullCheckAt = null, rangeDays = null)
+            val id = repo.saveWithSubscription(null, PushKind.Ima, "测试", ima - "folder", sub, PushFormat.Markdown, false).getOrThrow()
+            val today = LocalDate.now(zone)
+            val currentAt = today.atStartOfDay(zone).toInstant().toEpochMilli()
+            var events = listOf(event(1, "旧记录").copy(startAt = currentAt, endAt = currentAt + 60_000, createdAt = currentAt))
+            repo.subscriptions.withFixtureSource { _, _ -> PushSnapshot(events = events) }
+            repo.pushNow(id).getOrThrow()
+            // 模拟旧版已推到全部笔记的回执。
+            val legacy = PushSyncState(File(directory, "$id.json"))
+            legacy.json.put("destination", sha256("Ima" + canonical(JSONObject().put("folder", ""))))
+            legacy.save()
+            repo.saveWithSubscription(id, PushKind.Ima, "测试", ima, sub, PushFormat.Markdown, false).getOrThrow()
+            events = events + events.single().copy(id = 2, title = "新增记录")
+            repo.pushNow(id).getOrThrow()
+            assertEquals(listOf("list_note", "import_doc", "append_doc"), f.calls.map { it.first })
+            val append = f.calls.last().second
+            assertEquals("n1", append.getString("note_id"))
+            assertTrue("新增记录" in append.getString("content"))
+            assertFalse("旧记录" in append.getString("content"))
         }
     }
 
@@ -183,7 +333,7 @@ class ImaPushTest {
         val sub = PushSubscription.ForAgents.copy(backfillDays = null, fullCheckAt = null)
         val ch = PushChannel(1, PushKind.Ima, "测试", true, Subscriptions.topics(sub), PushFormat.Markdown, "", subscription = sub)
         val directory = temp.newFolder()
-        val r = SubscriptionRuntime(context.getSharedPreferences(UUID.randomUUID().toString(), 0), directory, { ch }, { ch to ima }, f.transport, { _, _, _ -> }, { _, _, _ -> }, clock, { zone })
+        val r = SubscriptionRuntime(prefs(), directory, { ch }, { ch to (ima - "folder") }, f.transport, { _, _, _ -> }, { _, _, _ -> }, clock, { zone })
         return Triple(r, ch, directory)
     }
 

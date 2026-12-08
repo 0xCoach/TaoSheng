@@ -462,6 +462,9 @@ private fun subscriptionLine(s: PushSubscription): String = buildList {
     if (s.reminders) add("提醒")
     if (s.records.isNotEmpty()) add("整理结果 " + timingText(s.recordsTiming))
     if (s.lines != LinesMode.Off) add("原话 " + timingText(s.linesTiming))
+    if (s.topics) add("专题")
+    if (s.things) add("物品")
+    if (s.sleep) add("睡眠")
     if (s.footprint) add("足迹")
     if (s.screenTime) add("屏幕时间")
     if (s.audio != app.resound.push.AudioPush.Off) add("录音")
@@ -539,6 +542,7 @@ private fun contentNames(set: Set<app.resound.push.PushContent>): String = set.s
         app.resound.push.PushContent.DailyReview -> "每日回顾"; app.resound.push.PushContent.WeeklyReview -> "每周回顾"
         app.resound.push.PushContent.SkillCards -> "技能卡片"; app.resound.push.PushContent.Reminders -> "提醒"
         app.resound.push.PushContent.Footprint -> "足迹"; app.resound.push.PushContent.ScreenTime -> "屏幕时间"
+        app.resound.push.PushContent.Sleep -> "睡眠"; app.resound.push.PushContent.Topics -> "专题"; app.resound.push.PushContent.Things -> "物品"
     }
 }.ifEmpty { "内容" }
 
@@ -572,6 +576,7 @@ internal fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, f
     // 用户自己改了时间，就不再沿用旧版的共用排程
     fun edit(next: PushSubscription) = onChange(next.copy(legacyTiming = false))
     var pickTime by remember { mutableStateOf<String?>(null) }
+    val nightOn = if (app.resound.AppGraph.isNightReady) app.resound.AppGraph.night.settings.collectAsStateWithLifecycle().value.enabled else false
 
     // ① 推什么
     QuestionCard("推什么", "打开要推到这里的内容") {
@@ -601,8 +606,16 @@ internal fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, f
                 edit(sub.copy(lines = if (it) LinesMode.All else LinesMode.Off))
             }
         }
-        if (!caps.records) Note("这个通道只能发短消息，推不了整理结果和原话；要推这些，用邮件、文件夹、Notion 或自定义接口。")
-        else if (sub.lines != LinesMode.Off) Note("原话会以明文推出去，注意保管。", c.warning)
+        if (caps.records && sub.lines != LinesMode.Off) Note("原话会以明文推出去，注意保管。", c.warning)
+        SubLabel2("长期整理")
+        Group {
+            ContentRow(SettingsGlyph.Book, PushTints.topics, "专题", "长期跟进的事，更新后推新版本", sub.topics, enabled = caps.records) {
+                edit(sub.copy(topics = it)) }
+            RowDivider()
+            ContentRow(SettingsGlyph.Search, PushTints.things, "物品", "东西放在哪，有变化就更新", sub.things, enabled = caps.records) {
+                edit(sub.copy(things = it)) }
+        }
+        if (!caps.records) Note("这个通道只能发短消息，推不了整理结果、原话、专题和物品；要推这些，用邮件、文件夹、Notion 或自定义接口。")
         SubLabel2("每日数据")
         Group {
             ContentRow(SettingsGlyph.Pin, PushTints.place, "每日足迹", "去过哪、各待多久", sub.footprint) { edit(sub.copy(footprint = it)) }
@@ -611,6 +624,11 @@ internal fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, f
             ContentRow(SettingsGlyph.Device, PushTints.screen, "每日屏幕时间",
                 if (stEnabled) "用了哪些 App、各用多久" + if (format == PushFormat.Json) "，另附完整时间线" else "" else "先在“设置 → 屏幕时间”里打开",
                 sub.screenTime, enabled = stEnabled) { edit(sub.copy(screenTime = it)) }
+            RowDivider()
+            val sleepEnabled = nightOn || sub.sleep
+            ContentRow(SettingsGlyph.Moon, PushTints.sleep, "每晚睡眠",
+                if (!sleepEnabled) "先在“设置 → 夜间睡眠”里打开" else if (caps.records) "几点睡、睡了多久、醒了几次、打鼾" else "睡了多久、醒了几次，一条短消息",
+                sub.sleep, enabled = sleepEnabled) { edit(sub.copy(sleep = it)) }
         }
         if (sub.footprint || sub.screenTime) Note("位置和 App 使用记录会推到这个通道，注意保管。", c.warning)
         if (caps.audio) {
@@ -631,7 +649,7 @@ internal fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, f
         if (sub.dailyReview || sub.weeklyReview || sub.skillCards) add("回顾和卡片")
         if (sub.reminders) add("提醒")
     }
-    val anyTimed = timed.isNotEmpty() || (docs && (sub.records.isNotEmpty() || sub.lines != LinesMode.Off)) || sub.footprint || sub.screenTime ||
+    val anyTimed = timed.isNotEmpty() || (docs && (sub.records.isNotEmpty() || sub.lines != LinesMode.Off || sub.topics || sub.things)) || sub.footprint || sub.screenTime || sub.sleep ||
         sub.audio != app.resound.push.AudioPush.Off
     if (anyTimed) QuestionCard("什么时候推", "点一行改时间") {
         Group {
@@ -639,6 +657,9 @@ internal fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, f
             @Composable fun sep() { if (!first) RowDivider(); first = false }
             if (docs && sub.records.isNotEmpty()) { sep(); ValueRow("整理结果", timingText(sub.recordsTiming), strong = true) { onOpen(PushDetail.RecordsTime) } }
             if (docs && sub.lines != LinesMode.Off) { sep(); ValueRow("原话", timingText(sub.linesTiming), strong = true) { onOpen(PushDetail.LinesTime) } }
+            if (docs && sub.topics) { sep(); ValueRow("专题", timingText(sub.topicsTiming), strong = true) { onOpen(PushDetail.TopicsTime) } }
+            if (docs && sub.things) { sep(); ValueRow("物品", timingText(sub.thingsTiming), strong = true) { onOpen(PushDetail.ThingsTime) } }
+            if (sub.sleep) { sep(); ValueRow("每晚睡眠", sub.sleepAt?.let { "每天 ${hm(it)} 推昨晚" } ?: "整理完就推", strong = true) { onOpen(PushDetail.SleepTime) } }
             if (sub.footprint) { sep(); ValueRow("每日足迹", "每天 ${hm(sub.footprintAt)}", strong = true) { pickTime = "footprint" } }
             if (sub.screenTime) { sep(); ValueRow("每日屏幕时间", "每天 ${hm(sub.screenTimeAt)}", strong = true) { pickTime = "screen" } }
             if (sub.audio != app.resound.push.AudioPush.Off) { sep(); ValueRow("录音", audioWhen(sub, kind), strong = true) { onOpen(PushDetail.Audio) } }
@@ -652,11 +673,12 @@ internal fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, f
     }
 
     val hasDocs = caps.records && (sub.records.isNotEmpty() || sub.lines != LinesMode.Off)
+    val hasUpdatable = caps.records && (sub.records.isNotEmpty() || sub.lines != LinesMode.Off || sub.topics || sub.things)
     // ③ 邮件、Telegram：推当天的或有变化就推时，推过的日子还会变
     val messageKind = kind == PushKind.Email || kind == PushKind.Telegram
-    val revisable = listOfNotNull(sub.recordsTiming.takeIf { sub.records.isNotEmpty() }, sub.linesTiming.takeIf { sub.lines != LinesMode.Off })
+    val revisable = sub.topics || sub.things || listOfNotNull(sub.recordsTiming.takeIf { sub.records.isNotEmpty() }, sub.linesTiming.takeIf { sub.lines != LinesMode.Off })
         .any { it is app.resound.push.PushTiming.OnChange || it is app.resound.push.PushTiming.Today }
-    if (hasDocs && messageKind && revisable) QuestionCard("推过的又改了，怎么发", "同一天后来又整理出新内容、或改了已推过的条目时") {
+    if (hasUpdatable && messageKind && revisable) QuestionCard("推过的又改了，怎么发", "同一天后来又整理出新内容、或改了已推过的条目时") {
         Group {
             CheckRow("只发改了什么", "新增、修改、删除了哪几条，消息短", sub.messageUpdate == app.resound.push.MessageUpdate.OnlyChanges) {
                 edit(sub.copy(messageUpdate = app.resound.push.MessageUpdate.OnlyChanges)) }
@@ -698,7 +720,8 @@ internal fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, f
 
 /** 推送设置的二级页 */
 internal enum class PushDetail(val title: String) {
-    Records("整理结果"), Lines("原话"), Audio("录音"), RecordsTime("整理结果什么时候推"), LinesTime("原话什么时候推")
+    Records("整理结果"), Lines("原话"), Audio("录音"), RecordsTime("整理结果什么时候推"), LinesTime("原话什么时候推"),
+    TopicsTime("专题什么时候推"), ThingsTime("物品什么时候推"), SleepTime("睡眠什么时候推")
 }
 
 /** 二级页内容：在通道面板里替换整页，右上“完成”回到上一级 */
@@ -737,13 +760,18 @@ internal fun SubscriptionDetail(d: PushDetail, sub: PushSubscription, kind: Push
         PushDetail.RecordsTime -> QuestionCard("什么时候推") { TimingChoices(sub.recordsTiming, kind) { edit(sub.copy(recordsTiming = it)) } }
         PushDetail.LinesTime -> QuestionCard("什么时候推") { TimingChoices(sub.linesTiming, kind) { edit(sub.copy(linesTiming = it)) } }
         PushDetail.Audio -> AudioDetail(sub, kind) { edit(it) }
+        PushDetail.TopicsTime -> QuestionCard("什么时候推", "专题更新后推这个专题的新版本") {
+            TimingChoices(sub.topicsTiming, kind, allowYesterday = false) { edit(sub.copy(topicsTiming = it)) } }
+        PushDetail.ThingsTime -> QuestionCard("什么时候推", "物品新增、换了位置或删掉时") {
+            TimingChoices(sub.thingsTiming, kind, allowYesterday = false) { edit(sub.copy(thingsTiming = it)) } }
+        PushDetail.SleepTime -> QuestionCard("什么时候推") { SleepTiming(sub.sleepAt) { edit(sub.copy(sleepAt = it)) } }
     }
 }
 
 private object PushTints {
     val daily = Color(0xFFE0A030); val weekly = Color(0xFF7C5CC4); val skills = Color(0xFF5B5BD6); val remind = Color(0xFFE06A50)
     val records = Color(0xFFF07B2E); val lines = Color(0xFF3B82C4); val place = Color(0xFFC9643A); val screen = Color(0xFFB07048)
-    val audio = Color(0xFF34A853)
+    val audio = Color(0xFF34A853); val sleep = Color(0xFF6E6AD8); val topics = Color(0xFF2F9E8F); val things = Color(0xFF8A7A6A)
 }
 
 /** 一张问题卡：大标题是问题本身，下面一句小字，再是内容 */
@@ -875,7 +903,7 @@ private fun weekdayText(days: Set<Int>) = if (days.isEmpty() || days.size == 7) 
 
 /** 整理结果、原话的“什么时候推”：四档单选，选中的下面接着它自己的时间设置 */
 @Composable
-private fun TimingChoices(t: app.resound.push.PushTiming, kind: PushKind, onChange: (app.resound.push.PushTiming) -> Unit) {
+private fun TimingChoices(t: app.resound.push.PushTiming, kind: PushKind, allowYesterday: Boolean = true, onChange: (app.resound.push.PushTiming) -> Unit) {
     val c = Rs.colors
     var picking by remember { mutableStateOf<Int?>(null) }   // 正在改第几个时间；-1 表示新加一个
     Group {
@@ -884,9 +912,11 @@ private fun TimingChoices(t: app.resound.push.PushTiming, kind: PushKind, onChan
         RowDivider(16.dp)
         CheckRow("每天定时，推当天的", "到你设的时间，推当天到那时为止的内容", t is app.resound.push.PushTiming.Today) {
             if (t !is app.resound.push.PushTiming.Today) onChange(app.resound.push.PushTiming.Today(listOf(22 * 60))) }
+        if (allowYesterday) {
         RowDivider(16.dp)
         CheckRow("每天一次，推前一天的完整内容", "等前一天都整理完再推；推过就不再改", t is app.resound.push.PushTiming.Yesterday) {
             if (t !is app.resound.push.PushTiming.Yesterday) onChange(app.resound.push.PushTiming.Yesterday(8 * 60)) }
+        }
         RowDivider(16.dp)
         CheckRow("只手动推", "只在点“现在推一次”时推", t == app.resound.push.PushTiming.Manual) { onChange(app.resound.push.PushTiming.Manual) }
     }
@@ -946,6 +976,28 @@ private fun TimingChoices(t: app.resound.push.PushTiming, kind: PushKind, onChan
             picking = null
         }
     }
+}
+
+/** 睡眠：整理完就推，或每天定时推昨晚 */
+@Composable
+private fun SleepTiming(at: Int?, onChange: (Int?) -> Unit) {
+    val c = Rs.colors
+    var picking by remember { mutableStateOf(false) }
+    Group {
+        CheckRow("整理完就推", "醒来后这一晚整理好就推，最快", at == null) { onChange(null) }
+        RowDivider(16.dp)
+        CheckRow("每天定时推昨晚的", "到点还没整理完的，整理完再补推", at != null) { if (at == null) onChange(9 * 60) }
+    }
+    if (at != null) Group {
+        Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).springClick { picking = true }.padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text("每天几点推", style = RsType.body, color = c.text, modifier = Modifier.weight(1f))
+            Text(hm(at), style = RsType.headline, color = c.accent)
+            Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary, modifier = Modifier.padding(start = 8.dp))
+        }
+    }
+    Note("只推整理好的夜晚；数据不全时会写明原因。")
+    if (picking && at != null) app.resound.ui.verify.WheelTimeSheet("每天几点推睡眠", at, onDismiss = { picking = false }) { onChange(it); picking = false }
 }
 
 /** 录音的细项 */

@@ -172,7 +172,7 @@ internal class PushTransport(private val client: OkHttpClient = OkHttpClient(), 
                     builder.url("$base/bot${values.getValue("token")}/sendDocument")
                     MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("chat_id", values.getValue("chatId"))
                         .addFormDataPart("caption", truncate(message.body, 1000))
-                        .addFormDataPart("document", "记忆-${message.memory.getString("date")}.md", message.memory.getString("markdown").toRequestBody(
+                        .addFormDataPart("document", message.memory.optString("fileName").ifBlank { "记忆-${message.memory.getString("date")}.md" }, message.memory.getString("markdown").toRequestBody(
                             "text/markdown; charset=utf-8".toMediaType())).build()
                 } else {
                     builder.url("$base/bot${values.getValue("token")}/sendMessage")

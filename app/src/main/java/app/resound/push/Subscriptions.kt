@@ -11,8 +11,8 @@ internal object Subscriptions {
     fun topics(s: PushSubscription) = SubscriptionRules.topics(s)
     fun tighten(s: PushSubscription, c: PushCapabilities) = SubscriptionRules.tighten(s, c)
     fun json(s: PushSubscription, includeLegacyContent: Boolean = false) = JSONObject(SubscriptionJson.encode(s, includeLegacyContent).toString())
-    fun read(j: JSONObject, kind: PushKind? = null) =
-        SubscriptionJson.read(SharedJson.parseToJsonElement(j.toString()) as kotlinx.serialization.json.JsonObject, kind)
+    fun read(j: JSONObject, kind: PushKind? = null, legacySleep: Boolean = false) =
+        SubscriptionJson.read(SharedJson.parseToJsonElement(j.toString()) as kotlinx.serialization.json.JsonObject, kind, legacySleep)
     fun nextSchedule(t: RecordTrigger.Schedule, after: ZonedDateTime): Long =
         SubscriptionRules.nextSchedule(t, after.toInstant().toEpochMilli(), after.zone.id)
     fun changeAt(t: RecordTrigger, last: Long?, now: Long) = SubscriptionRules.changeAt(t, last, now)

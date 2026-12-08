@@ -64,6 +64,8 @@ internal fun AndroidPushChannels.attachSubscriptions(context: Context, database:
     linkedCredentials = backup::pushCredentials
     linkedAccount = backup.state.map { if (it.hasPassword) it.account else null }.distinctUntilChanged()
     subscriptions.attachPublicationSources(database)
+    val additional = AdditionalPushSources(database)
+    subscriptions.additionalSources = additional
     subscriptions.reminderSettings = { AppGraph.memory.appointmentReminders.value }
     phoneReminders = PhoneReminders(context.getSharedPreferences("phone-reminders", Context.MODE_PRIVATE),
         requireNotNull(subscriptions.reminderSource), subscriptions.reminderSettings, LocalNotifier(context), { at, continuation -> schedulePhoneReminder(context, at, continuation) },
@@ -76,6 +78,7 @@ internal fun AndroidPushChannels.attachSubscriptions(context: Context, database:
         }
     }
     scope.launch(Dispatchers.IO) {
+        additional.journal.initialize()
         restoreSubscriptions()
         observeRecordPush(database)
     }
@@ -84,12 +87,14 @@ internal fun AndroidPushChannels.attachSubscriptions(context: Context, database:
 @OptIn(FlowPreview::class)
 internal suspend fun AndroidPushChannels.observeRecordPush(database: CaptureDatabase) {
     val records = database.invalidationTracker.createFlow("memory_events", "memory_items", "transcript_lines",
-        "skill_cards", "reviews", emitInitialState = true)
+        "skill_cards", "reviews", "nights", "night_weeks", "topics", "topic_spans", "topic_marks",
+        "things", "thing_records", emitInitialState = true)
     // 提醒只看事件和待办；每句新转写都会改 transcript_lines，录音时约每分钟一次，
     // 旧做法每次都把全部历史读两遍来算提醒。原话变了只需让推送按计划更新。
     val reminderTables = database.invalidationTracker.createFlow("memory_events", "memory_items", "folder_recordings",
         emitInitialState = true)
     val changes = java.util.concurrent.atomic.AtomicReference(emptySet<String>())
+    val observed = mutableMapOf<String, Long>()
     merge(records, reminderTables, privacyChanges.receiveAsFlow().map { setOf("folder_recordings") })
         .onEach { tables -> changes.updateAndGet { it + tables } }.debounce(1000).collect {
             val tables = changes.getAndSet(emptySet())
@@ -99,6 +104,25 @@ internal suspend fun AndroidPushChannels.observeRecordPush(database: CaptureData
                 if ("transcript_lines" in tables || tables.any { it == "memory_events" || it == "folder_recordings" }) add(PushContent.Lines)
             }
             recordsChanged(refresh, contents)
+            val candidates = buildSet {
+                if ("nights" in tables) add("Sleep")
+                if ("night_weeks" in tables) add("Weeks")
+                if (tables.any { it in setOf("topics", "topic_spans", "topic_marks", "memory_events", "skill_cards") }) add("Topics")
+                if ("things" in tables || "thing_records" in tables) add("Things")
+            }
+            val active = channels.value.filter { it.enabled }
+            val enabled = active.flatMapTo(mutableSetOf()) { SubscriptionRules.contents(it.subscription) }
+            val watch = candidates.filterTo(mutableSetOf()) { key ->
+                (if (key == "Weeks") PushContent.Sleep else PushContent.valueOf(key)) in enabled
+            }
+            val journal = subscriptions.additionalSources?.journal
+            if (watch.isNotEmpty() && journal != null) {
+                val additional = journal.revisions(watch).mapNotNullTo(mutableSetOf()) { (key, revision) ->
+                    if ((observed.put(key, revision) ?: 0L) == revision) null
+                    else if (key == "Weeks") PushContent.Sleep else PushContent.valueOf(key)
+                }
+                if (additional.isNotEmpty()) active.forEach { subscriptions.additionalChanged(it, additional) }
+            }
             val summaries = buildSet {
                 if ("reviews" in tables) addAll(setOf(PushContent.DailyReview, PushContent.WeeklyReview))
                 if ("skill_cards" in tables || "folder_recordings" in tables) add(PushContent.SkillCards)

@@ -26,19 +26,10 @@ internal suspend fun loadDayThread(database: CaptureDatabase, date: LocalDate, t
     val calls = if (frozen) emptyList() else database.imports().day(start, end).first().filter { it.row.kind == "Call" }
     val callEvents = calls.flatMap { database.imports().lines(it.row.id).mapNotNull { line -> line.eventId } }.toSet()
     val events = timeline.map { ThreadEvent(it.id, it.startAt, it.endAt, it.title, it.place, org.json.JSONArray(it.peopleJson).strings(), it.scene, it.id in callEvents) }
-    val night = publishedNight(date, zones)
     return DayThreadSource(ThreadInput(day, start, end,
         // 与首页 CaptureStatsQueries.dayStats 相同：每个录音段在当天的交集总和。
         segments.sumOf { (minOf(end, it.endAt) - maxOf(start, it.startAt)).coerceAtLeast(0) }, events,
         if (!frozen && subscription.footprint) AppGraph.situation.dayStays(start, end) else emptyList(),
         screen.sessions, if (!frozen && subscription.screenTime) screen.devicePlayback else emptyList(), gaps,
-        subscription.footprint, subscription.screenTime, night), segments.map { it.id }.toSet(), segments.associate { it.id to RecordingSpan(it.startAt, it.endAt) })
-}
-
-internal suspend fun publishedNight(date: LocalDate, zones: ZoneHistory): app.resound.night.NightThread? {
-    if (!AppGraph.isNightReady) return null
-    val owner = AppGraph.night as? app.resound.night.AndroidNight ?: return null
-    val row = owner.store.dao.onDate(date.toString()) ?: return null
-    val detail = owner.store.detail(row.id) ?: return null
-    return app.resound.night.NightThreads.build(detail, owner.settings.value, zones)
+        subscription.footprint, subscription.screenTime), segments.map { it.id }.toSet(), segments.associate { it.id to RecordingSpan(it.startAt, it.endAt) })
 }

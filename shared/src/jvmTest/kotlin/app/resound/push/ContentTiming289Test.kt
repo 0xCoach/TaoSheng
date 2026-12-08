@@ -61,4 +61,26 @@ class ContentTiming289Test {
             }
         }
     }
+
+    @Test fun additionalContentRoundTripsAndOldRowsDefaultOff() {
+        val s = PushSubscription.defaults(PushKind.Webhook).copy(
+            sleep = true, sleepAt = 540, topics = true, topicsTiming = PushTiming.Today(listOf(720), setOf(1, 5)),
+            things = true, thingsTiming = PushTiming.Manual)
+        val json = SubscriptionJson.encode(s)
+        val restored = SubscriptionJson.read(json, PushKind.Webhook)
+        assertEquals(s, restored)
+        val old = kotlinx.serialization.json.JsonObject(json.filterKeys {
+            it !in setOf("sleep", "sleepAt", "topics", "topicsTiming", "things", "thingsTiming")
+        })
+        val restoredOld = SubscriptionJson.read(old, PushKind.Webhook)
+        assertFalse(restoredOld.sleep || restoredOld.topics || restoredOld.things)
+        assertNull(restoredOld.sleepAt)
+        assertEquals(PushTiming.OnChange(30), restoredOld.thingsTiming)
+        for (kind in PushKind.entries) {
+            val defaults = PushSubscription.defaults(kind)
+            assertFalse(defaults.sleep || defaults.topics || defaults.things)
+        }
+        val yesterday = s.copy(thingsTiming = PushTiming.Yesterday(420))
+        assertEquals(PushTiming.Today(listOf(420)), SubscriptionJson.read(SubscriptionJson.encode(yesterday), PushKind.Webhook).thingsTiming)
+    }
 }

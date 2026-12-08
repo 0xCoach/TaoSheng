@@ -40,15 +40,15 @@ internal class PublishedDays(
         Input(selected, selected.documentEvents(subscription).filter { zones.documentDate(it.startAt) == date })
     }
 
-    suspend fun load(date: LocalDate, thread: String? = null, reminders: List<String> = emptyList()): PublishedDay? {
+    suspend fun load(date: LocalDate, thread: String? = null, reminders: List<String> = emptyList(), sleep: String? = null): PublishedDay? {
         val (selected, timeline) = input(date)
         val hasDaily = date in folder.dates(selected, subscription)
         val weekly = selected.reviews.filter { it.type != "daily" && it.startDate == date.toString() }
-        val night = if (thread == null && date == today && subscription.summaries) publishedNight(date, zones)?.markdown else null
-        if (!hasDaily && weekly.isEmpty() && thread == null && night == null && reminders.isEmpty()) return null
+        if (!hasDaily && weekly.isEmpty() && thread == null && sleep == null && reminders.isEmpty()) return null
         val files = folder.render(date, selected, subscription, timeline)
         var markdown = files.getValue(MemoryFolder.dailyPath(date))
-        if (thread != null || night != null) markdown = replaceDayThread(markdown, thread ?: night)
+        if (thread != null) markdown = replaceDayThread(markdown, thread)
+        if (sleep != null) markdown = withSleepSection(markdown, sleep)
         if (reminders.isNotEmpty()) markdown += "\n<!-- resound:reminders -->\n## 提醒\n" + reminders.joinToString("\n") { "- $it" } + "\n"
         val week = if (weekly.isEmpty()) null else folder.weekly(weekly).getValue(MemoryFolder.weekPath(date))
         val records = RecordDelta.selectedRecords(selected, subscription, timeline).filterValues { row ->

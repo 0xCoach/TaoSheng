@@ -23,7 +23,13 @@ internal class WebDavRateLimit(val until: Long = 0, val server: Boolean = false)
 internal fun backupError(e: Exception): BackupFailure = when (e) {
     is BackupFailure -> e
     is IOException -> BackupFailure("网络不通", true)
-    else -> BackupFailure("备份处理失败，请重试")
+    else -> {
+        // 只记异常类别和本 App 内最近的代码位置，不记 message，便于从问题记录定位。
+        val frame = e.stackTrace.firstOrNull { it.className.startsWith("app.resound") }
+        val site = frame?.let { "${it.fileName}:${it.lineNumber}" } ?: "backup/WebDavClient.kt:backupError"
+        FailureNotes.record(site, e)
+        BackupFailure("备份处理失败（${e::class.java.simpleName}），请重试")
+    }
 }
 
 /** 不跟随重定向，防止认证头和备份被送往其他地址。所有路径由单个 segment 编码。 */

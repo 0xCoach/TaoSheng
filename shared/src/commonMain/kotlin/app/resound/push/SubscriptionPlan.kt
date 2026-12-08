@@ -5,10 +5,40 @@ import app.resound.platform.ZoneProvider
 
 /** 键值持久化由适配层原子提交；null 表示删除。时刻为 Unix 毫秒。 */
 object SubscriptionPlan {
-    val deadlines = listOf("scheduleAt", "fullAt", "changeAt", "summaryAt", "batchAt", "reminderAt")
+    val timedContents = listOf(PushContent.Records, PushContent.Lines)
+    val summaries = setOf(PushContent.DailyReview, PushContent.WeeklyReview, PushContent.SkillCards)
+    fun contentKey(content: PushContent) = "content-${content.name}-at"
+    fun lastKey(content: PushContent) = "content-${content.name}-last"
+    val deadlines = listOf("scheduleAt", "fullAt", "changeAt", "summaryAt", "batchAt", "reminderAt") + timedContents.map(::contentKey)
+    val history = listOf("lastRecordsAt", "lastSummaryAt") + timedContents.map(::lastKey)
     fun deadline(values: Map<String, Long>) = deadlines.mapNotNull { values[it]?.takeIf { at -> at > 0 } }.minOrNull()
     fun hasRecords(s: PushSubscription) = s.records.isNotEmpty() || s.lines != LinesMode.Off
     fun configure(s: PushSubscription, fresh: Boolean, values: Map<String, Long>, now: NowMillis, zone: ZoneProvider): Map<String, Long?> = buildMap {
+        if (!s.legacyTiming) {
+            val at = now.now()
+            val zoneId = zone.zoneId()
+            for (content in timedContents) {
+                val key = contentKey(content)
+                val t = SubscriptionRules.timing(s, content)
+                if (fresh || key !in values) put(key, when (t) {
+                    is PushTiming.OnChange -> if (fresh) onChangeAt(t, values[lastKey(content)], at) else null
+                    null, PushTiming.Manual -> null
+                    is PushTiming.Yesterday -> values["scheduleAt"]?.takeUnless { fresh }?.let {
+                        SubscriptionRules.atOnLocalDay(it, t.at, zoneId)
+                    } ?: next(t, at, zoneId)
+                    is PushTiming.Today -> next(t, at, zoneId)
+                })
+            }
+            put("scheduleAt", null); put("changeAt", null)
+            if (fresh) {
+                put("summaryAt", null)
+                put("reminderAt", at.takeIf { s.reminders })
+            }
+            val full = s.fullCheckAt
+            if (!s.incremental || full == null || !hasLiveSchedule(s)) put("fullAt", null)
+            else if (fresh || "fullAt" !in values) put("fullAt", next(PushTiming.Today(listOf(full)), at, zoneId))
+            return@buildMap
+        }
         val trigger = s.trigger
         val fullCheckAt = s.fullCheckAt
         if (fresh || "scheduleAt" !in values) {
@@ -27,13 +57,25 @@ object SubscriptionPlan {
     }
     /** 卡 210：文档类通道（同步文件夹、Notion）的摘要也按间隔合并，不再每出一张卡就连一次云端；
      * “有新内容就推”用它的间隔，其他方式至少隔 15 分钟 */
-    fun summaryGap(s: PushSubscription): Long = ((s.trigger as? RecordTrigger.OnChange)?.minGapMinutes ?: 15) * 60_000L
-    fun changed(s: PushSubscription, summary: Boolean, values: Map<String, Long>, running: () -> Boolean, now: NowMillis): Map<String, Long?> = buildMap {
-        if (summary && s.summaries) {
-            val last = maxOf(values["lastRecordsAt"] ?: 0L, values["lastSummaryAt"] ?: 0L)
+    fun summaryGap(s: PushSubscription): Long {
+        val gap = if (s.legacyTiming) (s.trigger as? RecordTrigger.OnChange)?.minGapMinutes
+        else timedContents.mapNotNull { (SubscriptionRules.timing(s, it) as? PushTiming.OnChange)?.minGapMinutes }.minOrNull()
+        return (gap ?: 15) * 60_000L
+    }
+    fun changed(s: PushSubscription, summary: Boolean, values: Map<String, Long>, running: () -> Boolean, now: NowMillis,
+        contents: Set<PushContent> = timedContents.toSet()): Map<String, Long?> = buildMap {
+        if (summary) {
+            if (!(if (s.legacyTiming) s.summaries else SubscriptionRules.hasSummaries(s))) return@buildMap
+            val last = history.maxOf { values[it] ?: 0L }
             val at = maxOf(now.now(), last + summaryGap(s))
             // 已经排着的不往后推；正在跑时排到这次之后
             if (running() || "summaryAt" !in values) put("summaryAt", if (running()) maxOf(now.now() + 1, at) else at)
+        }
+        else if (!s.legacyTiming) for (content in timedContents.filter { it in contents }) {
+            val key = contentKey(content)
+            val t = SubscriptionRules.timing(s, content) as? PushTiming.OnChange ?: continue
+            val at = onChangeAt(t, values[lastKey(content)], now.now())
+            if (running() || key !in values) put(key, if (running()) maxOf(now.now() + 1, at) else at)
         }
         else if (hasRecords(s)) SubscriptionRules.changeAt(s.trigger, values["lastRecordsAt"]?.takeIf { it > 0 }, now.now())?.let { at ->
             if (running() || "changeAt" !in values) put("changeAt", if (running()) maxOf(now.now() + 1, at) else at)
@@ -55,4 +97,18 @@ object SubscriptionPlan {
         s.fullCheckAt?.let { full -> if (due["fullAt"]?.let { it > 0 && it <= started } == true)
             put("fullAt", SubscriptionRules.nextSchedule(RecordTrigger.Schedule(listOf(full)), now.now(), zone.zoneId())) }
     }
+
+    fun hasLiveSchedule(s: PushSubscription) = timedContents.any {
+        val t = SubscriptionRules.timing(s, it)
+        t is PushTiming.OnChange || t is PushTiming.Today
+    }
+
+    fun next(t: PushTiming, after: Long, zone: String): Long? = when (t) {
+        is PushTiming.Today -> SubscriptionRules.nextSchedule(RecordTrigger.Schedule(t.times, t.weekdays), after, zone)
+        is PushTiming.Yesterday -> SubscriptionRules.nextSchedule(RecordTrigger.Schedule(listOf(t.at)), after, zone)
+        else -> null
+    }
+
+    fun onChangeAt(t: PushTiming.OnChange, last: Long?, now: Long): Long =
+        maxOf(now, (last ?: 0L) + t.minGapMinutes * 60_000L)
 }

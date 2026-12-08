@@ -5,11 +5,12 @@ import app.resound.diagnostics.FailureNotes
 import kotlinx.serialization.json.*
 
 object SubscriptionJson {
-    fun encode(s: PushSubscription): JsonObject = buildJsonObject {
-        put("summaries", s.summaries); put("reminders", s.reminders)
+    fun encode(s: PushSubscription, includeLegacyContent: Boolean = false): JsonObject = buildJsonObject {
+        val firstTiming = if (s.records.isNotEmpty()) s.recordsTiming else s.linesTiming
+        put("summaries", if (s.legacyTiming) s.summaries else SubscriptionRules.hasSummaries(s)); put("reminders", s.reminders)
         put("records", JsonArray(s.records.sortedBy { it.ordinal }.map { JsonPrimitive(it.name) })); put("lines", s.lines.name)
         put("trigger", buildJsonObject {
-            when (val t = s.trigger) {
+            when (val t = if (s.legacyTiming) s.trigger else SubscriptionRules.legacyTrigger(firstTiming)) {
                 is RecordTrigger.OnChange -> { put("type", "change"); put("gap", t.minGapMinutes) }
                 is RecordTrigger.Schedule -> {
                     put("type", "schedule"); put("times", JsonArray(t.times.distinct().sorted().map(::JsonPrimitive)))
@@ -26,15 +27,38 @@ object SubscriptionJson {
         put("audio", s.audio.name); put("audioWithText", s.audioWithText); put("audioWifiOnly", s.audioWifiOnly)
         put("footprint", s.footprint); put("footprintAt", s.footprintAt)
         put("screenTime", s.screenTime); put("screenTimeAt", s.screenTimeAt)
+        if (!s.legacyTiming || includeLegacyContent) {
+            put("legacyTiming", s.legacyTiming)
+            put("dailyReview", if (s.legacyTiming) s.summaries else s.dailyReview)
+            put("weeklyReview", if (s.legacyTiming) s.summaries else s.weeklyReview)
+            put("skillCards", if (s.legacyTiming) s.summaries else s.skillCards)
+            put("recordsTiming", encodeTiming(if (s.legacyTiming) SubscriptionRules.timing(s.trigger) else s.recordsTiming))
+            put("linesTiming", encodeTiming(if (s.legacyTiming) SubscriptionRules.timing(s.trigger) else s.linesTiming))
+            put("messageUpdate", (if (!s.legacyTiming) s.messageUpdate
+                else if (s.incremental) MessageUpdate.OnlyChanges else MessageUpdate.WholeDay).name)
+            if (s.migratedYesterday) put("migratedYesterday", true)
+        }
     }
-    fun read(j: JsonObject): PushSubscription {
+    private fun encodeTiming(t: PushTiming): JsonObject = buildJsonObject {
+        when (t) {
+            is PushTiming.OnChange -> { put("type", "change"); put("gap", t.minGapMinutes) }
+            is PushTiming.Today -> {
+                put("type", "today"); put("times", JsonArray(t.times.distinct().sorted().map(::JsonPrimitive)))
+                put("weekdays", JsonArray(t.weekdays.sorted().map(::JsonPrimitive)))
+            }
+            is PushTiming.Yesterday -> { put("type", "yesterday"); put("at", t.at) }
+            PushTiming.Manual -> put("type", "manual")
+        }
+    }
+
+    fun read(j: JsonObject, kind: PushKind? = null): PushSubscription {
         fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
         fun JsonObject.flag(key: String, default: Boolean? = null): Boolean = when (val value = get(key)?.jsonPrimitive?.content?.lowercase()) {
             "true" -> true; "false" -> false; else -> default ?: error("Invalid boolean: $key ($value)")
         }
         fun JsonObject.number(key: String): Int? = get(key)?.takeUnless { it == JsonNull }?.jsonPrimitive?.content?.let { it.toIntOrNull() ?: it.toDouble().toInt() }
         val t = j.getValue("trigger").jsonObject
-        return PushSubscription(j.flag("summaries"), j.flag("reminders"),
+        val legacy = PushSubscription(j.flag("summaries"), j.flag("reminders"),
             j.getValue("records").jsonArray.map { RecordKind.valueOf(it.jsonPrimitive.content) }.toSet(), LinesMode.valueOf(j.text("lines")),
             when (t.text("type")) {
                 "change" -> RecordTrigger.OnChange(t.number("gap") ?: error("Missing gap"))
@@ -55,5 +79,33 @@ object SubscriptionJson {
             screenTime = j.flag("screenTime", false), screenTimeAt = (runCatching { j.number("screenTimeAt") }.onFailure {
                 FailureNotes.record("push/SubscriptionJson.kt:screenTimeAt", it)
             }.getOrNull() ?: 22 * 60).coerceIn(0, 1439))
+        fun timing(key: String, default: PushTiming): PushTiming {
+            val value = j[key] as? JsonObject ?: return default
+            fun numbers(field: String) = value.getValue(field).jsonArray.map { it.jsonPrimitive.content.toInt() }
+            return when (value.text("type")) {
+                "change" -> PushTiming.OnChange(value.number("gap") ?: error("Missing gap"))
+                "today" -> PushTiming.Today(numbers("times"), numbers("weekdays").toSet())
+                "yesterday" -> PushTiming.Yesterday(value.number("at") ?: error("Missing at"))
+                "manual" -> PushTiming.Manual
+                else -> default
+            }
+        }
+        if ("recordsTiming" in j || "linesTiming" in j) return legacy.copy(
+            dailyReview = j.flag("dailyReview", legacy.summaries),
+            weeklyReview = j.flag("weeklyReview", legacy.summaries),
+            skillCards = j.flag("skillCards", legacy.summaries),
+            recordsTiming = timing("recordsTiming", legacy.recordsTiming),
+            linesTiming = timing("linesTiming", legacy.linesTiming),
+            messageUpdate = MessageUpdate.entries.find { it.name == j["messageUpdate"]?.jsonPrimitive?.content } ?: legacy.messageUpdate,
+            legacyTiming = j.flag("legacyTiming", false),
+            migratedYesterday = j.flag("migratedYesterday", false),
+        )
+        val schedule = legacy.trigger as? RecordTrigger.Schedule
+        val yesterday = schedule?.times?.firstOrNull()?.takeIf {
+            legacy.rangeDays == 1 && kind in setOf(PushKind.Email, PushKind.Telegram)
+        }?.let(PushTiming::Yesterday)
+        return if (yesterday == null) legacy else legacy.copy(
+            rangeDays = null, recordsTiming = yesterday, linesTiming = yesterday, legacyTiming = false, migratedYesterday = true,
+        )
     }
 }

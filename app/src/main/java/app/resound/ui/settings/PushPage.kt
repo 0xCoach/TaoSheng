@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -179,7 +180,7 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
     val values = remember { mutableStateMapOf<String, String>().apply { ch?.plainValues?.let { putAll(it) } } }
     var topics by remember { mutableStateOf(ch?.topics ?: setOf(PushTopic.DailyReview)) }
     var format by remember { mutableStateOf(ch?.format ?: PushFormat.Markdown) }
-    var sub by remember { mutableStateOf(ch?.subscription ?: PushSubscription.PhoneNotice) }
+    var sub by remember { mutableStateOf(ch?.subscription ?: PushSubscription.defaults(PushKind.PushPlus)) }
     var linked by remember { mutableStateOf(ch?.useLinkedNutstore ?: true) }
     val linkedAccount by repo.linkedNutstoreAccount.collectAsStateWithLifecycle(initialValue = null)
     // 卡 114：借用的是数据备份里选的那种云端存储（坚果云 / WebDAV / S3），显示它的名字和地址，不显示密钥 ID
@@ -193,7 +194,17 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
     var confirmRebuild by remember { mutableStateOf(false) }
     val fields = remember(kind) { repo.fields(kind) }
 
-    RsSheet(if (ch == null) "添加推送通道" else ch.name, ch?.summary, onDismiss = onDismiss, fixedHeight = true) {
+    var detail by remember { mutableStateOf<PushDetail?>(null) }
+    val sheetScroll = androidx.compose.foundation.rememberScrollState()
+    var listScroll by remember { mutableStateOf(0) }
+    androidx.compose.runtime.LaunchedEffect(detail) { if (detail != null) sheetScroll.scrollTo(0) else sheetScroll.scrollTo(listScroll) }
+    RsSheet(detail?.title ?: if (ch == null) "添加推送通道" else ch.name, if (detail == null) ch?.summary else null, onDismiss = onDismiss, fixedHeight = true,
+        scrollState = sheetScroll,
+        trailing = detail?.let { { Pill("完成", filled = true) { detail = null } } }) {
+        val d = detail
+        if (d != null) {
+            SubscriptionDetail(d, sub, kind) { sub = it }
+        } else {
         if (ch == null) {
             KIND_GROUPS.forEach { (group, kinds) ->
                 Label(group)
@@ -205,8 +216,8 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
                                 // 名字没改过就跟着类型走，免得保存按钮因为没填名字一直是灰的
                                 if (ch == null && (name.isBlank() || name == shortName(kind))) name = shortName(k)
                                 kind = k; values.clear(); result = null; topics = topics intersect repo.topics(k)
-                                // 换通道时给一个合适的起点：文件夹类默认“给智能体用”，其余默认“手机通知”
-                                if (ch == null) sub = if (repo.capabilities(k).records) PushSubscription.ForAgents else PushSubscription.PhoneNotice
+                                // 卡 289：没有模板，换通道时按通道类型给默认值
+                                if (ch == null) sub = PushSubscription.defaults(k)
                                 if (ch == null && k == PushKind.MarkdownFolder) {
                                     if (values["folder"].isNullOrBlank()) values["folder"] = "Resound-Memory"
                                     if (values["url"].isNullOrBlank()) values["url"] = NUTSTORE_DAV
@@ -218,6 +229,7 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
                 }
             }
         }
+        if (ch != null) ChannelOverview(repo, ch, caps, busy) { busy = it.first; it.second?.let { r -> result = r } }
         Label("名字")
         Field(name, "例如：我的微信", secret = false) { name = it.take(20) }
         val folderKind = kind == PushKind.MarkdownFolder
@@ -241,7 +253,7 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
         if (kind == PushKind.Ima) Text("每天一篇笔记，同一天后来整理出的内容追加在后面。涛声里删掉的记录不会从 ima 笔记里消失，需要自己在 ima 里删。",
             style = RsType.caption, color = c.warning)
         val allowed = remember(kind) { repo.topics(kind) }
-        SubscriptionEditor(sub, caps, format, kind, isNew = ch == null) { sub = it }
+        SubscriptionEditor(sub, caps, format, kind, isNew = ch == null, onOpen = { listScroll = sheetScroll.value; detail = it }) { sub = it }
         if (caps.formats.size > 1) {
             Label("格式")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -293,7 +305,6 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
         if (ch != null) {
             // 推送状态 + 现在推一次 / 全部重新生成
             val st by remember(ch.id) { repo.status(ch.id) }.collectAsStateWithLifecycle(initialValue = null)
-            st?.let { s -> StatusLine(s) }
             if (caps.audio && ch.subscription.audio != app.resound.push.AudioPush.Off) {
                 val a by remember(ch.id) { repo.audioStatus(ch.id) }.collectAsStateWithLifecycle(initialValue = null)
                 a?.let { s ->
@@ -307,10 +318,6 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
                 }
             }
             if (caps.records && (ch.subscription.records.isNotEmpty() || ch.subscription.lines != LinesMode.Off)) {
-                ActionButton(if (st?.running == true) "正在推…" else "现在推一次", ActionKind.Secondary, enabled = !busy && st?.running != true) {
-                    busy = true; result = null
-                    scope.launch { result = repo.detached { repo.pushNow(ch.id) } ?: IN_BACKGROUND; busy = false }
-                }
                 if (caps.folder) ActionButton(if (confirmRebuild) "确定全部重新生成？再点一次" else "全部重新生成", ActionKind.Secondary, enabled = !busy && st?.running != true) {
                     if (!confirmRebuild) { confirmRebuild = true; return@ActionButton }
                     confirmRebuild = false; busy = true; result = null
@@ -331,6 +338,7 @@ private fun ChannelSheet(repo: PushChannels, ch: PushChannel?, onDismiss: () -> 
                     if (ch.subscription.audio != app.resound.push.AudioPush.Off) scope.launch { deleteLoss = runCatching { repo.audioOffPreview(ch.id) }.getOrNull() }
                 } else runCatching { repo.delete(ch.id) }.fold({ onDismiss() }) { result = Result.failure(it); confirmDelete = false }
             }
+        }
         }
     }
 }
@@ -447,22 +455,92 @@ private fun destinationName(ch: PushChannel): String = when (ch.kind) {
     else -> shortName(ch.kind)
 }
 
-/** 列表里一行概括订阅：如“摘要 · 提醒 · 整理结果 5 类 · 录音 + 逐字稿 · 有新内容就推 · 增量” */
+/** 列表里一行概括订阅：如“每日回顾 · 提醒 · 整理结果 每天 22:00 推前一天 · 足迹” */
 private fun subscriptionLine(s: PushSubscription): String = buildList {
-    if (s.summaries) add("摘要")
+    val reviews = listOfNotNull("每日回顾".takeIf { s.dailyReview }, "每周回顾".takeIf { s.weeklyReview }, "技能卡片".takeIf { s.skillCards })
+    if (reviews.size == 3) add("回顾与卡片") else addAll(reviews)
     if (s.reminders) add("提醒")
-    if (s.records.isNotEmpty()) add("整理结果 ${s.records.size} 类")
-    if (s.lines != LinesMode.Off) add("原话")
-    if (s.audio != app.resound.push.AudioPush.Off) add(if (s.audioText != app.resound.push.AudioText.None) "录音 + 逐字稿" else "录音")
-    if (s.records.isNotEmpty() || s.lines != LinesMode.Off) {
-        add(when (val t = s.trigger) {
-            is RecordTrigger.OnChange -> "有新内容就推"
-            is RecordTrigger.Schedule -> t.times.sorted().joinToString("、") { "%d:%02d".format(it / 60, it % 60) } + " 推"
-            RecordTrigger.Manual -> "只手动推"
-        })
-        add(if (s.incremental) "增量" else "全量")
-    }
+    if (s.records.isNotEmpty()) add("整理结果 " + timingText(s.recordsTiming))
+    if (s.lines != LinesMode.Off) add("原话 " + timingText(s.linesTiming))
+    if (s.footprint) add("足迹")
+    if (s.screenTime) add("屏幕时间")
+    if (s.audio != app.resound.push.AudioPush.Off) add("录音")
 }.ifEmpty { listOf("还没选推什么") }.joinToString(" · ")
+
+/**
+ * 卡 289：通道详情最上面——下一次推什么、上一次成功没有，现在推一次、看看推出去长什么样。
+ * 改了下面的设置要保存后才算数，这里显示的是已保存的设置。
+ */
+@Composable
+private fun ChannelOverview(repo: PushChannels, ch: PushChannel, caps: PushCapabilities, busy: Boolean, onBusy: (Pair<Boolean, Result<String>?>) -> Unit) {
+    val c = Rs.colors
+    val scope = rememberCoroutineScope()
+    val st by remember(ch.id) { repo.status(ch.id) }.collectAsStateWithLifecycle(initialValue = null)
+    val next = remember(ch.id, st?.lastPushAt, st?.running) { repo.nextPush(ch.id) }
+    var preview by remember { mutableStateOf<app.resound.push.PushPreview?>(null) }
+    var loadingPreview by remember { mutableStateOf(false) }
+    val last = st?.let { s -> when {
+        s.running -> "正在推送…"
+        s.lastError != null -> "没成功：${s.lastError}"
+        s.lastPushAt != null -> app.resound.ui.verify.formatStamp(s.lastPushAt!!) + (s.lastResult?.let { " · $it" } ?: "")
+        else -> "还没推过"
+    } } ?: "还没推过"
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Group {
+            ValueRow("下一次", next?.let { "${app.resound.ui.verify.formatUpcoming(it.at)} · ${contentNames(it.contents)}" } ?: "没有排着的推送")
+            RowDivider(16.dp)
+            Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("上一次", style = RsType.body, color = c.textSecondary)
+                Spacer(Modifier.width(12.dp))
+                Text(last, style = RsType.subhead, color = if (st?.lastError != null && st?.running != true) c.critical else c.textTertiary,
+                    modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill(if (st?.running == true) "正在推…" else "现在推一次", filled = true) {
+                if (busy || st?.running == true) return@Pill
+                onBusy(true to null)
+                scope.launch { onBusy(false to (repo.detached { repo.pushNow(ch.id) } ?: IN_BACKGROUND)) }
+            }
+            Pill(if (loadingPreview) "正在生成…" else if (preview != null) "收起样例" else "看看推出去长什么样", filled = false) {
+                if (preview != null) { preview = null; return@Pill }
+                if (loadingPreview) return@Pill
+                loadingPreview = true
+                scope.launch { preview = runCatching { repo.preview(ch.id) }.getOrElse { app.resound.push.PushPreview(error = "生成样例失败，请重试") }; loadingPreview = false }
+            }
+        }
+        preview?.let { p -> PreviewBox(p) }
+    }
+}
+
+@Composable
+private fun PreviewBox(p: app.resound.push.PushPreview) {
+    val c = Rs.colors
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(12.dp)).background(c.card).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("按现在的数据，推一次会推出：（只是预览，没有发送）", style = RsType.caption, color = c.textTertiary)
+        p.error?.let { Text(it, style = RsType.subhead, color = c.critical) }
+        if (p.files.isNotEmpty()) {
+            Text("文件", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textSecondary)
+            p.files.take(12).forEach { Text(it, style = RsType.caption, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            if (p.files.size > 12) Text("…共 ${p.files.size} 个", style = RsType.caption, color = c.textTertiary)
+        }
+        p.entries.forEach { e ->
+            Text(e.title, style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.text)
+            e.lines.take(8).forEach { Text(it, style = RsType.caption, color = c.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        }
+        if (p.error == null && p.files.isEmpty() && p.entries.isEmpty()) Text("现在没有要推的内容", style = RsType.subhead, color = c.textSecondary)
+    }
+}
+
+private fun contentNames(set: Set<app.resound.push.PushContent>): String = set.sortedBy { it.ordinal }.joinToString("、") {
+    when (it) {
+        app.resound.push.PushContent.Records -> "整理结果"; app.resound.push.PushContent.Lines -> "原话"
+        app.resound.push.PushContent.DailyReview -> "每日回顾"; app.resound.push.PushContent.WeeklyReview -> "每周回顾"
+        app.resound.push.PushContent.SkillCards -> "技能卡片"; app.resound.push.PushContent.Reminders -> "提醒"
+        app.resound.push.PushContent.Footprint -> "足迹"; app.resound.push.PushContent.ScreenTime -> "屏幕时间"
+    }
+}.ifEmpty { "内容" }
 
 @Composable
 private fun StatusLine(s: PushChannelStatus) {
@@ -480,191 +558,436 @@ private fun StatusLine(s: PushChannelStatus) {
 private fun hm(m: Int) = "%d:%02d".format(m / 60, m % 60)
 
 /**
- * 推送订阅：模板 → 推什么 → 整理结果什么时候推 → 增量还是全量 → 范围 → 文件夹布局。
- * 只显示这种通道能用的选项（caps）；所有默认值都能改，模板只是预先填好。
+ * 卡 289：推送设置分成几张卡片，每张回答一个问题——推什么、什么时候推、（改动怎么发 / 每次推多少）、推多久以前的、文件怎么放。
+ * 推什么只管开关；什么时候推把开着的内容逐行列出各自的时间，点一行改。细项进二级页（[PushDetail]），不在列表里展开。
+ * 没有模板：新建时按通道类型给默认值。
  */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, format: PushFormat, kind: PushKind, isNew: Boolean, onChange: (PushSubscription) -> Unit) {
+internal fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, format: PushFormat, kind: PushKind, isNew: Boolean,
+                                onOpen: (PushDetail) -> Unit = {}, onChange: (PushSubscription) -> Unit) {
     val c = Rs.colors
     val screenTimeOn = if (app.resound.AppGraph.isScreenTimeReady)
         app.resound.AppGraph.screenTimeSettings.enabled.collectAsStateWithLifecycle().value
     else false
-    // 一键模板
-    val templates = buildList {
-        add("手机通知" to PushSubscription.PhoneNotice)
-        if (caps.records) { add("给智能体用" to PushSubscription.ForAgents); add("完整归档" to PushSubscription.FullArchive) }
-        // 卡 214：不同通道推不同内容——空间小的只推文字，空间大的长期保留录音
-        if (caps.audio) { add("只推文字" to app.resound.push.PushTemplates.textOnly()); add("长期保留录音" to app.resound.push.PushTemplates.keepRecordings()) }
-    }
-    if (templates.size > 1) Block("一键模板", "选了再细调，所有设置都能改") {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            templates.forEach { (n, t) ->
-                val fixed = if (caps.incremental) t else t.copy(incremental = false, fullCheckAt = null)
-                Choice(n, sub == fixed) { onChange(fixed) }
+    // 用户自己改了时间，就不再沿用旧版的共用排程
+    fun edit(next: PushSubscription) = onChange(next.copy(legacyTiming = false))
+    var pickTime by remember { mutableStateOf<String?>(null) }
+
+    // ① 推什么
+    QuestionCard("推什么", "打开要推到这里的内容") {
+        SubLabel2("回顾与提醒")
+        Group {
+            ContentRow(SettingsGlyph.Sun, PushTints.daily, "每日回顾", null, sub.dailyReview) { edit(sub.copy(dailyReview = it)) }
+            RowDivider()
+            ContentRow(SettingsGlyph.Grid, PushTints.weekly, "每周回顾", null, sub.weeklyReview) { edit(sub.copy(weeklyReview = it)) }
+            RowDivider()
+            ContentRow(SettingsGlyph.Sparkle, PushTints.skills, "技能卡片", null, sub.skillCards) { edit(sub.copy(skillCards = it)) }
+            RowDivider()
+            ContentRow(SettingsGlyph.Clock, PushTints.remind, "待办提醒", "到期、标了重点 3 天没进展", sub.reminders) { edit(sub.copy(reminders = it)) }
+        }
+        SubLabel2("记录")
+        Group {
+            val recordsOn = sub.records.isNotEmpty()
+            ContentRow(SettingsGlyph.Lines, PushTints.records, "整理结果",
+                if (recordsOn && caps.records && sub.records.size < RecordKind.entries.size) "只推 " + sub.records.sortedBy { it.ordinal }.joinToString("、") { it.title }
+                else "时间线、待办、灵感、决定、重点",
+                recordsOn, enabled = caps.records, onOpen = { onOpen(PushDetail.Records) }) {
+                edit(sub.copy(records = if (it) RecordKind.entries.toSet() else emptySet()))
+            }
+            RowDivider()
+            ContentRow(SettingsGlyph.Wave, PushTints.lines, "原话",
+                if (sub.lines == LinesMode.MeOnly) "只推我说的" else "录音转成的文字",
+                sub.lines != LinesMode.Off, enabled = caps.records, onOpen = { onOpen(PushDetail.Lines) }) {
+                edit(sub.copy(lines = if (it) LinesMode.All else LinesMode.Off))
+            }
+        }
+        if (!caps.records) Note("这个通道只能发短消息，推不了整理结果和原话；要推这些，用邮件、文件夹、Notion 或自定义接口。")
+        else if (sub.lines != LinesMode.Off) Note("原话会以明文推出去，注意保管。", c.warning)
+        SubLabel2("每日数据")
+        Group {
+            ContentRow(SettingsGlyph.Pin, PushTints.place, "每日足迹", "去过哪、各待多久", sub.footprint) { edit(sub.copy(footprint = it)) }
+            RowDivider()
+            val stEnabled = screenTimeOn || sub.screenTime
+            ContentRow(SettingsGlyph.Device, PushTints.screen, "每日屏幕时间",
+                if (stEnabled) "用了哪些 App、各用多久" + if (format == PushFormat.Json) "，另附完整时间线" else "" else "先在“设置 → 屏幕时间”里打开",
+                sub.screenTime, enabled = stEnabled) { edit(sub.copy(screenTime = it)) }
+        }
+        if (sub.footprint || sub.screenTime) Note("位置和 App 使用记录会推到这个通道，注意保管。", c.warning)
+        if (caps.audio) {
+            SubLabel2("文件")
+            Group {
+                ContentRow(SettingsGlyph.Mic, PushTints.audio, "录音",
+                    if (sub.audio == app.resound.push.AudioPush.All) "全部录音" else "只推人声",
+                    sub.audio != app.resound.push.AudioPush.Off, onOpen = { onOpen(PushDetail.Audio) }) {
+                    edit(sub.copy(audio = if (it) app.resound.push.AudioPush.Speech else app.resound.push.AudioPush.Off))
+                }
             }
         }
     }
 
-    Block("推什么") {
-    ToggleRow("摘要", "每日回顾、每周回顾、技能卡片，生成后自动推", sub.summaries) { onChange(sub.copy(summaries = it)) }
-    ToggleRow("提醒", "待办到期、标了重点 3 天没进展，到点推", sub.reminders) { onChange(sub.copy(reminders = it)) }
-    if (!caps.records) {
-        Text("这种通道只能发短消息，推不了整理结果和原话；想给智能体读，用同步文件夹或自定义接口。", style = RsType.caption, color = c.textTertiary)
-    } else {
-    SubLabel("整理结果（可多选）")
-    Text("每天凌晨会把前一天的地点、App、播放和事件按时间串成一段线索，写在当天文档开头。", style = RsType.caption, color = c.textTertiary)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        RecordKind.entries.forEach { k ->
-            Choice(k.title, k in sub.records) { onChange(sub.copy(records = if (k in sub.records) sub.records - k else sub.records + k)) }
+    // ② 什么时候推：开着的内容逐行列出时间
+    val docs = caps.records
+    val timed = buildList {
+        if (sub.dailyReview || sub.weeklyReview || sub.skillCards) add("回顾和卡片")
+        if (sub.reminders) add("提醒")
+    }
+    val anyTimed = timed.isNotEmpty() || (docs && (sub.records.isNotEmpty() || sub.lines != LinesMode.Off)) || sub.footprint || sub.screenTime ||
+        sub.audio != app.resound.push.AudioPush.Off
+    if (anyTimed) QuestionCard("什么时候推", "点一行改时间") {
+        Group {
+            var first = true
+            @Composable fun sep() { if (!first) RowDivider(); first = false }
+            if (docs && sub.records.isNotEmpty()) { sep(); ValueRow("整理结果", timingText(sub.recordsTiming), strong = true) { onOpen(PushDetail.RecordsTime) } }
+            if (docs && sub.lines != LinesMode.Off) { sep(); ValueRow("原话", timingText(sub.linesTiming), strong = true) { onOpen(PushDetail.LinesTime) } }
+            if (sub.footprint) { sep(); ValueRow("每日足迹", "每天 ${hm(sub.footprintAt)}", strong = true) { pickTime = "footprint" } }
+            if (sub.screenTime) { sep(); ValueRow("每日屏幕时间", "每天 ${hm(sub.screenTimeAt)}", strong = true) { pickTime = "screen" } }
+            if (sub.audio != app.resound.push.AudioPush.Off) { sep(); ValueRow("录音", audioWhen(sub, kind), strong = true) { onOpen(PushDetail.Audio) } }
+            if (sub.dailyReview || sub.weeklyReview || sub.skillCards) { sep(); ValueRow("回顾和卡片", "生成后自动推") }
+            if (sub.reminders) { sep(); ValueRow("提醒", "到点推") }
         }
     }
-    SubLabel("原话")
-    app.resound.ui.skills.Segments(LinesMode.entries.map { it.title }, sub.lines.ordinal) { onChange(sub.copy(lines = LinesMode.entries[it])) }
-    if (sub.lines != LinesMode.Off) ToggleRow("带上语音输入的上下文", "语音输入时屏幕上的对话（别人的消息、AI 回复等）", sub.lineContext) { onChange(sub.copy(lineContext = it)) }
-    if (sub.lines != LinesMode.Off) Text("原话会以明文推出去，注意保管；“只推我说的”只含声纹认出是你的话。", style = RsType.caption, color = c.warning)
+    when (pickTime) {
+        "footprint" -> app.resound.ui.verify.WheelTimeSheet("每天几点推足迹", sub.footprintAt, onDismiss = { pickTime = null }) { edit(sub.copy(footprintAt = it)); pickTime = null }
+        "screen" -> app.resound.ui.verify.WheelTimeSheet("每天几点推屏幕时间", sub.screenTimeAt, onDismiss = { pickTime = null }) { edit(sub.copy(screenTimeAt = it)); pickTime = null }
     }
-    }
-    // 每日足迹：所有通道都能收；聊天类收文字摘要，自定义接口另附结构化数据和定位点
-    Block("每日足迹", "每天定时推当天去过哪、各待多久；要先在“设置 → 位置足迹”里开始记录") {
-        ToggleRow("推每日足迹", if (caps.records) "在家/外出时长、停留地点和地址；自定义接口另附全部定位点" else "在家/外出时长、停留地点和地址",
-            sub.footprint) { onChange(sub.copy(footprint = it)) }
-        if (sub.footprint) {
-            SubLabel("每天几点推")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(12, 18, 20, 21, 22, 23).map { it * 60 }.forEach { m -> Choice(hm(m), sub.footprintAt == m) { onChange(sub.copy(footprintAt = m)) } }
-            }
-            Text("位置会推到这个通道，注意保管；点“现在推一次”可以马上推今天的足迹。", style = RsType.caption, color = c.warning)
-        }
-    }
-    Block("每日屏幕时间", "每天定时推当天用了哪些 App、各用多久；要先在“设置 → 屏幕时间”里打开") {
-        val canToggle = screenTimeOn || sub.screenTime
-        ToggleRow("推每日屏幕时间", if (format == PushFormat.Json) "总时长和用得最多的 App；自定义接口另附完整时间线" else "总时长和用得最多的 App（只有 JSON 格式会附带完整时间线）",
-            sub.screenTime, enabled = canToggle) { onChange(sub.copy(screenTime = it)) }
-        if (!canToggle) {
-            Text("屏幕时间未开启，先在“设置 → 屏幕时间”里打开。", style = RsType.caption, color = c.textTertiary)
-        }
-        if (sub.screenTime) {
-            SubLabel("每天几点推")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(12, 18, 20, 21, 22, 23).map { it * 60 }.forEach { m -> Choice(hm(m), sub.screenTimeAt == m) { onChange(sub.copy(screenTimeAt = m)) } }
-            }
-            Text("App 使用记录会推到这个通道，注意保管。", style = RsType.caption, color = c.warning)
-        }
-    }
-    // 卡 072：推录音（原始 OGG），只有坚果云同步文件夹能收文件
-    if (caps.audio) Block("推录音", "原始录音放进这个文件夹的“录音/日期/”下。推出去的文件由你自己管理；开着推录音时，手机上没推上去的录音到期也不删") {
-        app.resound.ui.skills.Segments(app.resound.push.AudioPush.entries.map { it.title }, sub.audio.ordinal) { onChange(sub.copy(audio = app.resound.push.AudioPush.entries[it])) }
-        if (sub.audio != app.resound.push.AudioPush.Off) {
-            Text(if (sub.audio == app.resound.push.AudioPush.Speech) "转写好后再传，没人说话的、媒体、转写为空的不传" else "录下就传，包括没人说话的片段",
-                style = RsType.caption, color = c.textTertiary)
-            SubLabel("逐字稿")
-            val texts = listOf(app.resound.push.AudioText.Daily to "每天一份", app.resound.push.AudioText.PerSegment to "每段一份",
-                app.resound.push.AudioText.Both to "都要", app.resound.push.AudioText.None to "不要")
-            app.resound.ui.skills.Segments(texts.map { it.second }, texts.indexOfFirst { it.first == sub.audioText }.coerceAtLeast(0)) {
-                onChange(sub.copy(audioText = texts[it].first))
-            }
-            Text(when (sub.audioText) {
-                app.resound.push.AudioText.Daily -> "每天一个“日期 逐字稿.txt”，标出每句对应哪个录音文件；文件少，好翻"
-                app.resound.push.AudioText.PerSegment -> "每段录音配一个同名 txt"
-                app.resound.push.AudioText.Both -> "每天一份，外加每段一个同名 txt"
-                app.resound.push.AudioText.None -> "只推录音，不带文字"
-            }, style = RsType.caption, color = c.textTertiary)
-            if (kind != PushKind.LocalFolder) ToggleRow("只在连 WiFi 时传", "用流量时先攒着，连上 WiFi 再传", sub.audioWifiOnly) { onChange(sub.copy(audioWifiOnly = it)) }
-            ToggleRow("只在充电时传", "录音多时更省电，一般晚上充电时传完", sub.audioChargingOnly) { onChange(sub.copy(audioChargingOnly = it)) }
-            ToggleRow("推通话录音", "系统通话录音手机里本来就有，一般不用推", sub.audioCalls) { onChange(sub.copy(audioCalls = it)) }
-            ToggleRow("推导入的录音", "导入的原文件你手里本来就有，一般不用推", sub.audioImports) { onChange(sub.copy(audioImports = it)) }
-            Text("推出去的文件由你自己管理，涛声不会去删。做隐私删除时，会列出这里需要你自己删的文件。", style = RsType.caption, color = c.textTertiary)
-            if (kind != PushKind.LocalFolder) Text("“全部录音”一天几十 MB；坚果云免费版每月只能上传约 1 GB，建议选“只推人声”，或把录音推到 S3、手机文件夹。",
-                style = RsType.caption, color = c.warning)
-        }
-    }
-    if (!caps.records || (sub.records.isEmpty() && sub.lines == LinesMode.Off)) return
 
-    // 卡 210：同步文件夹、Notion 的摘要也按间隔合并推，免得每出一张卡就连一次云端
-    val document = caps.folder || (caps.incremental && app.resound.push.PushFormat.Json !in caps.formats)
-    Block("什么时候推", when {
-        kind == PushKind.LocalFolder -> "摘要和整理结果、原话按下面的设置合并写入；提醒到点写入"
-        !document -> "摘要生成后自动推、提醒到点推；下面只管整理结果和原话"
-        sub.trigger is RecordTrigger.OnChange -> "摘要和整理结果、原话一起按下面的间隔合并推（避免云端限流）；提醒到点推"
-        else -> "摘要至少隔 15 分钟合并推（避免云端限流）、提醒到点推；下面只管整理结果和原话"
-    }) {
-    val ti = when (sub.trigger) { is RecordTrigger.OnChange -> 0; is RecordTrigger.Schedule -> 1; RecordTrigger.Manual -> 2 }
-    app.resound.ui.skills.Segments(listOf("有新内容就推", "按时间推", "只手动"), ti) {
-        onChange(sub.copy(trigger = when (it) {
-            0 -> sub.trigger as? RecordTrigger.OnChange ?: RecordTrigger.OnChange(30)
-            1 -> sub.trigger as? RecordTrigger.Schedule ?: RecordTrigger.Schedule(listOf(22 * 60))
-            else -> RecordTrigger.Manual
-        }))
-    }
-    when (val t = sub.trigger) {
-        is RecordTrigger.OnChange -> {
-            SubLabel("两次之间至少隔")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                app.resound.push.SubscriptionRules.gapChoices(kind).forEach { m -> Choice(if (m < 60) "$m 分钟" else "${m / 60} 小时", t.minGapMinutes == m) { onChange(sub.copy(trigger = RecordTrigger.OnChange(m))) } }
-            }
+    val hasDocs = caps.records && (sub.records.isNotEmpty() || sub.lines != LinesMode.Off)
+    // ③ 邮件、Telegram：推当天的或有变化就推时，推过的日子还会变
+    val messageKind = kind == PushKind.Email || kind == PushKind.Telegram
+    val revisable = listOfNotNull(sub.recordsTiming.takeIf { sub.records.isNotEmpty() }, sub.linesTiming.takeIf { sub.lines != LinesMode.Off })
+        .any { it is app.resound.push.PushTiming.OnChange || it is app.resound.push.PushTiming.Today }
+    if (hasDocs && messageKind && revisable) QuestionCard("推过的又改了，怎么发", "同一天后来又整理出新内容、或改了已推过的条目时") {
+        Group {
+            CheckRow("只发改了什么", "新增、修改、删除了哪几条，消息短", sub.messageUpdate == app.resound.push.MessageUpdate.OnlyChanges) {
+                edit(sub.copy(messageUpdate = app.resound.push.MessageUpdate.OnlyChanges)) }
+            RowDivider(16.dp)
+            CheckRow("重发整天", "这一天最新的完整内容再发一遍，单看这一条就完整", sub.messageUpdate == app.resound.push.MessageUpdate.WholeDay) {
+                edit(sub.copy(messageUpdate = app.resound.push.MessageUpdate.WholeDay)) }
         }
-        is RecordTrigger.Schedule -> {
-            SubLabel("每天这些时间推（可多选）")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(7, 9, 12, 15, 18, 21, 22, 23).map { it * 60 }.forEach { m ->
-                    Choice(hm(m), m in t.times) {
-                        val next = if (m in t.times) t.times - m else t.times + m
-                        if (next.isNotEmpty()) onChange(sub.copy(trigger = t.copy(times = next.sorted())))
+    }
+    // 自定义接口给程序对接，保留全量 / 增量
+    if (hasDocs && kind == PushKind.Webhook) QuestionCard("每次推多少") {
+        Group {
+            CheckRow("只推变化", "新增、修改、删除的条目", sub.incremental) { edit(sub.copy(incremental = true)) }
+            RowDivider(16.dp)
+            CheckRow("每次推全部", "范围内的完整内容", !sub.incremental) { edit(sub.copy(incremental = false)) }
+        }
+    }
+    // ④ 范围
+    if (hasDocs) QuestionCard("推多久以前的") {
+        Group {
+            PickRow("只推最近", listOf<Int?>(7, 30, 90, 365, null).map { it to (if (it == null) "不限" else "$it 天") }, sub.rangeDays) { edit(sub.copy(rangeDays = it)) }
+            if (isNew) {
+                RowDivider(16.dp)
+                PickRow("第一次开启时补推", listOf<Pair<Int?, String>>(0 to "从今天开始", 30 to "最近 30 天", null to "全部"), sub.backfillDays) { edit(sub.copy(backfillDays = it)) }
+            }
+            RowDivider(16.dp)
+            SwitchRow2("排除电视、视频等媒体", "外放的剧、视频不推", sub.excludeMedia) { edit(sub.copy(excludeMedia = it)) }
+        }
+    }
+    // ⑤ 文件怎么放
+    if (hasDocs && caps.folder) QuestionCard("文件怎么放") {
+        Group {
+            CheckRow("按类别分文件", "重点、待办、灵感、决定各一个汇总文件，再加每天一个文件；适合给智能体读", sub.layout == FolderLayout.ByCategory) {
+                edit(sub.copy(layout = FolderLayout.ByCategory)) }
+            RowDivider(16.dp)
+            CheckRow("一天一个文件", "每天一个文件写全当天内容；适合归档", sub.layout == FolderLayout.ByDay) { edit(sub.copy(layout = FolderLayout.ByDay)) }
+        }
+    }
+}
+
+/** 推送设置的二级页 */
+internal enum class PushDetail(val title: String) {
+    Records("整理结果"), Lines("原话"), Audio("录音"), RecordsTime("整理结果什么时候推"), LinesTime("原话什么时候推")
+}
+
+/** 二级页内容：在通道面板里替换整页，右上“完成”回到上一级 */
+@Composable
+internal fun SubscriptionDetail(d: PushDetail, sub: PushSubscription, kind: PushKind, onChange: (PushSubscription) -> Unit) {
+    fun edit(next: PushSubscription) = onChange(next.copy(legacyTiming = false))
+    when (d) {
+        PushDetail.Records -> {
+            QuestionCard("推哪几类", "至少选一类") {
+                Group {
+                    RecordKind.entries.forEachIndexed { i, k ->
+                        if (i > 0) RowDivider(16.dp)
+                        CheckRow(k.title, null, k in sub.records) {
+                            val next = if (k in sub.records) sub.records - k else sub.records + k
+                            if (next.isNotEmpty()) edit(sub.copy(records = next))
+                        }
+                    }
+                }
+                Note("每天凌晨会把前一天的地点、App、播放和事件按时间串成一段线索，写在当天开头。")
+            }
+            QuestionCard("什么时候推") { TimingChoices(sub.recordsTiming, kind) { edit(sub.copy(recordsTiming = it)) } }
+        }
+        PushDetail.Lines -> {
+            QuestionCard("推哪些话") {
+                Group {
+                    CheckRow("全部", "录音转成的所有文字", sub.lines != LinesMode.MeOnly) { edit(sub.copy(lines = LinesMode.All)) }
+                    RowDivider(16.dp)
+                    CheckRow("只推我说的", "只含声纹认出是你的话", sub.lines == LinesMode.MeOnly) { edit(sub.copy(lines = LinesMode.MeOnly)) }
+                    RowDivider(16.dp)
+                    SwitchRow2("带上语音输入的上下文", "语音输入时屏幕上的对话（别人的消息、AI 回复等）", sub.lineContext) { edit(sub.copy(lineContext = it)) }
+                }
+                Note("原话会以明文推出去，注意保管。", Rs.colors.warning)
+            }
+            QuestionCard("什么时候推") { TimingChoices(sub.linesTiming, kind) { edit(sub.copy(linesTiming = it)) } }
+        }
+        PushDetail.RecordsTime -> QuestionCard("什么时候推") { TimingChoices(sub.recordsTiming, kind) { edit(sub.copy(recordsTiming = it)) } }
+        PushDetail.LinesTime -> QuestionCard("什么时候推") { TimingChoices(sub.linesTiming, kind) { edit(sub.copy(linesTiming = it)) } }
+        PushDetail.Audio -> AudioDetail(sub, kind) { edit(it) }
+    }
+}
+
+private object PushTints {
+    val daily = Color(0xFFE0A030); val weekly = Color(0xFF7C5CC4); val skills = Color(0xFF5B5BD6); val remind = Color(0xFFE06A50)
+    val records = Color(0xFFF07B2E); val lines = Color(0xFF3B82C4); val place = Color(0xFFC9643A); val screen = Color(0xFFB07048)
+    val audio = Color(0xFF34A853)
+}
+
+/** 一张问题卡：大标题是问题本身，下面一句小字，再是内容 */
+@Composable
+private fun QuestionCard(question: String, hint: String? = null, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    val c = Rs.colors
+    Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(horizontal = 4.dp)) {
+            Text(question, style = RsType.title, color = c.text)
+            hint?.let { Text(it, style = RsType.subhead, color = c.textTertiary, modifier = Modifier.padding(top = 2.dp)) }
+        }
+        content()
+    }
+}
+
+/** 白卡分组（面板底色上用浅灰卡） */
+@Composable
+private fun Group(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Rs.colors.fill).padding(vertical = 2.dp), content = content)
+}
+
+@Composable
+private fun RowDivider(inset: Dp = 54.dp) {
+    Box(Modifier.padding(start = inset).fillMaxWidth().height(0.5.dp).background(Rs.colors.separator))
+}
+
+@Composable
+private fun SubLabel2(text: String) {
+    Text(text, style = RsType.section, color = Rs.colors.textTertiary, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+}
+
+@Composable
+private fun Note(text: String, color: Color = Rs.colors.textTertiary) {
+    Text(text, style = RsType.caption, color = color, modifier = Modifier.padding(horizontal = 4.dp))
+}
+
+/** 推什么里的一行：彩色图标 + 名字 + 小字 + 开关；有细项的行点开进二级页 */
+@Composable
+private fun ContentRow(glyph: SettingsGlyph, tint: Color, title: String, desc: String?, on: Boolean, enabled: Boolean = true,
+                       onOpen: (() -> Unit)? = null, onToggle: (Boolean) -> Unit) {
+    val c = Rs.colors
+    val canOpen = enabled && on && onOpen != null
+    Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).then(if (canOpen) Modifier.springClick(onOpen!!) else Modifier)
+        .padding(start = 14.dp, end = 14.dp, top = 9.dp, bottom = 9.dp).alpha(if (enabled) 1f else 0.4f),
+        verticalAlignment = Alignment.CenterVertically) {
+        SettingsIcon(glyph, tint)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = RsType.body, color = c.text)
+            desc?.let { Text(it, style = RsType.caption, color = c.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+        }
+        if (canOpen) Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary, modifier = Modifier.padding(horizontal = 10.dp))
+        else Spacer(Modifier.width(10.dp))
+        Switch(on && enabled) { if (enabled) onToggle(it) }
+    }
+}
+
+/** 左名字右值；[strong] 的值用正文色加粗（是可改的设置），否则灰色说明 */
+@Composable
+private fun ValueRow(title: String, value: String, strong: Boolean = false, onClick: (() -> Unit)? = null) {
+    val c = Rs.colors
+    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).then(if (onClick != null) Modifier.springClick(onClick) else Modifier)
+        .padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = RsType.body, color = if (strong) c.text else c.textSecondary)
+        Spacer(Modifier.width(12.dp))
+        Text(value, style = if (strong) RsType.body.copy(fontWeight = FontWeight.Medium) else RsType.subhead,
+            color = if (strong) c.accent else c.textTertiary, modifier = Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.End)
+        if (onClick != null) Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary, modifier = Modifier.padding(start = 8.dp))
+    }
+}
+
+/** 单选的一行：选中的右边打勾 */
+@Composable
+private fun CheckRow(title: String, desc: String?, on: Boolean, onClick: () -> Unit) {
+    val c = Rs.colors
+    Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).springClick(onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = RsType.body.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal), color = c.text)
+            desc?.let { Text(it, style = RsType.caption, color = c.textSecondary) }
+        }
+        Box(Modifier.padding(start = 12.dp).size(20.dp), contentAlignment = Alignment.Center) {
+            if (on) GlyphIcon(SettingsGlyph.Check, c.accent, 20.dp, strokeWidth = 2.6f)
+        }
+    }
+}
+
+@Composable
+private fun SwitchRow2(title: String, desc: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    val c = Rs.colors
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = RsType.body, color = c.text)
+            Text(desc, style = RsType.caption, color = c.textSecondary)
+        }
+        Spacer(Modifier.width(10.dp))
+        Switch(on, onChange)
+    }
+}
+
+/** 左名字右当前值，点开在下面列出选项 */
+@Composable
+private fun <T> PickRow(title: String, options: List<Pair<T, String>>, selected: T, onPick: (T) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    ValueRow(title, options.firstOrNull { it.first == selected }?.second ?: "", strong = true) { open = !open }
+    androidx.compose.animation.AnimatedVisibility(open) {
+        Column(Modifier.padding(start = 12.dp)) {
+            options.forEach { (v, label) -> CheckRow(label, null, v == selected) { onPick(v); open = false } }
+        }
+    }
+}
+
+/** 一行右边的时间文字 */
+private fun timingText(t: app.resound.push.PushTiming): String = when (t) {
+    is app.resound.push.PushTiming.OnChange -> "有变化就推"
+    is app.resound.push.PushTiming.Today -> "每天 " + t.times.sorted().joinToString("、") { hm(it) } + weekdayText(t.weekdays) + " 推当天的"
+    is app.resound.push.PushTiming.Yesterday -> "每天 ${hm(t.at)} 推前一天的"
+    app.resound.push.PushTiming.Manual -> "只手动推"
+}
+
+private fun audioWhen(s: PushSubscription, kind: PushKind) = buildList {
+    add(if (s.audio == app.resound.push.AudioPush.Speech) "转写好后传" else "录好就传")
+    if (s.audioWifiOnly && kind != PushKind.LocalFolder) add("连 WiFi 时")
+    if (s.audioChargingOnly) add("充电时")
+}.joinToString(" · ")
+
+private fun weekdayText(days: Set<Int>) = if (days.isEmpty() || days.size == 7) "" else
+    "（周" + days.sorted().joinToString("") { "一二三四五六日"[it - 1].toString() } + "）"
+
+/** 整理结果、原话的“什么时候推”：四档单选，选中的下面接着它自己的时间设置 */
+@Composable
+private fun TimingChoices(t: app.resound.push.PushTiming, kind: PushKind, onChange: (app.resound.push.PushTiming) -> Unit) {
+    val c = Rs.colors
+    var picking by remember { mutableStateOf<Int?>(null) }   // 正在改第几个时间；-1 表示新加一个
+    Group {
+        CheckRow("有变化就推", "整理出新内容就推，最快；推过的日子有改动也会更新", t is app.resound.push.PushTiming.OnChange) {
+            if (t !is app.resound.push.PushTiming.OnChange) onChange(app.resound.push.PushTiming.OnChange(30)) }
+        RowDivider(16.dp)
+        CheckRow("每天定时，推当天的", "到你设的时间，推当天到那时为止的内容", t is app.resound.push.PushTiming.Today) {
+            if (t !is app.resound.push.PushTiming.Today) onChange(app.resound.push.PushTiming.Today(listOf(22 * 60))) }
+        RowDivider(16.dp)
+        CheckRow("每天一次，推前一天的完整内容", "等前一天都整理完再推；推过就不再改", t is app.resound.push.PushTiming.Yesterday) {
+            if (t !is app.resound.push.PushTiming.Yesterday) onChange(app.resound.push.PushTiming.Yesterday(8 * 60)) }
+        RowDivider(16.dp)
+        CheckRow("只手动推", "只在点“现在推一次”时推", t == app.resound.push.PushTiming.Manual) { onChange(app.resound.push.PushTiming.Manual) }
+    }
+    when (t) {
+        is app.resound.push.PushTiming.OnChange -> Group {
+            PickRow("两次之间至少隔", app.resound.push.SubscriptionRules.gapChoices(kind).map { it to (if (it < 60) "$it 分钟" else "${it / 60} 小时") }, t.minGapMinutes) {
+                onChange(app.resound.push.PushTiming.OnChange(it)) }
+        }
+        is app.resound.push.PushTiming.Today -> Group {
+            t.times.sorted().forEachIndexed { i, m ->
+                if (i > 0) RowDivider(16.dp)
+                Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).springClick { picking = m }.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (t.times.size > 1) "第 ${i + 1} 次" else "推送时间", style = RsType.body, color = c.text, modifier = Modifier.weight(1f))
+                    Text(hm(m), style = RsType.headline, color = c.accent)
+                    if (t.times.size > 1) Text("移除", style = RsType.subhead, color = c.textTertiary,
+                        modifier = Modifier.padding(start = 14.dp).clip(CircleShape).springClick { onChange(t.copy(times = t.times - m)) }.padding(4.dp))
+                }
+            }
+            RowDivider(16.dp)
+            Text("＋ 再加一个时间", style = RsType.body, color = c.accent,
+                modifier = Modifier.fillMaxWidth().springClick { picking = -1 }.padding(horizontal = 16.dp, vertical = 14.dp))
+            RowDivider(16.dp)
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("哪几天", style = RsType.body, color = c.text, modifier = Modifier.weight(1f))
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf("一", "二", "三", "四", "五", "六", "日").forEachIndexed { i, w ->
+                        val d = i + 1
+                        val on = t.weekdays.isEmpty() || d in t.weekdays
+                        Box(Modifier.size(28.dp).clip(CircleShape).background(if (on) c.accent else Color.Transparent)
+                            .border(1.dp, if (on) c.accent else c.separator, CircleShape).springClick {
+                            val cur = t.weekdays.ifEmpty { (1..7).toSet() }
+                            val next = if (d in cur) cur - d else cur + d
+                            if (next.isNotEmpty()) onChange(t.copy(weekdays = if (next.size == 7) emptySet() else next))
+                        }, contentAlignment = Alignment.Center) { Text(w, style = RsType.caption, color = if (on) c.onAccent else c.textSecondary) }
                     }
                 }
             }
-            SubLabel("哪几天")
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("一", "二", "三", "四", "五", "六", "日").forEachIndexed { i, w ->
-                    val d = i + 1
-                    val on = t.weekdays.isEmpty() || d in t.weekdays
-                    Box(Modifier.size(34.dp).clip(CircleShape).background(if (on) c.selected else c.fill).springClick {
-                        val cur = t.weekdays.ifEmpty { (1..7).toSet() }
-                        val next = if (d in cur) cur - d else cur + d
-                        if (next.isNotEmpty()) onChange(sub.copy(trigger = t.copy(weekdays = if (next.size == 7) emptySet() else next)))
-                    }, contentAlignment = Alignment.Center) { Text(w, style = RsType.subhead, color = if (on) c.onSelected else c.textSecondary) }
-                }
+        }
+        is app.resound.push.PushTiming.Yesterday -> Group {
+            Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).springClick { picking = t.at }.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("每天几点推", style = RsType.body, color = c.text, modifier = Modifier.weight(1f))
+                Text(hm(t.at), style = RsType.headline, color = c.accent)
+                Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary, modifier = Modifier.padding(start = 8.dp))
             }
         }
-        RecordTrigger.Manual -> Text("只在通道详情里点“现在推一次”时推。", style = RsType.caption, color = c.textSecondary)
+        app.resound.push.PushTiming.Manual -> Unit
     }
+    picking?.let { old ->
+        app.resound.ui.verify.WheelTimeSheet(if (old == -1) "再加一个时间" else "推送时间", if (old == -1) 12 * 60 else old, onDismiss = { picking = null }) { m ->
+            when (t) {
+                is app.resound.push.PushTiming.Today -> onChange(t.copy(times = ((if (old == -1) t.times else t.times - old) + m).distinct().sorted()))
+                is app.resound.push.PushTiming.Yesterday -> onChange(app.resound.push.PushTiming.Yesterday(m))
+                else -> Unit
+            }
+            picking = null
+        }
     }
+}
 
-    // ima 笔记只能追加，没有“每次完整重发”，不选
-    if (caps.incremental && kind != PushKind.Ima) Block("增量还是全量") {
-        app.resound.ui.skills.Segments(listOf("增量（只推变化）", "全量（每次完整）"), if (sub.incremental) 0 else 1) { onChange(sub.copy(incremental = it == 0)) }
-        if (sub.incremental) {
-            SubLabel("每天全量校对一次，防止漏推")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                (listOf<Int?>(null) + listOf(21, 22, 23).map { it * 60 }).forEach { m ->
-                    Choice(m?.let { hm(it) } ?: "不校对", sub.fullCheckAt == m) { onChange(sub.copy(fullCheckAt = m)) }
-                }
+/** 录音的细项 */
+@Composable
+private fun AudioDetail(sub: PushSubscription, kind: PushKind, onChange: (PushSubscription) -> Unit) {
+    QuestionCard("推哪些录音", "原始录音放进文件夹的“录音/日期/”下") {
+        Group {
+            CheckRow("只推人声", "转写好后再传；没人说话的、媒体、转写为空的不传", sub.audio != app.resound.push.AudioPush.All) {
+                onChange(sub.copy(audio = app.resound.push.AudioPush.Speech)) }
+            RowDivider(16.dp)
+            CheckRow("全部录音", "录下就传，包括没人说话的片段；一天几十 MB", sub.audio == app.resound.push.AudioPush.All) {
+                onChange(sub.copy(audio = app.resound.push.AudioPush.All)) }
+            RowDivider(16.dp)
+            SwitchRow2("也推通话录音", "系统通话录音手机里本来就有，一般不用推", sub.audioCalls) { onChange(sub.copy(audioCalls = it)) }
+            RowDivider(16.dp)
+            SwitchRow2("也推导入的录音", "导入的原文件你手里本来就有，一般不用推", sub.audioImports) { onChange(sub.copy(audioImports = it)) }
+        }
+        if (kind != PushKind.LocalFolder) Note("坚果云免费版每月只能上传约 1 GB，建议只推人声，或把录音推到 S3、手机文件夹。", Rs.colors.warning)
+    }
+    QuestionCard("配不配文字") {
+        Group {
+            val texts = listOf(
+                Triple(app.resound.push.AudioText.Daily, "每天一份逐字稿", "标出每句对应哪个录音文件；文件少，好翻"),
+                Triple(app.resound.push.AudioText.PerSegment, "每段一份", "每段录音配一个同名 txt"),
+                Triple(app.resound.push.AudioText.Both, "都要", "每天一份，外加每段一个同名 txt"),
+                Triple(app.resound.push.AudioText.None, "不要", "只推录音"),
+            )
+            texts.forEachIndexed { i, (v, t, d) ->
+                if (i > 0) RowDivider(16.dp)
+                CheckRow(t, d, sub.audioText == v) { onChange(sub.copy(audioText = v)) }
             }
         }
     }
-
-    Block("范围") {
-    SubLabel("只推最近")
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // 邮件和 Telegram 按天发文档，可以只推昨天；其他通道按范围同步。
-        (if (kind == PushKind.Email || kind == PushKind.Telegram) listOf<Int?>(1, 7, 30, 90, 365, null) else listOf<Int?>(7, 30, 90, 365, null))
-            .forEach { d -> Choice(when (d) { null -> "不限"; 1 -> "只推昨天"; else -> "$d 天" }, sub.rangeDays == d) { onChange(sub.copy(rangeDays = d)) } }
-    }
-    ToggleRow("排除电视、视频等媒体", "外放的剧、视频不推", sub.excludeMedia) { onChange(sub.copy(excludeMedia = it)) }
-    if (isNew) {
-        SubLabel("第一次开启时，补推以前的")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf<Pair<String, Int?>>("从今天开始" to 0, "最近 30 天" to 30, "全部" to null).forEach { (n, d) ->
-                Choice(n, sub.backfillDays == d) { onChange(sub.copy(backfillDays = d)) }
+    QuestionCard("什么时候传") {
+        Group {
+            if (kind != PushKind.LocalFolder) {
+                SwitchRow2("只在连 WiFi 时传", "用流量时先攒着，连上 WiFi 再传", sub.audioWifiOnly) { onChange(sub.copy(audioWifiOnly = it)) }
+                RowDivider(16.dp)
             }
+            SwitchRow2("只在充电时传", "录音多时更省电，一般晚上充电时传完", sub.audioChargingOnly) { onChange(sub.copy(audioChargingOnly = it)) }
         }
-    }
-    }
-    if (caps.folder) Block("文件怎么放") {
-        app.resound.ui.skills.Segments(FolderLayout.entries.map { it.title }, sub.layout.ordinal) { onChange(sub.copy(layout = FolderLayout.entries[it])) }
-        Text(if (sub.layout == FolderLayout.ByCategory) "重点、待办、灵感、决定各一个汇总文件，再加每天一个文件；适合给智能体读。"
-            else "只按天放，每天一个文件写全当天内容；适合归档。", style = RsType.caption, color = c.textTertiary)
+        Note("推出去的文件由你自己管理，涛声不会去删；开着推录音时，手机上没推上去的录音到期也不删。")
     }
 }
 

@@ -13,7 +13,7 @@ class DayThreadPushWork(context: Context, params: WorkerParameters) : CoroutineW
     override suspend fun doWork(): Result {
         val channels = AppGraph.push as? AndroidPushChannels ?: return Result.retry()
         var failed = false
-        for (channel in channels.channels.value.filter { it.enabled && DayThreadPolicy.eligible(it.kind, it.subscription) }) {
+        for (channel in channels.channels.value.filter { it.enabled && it.subscription.legacyTiming && DayThreadPolicy.eligible(it.kind, it.subscription) }) {
             if (channels.subscriptions.run(channel.id, manual = false, dayFinal = true).isFailure) failed = true
         }
         if (failed) return Result.retry()
@@ -49,7 +49,7 @@ internal object DayThreadPushScheduler {
 internal fun AndroidPushChannels.attachDayThread(context: Context, database: CaptureDatabase, scope: CoroutineScope) {
     subscriptions.dayThreadSource = { date, data, s, zones, frozen -> loadDayThread(database, date, data, s, zones, frozen) }
     scope.launch(Dispatchers.IO) {
-        channels.map { list -> list.filter { it.enabled && DayThreadPolicy.eligible(it.kind, it.subscription) }.map { it.id to it.subscription } }
+        channels.map { list -> list.filter { it.enabled && it.subscription.legacyTiming && DayThreadPolicy.eligible(it.kind, it.subscription) }.map { it.id to it.subscription } }
             .distinctUntilChanged().collect { if (it.isNotEmpty()) DayThreadPushScheduler.plan(context) }
     }
 }

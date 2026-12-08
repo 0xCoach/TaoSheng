@@ -34,15 +34,16 @@ internal data class PushSnapshot(
         }
         // 保留可见事件作来源/场景元数据，渲染与 delta 时再按 Timeline/Starred 选择。
         return PushSnapshot(visible, selectedItems,
-            if (s.summaries) cards.filter { c ->
+            if (if (s.legacyTiming) s.summaries else s.skillCards) cards.filter { c ->
                 c.deletedAt == null && included(c.at) && localRecord("card", c.id) {
                     org.json.JSONArray(c.evidenceJson).strings().mapNotNull(String::toLongOrNull).all { id -> origins.containsKey(id) && (origins[id] == null ||
                         origins[id] in ids) }.also { if (it) c.storedCard() }
                 } == true
             } else emptyList(),
-            if (s.summaries) reviews.filter { r -> localRecord("review", r.id) {
+            reviews.filter { r -> (if (s.legacyTiming) s.summaries else if (r.type == "daily") s.dailyReview else s.weeklyReview) &&
+                localRecord("review", r.id) {
                 (lower == null || LocalDate.parse(r.endDate) >= lower).also { if (it) { LocalDate.parse(r.startDate); org.json.JSONArray(r.sectionsJson).objects() } }
-            } == true } else emptyList(),
+            } == true },
             if (s.lines == LinesMode.Off) emptyList() else lines.filter {
                 included(it.startAt) && (it.eventId == null || it.eventId in ids) &&
                     PushRecordRules.line(s.lines, it.speakerName, it.text)

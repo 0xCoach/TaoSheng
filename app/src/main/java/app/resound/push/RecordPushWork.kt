@@ -84,14 +84,25 @@ internal fun AndroidPushChannels.attachSubscriptions(context: Context, database:
 @OptIn(FlowPreview::class)
 internal suspend fun AndroidPushChannels.observeRecordPush(database: CaptureDatabase) {
     val records = database.invalidationTracker.createFlow("memory_events", "memory_items", "transcript_lines",
-        "skill_cards", "reviews", emitInitialState = true).map { false }
+        "skill_cards", "reviews", emitInitialState = true)
     // 提醒只看事件和待办；每句新转写都会改 transcript_lines，录音时约每分钟一次，
     // 旧做法每次都把全部历史读两遍来算提醒。原话变了只需让推送按计划更新。
     val reminderTables = database.invalidationTracker.createFlow("memory_events", "memory_items", "folder_recordings",
-        emitInitialState = true).map { true }
-    val reminders = java.util.concurrent.atomic.AtomicBoolean(false)
-    merge(records, reminderTables, privacyChanges.receiveAsFlow().map { true })
-        .onEach { if (it) reminders.set(true) }.debounce(1000).collect {
-            recordsChanged(reminders.getAndSet(false))
+        emitInitialState = true)
+    val changes = java.util.concurrent.atomic.AtomicReference(emptySet<String>())
+    merge(records, reminderTables, privacyChanges.receiveAsFlow().map { setOf("folder_recordings") })
+        .onEach { tables -> changes.updateAndGet { it + tables } }.debounce(1000).collect {
+            val tables = changes.getAndSet(emptySet())
+            val refresh = tables.any { it in setOf("memory_events", "memory_items", "folder_recordings") }
+            val contents = buildSet {
+                if (refresh || "skill_cards" in tables || "reviews" in tables) add(PushContent.Records)
+                if ("transcript_lines" in tables || tables.any { it == "memory_events" || it == "folder_recordings" }) add(PushContent.Lines)
+            }
+            recordsChanged(refresh, contents)
+            val summaries = buildSet {
+                if ("reviews" in tables) addAll(setOf(PushContent.DailyReview, PushContent.WeeklyReview))
+                if ("skill_cards" in tables || "folder_recordings" in tables) add(PushContent.SkillCards)
+            }
+            if (summaries.isNotEmpty()) summariesChanged(summaries)
         }
 }

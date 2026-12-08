@@ -102,6 +102,8 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
             | daily/ | 每日回顾、时间线、条目、卡片 | 按订阅触发 |
             | weekly/ | 每周回顾 | 回顾生成后 |
             | transcripts/ | 原话（仅开启时） | 按订阅触发 |
+            ${if (!s.legacyTiming && s.records.isNotEmpty() && s.recordsTiming is PushTiming.Yesterday)
+                "| summaries/ | 每日回顾、技能卡片 | 生成后独立写入 |" else ""}
             ${if (s.layout == FolderLayout.ByCategory) (
                 "| recent-days-index.md | 最近30天导航 | 同步时 |\n" +
                     "| starred-highlights.md | 重点与进展 | 同步时 |\n" +

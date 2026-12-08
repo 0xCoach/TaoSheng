@@ -6,6 +6,8 @@ import android.database.sqlite.SQLiteDatabase
 import app.resound.data.CaptureDatabase
 import app.resound.data.MemoryEventEntity
 import app.resound.data.ReviewEntity
+import app.resound.data.SegmentEntity
+import app.resound.data.TranscriptLineEntity
 import app.resound.data.open
 import app.resound.data.writeSql
 import app.resound.platform.HistoricalZones
@@ -97,6 +99,12 @@ class IncrementalPush288Test {
 
         suspend fun review(brief: String) = db.review().save(ReviewEntity(1, "daily", "$today", "$today", brief, "[]", clock, "test"))
 
+        suspend fun line(id: Long, date: LocalDate, body: String) {
+            val start = at(date, 10)
+            db.capture().segment(SegmentEntity(id, start, start + 1000, "mic", "synthetic-$id", 4, "Done"))
+            db.transcribe().insertLines(listOf(TranscriptLineEntity(id, id, start, start + 500, body, null)))
+        }
+
         suspend fun fullReference(): Receiver = Fixture(db, channel.kind, channel.subscription.copy(incremental = false)).let { full ->
             full.clock = clock
             full.push(manual = true)
@@ -126,6 +134,127 @@ class IncrementalPush288Test {
 
     private fun normalized(files: Map<String, String>) = files.mapValues { (_, body) ->
         body.replace(Regex("(?m)^更新: \"[^\"]*\"$"), "更新: \"时间\"")
+    }
+
+    private val timed = PushSubscription(summaries = false, records = setOf(RecordKind.Timeline), lines = LinesMode.All,
+        backfillDays = null, fullCheckAt = null, legacyTiming = false)
+    private val timedKinds = listOf(PushKind.MarkdownFolder, PushKind.Email, PushKind.Notion, PushKind.Webhook)
+
+    @Test fun yesterdayIsFinalAcrossRestartsAndNewDaysForEveryDocumentTransport() {
+        for (kind in timedKinds) scenario(kind, timed.copy(
+            recordsTiming = PushTiming.Yesterday(22 * 60), linesTiming = PushTiming.Yesterday(22 * 60),
+            layout = FolderLayout.ByCategory, records = setOf(RecordKind.Timeline, RecordKind.Starred),
+        )) {
+            val yesterday = today.minusDays(1)
+            event(1, yesterday, "昨日原稿", starred = true)
+            line(1, yesterday, "昨日原话")
+            event(2, today, "当天未定稿", starred = true)
+            val reopened = buildRuntime()
+            reopened.configure(channel, true)
+            val next = reopened.nextPush(channel)!!
+            assertEquals(NextPush(at(today, 22), setOf(PushContent.Records, PushContent.Lines)), next)
+            val preview = reopened.preview(channel)
+            assertTrue(preview.entries.isNotEmpty())
+            assertTrue(receiver.files.isEmpty() && receiver.sent.isEmpty())
+            reopened.run(1).getOrThrow()
+            val originalFiles = receiver.files.toMap()
+            val originalSent = receiver.sent.size
+            if (kind == PushKind.MarkdownFolder) {
+                assertTrue("昨日原稿" in receiver.files.getValue(MemoryFolder.dailyPath(yesterday)))
+                assertFalse("当天未定稿" in receiver.files.getValue("starred-highlights.md"))
+                assertTrue("昨日原话" in receiver.files.getValue(MemoryFolder.transcriptPath(yesterday)))
+            } else {
+                val body = receiver.documents.getValue(yesterday.toString())
+                assertTrue("昨日原稿" in body && "昨日原话" in body)
+                assertFalse("当天未定稿" in body)
+            }
+            db.writeSql("UPDATE memory_events SET title='迟到修订' WHERE id=1")
+            clock = at(today, 22)
+            buildRuntime().run(1).getOrThrow()
+            assertEquals(originalFiles, receiver.files)
+            assertEquals(originalSent, receiver.sent.size)
+            clock = at(today.plusDays(1), 22)
+            assertFalse(buildRuntime().scheduled(1))
+            if (kind == PushKind.MarkdownFolder) {
+                assertEquals(originalFiles[MemoryFolder.dailyPath(yesterday)], receiver.files[MemoryFolder.dailyPath(yesterday)])
+                assertTrue("当天未定稿" in receiver.files.getValue("starred-highlights.md"))
+                assertFalse("迟到修订" in receiver.files.getValue("starred-highlights.md"))
+            } else assertTrue("当天未定稿" in receiver.documents.getValue(today.toString()))
+        }
+    }
+
+    @Test fun todayAndOnChangeDoNotReleaseManualLines() {
+        val timings = listOf(PushTiming.Today(listOf(13 * 60), setOf(today.dayOfWeek.value)), PushTiming.OnChange(30))
+        for (kind in timedKinds) for (records in timings) {
+            scenario(kind, timed.copy(recordsTiming = records, linesTiming = PushTiming.Manual)) {
+                event(1, today)
+                line(1, today, "仅手动原话")
+                runtime.configure(channel, true)
+                val scheduled = runtime.nextPush(channel)!!
+                assertEquals(setOf(PushContent.Records), scheduled.contents)
+                clock = scheduled.at
+                assertFalse(runtime.scheduled(1))
+                assertFalse(receiver.files.values.any { "仅手动原话" in it })
+                assertFalse(receiver.sent.any { "仅手动原话" in it.memory.toString() })
+                val preview = runtime.preview(channel)
+                assertEquals(setOf(PushContent.Lines), preview.contents)
+                runtime.run(1).getOrThrow()
+                if (kind == PushKind.MarkdownFolder) assertTrue("仅手动原话" in receiver.files.getValue(MemoryFolder.transcriptPath(today)))
+                else assertTrue("仅手动原话" in receiver.sent.last().memory.toString())
+                if (kind == PushKind.Notion) assertTrue("合成事件1" in receiver.documents.getValue(today.toString()))
+            }
+        }
+    }
+
+    @Test fun yesterdayRetryAfterMidnightKeepsTheFailedDeliveryDate() = scenario(PushKind.Email, timed.copy(
+        recordsTiming = PushTiming.Yesterday(22 * 60), lines = LinesMode.Off,
+    )) {
+        val yesterday = today.minusDays(1)
+        event(1, yesterday, "失败前的正文")
+        event(2, today)
+        runtime.configure(channel, true)
+        receiver.failDate = yesterday
+        clock = at(today, 22)
+        assertTrue(runtime.scheduled(1))
+        db.writeSql("UPDATE memory_events SET title='失败后的修订' WHERE id=1")
+        receiver.failDate = null
+        clock = at(today.plusDays(1), 1)
+        assertFalse(buildRuntime().scheduled(1))
+        assertTrue("失败前的正文" in receiver.documents.getValue(yesterday.toString()))
+        assertFalse(receiver.documents.containsKey(today.toString()))
+        buildRuntime().run(1).getOrThrow()
+        assertEquals(listOf(yesterday.toString(), today.toString()), receiver.documents.keys.toList())
+    }
+
+    @Test fun aLateSummaryKeepsTheFinalDailyFileAndHonorsIndependentSwitches() = scenario(PushKind.MarkdownFolder,
+        timed.copy(recordsTiming = PushTiming.Yesterday(22 * 60), lines = LinesMode.Off, dailyReview = true)) {
+        event(1, today)
+        clock = at(today.plusDays(1))
+        runtime.run(1).getOrThrow()
+        val path = MemoryFolder.dailyPath(today)
+        val finalized = receiver.files.getValue(path)
+        review("合成每日回顾")
+        db.review().save(ReviewEntity(2, "weekly", "$today", "$today", "关闭的每周回顾", "[]", clock, "test"))
+        runtime.changed(channel, summary = true)
+        clock += 30 * 60_000
+        assertFalse(runtime.scheduled(1))
+        assertEquals(finalized, receiver.files.getValue(path))
+        assertTrue(receiver.files.values.any { "合成每日回顾" in it })
+        assertFalse(receiver.files.values.any { "关闭的每周回顾" in it })
+    }
+
+    @Test fun migratedYesterdayRetainsTheSuccessfulLegacyMailReceipt() = scenario(PushKind.Email,
+        subscription.copy(rangeDays = 1, trigger = RecordTrigger.Schedule(listOf(1320)))) {
+        event(1, today.minusDays(1))
+        runtime.run(1).getOrThrow()
+        assertEquals(1, receiver.sent.size)
+        val migrated = Subscriptions.read(Subscriptions.json(channel.subscription), PushKind.Email)
+        channel = channel.copy(subscription = migrated)
+        val reopened = buildRuntime()
+        reopened.configure(channel, false)
+        db.writeSql("UPDATE memory_events SET title='升级后的迟到编辑' WHERE id=1")
+        reopened.run(1).getOrThrow()
+        assertEquals(1, receiver.sent.size)
     }
 
     @Test fun legacyCalendarAnchorRetainsMailReceipts() = scenario(PushKind.Email) {

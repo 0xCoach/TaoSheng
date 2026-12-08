@@ -1,0 +1,379 @@
+package app.resound.push
+
+import app.resound.platform.ZoneHistory
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlinx.datetime.toKotlinLocalDate
+
+internal val folderKinds = setOf(PushKind.LocalFolder, PushKind.MarkdownFolder)
+internal val summaryDocumentKinds = folderKinds + setOf(PushKind.Notion, PushKind.Ima, PushKind.Webhook)
+internal val documentKinds = summaryDocumentKinds + setOf(PushKind.Email, PushKind.Telegram)
+
+internal fun JSONObject.copyJson() = JSONObject(toString())
+internal fun JSONObject.entries() = keys().asSequence().map { it to getJSONObject(it) }
+internal fun JSONObject.texts() = keys().asSequence().associateWith(::getString)
+internal fun JSONObject.summaryContents(): Set<PushContent> =
+    optJSONArray("summaryContents")?.strings()?.map(PushContent::valueOf)?.toSet() ?: SubscriptionPlan.summaries
+
+internal data class TimedSelection(
+    val contents: Map<PushContent, LocalDate?>,
+    val deadlines: Map<String, Long>,
+    val fullCheck: Boolean,
+    val reconcileOnly: Set<PushContent>,
+) {
+    companion object {
+        fun select(s: PushSubscription, due: JSONObject, at: Long, zone: ZoneId, manual: Boolean): TimedSelection {
+            val full = due.optLong("fullAt") in 1L..at
+            val deadlines = SubscriptionPlan.deadlines.associateWith { due.optLong(it) }.filterValues { it in 1L..at }
+            val reconcile = mutableSetOf<PushContent>()
+            val timings = SubscriptionPlan.timedContents.associateWith { SubscriptionRules.timing(s, it) }.filterValues { it != null }
+            val contents = buildMap {
+                for (content in SubscriptionPlan.timedContents) {
+                    val timing = SubscriptionRules.timing(s, content) ?: continue
+                    val scheduled = deadlines[SubscriptionPlan.contentKey(content)]
+                    val reconciliation = full && (timing is PushTiming.OnChange || timing is PushTiming.Today)
+                    if (manual || scheduled != null || reconciliation) {
+                        if (!manual && scheduled == null && timing is PushTiming.Today) reconcile += content
+                        put(content, if (timing is PushTiming.Yesterday)
+                            day(if (manual) at else checkNotNull(scheduled), zone).minusDays(1) else null)
+                    }
+                }
+                if (manual || "summaryAt" in deadlines)
+                    for (content in SubscriptionRules.contents(s).intersect(if (manual) SubscriptionPlan.summaries else due.summaryContents())) {
+                        val yesterday = manual && timings.isNotEmpty() && timings.values.all { it is PushTiming.Yesterday }
+                        put(content, if (yesterday) day(at, zone).minusDays(1) else null)
+                    }
+            }
+            return TimedSelection(contents, deadlines, full, reconcile)
+        }
+    }
+}
+
+/** 仅保存这轮要投递的正文与回执改动。跨日重试仍继续原来的日期和内容。 */
+internal class TimedPacket(val json: JSONObject = JSONObject()) {
+    val files = json.optJSONObject("files") ?: JSONObject().also { json.put("files", it) }
+    val days = json.optJSONObject("days") ?: JSONObject().also { json.put("days", it) }
+    val messages = json.optJSONObject("messages") ?: JSONObject().also { json.put("messages", it) }
+    val deletePaths = json.optJSONArray("deletePaths") ?: JSONArray().also { json.put("deletePaths", it) }
+    val contents = json.optJSONArray("contents") ?: JSONArray().also { json.put("contents", it) }
+
+    fun preview(state: PushSyncState, format: PushFormat): PushPreview {
+        val names = files.keys().asSequence().filter { path -> path == "README.md" ||
+            state.files.optJSONObject(path)?.optString("sourceHash") != sha256(files.getString(path)) }.toList()
+        val removed = deletePaths.strings().filter { !files.has(it) && state.files.has(it) }
+        val entries = if (names.isNotEmpty()) {
+            val path = names.firstOrNull { it.startsWith("daily/") } ?: names.first()
+            listOf(PushPreviewEntry(path, excerpt(files.getString(path))))
+        } else messages.entries().take(5).map { (key, row) ->
+            if (row.optBoolean("delete")) return@map PushPreviewEntry("移除每日记忆 · $key", emptyList())
+            val message = PushMessage.from(row)
+            val body = message.memory?.optString("markdown")?.takeIf(String::isNotBlank)
+                ?.let { PushTransport.renderedBody(it, format) } ?: message.rendered(format)
+            PushPreviewEntry(message.title, excerpt(body))
+        }.toList()
+        return PushPreview(contents.strings().map(PushContent::valueOf).toSet(),
+            entries + removed.take(5).map { PushPreviewEntry("移除 $it", emptyList()) }, names)
+    }
+
+    private fun excerpt(body: String) =
+        body.replace(MemoryFolder.UPDATED, MemoryFolder.updatedText(json.optLong("started")))
+            .lineSequence().take(18).map { it.take(300) }.toList()
+}
+
+internal class TimedPush(
+    private val channel: PushChannel,
+    private val state: PushSyncState,
+    private val at: Long,
+    private val zone: ZoneId,
+    private val history: ZoneHistory,
+    private val dates: suspend (LocalDate?, LocalDate, PushSubscription) -> Set<LocalDate>,
+    private val source: suspend (LocalDate, Boolean) -> PushSnapshot,
+    private val changes: PublicationChanges?,
+    private val resume: Boolean,
+    private val dayThread: suspend (LocalDate, List<app.resound.data.MemoryEventEntity>) -> String?,
+) {
+    private val s = channel.subscription
+    private val today = day(at, zone)
+    private val folder = MemoryFolder(today, zone, history)
+    private val isFolder = channel.kind in folderKinds
+    private val baseline = state.timedDays
+    private val read = mutableMapOf<LocalDate, PushSnapshot>()
+    private val summaries = SubscriptionPlan.summaries
+
+    suspend fun prepare(selection: TimedSelection, manual: Boolean, rebuild: Boolean): TimedPacket {
+        val packet = TimedPacket()
+        packet.json.put("started", at).put("due", JSONObject(selection.deadlines)).put("rebuild", rebuild)
+        if (selection.contents.isEmpty()) return packet
+        val since = if (rebuild) null else state.timedSince(s, today)
+        val lower = listOfNotNull(since, s.rangeDays?.let { today.minusDays(it - 1L) }).maxOrNull()
+        val config = sha256(s.copy(trigger = RecordTrigger.Manual).toString() + history.changes + history.zoneAt(0).id)
+        val checkpoints = JSONObject()
+        val targets = sortedMapOf<LocalDate, MutableMap<PushContent, Boolean>>()
+        val previousDates by lazy { state.timedDates() }
+        for ((content, closedDate) in selection.contents) {
+            val key = content.name
+            val scope = s.forContent(setOf(content))
+            val checkpoint = state.timedCheckpoints.optJSONObject(key)?.takeIf { it.optString("config") == config }
+            val lastDay = publicationDate(checkpoint?.opt("date"))?.takeIf { it <= today }
+            val window = if (resume && closedDate == null && (isFolder || content !in summaries))
+                changes?.seal(checkpoint?.optString("token")?.takeIf { lastDay != null && !manual && !selection.fullCheck }, zone)
+                else null
+            val changed = window?.days?.flatMapTo(sortedSetOf()) { listOf(it.minusDays(1), it, it.plusDays(1)) }
+            val selectedDates = when {
+                closedDate != null -> setOf(closedDate)
+                content in selection.reconcileOnly -> previousDates
+                changed == null -> dates(lower, today, scope) + previousDates
+                else -> buildSet {
+                    addAll(changed)
+                    add(today)
+                    add(today.minusDays(1))
+                    if (lastDay != null && lastDay < today) {
+                        addAll(dates(lastDay, today, scope))
+                        for (date in previousDates) if (lower != null && date < lower ||
+                            content == PushContent.Records && date in lastDay.minusDays(30)..today.minusDays(30)) add(date)
+                    }
+                }
+            }
+            val finalize = closedDate != null && content in SubscriptionPlan.timedContents
+            for (date in selectedDates.filter { it <= today }) targets.getOrPut(date, ::linkedMapOf)[content] = finalize
+            if (window != null && content !in selection.reconcileOnly)
+                checkpoints.put(key, JSONObject().put("date", today).put("token", window.token).put("config", config))
+        }
+        packet.json.put("checkpoints", checkpoints)
+        state.loadDays(targets.keys)
+        val fileNames = mutableSetOf<String>()
+        val included = linkedSetOf<PushContent>()
+        for ((date, scopes) in targets) {
+            val prior = baseline.optJSONObject(date.toString()) ?: JSONObject()
+            val next = prior.copyJson()
+            val selected = linkedSetOf<PushContent>()
+            val fresh = linkedSetOf<PushContent>()
+            var imaSource = PushSnapshot()
+            for ((content, finalize) in scopes) {
+                val old = prior.optJSONObject(content.name)
+                if (old?.optBoolean("final") == true) continue
+                if (old == null && content in selection.reconcileOnly) continue
+                if ((finalize || manual && date == today.minusDays(1) && content in summaries) &&
+                    old == null && s.migratedYesterday && channel.kind.sendsDocumentMessages &&
+                    state.files.optJSONObject(MemoryFolder.dailyPath(date))?.let { it.has("messageHash") || it.has("sourceHash") } == true) {
+                    next.put(content.name, JSONObject().put("final", true))
+                    continue
+                }
+                val part = if (!finalize && lower != null && date < lower) null else readPart(date, content, finalize)
+                val current = part?.first
+                if (!PushTrace.current()?.skipped.isNullOrEmpty()) {
+                    // 无法证明当天正文完整时保留已发片段，也不确认定稿。
+                    if (finalize) throw PushFailure("昨日内容有记录无法读取，修复后可重试")
+                    continue
+                }
+                if (current == null && old == null && !finalize) continue
+                if (part != null && channel.kind == PushKind.Ima) {
+                    imaSource = mergePublicationDays(listOf(imaSource, part.second))
+                }
+                selected += content
+                if (finalize || canonical(old) != canonical(current)) fresh += content
+                if (current != null || finalize) {
+                    next.put(content.name, (current ?: JSONObject()).apply { if (finalize) put("final", true) })
+                } else next.remove(content.name)
+            }
+            val wholeDay = channel.kind.sendsDocumentMessages && s.messageUpdate == MessageUpdate.WholeDay
+            val repeatToday = wholeDay && date == today && selected.any { SubscriptionRules.timing(s, it) is PushTiming.Today }
+            val fullWebhook = channel.kind == PushKind.Webhook && !s.incremental && (manual || selection.fullCheck || date == today)
+            val force = rebuild || fullWebhook || repeatToday
+            val changedHere = fresh.isNotEmpty() || force && selected.isNotEmpty()
+            if (canonical(prior) != canonical(next)) packet.days.put(date.toString(), next)
+            if (!changedHere) continue
+            val sending = if (force || wholeDay || scopes.any { it.key in fresh && it.value }) selected else fresh
+            val messages = packet.messages.length()
+            val files = packet.files.length()
+            val paths = fileNames.size
+            if (isFolder) folderDay(packet, fileNames, date, next, sending)
+            else messageDay(packet, date, prior, next, sending, fresh, scopes, imaSource)
+            if (packet.messages.length() > messages || packet.files.length() > files || fileNames.size > paths) included += sending
+        }
+        if (isFolder && fileNames.isNotEmpty()) {
+            val rolling = PushContent.Records in included && s.layout == FolderLayout.ByCategory
+            if (rolling) {
+                state.loadTimedDays()
+                categoryFiles(packet, fileNames)
+            }
+            state.loadPaths(fileNames + "README.md")
+            val readme = folder.catalog(PushSnapshot(), s).files.getValue("README.md")
+            packet.files.put("README.md", readme)
+        }
+        fileNames.forEach(packet.deletePaths::put)
+        included.forEach { packet.contents.put(it.name) }
+        if (!PushTrace.current()?.skipped.isNullOrEmpty()) packet.json.remove("checkpoints")
+        return packet
+    }
+
+    /** 正文按内容生成一次。文件与 Notion 重用已发布的其他片段。 */
+    private suspend fun readPart(date: LocalDate, content: PushContent, finalize: Boolean): Pair<JSONObject, PushSnapshot>? {
+        val raw = read.getOrPut(date) { source(date, s.lines != LinesMode.Off) }
+        val scope = s.forContent(setOf(content))
+        val referenceDay = if (finalize) date else today
+        val selected = raw.select(scope.copy(rangeDays = null), null, referenceDay, zone)
+        val timeline = selected.documentEvents(scope).filter { history.documentDate(it.startAt) == date }
+        val local = selected.copy(
+            items = selected.items.filter { item -> listOfNotNull(item.createdAt, item.doneAt, item.dueAt).any { history.documentDate(it) == date } },
+            cards = selected.cards.filter { it.date == date.toEpochDay() },
+            reviews = selected.reviews.filter { it.startDate == date.toString() },
+            lines = selected.lines.filter { history.documentDate(it.startAt) == date },
+        )
+        val rows = RecordDelta.selectedRecords(local, scope, timeline).filterValues { row ->
+            row.has("date") || row.has("startDate") || history.documentDate(row.optLong("start", row.optLong("at"))) == date
+        }
+        val data = if (content == PushContent.Records) local else local.copy(events = emptyList())
+        if (rows.isEmpty() && local.items.isEmpty()) return null
+        val out = JSONObject().put("records", JSONObject(rows)).put("count", rows.size)
+        if (content == PushContent.WeeklyReview) {
+            out.put("body", folder.weekly(local.reviews).getValue(MemoryFolder.weekPath(date)))
+        } else {
+            val rendered = folder.sections(date, data, scope, timeline)
+            if (content == PushContent.Lines) out.put("body", rendered.transcript)
+            else out.put("body", rendered.body.lineSequence().drop(2).filterNot {
+                it in setOf("<!-- resound:reviews:start -->", "<!-- resound:reviews:end -->", "<!-- resound:cards:start -->", "<!-- resound:cards:end -->")
+            }.joinToString("\n").trim())
+            if (content == PushContent.Records) {
+                out.put("title", rendered.title).put("events", timeline.size).put("stars", timeline.count { it.starred })
+                dayThread(date, timeline)?.let { out.put("thread", it) }
+                if (isFolder && s.layout == FolderLayout.ByCategory) {
+                    out.put("categories", JSONArray(folder.categoryRows(data, scope).filter { it.date == date }.map {
+                        JSONObject().put("path", it.path).put("at", it.at).put("id", it.id).put("body", it.body)
+                    }))
+                }
+            }
+        }
+        return out to data
+    }
+
+    private fun parts(row: JSONObject, contents: Collection<PushContent>) =
+        contents.mapNotNull { row.optJSONObject(it.name) }.filter { it.optString("body").isNotBlank() }
+
+    private fun daily(date: LocalDate, row: JSONObject): String? {
+        val values = parts(row, listOf(PushContent.DailyReview, PushContent.Records, PushContent.SkillCards))
+        if (values.isEmpty()) return null
+        val title = row.optJSONObject(PushContent.Records.name)?.optString("title")?.takeIf(String::isNotBlank) ?: "$date · 当日记录"
+        val caption = "本文时间为 ${history.caption(date.toKotlinLocalDate())}"
+        val markdown = MemoryFolder.card("每日记录", date.toString(), "回顾、时间线、当天条目、技能卡片", title,
+            values.sumOf { it.optInt("count") }, (listOf(caption) + values.map { it.getString("body") }).joinToString("\n\n"))
+        val thread = row.optJSONObject(PushContent.Records.name)?.optString("thread")?.takeIf(String::isNotBlank)
+        return if (thread == null) markdown else replaceDayThread(markdown, thread)
+    }
+
+    private fun folderDay(packet: TimedPacket, paths: MutableSet<String>, date: LocalDate, row: JSONObject, selected: Set<PushContent>) {
+        fun file(path: String, body: String?) {
+            if (body.isNullOrBlank() && !state.files.has(path)) return
+            paths += path
+            if (!body.isNullOrBlank()) packet.files.put(path, body)
+        }
+        val dayParts = selected.any { it in setOf(PushContent.Records, PushContent.DailyReview, PushContent.SkillCards) }
+        if (dayParts) {
+            val path = MemoryFolder.dailyPath(date)
+            val closed = row.optJSONObject(PushContent.Records.name)?.optBoolean("final") == true
+            if (closed || s.records.isNotEmpty() && s.recordsTiming is PushTiming.Yesterday) {
+                if (closed && PushContent.Records in selected) {
+                    file(path, daily(date, JSONObject().put(PushContent.Records.name, row.getJSONObject(PushContent.Records.name))))
+                }
+                for (content in selected.intersect(setOf(PushContent.DailyReview, PushContent.SkillCards))) {
+                    val body = row.optJSONObject(content.name)?.optString("body")
+                    val summary = "summaries/${date.toString().take(7)}/${date}_${content.name}.md"
+                    state.loadPaths(listOf(summary))
+                    file(summary, body)
+                }
+            } else {
+                file(path, daily(date, row))
+            }
+        }
+        if (PushContent.Lines in selected) file(MemoryFolder.transcriptPath(date), row.optJSONObject(PushContent.Lines.name)?.optString("body"))
+        if (PushContent.WeeklyReview in selected) file(MemoryFolder.weekPath(date), row.optJSONObject(PushContent.WeeklyReview.name)?.optString("body"))
+    }
+
+    private fun categoryFiles(packet: TimedPacket, paths: MutableSet<String>) {
+        val published = (baseline.entries().toMap() + packet.days.entries().toMap()).toSortedMap()
+        val categoryRows = published.values.flatMap { row ->
+            row.optJSONObject(PushContent.Records.name)?.optJSONArray("categories")?.objects().orEmpty()
+        }.groupBy { it.getString("path") }
+        val allPaths = folder.categoryPaths(s) + categoryRows.keys + state.categoryReceiptPaths()
+        for (path in allPaths.sorted()) {
+            paths += path
+            if (path in folder.categoryPaths(s) || path in categoryRows) {
+                val rows = categoryRows[path].orEmpty().sortedWith(compareBy({ it.getLong("at") }, { it.getLong("id") }))
+                packet.files.put(path, folder.categoryDocument(path, rows.map { it.getString("body") }))
+            }
+        }
+        val index = "recent-days-index.md"
+        paths += index
+        packet.files.put(index, MemoryFolder.card("索引", "最近30天", "每天一行", "最近 30 天", 30, (0L..29L).joinToString("\n") {
+            val date = today.minusDays(it)
+            val row = published[date.toString()]
+            val record = row?.optJSONObject(PushContent.Records.name)
+            val daily = row?.let { daily(date, it) }
+            val title = record?.optString("title")?.substringAfter(" · ")?.takeIf(String::isNotBlank) ?: "暂无记录"
+            "- $date · ${record?.optInt("events") ?: 0} 件事 · $title · ${record?.optInt("stars") ?: 0} 个重点" +
+                if (daily != null) " · [[${MemoryFolder.dailyPath(date)}]]" else ""
+        }))
+    }
+
+    private suspend fun messageDay(packet: TimedPacket, date: LocalDate, prior: JSONObject, next: JSONObject,
+        selected: Set<PushContent>, fresh: Set<PushContent>, scopes: Map<PushContent, Boolean>, source: PushSnapshot) {
+        val delivered = if (channel.kind in setOf(PushKind.Notion, PushKind.Ima)) PushContent.entries.toSet() else selected
+        val changed = parts(next, selected)
+        val wasClosed = selected.any { scopes[it] == true }
+        val previousRecords = parts(prior, selected).flatMap { it.getJSONObject("records").entries().toList() }.toMap()
+        val current = parts(next, delivered).flatMap { it.getJSONObject("records").entries().toList() }.toMap()
+        val old = JSONObject(previousRecords.mapValues { sha256(canonical(it.value)) })
+        if (channel.kind == PushKind.Webhook && s.incremental && !wasClosed) {
+            val delta = RecordDelta.changes(current, old)
+            if (delta.getJSONArray("changes").length() > 0) {
+                delta.put("markdown", "# 整理结果变化\n\n```json\n${delta.toString(2)}\n```")
+                packet.messages.put(date.toString(), PushMessage("整理结果变化 · $date", "", PushTopic.DailyMemory, null, at, memory = delta).json())
+            }
+            return
+        }
+        if (changed.isEmpty() && (channel.kind != PushKind.Notion || current.isEmpty())) {
+            if (channel.kind == PushKind.Notion && previousRecords.isNotEmpty()) packet.messages.put(date.toString(), JSONObject().put("delete", true))
+            return
+        }
+        if (channel.kind !in documentKinds) {
+            for (content in selected.intersect(summaries)) {
+                val part = next.optJSONObject(content.name) ?: continue
+                val topic = when (content) {
+                    PushContent.DailyReview -> PushTopic.DailyReview
+                    PushContent.WeeklyReview -> PushTopic.WeeklyReview
+                    else -> PushTopic.SkillCard
+                }
+                packet.messages.put("$date-$content", PushMessage("${topic.title} · $date", part.optString("body"), topic, null, at).json())
+            }
+            return
+        }
+        val outgoing = JSONObject().apply { for (content in delivered) next.optJSONObject(content.name)?.let { put(content.name, it) } }
+        val subscription = s.forContent(delivered)
+        val week = outgoing.optJSONObject(PushContent.WeeklyReview.name)?.optString("body")?.takeIf(String::isNotBlank)
+        val lines = outgoing.optJSONObject(PushContent.Lines.name)?.optString("body")?.takeIf(String::isNotBlank)
+        val doc = PublishedDay(date, daily(date, outgoing).orEmpty(), lines, week, source, current, subscription,
+            history.offset(history.documentBounds(date).first))
+        val updated = channel.kind.sendsDocumentMessages && previousRecords.isNotEmpty() && fresh.isNotEmpty() && !wasClosed
+        val title = (if (updated) "更新 · " else "") + "每日记忆文档 · $date"
+        val payload = doc.payload(at, channel.kind == PushKind.Ima)
+        if (channel.kind == PushKind.Ima) {
+            val previous = state.files.optJSONObject(MemoryFolder.dailyPath(date))
+            val append = ImaAppend.build(source, subscription, current, previous, date, at, zone)
+            append.markdown?.let { payload.put("imaAppend", it) }
+            previous?.optString("noteId")?.takeIf(String::isNotBlank)?.let { payload.put("imaNoteId", it) }
+        }
+        packet.messages.put(date.toString(), PushMessage(title, doc.body, PushTopic.DailyMemory, null, at, memory = payload).json())
+    }
+}
+
+internal fun PushSubscription.forContent(contents: Set<PushContent>) = copy(
+    records = if (PushContent.Records in contents) records else emptySet(),
+    lines = if (PushContent.Lines in contents) lines else LinesMode.Off,
+    summaries = contents.any { it in SubscriptionPlan.summaries },
+    dailyReview = dailyReview && PushContent.DailyReview in contents,
+    weeklyReview = weeklyReview && PushContent.WeeklyReview in contents,
+    skillCards = skillCards && PushContent.SkillCards in contents,
+    legacyTiming = false,
+)

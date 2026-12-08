@@ -134,8 +134,30 @@ class Subscription042Test {
             for (invalid in listOf(subscription.copy(trigger = RecordTrigger.OnChange(4)), subscription.copy(trigger = RecordTrigger.Schedule(listOf(1440))), subscription.copy(fullCheckAt = -1))) {
                 assertTrue(r.saveWithSubscription(null, PushKind.Webhook, "无效", hook, invalid, PushFormat.Json, false).isFailure)
             }
-            val custom = subscription.copy(lines = LinesMode.MeOnly, trigger = RecordTrigger.Schedule(listOf(500, 1320), setOf(1, 7)), rangeDays = 17, backfillDays = 0, excludeMedia = false, layout = FolderLayout.ByDay)
+            val custom = subscription.copy(lines = LinesMode.MeOnly, trigger = RecordTrigger.Schedule(listOf(500, 1320), setOf(1, 7)), rangeDays = 17, backfillDays = 0, excludeMedia = false, layout = FolderLayout.ByDay).fromEditor(null)
             assertEquals(custom, Subscriptions.read(Subscriptions.json(custom)))
+        }
+    }
+
+    @Test fun restoredSingleDayMailWritesTheMigrationOnce() {
+        Server().use { f ->
+            val p = prefs()
+            val old = subscription.copy(trigger = RecordTrigger.Schedule(listOf(480)), rangeDays = 1, incremental = false)
+            val row = JSONObject().put("id", 1).put("kind", "Email").put("name", "旧邮件").put("enabled", true)
+                .put("format", "Markdown").put("topics", JSONArray(listOf("DailyMemory"))).put("values", JSONObject())
+                .put("secrets", JSONObject()).put("subscription", Subscriptions.json(old))
+            p.edit().putString("channels", JSONArray().put(row).toString()).commit()
+            val migrated = repo(f, settings = p).channels.value.single().subscription
+            val saved = p.getString("channels", "")
+            val reopened = repo(f, settings = p).channels.value.single().subscription
+            assertEquals(PushTiming.Yesterday(480), migrated.recordsTiming)
+            assertEquals(PushTiming.Yesterday(480), migrated.linesTiming)
+            assertEquals(MessageUpdate.WholeDay, migrated.messageUpdate)
+            assertNull(migrated.rangeDays)
+            assertEquals(migrated, reopened)
+            assertEquals(saved, p.getString("channels", ""))
+            val legacyReader = LegacySubscriptions154.read(JSONArray(saved).getJSONObject(0).getJSONObject("subscription"))
+            assertEquals(RecordTrigger.Schedule(listOf(480)), legacyReader.trigger)
         }
     }
     @Test fun linkedCredentialsAreLiveNotCopiedAndFolderConflictRejected() = runBlocking {

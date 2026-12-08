@@ -155,6 +155,12 @@ internal class PublicationStateFile(
         }
     }
     fun all() = load("1",emptyArray())
+    fun sectionKeys(section: String): Set<String> = use { db ->
+        db.rawQuery("SELECT k FROM receipt WHERE section=?", arrayOf(section)).use { c ->
+            buildSet { while (c.moveToNext()) add(c.getString(0)) }
+        }
+    }
+    fun timedDays() = load("section='timedDays'", emptyArray())
     fun dates(days: Set<String>) {
         for (batch in days.chunked(200)) {
             val params=batch.joinToString { "?" }

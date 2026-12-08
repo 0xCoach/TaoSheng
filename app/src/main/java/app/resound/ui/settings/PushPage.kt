@@ -539,6 +539,7 @@ private fun contentNames(set: Set<app.resound.push.PushContent>): String = set.s
         app.resound.push.PushContent.DailyReview -> "每日回顾"; app.resound.push.PushContent.WeeklyReview -> "每周回顾"
         app.resound.push.PushContent.SkillCards -> "技能卡片"; app.resound.push.PushContent.Reminders -> "提醒"
         app.resound.push.PushContent.Footprint -> "足迹"; app.resound.push.PushContent.ScreenTime -> "屏幕时间"
+        app.resound.push.PushContent.Sleep -> "睡眠"; app.resound.push.PushContent.Topics -> "专题"; app.resound.push.PushContent.Things -> "物品"
     }
 }.ifEmpty { "内容" }
 

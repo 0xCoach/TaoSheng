@@ -70,7 +70,7 @@ sealed interface PushTiming {
 
 enum class MessageUpdate { OnlyChanges, WholeDay }
 
-enum class PushContent { Records, Lines, DailyReview, WeeklyReview, SkillCards, Reminders, Footprint, ScreenTime }
+enum class PushContent { Records, Lines, DailyReview, WeeklyReview, SkillCards, Reminders, Footprint, ScreenTime, Sleep, Topics, Things }
 
 data class NextPush(val at: Long, val contents: Set<PushContent>)
 
@@ -128,6 +128,18 @@ data class PushSubscription(
     val screenTime: Boolean = false,
     /** 每天几点推屏幕时间（一天里的分钟数） */
     val screenTimeAt: Int = 22 * 60,
+    /** 卡 289：每晚睡眠（所有通道都能收；消息通道只收短摘要） */
+    val sleep: Boolean = false,
+    /** 几点推昨晚的睡眠（一天里的分钟数）；null 表示这一晚整理完就推 */
+    val sleepAt: Int? = null,
+    /** 卡 289：专题（能推整理结果的通道才能收） */
+    val topics: Boolean = false,
+    /** 专题什么时候推：只用 OnChange / Today / Manual，不用 Yesterday */
+    val topicsTiming: PushTiming = PushTiming.OnChange(30),
+    /** 卡 289：物品清单（东西放在哪；能推整理结果的通道才能收） */
+    val things: Boolean = false,
+    /** 物品什么时候推：只用 OnChange / Today / Manual，不用 Yesterday */
+    val thingsTiming: PushTiming = PushTiming.OnChange(30),
     val dailyReview: Boolean = summaries,
     val weeklyReview: Boolean = summaries,
     val skillCards: Boolean = summaries,

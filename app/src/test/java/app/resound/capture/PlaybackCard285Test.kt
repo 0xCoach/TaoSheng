@@ -47,14 +47,14 @@ class PlaybackCard285Test {
                 ResoundTheme(ThemeMode.Light) {
                     Box(Modifier.padding(16.dp)) {
                         RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
-                            PlaybackSkipCard(local = true, topDivider = false)
+                            PlaybackSkipCard()
                         }
                     }
                 }
             }
         }
-        compose.onNodeWithText("本机外放的声音").assertExists()
-        val bounds = listOf("不录", "不转", "不整理", "转写并整理").map { label ->
+        compose.onNodeWithText("外放时怎么处理").assertExists()
+        val bounds = listOf("不录音", "不转写", "不整理", "照常记录").map { label ->
             val node = compose.onNodeWithText(label, useUnmergedTree = true)
             val layouts = mutableListOf<TextLayoutResult>()
             node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }

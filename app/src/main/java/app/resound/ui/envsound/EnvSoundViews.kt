@@ -244,7 +244,7 @@ fun envSoundSummary(): String? {
         !s.enabled -> "未开启"
         m is EnvModelState.Downloading -> "下载模型中"
         m is EnvModelState.Failed -> "模型下载失败"
-        else -> "跳过：${s.skip.title}"
+        else -> "已开启"
     }
 }
 
@@ -280,14 +280,16 @@ fun EnvSoundPage(repo: EnvSoundRepository, bottomPadding: Dp) {
         }
         if (s.enabled) {
             RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
-                Text("跳过纯音乐和环境音", style = RsType.body, color = c.text)
-                Text(when (s.skip) {
-                    SkipMode.Off -> "全部照常转写"
-                    SkipMode.MarkOnly -> "照常转写，只在原话页标出“可跳过”，先看看准不准"
-                    SkipMode.On -> "没人说话的片段不转写，省钱省电；在原话页可找回"
-                }, style = RsType.caption, color = c.textSecondary)
+                Text("纯音乐和环境音", style = RsType.body, color = c.text)
+                Text("没人说话、只有音乐或环境声的片段", style = RsType.caption, color = c.textSecondary)
                 Spacer(Modifier.height(12.dp))
                 Segmented(SkipMode.entries.map { it.title }, SkipMode.entries.indexOf(s.skip)) { set(s.copy(skip = SkipMode.entries[it])) }
+                Spacer(Modifier.height(8.dp))
+                Text(when (s.skip) {
+                    SkipMode.Off -> "和其他声音一样转写"
+                    SkipMode.MarkOnly -> "照常转写，在原话页标出来，可以先看看判断得准不准"
+                    SkipMode.On -> "不转写，省转写时长和电量；在原话页可以找回"
+                }, style = RsType.caption, color = c.textSecondary)
                 stats?.takeIf { s.skip != SkipMode.Off && it.marked > 0 }?.let { st ->
                     Spacer(Modifier.height(12.dp))
                     Text(buildString {
@@ -298,17 +300,23 @@ fun EnvSoundPage(repo: EnvSoundRepository, bottomPadding: Dp) {
                 }
             }
             RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
-                Text("疑似影视外放", style = RsType.body, color = c.text)
-                Text("有人声、配乐很强、又没认出是你。没有配乐的新闻、口播识别不了，照常记录", style = RsType.caption, color = c.textSecondary)
-                Text(androidx.compose.ui.text.buildAnnotatedString {
-                        append("这里管电视、电脑等其他设备放的声音，靠听声音判断，可能认错。手机自己放的声音在")
-                        withStyle(androidx.compose.ui.text.SpanStyle(color = c.accent)) { append("「语音转写 › 外放的声音」") }
-                        append("里设置")
-                    },
-                    style = RsType.caption, color = c.textTertiary,
-                    modifier = Modifier.padding(top = 4.dp).springClick { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Transcript) })
+                Text("电视等其他设备的影视声", style = RsType.body, color = c.text)
+                Text("有人声、配乐很强、又没认出是你。靠听声音判断，可能认错；没有配乐的新闻、口播认不出来", style = RsType.caption, color = c.textSecondary)
                 Spacer(Modifier.height(12.dp))
                 Segmented(MediaMode.entries.map { it.title }, MediaMode.entries.indexOf(s.media)) { set(s.copy(media = MediaMode.entries[it])) }
+                Spacer(Modifier.height(8.dp))
+                Text(when (s.media) {
+                    MediaMode.Keep -> "和其他声音一样处理"
+                    MediaMode.MarkMedia -> "照常转写，在原话里标出“疑似影视”"
+                    MediaMode.SkipTranscribe -> "不转写；在原话页可以找回"
+                }, style = RsType.caption, color = c.textSecondary)
+                Text(androidx.compose.ui.text.buildAnnotatedString {
+                        append("这台手机自己放的声音，在")
+                        withStyle(androidx.compose.ui.text.SpanStyle(color = c.accent)) { append("「外放声音」") }
+                        append("里设置，判断更准")
+                    },
+                    style = RsType.caption, color = c.textTertiary,
+                    modifier = Modifier.padding(top = 4.dp).springClick { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Playback) })
             }
             RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
                 SwitchRow("记下环境", "雨、键盘声、宠物、流水、家电、脚步、闹钟、音乐、附近有车流", s.tags) { set(s.copy(tags = it)) }

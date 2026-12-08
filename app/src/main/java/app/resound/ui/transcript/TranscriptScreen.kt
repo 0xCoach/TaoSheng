@@ -601,12 +601,6 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
         }
     }
 
-    // ③ 外放的声音
-    RsCard(Modifier.animateContentSize(), padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
-        PlaybackSkipCard(local, topDivider = false)
-        PlaybackTitleCard()
-    }
-
     // ④ 说话人
     if (app.resound.AppGraph.isAsrSpeedReady) RsCard(Modifier.animateContentSize(), padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
         SpeakerOptions(leadingDivider = false)

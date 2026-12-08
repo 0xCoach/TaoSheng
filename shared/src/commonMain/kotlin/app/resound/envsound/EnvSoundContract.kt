@@ -10,11 +10,11 @@ import kotlinx.coroutines.flow.StateFlow
  * 改动这里的签名需要双方确认。只分析已录下的人声片段（录音逻辑不变），在转写前判断一次。
  */
 
-/** 跳过纯音乐和环境音：关 / 只标记（照常转写，只在原话页标出“可跳过”）/ 开（不转写） */
-enum class SkipMode(val title: String) { Off("关"), MarkOnly("只标记"), On("开") }
+/** 纯音乐和环境音：照常记录 / 只标记（照常转写，只在原话页标出“可跳过”）/ 不转写；和“外放声音”用同一套词 */
+enum class SkipMode(val title: String) { Off("照常记录"), MarkOnly("只标记"), On("不转写") }
 
-/** 疑似影视外放（有人声 + 强配乐 + 没认出“我”） */
-enum class MediaMode(val title: String) { Keep("照常记录"), MarkMedia("标记为媒体"), SkipTranscribe("不转写") }
+/** 电视等其他设备的影视声（有人声 + 强配乐 + 没认出“我”）：照常记录 / 只标记 / 不转写 */
+enum class MediaMode(val title: String) { Keep("照常记录"), MarkMedia("只标记"), SkipTranscribe("不转写") }
 
 data class EnvSoundSettings(
     /** 总开关；打开后才下载模型 */

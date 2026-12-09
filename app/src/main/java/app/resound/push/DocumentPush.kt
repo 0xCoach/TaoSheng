@@ -15,6 +15,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 internal enum class PushDocumentApi(val step: String, val subject: String) {
+    ImaListNotebooks("list_notebook", "ima 返回的笔记本列表"),
     ImaList("list_note", "ima 返回的笔记列表"),
     ImaSearch("search_note", "ima 返回的笔记搜索结果"),
     ImaAppend("append_doc", "ima 追加笔记后的回复"),
@@ -156,75 +157,5 @@ internal class ImaAppend(val hashes: Map<String, String>, val markdown: String?)
                 parts.transcript?.let { "## 原话\n\n" + PushBodyRules.noteBody(it) }).joinToString("\n\n")
             return ImaAppend(hashes, body.takeIf(String::isNotBlank)?.let { "\n\n---\n\n**追加于 ${MemoryFolder.updatedText(at)}**\n\n$it" })
         }
-    }
-}
-
-/** ima 笔记走腾讯官方 OpenAPI（社区的 ima MCP 写笔记用的也是这几个接口）：只能新建、追加、列出和搜索。 */
-internal class ImaPush(private val http: PushHttp) {
-    companion object {
-        private const val AUTH = "ima 笔记：Client ID 或 API Key 不对或已过期，到 ima.qq.com/agent-interface 重新获取"
-    }
-    /** 每日记忆文档有笔记就只追加，没有就新建；新建或找到的笔记编号写回 memory 的 imaNoteId。 */
-    fun send(values: Map<String, String>, format: PushFormat, message: PushMessage) {
-        val http = http.context(PushKind.Ima, values)
-        fun note(markdown: String) = JSONObject().put("content_format", 1).put("content", markdown)
-            .apply { values["folder"]?.takeIf(String::isNotBlank)?.let { put("folder_name", it) } }
-        fun <T> call(api: PushDocumentApi, payload: JSONObject, parse: (JSONObject) -> T): T {
-            val request = Request.Builder().url("https://ima.qq.com/openapi/note/v1/${api.step}")
-                .header("ima-openapi-clientid", values.getValue("clientId")).header("ima-openapi-apikey", values.getValue("apiKey")).post(payload.body()).build()
-            // 凭证不对时 ima 回 401 和业务码 200002，单独说清楚怎么办。
-            val response = http.execute(request, setOf(401), api = api)
-            return response.json { json ->
-                val code = json.opt("code") as? Number
-                if (code?.toDouble() != 0.0) {
-                    if (response.code == 401) throw PushFailure(AUTH)
-                    if (code == null) throw JSONException("缺少业务状态码")
-                    val reason = PushErrors.refused(PushKind.Ima, json, values)
-                    throw PushFailure(if (code.toInt() == 210003 && values["folder"]?.isNotBlank() == true)
-                        "$reason；填了笔记本时，多半是这个笔记本在 ima 里不存在" else reason)
-                }
-                parse(json)
-            }
-        }
-        /** 找本人那篇标题完全一样的笔记。实测新建的笔记按标题搜不到（索引没跟上），但最近修改的 20 篇里马上就有，所以先查列表，再搜更早的。 */
-        fun find(title: String): String? {
-            fun exact(rows: List<JSONObject>) = rows.firstOrNull { it.getString("title") == title }?.getString("note_id")
-            fun JSONObject.rows(key: String) = if (isNull(key)) emptyList() else getJSONArray(key).objects()
-            // list_note 没有文档约定的续页游标，首批仍需覆盖最近 20 篇，避免漏掉未建索引的笔记。
-            val (recentId, listEnd) = call(PushDocumentApi.ImaList, JSONObject().put("folder_id", "").put("sort_type", 0)
-                .put("cursor", "").put("limit", 20)) {
-                val data = it.getJSONObject("data")
-                exact(data.rows("note_book_list")) to data.optBoolean("is_end")
-            }
-            if (recentId != null || listEnd) return recentId
-            // 搜索按偏移分两批，仍只检查原来的前 20 条。
-            for (start in 0 until 20 step 10) {
-                val (hitId, searchEnd) = call(PushDocumentApi.ImaSearch, JSONObject().put("search_type", 0)
-                    .put("query_info", JSONObject().put("title", title)).put("start", start).put("end", start + 10)) {
-                    val data = it.getJSONObject("data")
-                    exact(data.rows("search_note_infos").map { row -> row.getJSONObject("note_book_info") }) to data.optBoolean("is_end")
-                }
-                if (hitId != null || searchEnd) return hitId
-            }
-            return null
-        }
-        val daily = message.memory?.takeIf { it.optString("type") == "daily_memory" }
-        if (daily == null) {
-            call(PushDocumentApi.ImaImport, note("# ${message.title}\n\n${message.rendered(if (format == PushFormat.Text) format else PushFormat.Markdown)}")) {}
-            return
-        }
-        val append = daily.optString("imaAppend").takeIf(String::isNotBlank)
-        val known = daily.optString("imaNoteId").takeIf(String::isNotBlank) ?: find(message.title)
-        if (known != null) {
-            daily.put("imaNoteId", known)
-            if (append == null) return
-            try { call(PushDocumentApi.ImaAppend, note(append).put("note_id", known)) {}; return }
-            catch (e: PushFailure) {
-                // 笔记被用户删了才重建；限频、断网时笔记还在，照常报错，不另建一篇重复的。
-                // 回复没有读完或读懂时，追加可能已经生效，不能凭这次回复新建笔记。
-                if (e.responseProblem != null || find(message.title) != null) throw e
-            }
-        }
-        daily.put("imaNoteId", call(PushDocumentApi.ImaImport, note(daily.getString("markdown"))) { it.getJSONObject("data").getString("note_id") })
     }
 }

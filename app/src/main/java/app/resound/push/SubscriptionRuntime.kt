@@ -100,8 +100,16 @@ internal class SubscriptionRuntime(
     private suspend fun openState(channel: PushChannel, values: Map<String, String>): PushSyncState {
         val indexed = publicationChanges != null
         val state = PushSyncState(File(directory, "${channel.id}.json"), indexed, partial = indexed)
-        val destination = values.filterKeys { it in setOf("account", "url", "folder", "treeUri", "databaseId", "chatId", "to", "cloudKind", "s3") }
-        val identity = sha256(channel.kind.name + canonical(JSONObject(destination)))
+        val identity = if (channel.kind == PushKind.Ima) {
+            val previous = state.json.optString("destination")
+            val account = values["clientId"]?.takeIf(String::isNotBlank)?.let { "ima:" + sha256(it) } ?: previous
+            // 旧版以笔记本名称识别目的地。迁移到账号标识时保留已有回执。
+            if (!previous.startsWith("ima:")) state.json.put("destination", account)
+            account
+        } else {
+            val destination = values.filterKeys { it in setOf("account", "url", "folder", "treeUri", "databaseId", "chatId", "to", "cloudKind", "s3") }
+            sha256(channel.kind.name + canonical(JSONObject(destination)))
+        }
         val key = messageBaselineKey(channel.id)
         val pendingBaseline = prefs.getLong(key, 0L)
         if (state.useDestination(identity, pendingBaseline)) {
@@ -583,7 +591,7 @@ internal class SubscriptionRuntime(
                     return days.load(date, section, notes, state.sentSleep(channel, date))
                 }
                 if (reminders.isNotEmpty() && !attachReminder) for (reminder in reminders) {
-                    transport.send(channel.kind, channel.format, values,
+                    transport.send(channel, values,
                         PushMessage("待办提醒", reminder.text, PushTopic.TodoReminder, null, started)).getOrThrow()
                     change(id) { acknowledgeReminder(id, it, reminder.keys, started) }
                 }
@@ -676,7 +684,7 @@ internal class SubscriptionRuntime(
                             val count = delta.getJSONArray("changes").length()
                             if (count > 0) {
                                 if (channel.format != PushFormat.Json) delta.put("markdown", "# 整理结果变化\n\n```json\n${delta.toString(2)}\n```")
-                                transport.send(channel.kind, channel.format, values,
+                                transport.send(channel, values,
                                     PushMessage("整理结果变化", "", PushTopic.DailyMemory, null, started, memory = delta)).getOrThrow()
                             }
                             state.acknowledgeRecords(selected, zone(), summaryOnly)
@@ -810,7 +818,7 @@ internal class SubscriptionRuntime(
             }
             for ((key, row) in packet.messages.entries().toList()) {
                 val message = PushMessage.from(row)
-                transport.send(channel.kind, channel.format, values, message).getOrThrow()
+                transport.send(channel, values, message).getOrThrow()
                 if (key.startsWith("sleep:") && channel.kind in setOf(PushKind.Notion, PushKind.Ima)) {
                     val path = MemoryFolder.dailyPath(LocalDate.parse(key.substringAfter(':')))
                     val memory = checkNotNull(message.memory)
@@ -912,7 +920,7 @@ internal class SubscriptionRuntime(
         if (s.reminders && due.isDue("reminderAt", started)) {
             reminderSource?.invoke()?.let { data ->
                 for (reminder in reminders(channel, data, due, started).filter { it.at <= started }) {
-                    transport.send(channel.kind, channel.format, values,
+                    transport.send(channel, values,
                         PushMessage("待办提醒", reminder.text, PushTopic.TodoReminder, null, started)).getOrThrow()
                     change(id) { acknowledgeReminder(id, it, reminder.keys, started) }
                     reminderCount++
@@ -1023,7 +1031,7 @@ internal class SubscriptionRuntime(
                         val sleep = state.sentSleep(channel, LocalDate.parse(key))
                         message.memory.put("markdown", withSleepSection(message.memory.getString("markdown"), sleep))
                     }
-                    transport.send(channel.kind, channel.format, values, message).getOrThrow()
+                    transport.send(channel, values, message).getOrThrow()
                     if (channel.kind in setOf(PushKind.Notion, PushKind.Ima, PushKind.Webhook) && message.memory?.optString("type") == "daily_memory") {
                         val path = MemoryFolder.dailyPath(LocalDate.parse(key))
                         state.loadPaths(listOf(path))
@@ -1079,7 +1087,7 @@ internal class SubscriptionRuntime(
             val transcript = MemoryFolder.transcriptPath(date)
             suspend fun deliver(payload: JSONObject, updated: Boolean = false) {
                 val prefix = if (updated) "更新 · " else ""
-                transport.send(channel.kind, channel.format, values, PushMessage("${prefix}每日记忆文档 · $date",
+                transport.send(channel, values, PushMessage("${prefix}每日记忆文档 · $date",
                     "$prefix$date 的记忆文档", PushTopic.DailyMemory, null, at, memory = payload)).getOrThrow()
             }
             if (packet != null) {
@@ -1098,7 +1106,7 @@ internal class SubscriptionRuntime(
                     PushKind.Webhook -> {
                         val removed = JSONObject().put("type", "daily_memory_removed").put("date", date).put("deleted", true)
                             .put("version", 1).put("app", "resound").put("markdown", "当天已无记录或已移出订阅范围")
-                        transport.send(channel.kind, channel.format, values, PushMessage("移除每日记忆 · $date", "",
+                        transport.send(channel, values, PushMessage("移除每日记忆 · $date", "",
                             PushTopic.DailyMemory, null, at, memory = removed)).getOrThrow()
                     }
                     else -> continue

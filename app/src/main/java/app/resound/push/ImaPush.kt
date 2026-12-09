@@ -1,0 +1,202 @@
+package app.resound.push
+
+import android.content.SharedPreferences
+import okhttp3.Request
+import org.json.JSONException
+import org.json.JSONObject
+
+/** 新笔记按笔记本编号导入，已记住编号的旧笔记直接追加。 */
+internal class ImaPush(private val http: PushHttp, private val prefs: SharedPreferences?) {
+    private data class Notebook(val id: String, val duplicate: Boolean)
+    private data class Page<T>(val value: T, val nextCursor: String?)
+    private class NotebookGone(val failure: PushFailure) : Exception()
+
+    fun forgetNotebook(channelId: Long) {
+        prefs?.edit()?.remove(notebookKey(channelId))?.apply()
+    }
+
+    fun send(values: Map<String, String>, format: PushFormat, message: PushMessage, channelId: Long?) {
+        val http = http.context(PushKind.Ima, values)
+        val clientId = values.getValue("clientId")
+        val name = values["folder"].orEmpty().trim()
+        val key = channelId?.let(::notebookKey)
+        val account = key?.let { sha256(clientId) }
+
+        fun <T> call(api: PushDocumentApi, payload: JSONObject, parse: (JSONObject) -> T): T {
+            val request = Request.Builder().url("https://ima.qq.com/openapi/note/v1/${api.step}")
+                .header("ima-openapi-clientid", clientId)
+                .header("ima-openapi-apikey", values.getValue("apiKey")).post(payload.body()).build()
+            val response = http.execute(request, setOf(401), api = api)
+            if (response.code == 401) throw PushFailure(AUTH)
+            return response.json { json ->
+                val code = json.opt("code") as? Number ?: throw JSONException("缺少业务状态码")
+                if (code.toDouble() != 0.0) {
+                    val failure = PushFailure(PushErrors.refused(PushKind.Ima, json, values))
+                    if (code.toInt() in NOTEBOOK_GONE_CODES) throw NotebookGone(failure)
+                    throw failure
+                }
+                parse(json)
+            }
+        }
+
+        fun saveNotebook(notebook: Notebook) {
+            if (key == null || prefs == null) return
+            val row = JSONObject().put("name", name).put("account", account)
+                .put("id", notebook.id).put("duplicate", notebook.duplicate)
+            prefs.edit().putString(key, row.toString()).apply()
+        }
+
+        fun cachedNotebook(): Notebook? {
+            val value = key?.let { prefs?.getString(it, null) } ?: return null
+            val row = try { JSONObject(value) } catch (_: JSONException) { return null }
+            if (name != row.optString("name") || account != row.optString("account")) return null
+            val id = row.optString("id").takeIf(String::isNotBlank) ?: return null
+            return Notebook(id, row.optBoolean("duplicate"))
+        }
+
+        fun lookupNotebook(): Notebook {
+            val ids = linkedSetOf<String>()
+            for (matches in pages("0") { cursor ->
+                // 官方技能（ima-skills 1.1.10）的笔记本列表接口；旧接口 list_note_folder_by_cursor 返回嵌套结构，两种都能读。
+                call(PushDocumentApi.ImaListNotebooks, pageRequest(cursor)) {
+                    val data = it.getJSONObject("data")
+                    val matches = data.rows("note_folder_infos", "note_book_folders").mapNotNull { row ->
+                        val folder = row.optJSONObject("folder")?.optJSONObject("basic_info") ?: row
+                        if (folder.optInt("folder_type", 0) == 0 && folder.optInt("status", 0) != 1 &&
+                            folder.optString("name").trim() == name) folder.requiredId("folder_id") else null
+                    }
+                    Page(matches, data.nextCursor())
+                }
+            }) ids += matches
+            val first = ids.firstOrNull() ?: throw PushFailure("ima 里没有叫『$name』的笔记本，请检查名字或先在 ima 里建好")
+            return Notebook(first, ids.size > 1).also(::saveNotebook)
+        }
+
+        var notebook: Notebook? = null
+        var refreshed = false
+        fun notebookId(): String? {
+            if (name.isEmpty()) return null
+            val selected = notebook ?: (cachedNotebook() ?: lookupNotebook()).also { notebook = it }
+            if (selected.duplicate) PushTrace.current()?.deliveryNotice("ima 里有多个同名笔记本")
+            return selected.id
+        }
+
+        fun <T> inNotebook(operation: (String?) -> T): T {
+            val id = notebookId()
+            try { return operation(id) }
+            catch (e: NotebookGone) {
+                if (id == null) throw e.failure
+                channelId?.let(::forgetNotebook)
+                if (refreshed) throw e.failure
+                refreshed = true
+                notebook = lookupNotebook()
+                try { return operation(notebookId()) }
+                catch (again: NotebookGone) {
+                    channelId?.let(::forgetNotebook)
+                    throw again.failure
+                }
+            }
+        }
+
+        fun note(markdown: String) = JSONObject().put("content_format", 1).put("content", markdown)
+        fun <T> create(markdown: String, parse: (JSONObject) -> T): T = inNotebook { id ->
+            call(PushDocumentApi.ImaImport, note(markdown).apply { id?.let { put("folder_id", it) } }, parse)
+        }
+
+        fun find(title: String): String? {
+            if (name.isNotEmpty()) {
+                val found = inNotebook { id ->
+                    pages("") { cursor ->
+                        call(PushDocumentApi.ImaList, pageRequest(cursor).put("folder_id", id).put("sort_type", 0)) {
+                            val data = it.getJSONObject("data")
+                            val noteId = exact(data.rows("note_book_list"), title)
+                            Page(noteId, if (noteId == null) data.nextCursor() else null)
+                        }
+                    }.firstNotNullOfOrNull { it }
+                }
+                if (found != null) return found
+            }
+            // 新建的笔记会先出现在最近列表，较早的再按标题搜。
+            val (recentId, listEnd) = call(PushDocumentApi.ImaList, pageRequest("").put("folder_id", "").put("sort_type", 0)) {
+                val data = it.getJSONObject("data")
+                exact(data.rows("note_book_list"), title) to data.optBoolean("is_end")
+            }
+            if (recentId != null || listEnd) return recentId
+            // 搜索按偏移分两批，仍只检查前 20 条。
+            for (start in 0 until 20 step 10) {
+                val (hitId, searchEnd) = call(PushDocumentApi.ImaSearch, JSONObject().put("search_type", 0)
+                    .put("query_info", JSONObject().put("title", title)).put("start", start).put("end", start + 10)) {
+                    val data = it.getJSONObject("data")
+                    val notes = data.rows("search_note_infos").map { row -> row.getJSONObject("note_book_info") }
+                    exact(notes, title) to data.optBoolean("is_end")
+                }
+                if (hitId != null || searchEnd) return hitId
+            }
+            return null
+        }
+
+        try {
+            val daily = message.memory?.takeIf { it.optString("type") == "daily_memory" }
+            if (daily == null) {
+                create("# ${message.title}\n\n${message.rendered(if (format == PushFormat.Text) format else PushFormat.Markdown)}") {}
+                return
+            }
+            val append = daily.optString("imaAppend").takeIf(String::isNotBlank)
+            val known = daily.optString("imaNoteId").takeIf(String::isNotBlank) ?: find(message.title)
+            if (known != null) {
+                daily.put("imaNoteId", known)
+                if (append == null) return
+                try {
+                    call(PushDocumentApi.ImaAppend, note(append).put("note_id", known)) {}
+                    return
+                } catch (e: PushFailure) {
+                    // 回复未读完或未读懂时追加可能已经生效，直接报出原错误。
+                    if (e.responseProblem != null || find(message.title) != null) throw e
+                }
+            }
+            daily.put("imaNoteId", create(daily.getString("markdown")) { it.getJSONObject("data").requiredId("note_id") })
+        } catch (e: NotebookGone) {
+            throw e.failure
+        }
+    }
+
+    private fun <T> pages(initial: String, request: (String) -> Page<T>): Sequence<T> = sequence {
+        val seen = mutableSetOf<String>()
+        var cursor = initial
+        while (seen.add(cursor)) {
+            val page = request(cursor)
+            yield(page.value)
+            cursor = page.nextCursor ?: return@sequence
+        }
+        throw PushFailure(PushErrors.INVALID_RESPONSE)
+    }
+
+    private fun pageRequest(cursor: String) = JSONObject().put("cursor", cursor).put("limit", 20)
+
+    private fun JSONObject.nextCursor(): String? = if (optBoolean("is_end")) null else requiredId("next_cursor")
+
+    private fun JSONObject.rows(field: String, alternate: String = field): List<JSONObject> {
+        val key = if (optJSONArray(field) == null && !isNull(alternate)) alternate else field
+        return if (isNull(key)) emptyList() else getJSONArray(key).objects()
+    }
+
+    private fun JSONObject.requiredId(field: String): String =
+        (opt(field) as? String)?.takeIf(String::isNotBlank) ?: throw JSONException("缺少有效的 $field")
+
+    private fun exact(rows: List<JSONObject>, title: String): String? {
+        for (row in rows) {
+            val note = row.optJSONObject("basic_info")?.let { it.optJSONObject("basic_info") ?: it } ?: row
+            if (note.optInt("status", 0) != 1 && note.getString("title") == title) {
+                return if (note.has("note_id")) note.requiredId("note_id") else note.requiredId("docid")
+            }
+        }
+        return null
+    }
+
+    private companion object {
+        const val AUTH = "ima 笔记：Client ID 或 API Key 不对或已过期，到 ima.qq.com/agent-interface 重新获取"
+        val NOTEBOOK_GONE_CODES = setOf(210035, 310001)
+        // push 设置只备份 channels 键，此处的编号缓存留在本机。
+        fun notebookKey(channelId: Long) = "ima-notebook-$channelId"
+    }
+}

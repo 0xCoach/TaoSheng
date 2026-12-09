@@ -20,16 +20,29 @@ internal open class BackupFailure(val human: String, val retryable: Boolean = fa
 private class WebDavConflict(message: String) : BackupFailure(message)
 internal class WebDavRateLimit(val until: Long = 0, val server: Boolean = false) : BackupFailure("网盘限制了请求次数", true)
 
-internal fun backupError(e: Exception): BackupFailure = when (e) {
-    is BackupFailure -> e
-    is IOException -> BackupFailure("网络不通", true)
-    else -> {
-        // 只记异常类别和本 App 内最近的代码位置，不记 message，便于从问题记录定位。
-        val frame = e.stackTrace.firstOrNull { it.className.startsWith("app.resound") }
-        val site = frame?.let { "${it.fileName}:${it.lineNumber}" } ?: "backup/WebDavClient.kt:backupError"
-        FailureNotes.record(site, e)
-        BackupFailure("备份处理失败（${e::class.java.simpleName}），请重试")
+/**
+ * 非网络错误给用户一句能看懂的话，并带错误码，例如「B9-3F2A」：
+ * B 后的数字是类别（1 存储满、2 本机资料、3 加密、4 云端文件、9 其他），后四位由出错代码位置算出。
+ * 问题记录里写同一个码加异常类别和代码位置，不记 message。
+ */
+internal fun backupError(e: Exception): BackupFailure {
+    if (e is BackupFailure) return e
+    val causes = generateSequence<Throwable>(e) { it.cause }.take(8).toList()
+    val noSpace = causes.any { it is android.database.sqlite.SQLiteFullException ||
+        it.message?.contains("ENOSPC") == true || it.message?.contains("No space left") == true }
+    if (e is IOException && !noSpace) return BackupFailure("网络不通", true)
+    val (kind, text) = when {
+        noSpace -> 1 to "手机存储空间不够，清理出一些空间后再备份"
+        causes.any { it is android.database.sqlite.SQLiteException } -> 2 to "读取本机资料时出错，请稍后再试"
+        causes.any { it is java.security.GeneralSecurityException } -> 3 to "加密或解密备份时出错，请确认备份口令没有改过"
+        causes.any { it is org.json.JSONException } -> 4 to "网盘上的备份文件读不懂，可能已损坏或来自更新版本的涛声"
+        else -> 9 to "备份时遇到意外错误，请再试一次；仍不行就在设置里导出问题记录发给我们"
     }
+    val frame = e.stackTrace.firstOrNull { it.className.startsWith("app.resound") }
+    val site = frame?.let { "${it.fileName}:${it.lineNumber}" } ?: "WebDavClient.kt:backupError"
+    val code = "B$kind-" + "%04X".format((site.hashCode() xor e.javaClass.name.hashCode()) and 0xFFFF)
+    FailureNotes.record("backup $code $site", e)
+    return BackupFailure("$text（错误码 $code）")
 }
 
 /** 不跟随重定向，防止认证头和备份被送往其他地址。所有路径由单个 segment 编码。 */

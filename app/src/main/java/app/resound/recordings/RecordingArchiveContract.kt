@@ -37,8 +37,8 @@ sealed interface RecordingPackState {
 }
 
 interface RecordingPacker {
-    /** 原声还在的日子（新的在前），给日期选择用 */
-    val availableDays: StateFlow<List<LocalDate>>
+    /** 原声还在的日子（新的在前），给日期选择用；还没读出来为 null */
+    val availableDays: StateFlow<List<LocalDate>?>
     suspend fun estimate(range: RecordingRange, options: RecordingPackOptions): RecordingPackEstimate
     /** 后台打包；同一时间一个。返回任务 id */
     fun start(range: RecordingRange, options: RecordingPackOptions): String

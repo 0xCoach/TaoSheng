@@ -30,7 +30,7 @@ internal class AndroidRecordingPacker(
     private var entry = prefs.getString("job", null)?.let { JSONObject(it) }
     private val mutableCurrent = MutableStateFlow<Pair<String, RecordingPackState>?>(null)
     override val current = mutableCurrent.asStateFlow()
-    private val days = MutableStateFlow<List<LocalDate>>(emptyList())
+    private val days = MutableStateFlow<List<LocalDate>?>(null)
     override val availableDays = days.asStateFlow()
     private val mutex = Mutex()
     init {

@@ -66,7 +66,8 @@ internal fun RecordingPackRow(first: Boolean = false) {
 private fun RecordingPackSheet(packer: RecordingPacker, onDismiss: () -> Unit) {
     val c = Rs.colors
     val context = LocalContext.current
-    val days by packer.availableDays.collectAsStateWithLifecycle()
+    val loaded by packer.availableDays.collectAsStateWithLifecycle()
+    val days = loaded.orEmpty()
     val current by packer.current.collectAsStateWithLifecycle()
     var started by remember { mutableStateOf<String?>(null) }
     val today = LocalDate.now()
@@ -127,6 +128,10 @@ private fun RecordingPackSheet(packer: RecordingPacker, onDismiss: () -> Unit) {
                 ActionButton("知道了", ActionKind.Primary) { started = null }
             }
             null -> {
+                if (loaded == null) {
+                    Text("正在读取手机里的录音…", style = RsType.body, color = c.textSecondary)
+                    return@RsSheet
+                }
                 if (days.isEmpty()) {
                     Text("手机里没有还保留着的录音", style = RsType.body, color = c.textSecondary)
                     return@RsSheet

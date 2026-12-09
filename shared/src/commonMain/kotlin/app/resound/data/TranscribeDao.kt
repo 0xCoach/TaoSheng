@@ -103,9 +103,11 @@ abstract class TranscribeDao {
     abstract suspend fun setAudioState(ids: List<Long>, state: Int)
     @Query("SELECT EXISTS(SELECT 1 FROM segments) OR EXISTS(SELECT 1 FROM memory_events) OR EXISTS(SELECT 1 FROM marks)")
     abstract fun audioUsageChanges(): Flow<Boolean>
+    /** 路径按落盘时的写法存（安卓上是 /data/user/0/…，经软链接指向 /data/data/…），两种写法的根目录都要认。 */
     @Query("""SELECT DISTINCT date(startAt/1000.0,'unixepoch','localtime') FROM segments
-        WHERE localAudio=1 AND substr(path,1,length(:root))=:root AND lower(substr(path,-4))='.ogg' ORDER BY 1 DESC""")
-    abstract suspend fun recordingDays(root: String): List<String>
+        WHERE localAudio=1 AND (substr(path,1,length(:root))=:root OR substr(path,1,length(:canonicalRoot))=:canonicalRoot)
+        AND lower(substr(path,-4))='.ogg' ORDER BY 1 DESC""")
+    abstract suspend fun recordingDays(root: String, canonicalRoot: String): List<String>
     // 先取少量收藏事件/标记，再逐个对录音段做区间比对（CROSS JOIN 固定外层顺序）。
     // 旧写法让每段录音去扫全部事件，几万段时一次要 8 秒，且推录音每次刷新都会调用。
     @Query("""SELECT DISTINCT s.id FROM (

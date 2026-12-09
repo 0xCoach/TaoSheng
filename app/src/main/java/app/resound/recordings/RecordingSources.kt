@@ -52,7 +52,7 @@ internal class RecordingSources(private val database: CaptureDatabase, private v
     suspend fun days(): List<LocalDate> {
         val dao = database.transcribe()
         app.resound.transcribe.checkOriginalFiles(dao)
-        return dao.recordingDays(root.canonicalPath + File.separator).map(LocalDate::parse)
+        return dao.recordingDays(root.absolutePath + File.separator, root.canonicalPath + File.separator).map(LocalDate::parse)
     }
 }
 

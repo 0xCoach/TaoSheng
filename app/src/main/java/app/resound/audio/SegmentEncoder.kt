@@ -8,7 +8,7 @@ import app.resound.capture.CaptureTuning
 import java.io.File
 import java.nio.ByteOrder
 
-/** 离线流式编码暂存 PCM，Opus/OGG 的完整配置或写入失败均回退 AAC/M4A；OGG 写入曾致进程崩溃时由 [OggGuard] 暂时直接用 AAC。 */
+/** 离线流式编码暂存 PCM，Opus/OGG 的完整配置或写入失败均回退 AAC/M4A；OGG 由 [OggOpusWriter] 自己写，不经系统 OggWriter。编码器原生崩溃时由 [OggGuard] 暂时直接用 AAC。 */
 object SegmentEncoder {
     fun encode(pcm: File, base: File): File {
         var opusError: Exception? = null
@@ -49,7 +49,18 @@ object SegmentEncoder {
             }
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
-            muxer = MediaMuxer(target.path, container)
+            val ogg = container == MediaMuxer.OutputFormat.MUXER_OUTPUT_OGG
+            if (!ogg) muxer = MediaMuxer(target.path, container)
+            var oggWriter: OggOpusWriter? = null
+            var config: ByteArray? = null
+            fun openOgg() {
+                if (oggWriter != null) return
+                val head = (codec.outputFormat.getByteBuffer("csd-0")?.let { b -> ByteArray(b.remaining()).also { b.duplicate().get(it) } }
+                    ?.let(OggOpusWriter::opusHead)) ?: config?.let(OggOpusWriter::opusHead)
+                oggWriter = OggOpusWriter(target, checkNotNull(head) { "编码器没给 OpusHead" })
+                started = true
+            }
+            try {
             val info = MediaCodec.BufferInfo()
             var track = -1; var eosIn = false; var eosOut = false; var samples = 0L
             var lastProgress = android.os.SystemClock.elapsedRealtime()
@@ -75,14 +86,16 @@ object SegmentEncoder {
                         if (index == MediaCodec.INFO_TRY_AGAIN_LATER) break
                         if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                             check(!started)
-                            track = muxer.addTrack(codec.outputFormat); muxer.start(); started = true
+                            if (ogg) openOgg() else { track = muxer!!.addTrack(codec.outputFormat); muxer.start(); started = true }
                         } else if (index >= 0) {
                             try {
-                                if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
-                                    check(started)
-                                    val data = codec.getOutputBuffer(index)!!
-                                    data.position(info.offset); data.limit(info.offset + info.size)
-                                    muxer.writeSampleData(track, data, info)
+                                val data = codec.getOutputBuffer(index)!!
+                                data.position(info.offset); data.limit(info.offset + info.size)
+                                if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
+                                    if (ogg) config = ByteArray(info.size).also { data.get(it) }
+                                } else if (info.size > 0) {
+                                    if (ogg) { openOgg(); oggWriter!!.write(ByteArray(info.size).also { data.get(it) }) }
+                                    else { check(started); muxer!!.writeSampleData(track, data, info) }
                                 }
                                 eosOut = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                             } finally { codec.releaseOutputBuffer(index, false) }
@@ -92,7 +105,9 @@ object SegmentEncoder {
                 }
             }
             check(started) { "编码器未输出格式" }
-            muxer.stop(); started = false
+            if (ogg) oggWriter!!.finish(samples * 3) else muxer!!.stop()
+            started = false
+            } finally { oggWriter?.close() }
         } finally {
             runCatching {
                 // 仅释放/清除临时资源；失败不改变已确定的业务结果，可忽略。

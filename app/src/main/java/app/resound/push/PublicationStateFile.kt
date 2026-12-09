@@ -2,10 +2,14 @@ package app.resound.push
 
 import app.resound.recordings.RecordingKeepRules
 
+import android.database.sqlite.SQLiteBlobTooBigException
 import android.database.sqlite.SQLiteDatabase
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.io.File
+
+/** 分段读一行里的长字段时每段的字符数：最多约 1.2 MB，留出余量不碰到安卓一行约 2 MB 的上限。 */
+private const val ROW_PIECE = 400_000L
 
 /** 按通道存储远端凭据。旧 JSON 在首次事务中导入；重试只认已提交的 SQLite 元数据。 */
 internal class PublicationStateFile(
@@ -24,7 +28,7 @@ internal class PublicationStateFile(
     init {
         use { db ->
             if (db.version == 1) {
-                lastMeta = db.rawQuery("SELECT value FROM meta", null).use { check(it.moveToFirst()); it.getString(0) }
+                lastMeta = checkNotNull(readMeta(db)) { "推送状态缺少 meta" }
                 return@use
             }
             db.beginTransaction()
@@ -37,7 +41,7 @@ internal class PublicationStateFile(
                 db.execSQL("CREATE TABLE IF NOT EXISTS total(n INTEGER NOT NULL)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS archive_batch(id INTEGER PRIMARY KEY,destination TEXT NOT NULL)")
                 db.execSQL("CREATE TABLE IF NOT EXISTS archive_record(k TEXT,batch INTEGER,data TEXT NOT NULL,PRIMARY KEY(k,batch))")
-                val saved = db.rawQuery("SELECT value FROM meta",null).use { if (it.moveToFirst()) it.getString(0) else null }
+                val saved = readMeta(db)
                 if (saved == null) {
                     val prior = readLegacy(legacy)
                     var n = 0
@@ -135,16 +139,47 @@ internal class PublicationStateFile(
         return verified
     }
 
-    private fun load(where: String, args: Array<String>) = use { db ->
-        db.rawQuery("SELECT section,k,data FROM receipt WHERE $where",args).use { c ->
-            while (c.moveToNext()) {
-                val section=c.getString(0);val key=c.getString(1);val value=c.getString(2)
-                if (section !in sections || original.putIfAbsent(section to key,value)!=null) continue
-                if(section=="history") {
-                    val history=json.optJSONArray(section) ?: org.json.JSONArray().also { json.put(section,it) }
-                    history.put(key.toInt(),JSONObject(value))
-                } else json.getJSONObject(section).put(key,JSONTokener(value).nextValue())
+    /** 安卓读一行最多约 2 MB（CursorWindow），写进去不受这个限制。待发消息包存在 meta 这一行里，原话多的一天就有一两 MB，
+     *  一轮里几天加起来就超了。超了就让 SQLite 用 substr 分段返回这个字段，读到的内容和整行读出来一样。 */
+    private fun readMeta(db: SQLiteDatabase): String? = try {
+        db.rawQuery("SELECT value FROM meta", null).use { if (it.moveToFirst()) it.getString(0) else null }
+    } catch (_: SQLiteBlobTooBigException) {
+        db.rawQuery("SELECT rowid FROM meta", null).use { c -> if (c.moveToFirst()) segmented(db, "meta", "value", c.getLong(0)) else null }
+    }
+
+    /** 按段取出一行里的长字段。substr 按字符取，不会把一个字切成两半。 */
+    private fun segmented(db: SQLiteDatabase, table: String, column: String, rowid: Long): String {
+        val length = db.rawQuery("SELECT length($column) FROM $table WHERE rowid=?", arrayOf(rowid.toString())).use {
+            check(it.moveToFirst()); it.getLong(0)
+        }
+        return buildString {
+            var start = 1L
+            while (start <= length) {
+                db.rawQuery("SELECT substr($column,?,?) FROM $table WHERE rowid=?", arrayOf(start.toString(), ROW_PIECE.toString(), rowid.toString()))
+                    .use { check(it.moveToFirst()); append(it.getString(0)) }
+                start += ROW_PIECE
             }
+        }
+    }
+
+    private fun load(where: String, args: Array<String>) = use { db ->
+        fun accept(section: String, key: String, value: String) {
+            if (section !in sections || original.putIfAbsent(section to key,value)!=null) return
+            if(section=="history") {
+                val history=json.optJSONArray(section) ?: org.json.JSONArray().also { json.put(section,it) }
+                history.put(key.toInt(),JSONObject(value))
+            } else json.getJSONObject(section).put(key,JSONTokener(value).nextValue())
+        }
+        try {
+            db.rawQuery("SELECT section,k,data FROM receipt WHERE $where",args).use { c ->
+                while (c.moveToNext()) accept(c.getString(0),c.getString(1),c.getString(2))
+            }
+        } catch (_: SQLiteBlobTooBigException) {
+            // 读到超长的那一行时，前面的行已经收下；这里按 rowid 重取一遍，收过的会被 accept 跳过。
+            val rows = db.rawQuery("SELECT rowid,section,k FROM receipt WHERE $where ORDER BY rowid",args).use { c ->
+                buildList { while (c.moveToNext()) add(Triple(c.getLong(0),c.getString(1),c.getString(2))) }
+            }
+            for ((rowid,section,key) in rows) accept(section,key,segmented(db,"receipt","data",rowid))
         }
     }
     fun discard(section: String) = use { db -> db.execSQL("DELETE FROM receipt WHERE section=?", arrayOf(section)) }

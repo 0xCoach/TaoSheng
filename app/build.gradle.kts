@@ -44,8 +44,8 @@ android {
         minSdk = 29
         targetSdk = 35
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 125
-        versionName = "0.8.2" + (providers.gradleProperty("previewNumber").orNull?.let {
+        versionCode = 126
+        versionName = "0.8.3" + (providers.gradleProperty("previewNumber").orNull?.let {
             require(it.matches(Regex("[1-9][0-9]*"))) { "previewNumber 必须为正整数" }
             "-preview.$it"
         } ?: "")

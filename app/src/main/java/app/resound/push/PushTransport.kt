@@ -1,6 +1,5 @@
 package app.resound.push
 
-import app.resound.diagnostics.FailureNotes
 import app.resound.backup.NutstoreRequests
 
 import app.resound.review.DailyReview
@@ -12,7 +11,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.Base64
 import java.net.URLEncoder
@@ -26,6 +27,7 @@ internal class PushFailure(
     message: String,
     val location: PushExceptionLocation? = null,
     val retryAt: Long? = null,
+    val responseProblem: PushResponseProblem? = null,
 ) : IOException(message)
 internal data class PushMessage(val title: String, val body: String, val topic: PushTopic?, val deepLink: String?, val at: Long,
     val review: DailyReview? = null, val memory: JSONObject? = null,
@@ -240,8 +242,16 @@ internal fun truncate(text: String, limit: Int): String {
     if (end > 0 && text[end - 1].isHighSurrogate()) end--
     return text.take(end) + suffix
 }
-internal data class PushResponse(val code: Int, val text: String, val etag: String?) {
-    fun json(): JSONObject = responseJson { JSONObject(text) }
+internal class PushResponse(val code: Int, val text: String, val etag: String?, private val bytes: Long, private val source: PushResponseSource) {
+    fun json(): JSONObject = json { it }
+
+    fun <T> json(block: (JSONObject) -> T): T {
+        val trace = PushTrace.current()
+        val previous = trace?.stage
+        trace?.stage = "解析回复"
+        return try { block(JSONObject(text)).also { if (previous != null) trace.stage = previous } }
+        catch (e: JSONException) { throw source.invalid(bytes, e) }
+    }
 }
 internal class PushHttp(client: OkHttpClient, private val kind: PushKind? = null,
     private val values: Map<String, String> = emptyMap(),
@@ -257,43 +267,50 @@ internal class PushHttp(client: OkHttpClient, private val kind: PushKind? = null
     }
     private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .callTimeout(10, TimeUnit.SECONDS).connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build()
-    fun execute(request: Request, allowed: Set<Int> = emptySet(), readBody: Boolean = true): PushResponse = try {
+    fun execute(request: Request, allowed: Set<Int> = emptySet(), readBody: Boolean = true, api: PushDocumentApi? = null): PushResponse = try {
         PushTrace.current()?.stage = "发送"
-        executeRaw(request, allowed, readBody)
+        executeRaw(request, allowed, readBody, api)
     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { throw PushErrors.failure(e, values, request.url.toString()) }
 
-    private fun executeRaw(request: Request, allowed: Set<Int>, readBody: Boolean): PushResponse {
+    private fun executeRaw(request: Request, allowed: Set<Int>, readBody: Boolean, api: PushDocumentApi?): PushResponse {
         val budget = budget
         budget?.request(firstFolderRequest = combineFolder && !folderStarted)
         folderStarted = true
+        val step = api?.step ?: if (kind == PushKind.MarkdownFolder) request.method.lowercase() else "send"
+        val source = PushResponseSource("${kind?.name?.lowercase() ?: "http"}/$step", api?.subject)
+        // 通用响应仍在达到 64 KiB 时拒绝。文档接口最多可读满 2 MiB。
+        val maxBytes = if (api == null) 64 * 1024 - 1 else 2 * 1024 * 1024
         return client.newCall(request).execute().use { response ->
             if (budget != null && (response.code == 429 || response.code == 503)) throw budget.rejected()
+            fun read(includeBody: Boolean) = readResponse(response, includeBody, maxBytes, source)
             if (!response.isSuccessful && response.code !in allowed) {
                 val conclusion = PushErrors.status(response.code, kind == PushKind.MarkdownFolder)
-                // 非成功响应也可能包含服务原因；只读有限字节，绝不回显原响应。
-                val json = runCatching { JSONObject(response.peekBody(65536).string()) }.onFailure {
-                    FailureNotes.record("push/PushTransport.kt:233", it)
-                }.getOrNull()
-                val reason = if (kind != null && kind !in setOf(PushKind.Webhook, PushKind.MarkdownFolder) && json != null)
-                    PushErrors.refused(kind, json, values) else null
+                val reason = if (kind == null || kind == PushKind.Webhook || kind == PushKind.MarkdownFolder) null else try {
+                    // HTTP 状态是主错误。服务原因仅从完整且未超限的 JSON 提取。
+                    PushErrors.refused(kind, read(true).json(), values)
+                } catch (e: PushFailure) { e.message.takeIf { api != null } }
+                catch (_: IOException) { null }
                 throw PushFailure(conclusion + (reason?.let { "；$it" } ?: ""))
             }
-            val body = if (readBody) response.body else null
-            val text = if (body == null) "" else {
-                if (body.contentLength() > 65536) throw PushFailure("推送服务响应过大")
-                val output = java.io.ByteArrayOutputStream()
-                val input = body.byteStream()
-                val buffer = ByteArray(4096)
-                while (output.size() < 65536) {
-                    val n = input.read(buffer, 0, minOf(buffer.size, 65536 - output.size()))
-                    if (n < 0) break
-                    output.write(buffer, 0, n)
-                }
-                if (output.size() == 65536) throw PushFailure("推送服务响应过大")
-                output.toString("UTF-8")
-            }
-            PushResponse(response.code, text, response.header("ETag"))
+            read(readBody)
+        }
+    }
+
+    private fun readResponse(response: Response, includeBody: Boolean, maxBytes: Int, source: PushResponseSource): PushResponse {
+        val etag = response.header("ETag")
+        val body = response.body?.takeIf { includeBody } ?: return PushResponse(response.code, "", etag, 0, source)
+        val length = body.contentLength()
+        if (length > maxBytes) throw source.tooLarge(length, atLeast = false)
+        val output = ByteArrayOutputStream()
+        val input = body.byteStream()
+        val buffer = ByteArray(4096)
+        while (true) {
+            val n = input.read(buffer, 0, minOf(buffer.size, maxBytes + 1 - output.size()))
+            if (n < 0) return PushResponse(response.code, output.toString("UTF-8"), etag, output.size().toLong(), source)
+            val received = output.size() + n
+            if (received > maxBytes) throw source.tooLarge(received.toLong(), atLeast = true)
+            output.write(buffer, 0, n)
         }
     }
 }

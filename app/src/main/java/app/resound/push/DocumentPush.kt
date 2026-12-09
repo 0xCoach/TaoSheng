@@ -8,10 +8,23 @@ import okhttp3.Request
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+
+internal enum class PushDocumentApi(val step: String, val subject: String) {
+    ImaList("list_note", "ima 返回的笔记列表"),
+    ImaSearch("search_note", "ima 返回的笔记搜索结果"),
+    ImaAppend("append_doc", "ima 追加笔记后的回复"),
+    ImaImport("import_doc", "ima 新建笔记后的回复"),
+    NotionDatabase("get_database", "Notion 返回的数据库信息"),
+    NotionQuery("query_database", "Notion 返回的数据库查询结果"),
+    NotionCreate("create_page", "Notion 新建页面后的回复"),
+    NotionAppend("append_blocks", "Notion 追加页面内容后的回复"),
+    NotionArchive("archive_page", "Notion 归档页面后的回复"),
+}
 
 internal class NotionPush(private val http: PushHttp) {
     // 按数据库和 token 隔离，避免更换账号后用到另一数据库的属性名。
@@ -19,21 +32,22 @@ internal class NotionPush(private val http: PushHttp) {
     @Synchronized fun send(values: Map<String, String>, format: PushFormat, message: PushMessage, archiveOnly: Boolean = false) {
         val http = http.context(PushKind.Notion, values)
         val database = PushFields.databaseId(values.getValue("databaseId"))
-        fun call(path: String, method: String = "GET", json: JSONObject? = null): JSONObject {
+        fun <T> call(api: PushDocumentApi, path: String, method: String = "GET", json: JSONObject? = null, parse: (JSONObject) -> T): T {
             val request = Request.Builder().url("https://api.notion.com/v1/$path")
                 .header("Authorization", "Bearer ${values.getValue("token")}").header("Notion-Version", "2022-06-28")
                 .method(method, json?.body()).build()
-            val response = http.execute(request)
-            if (response.code != 200) throw PushFailure(PushErrors.INVALID_RESPONSE)
-            return response.json()
+            val response = http.execute(request, api = api)
+            return response.json {
+                if (response.code != 200) throw JSONException("预期 HTTP 200")
+                parse(it)
+            }
         }
         val key = database + ":" + java.security.MessageDigest.getInstance("SHA-256").digest(values.getValue("token").toByteArray()).joinToString("") { "%02x".format(it) }
-        val property = titles[key] ?: run {
-            val response = call("databases/$database")
-            val properties = responseJson { response.getJSONObject("properties") }
-            properties.keys().asSequence().firstOrNull { responseJson { properties.getJSONObject(it).optString("type") } == "title" }
-                ?.also { titles[key] = it } ?: throw PushFailure(PushErrors.INVALID_RESPONSE)
-        }
+        val property = titles[key] ?: call(PushDocumentApi.NotionDatabase, "databases/$database") { response ->
+            val properties = response.getJSONObject("properties")
+            properties.keys().asSequence().firstOrNull { properties.getJSONObject(it).optString("type") == "title" }
+                ?: throw JSONException("缺少标题属性")
+        }.also { titles[key] = it }
         val data = message.memory
         val daily = data?.takeIf { it.optString("type") == "daily_memory" || archiveOnly || !it.has("type") && it.has("date") }
         val title = if (daily == null) truncate(message.title, 2000) else "${daily.getString("date")} 的记忆文档"
@@ -43,23 +57,24 @@ internal class NotionPush(private val http: PushHttp) {
             do {
                 val query = JSONObject().put("page_size", 10).put("filter", JSONObject().put("property", property).put("title", JSONObject().put("equals", title)))
                 cursor?.let { query.put("start_cursor", it) }
-                val result = call("databases/$database/query", "POST", query)
-                val rows = responseJson { result.getJSONArray("results") }
-                repeat(rows.length()) { oldPages += responseJson { rows.getJSONObject(it).getString("id") } }
-                val next = if (result.optBoolean("has_more")) result.optString("next_cursor").takeIf { it.isNotBlank() && it != "null" } else null
-                if (result.optBoolean("has_more") && (next == null || next == cursor)) throw PushFailure(PushErrors.INVALID_RESPONSE)
-                cursor = next
+                cursor = call(PushDocumentApi.NotionQuery, "databases/$database/query", "POST", query) { result ->
+                    val rows = result.getJSONArray("results")
+                    repeat(rows.length()) { oldPages += rows.getJSONObject(it).getString("id") }
+                    if (!result.optBoolean("has_more")) null else result.getString("next_cursor")
+                        .takeIf { it.isNotBlank() && it != "null" && it != cursor } ?: throw JSONException("缺少有效的后续游标")
+                }
             } while (cursor != null)
         }
-        fun archiveOldPages() = oldPages.forEach { call("pages/$it", "PATCH", JSONObject().put("archived", true)) }
+        fun archiveOldPages() = oldPages.forEach { call(PushDocumentApi.NotionArchive, "pages/$it", "PATCH", JSONObject().put("archived", true)) {} }
         if (archiveOnly) return archiveOldPages()
         val blocks = if (data != null) blocks(data.getString("markdown"), true) else blocks(message.rendered(if (format == PushFormat.Text) format else PushFormat.Markdown), false).take(90)
-        val page = call("pages", "POST", JSONObject().put("parent", JSONObject().put("database_id", database))
+        val id = call(PushDocumentApi.NotionCreate, "pages", "POST", JSONObject().put("parent", JSONObject().put("database_id", database))
             .put("properties", JSONObject().put(property, JSONObject().put("title", rich(title))))
-            .put("children", JSONArray(blocks.take(90))))
-        if (blocks.size > 90) {
-            val id = responseJson { page.getString("id") }
-            blocks.drop(90).chunked(90).forEach { call("blocks/$id/children", "PATCH", JSONObject().put("children", JSONArray(it))) }
+            .put("children", JSONArray(blocks.take(90)))) { if (blocks.size > 90) it.getString("id") else null }
+        if (id != null) {
+            blocks.drop(90).chunked(90).forEach {
+                call(PushDocumentApi.NotionAppend, "blocks/$id/children", "PATCH", JSONObject().put("children", JSONArray(it))) {}
+            }
         }
         archiveOldPages() // 新页面的全部内容写入成功后，再替换上次的完整页面。
     }
@@ -154,34 +169,48 @@ internal class ImaPush(private val http: PushHttp) {
         val http = http.context(PushKind.Ima, values)
         fun note(markdown: String) = JSONObject().put("content_format", 1).put("content", markdown)
             .apply { values["folder"]?.takeIf(String::isNotBlank)?.let { put("folder_name", it) } }
-        fun call(path: String, payload: JSONObject): JSONObject {
-            val request = Request.Builder().url("https://ima.qq.com/openapi/note/v1/$path")
+        fun <T> call(api: PushDocumentApi, payload: JSONObject, parse: (JSONObject) -> T): T {
+            val request = Request.Builder().url("https://ima.qq.com/openapi/note/v1/${api.step}")
                 .header("ima-openapi-clientid", values.getValue("clientId")).header("ima-openapi-apikey", values.getValue("apiKey")).post(payload.body()).build()
             // 凭证不对时 ima 回 401 和业务码 200002，单独说清楚怎么办。
-            val response = http.execute(request, setOf(401))
-            val json = responseJson { response.json() }
-            if (json.opt("code") !is Number || json.getDouble("code") != 0.0) throw PushFailure(when {
-                response.code == 401 -> AUTH
-                json.optInt("code") == 210003 && values["folder"]?.isNotBlank() == true ->
-                    "${PushErrors.refused(PushKind.Ima, json, values)}；填了笔记本时，多半是这个笔记本在 ima 里不存在"
-                else -> PushErrors.refused(PushKind.Ima, json, values)
-            })
-            return json
+            val response = http.execute(request, setOf(401), api = api)
+            return response.json { json ->
+                val code = json.opt("code") as? Number
+                if (code?.toDouble() != 0.0) {
+                    if (response.code == 401) throw PushFailure(AUTH)
+                    if (code == null) throw JSONException("缺少业务状态码")
+                    val reason = PushErrors.refused(PushKind.Ima, json, values)
+                    throw PushFailure(if (code.toInt() == 210003 && values["folder"]?.isNotBlank() == true)
+                        "$reason；填了笔记本时，多半是这个笔记本在 ima 里不存在" else reason)
+                }
+                parse(json)
+            }
         }
         /** 找本人那篇标题完全一样的笔记。实测新建的笔记按标题搜不到（索引没跟上），但最近修改的 20 篇里马上就有，所以先查列表，再搜更早的。 */
         fun find(title: String): String? {
-            fun exact(rows: List<JSONObject>) = rows.firstOrNull { responseJson { it.getString("title") } == title }
-                ?.let { responseJson { it.getString("note_id") } }
-            val recent = call("list_note", JSONObject().put("folder_id", "").put("sort_type", 0).put("cursor", "").put("limit", 20)).getJSONObject("data")
-            exact(responseJson { recent.optJSONArray("note_book_list")?.objects().orEmpty() })?.let { return it }
-            if (recent.optBoolean("is_end")) return null
-            val hits = responseJson { call("search_note", JSONObject().put("search_type", 0).put("query_info", JSONObject().put("title", title))
-                .put("start", 0).put("end", 20)).getJSONObject("data").optJSONArray("search_note_infos")?.objects().orEmpty().map { it.getJSONObject("note_book_info") } }
-            return exact(hits)
+            fun exact(rows: List<JSONObject>) = rows.firstOrNull { it.getString("title") == title }?.getString("note_id")
+            fun JSONObject.rows(key: String) = if (isNull(key)) emptyList() else getJSONArray(key).objects()
+            // list_note 没有文档约定的续页游标，首批仍需覆盖最近 20 篇，避免漏掉未建索引的笔记。
+            val (recentId, listEnd) = call(PushDocumentApi.ImaList, JSONObject().put("folder_id", "").put("sort_type", 0)
+                .put("cursor", "").put("limit", 20)) {
+                val data = it.getJSONObject("data")
+                exact(data.rows("note_book_list")) to data.optBoolean("is_end")
+            }
+            if (recentId != null || listEnd) return recentId
+            // 搜索按偏移分两批，仍只检查原来的前 20 条。
+            for (start in 0 until 20 step 10) {
+                val (hitId, searchEnd) = call(PushDocumentApi.ImaSearch, JSONObject().put("search_type", 0)
+                    .put("query_info", JSONObject().put("title", title)).put("start", start).put("end", start + 10)) {
+                    val data = it.getJSONObject("data")
+                    exact(data.rows("search_note_infos").map { row -> row.getJSONObject("note_book_info") }) to data.optBoolean("is_end")
+                }
+                if (hitId != null || searchEnd) return hitId
+            }
+            return null
         }
         val daily = message.memory?.takeIf { it.optString("type") == "daily_memory" }
         if (daily == null) {
-            call("import_doc", note("# ${message.title}\n\n${message.rendered(if (format == PushFormat.Text) format else PushFormat.Markdown)}"))
+            call(PushDocumentApi.ImaImport, note("# ${message.title}\n\n${message.rendered(if (format == PushFormat.Text) format else PushFormat.Markdown)}")) {}
             return
         }
         val append = daily.optString("imaAppend").takeIf(String::isNotBlank)
@@ -189,12 +218,13 @@ internal class ImaPush(private val http: PushHttp) {
         if (known != null) {
             daily.put("imaNoteId", known)
             if (append == null) return
-            try { call("append_doc", note(append).put("note_id", known)); return }
+            try { call(PushDocumentApi.ImaAppend, note(append).put("note_id", known)) {}; return }
             catch (e: PushFailure) {
                 // 笔记被用户删了才重建；限频、断网时笔记还在，照常报错，不另建一篇重复的。
-                if (find(message.title) != null) throw e
+                // 回复没有读完或读懂时，追加可能已经生效，不能凭这次回复新建笔记。
+                if (e.responseProblem != null || find(message.title) != null) throw e
             }
         }
-        daily.put("imaNoteId", responseJson { call("import_doc", note(daily.getString("markdown"))).getJSONObject("data").getString("note_id") })
+        daily.put("imaNoteId", call(PushDocumentApi.ImaImport, note(daily.getString("markdown"))) { it.getJSONObject("data").getString("note_id") })
     }
 }

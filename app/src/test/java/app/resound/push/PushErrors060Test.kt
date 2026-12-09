@@ -52,8 +52,8 @@ class PushErrors060Test {
         assertEquals("*** receiver.ts.net:8080", PushErrors.clean("secret-key http://receiver.ts.net:8080/private?key=secret-key", webhook))
     }
     @Test fun htmlResponseExplainsWrongEndpoint() {
-        assertEquals(PushErrors.INVALID_RESPONSE,
-            send(PushKind.PushPlus, mapOf("token" to "test-token"), body = "<html>gateway</html>"))
+        val text = send(PushKind.PushPlus, mapOf("token" to "test-token"), body = "<html>gateway</html>")
+        assertTrue(text.matches(Regex(Regex.escape(PushErrors.INVALID_RESPONSE) + "（错误码 P2-[0-9A-F]{4}）")))
     }
     @Test fun folder503ExplainsResumption() {
         assertEquals("坚果云暂时限流，稍后会自动续传", send(PushKind.MarkdownFolder,

@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.*
+import okio.Buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -54,6 +55,7 @@ class ImaPushTest {
         var refuseImport: String? = null
         var refuseAuth = false
         var refuseAll: String? = null
+        var overrideResponse: Pair<String, MockResponse>? = null
         val calls = Collections.synchronizedList(mutableListOf<Pair<String, JSONObject>>())
         val originals = Collections.synchronizedList(mutableListOf<Request>())
         val server = MockWebServer().apply { dispatcher = object : Dispatcher() {
@@ -61,6 +63,7 @@ class ImaPushTest {
                 val path = request.requestUrl!!.encodedPath.substringAfterLast('/')
                 val body = JSONObject(request.body.readUtf8())
                 calls += path to body
+                overrideResponse?.takeIf { it.first == path }?.let { return it.second }
                 fun ok(data: JSONObject) = MockResponse().setResponseCode(200).setBody(JSONObject().put("code", 0).put("msg", "成功").put("data", data).toString())
                 fun refuse(msg: String, code: Int = 210006) = MockResponse().setResponseCode(200).setBody(JSONObject().put("code", code).put("msg", msg).toString())
                 if (refuseAuth) return MockResponse().setResponseCode(401).setBody(JSONObject().put("code", 200002).put("msg", "skill auth failed").toString())
@@ -73,7 +76,11 @@ class ImaPushTest {
                         val id = body.getString("note_id"); notes[id] = notes[id].orEmpty() + body.getString("content"); ok(JSONObject().put("note_id", id))
                     }
                     "list_note" -> ok(JSONObject().put("note_book_list", recent).put("is_end", listEnd))
-                    "search_note" -> ok(JSONObject().put("search_note_infos", search))
+                    "search_note" -> {
+                        val end = body.getInt("end")
+                        val rows = JSONArray((body.getInt("start") until minOf(end, search.length())).map { search.getJSONObject(it) })
+                        ok(JSONObject().put("search_note_infos", rows).put("is_end", end >= search.length()))
+                    }
                     else -> refuse("unknown $path")
                 }
             }
@@ -155,6 +162,77 @@ class ImaPushTest {
             f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, daily(append = "新增")).getOrThrow()
             assertEquals(listOf("list_note", "search_note", "append_doc"), f.calls.drop(4).map { it.first }); assertEquals("old", f.calls.last().second.getString("note_id"))
         }
+    }
+
+    @Test fun largeRecentAndSearchResponsesStillAppendToTheExactNote() = runBlocking {
+        Ima().use { f ->
+            f.listEnd = false
+            f.recent.put(JSONObject().put("note_id", "unrelated").put("title", "相近标题").put("summary", "a".repeat(100 * 1024)))
+            f.search.put(JSONObject().put("note_book_info", JSONObject().put("note_id", "near").put("title", "${message.title} 副本")))
+            f.search.put(JSONObject().put("note_book_info", JSONObject().put("note_id", "exact").put("title", message.title)
+                .put("summary", "b".repeat(1536 * 1024))))
+            val day = daily(append = "追加正文")
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, day).getOrThrow()
+            assertEquals(listOf("list_note", "search_note", "append_doc"), f.calls.map { it.first })
+            assertEquals("exact", day.memory!!.getString("imaNoteId"))
+            assertEquals(mapOf("exact" to "追加正文"), f.notes)
+        }
+    }
+
+    @Test fun checksTheSecondSearchPageWithinTheOriginalTwentyResults() = runBlocking {
+        Ima().use { f ->
+            f.listEnd = false
+            repeat(10) { f.search.put(JSONObject().put("note_book_info", JSONObject().put("note_id", "other-$it").put("title", "${message.title} $it"))) }
+            f.search.put(JSONObject().put("note_book_info", JSONObject().put("note_id", "older").put("title", message.title)))
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, daily(append = "追加正文")).getOrThrow()
+            assertEquals(listOf("list_note", "search_note", "search_note", "append_doc"), f.calls.map { it.first })
+            assertEquals(20, f.calls.first().second.getInt("limit"))
+            assertEquals(listOf(0 to 10, 10 to 20), f.calls.filter { it.first == "search_note" }.map { it.second.getInt("start") to it.second.getInt("end") })
+            assertEquals(mapOf("older" to "追加正文"), f.notes)
+        }
+    }
+
+    @Test fun rejectsOversizedBodiesWithDeclaredOrStreamedByteCounts() = runBlocking {
+        val cap = 2 * 1024 * 1024
+        val prefix = """{"code":0,"data":{"is_end":true}}"""
+        val body = prefix.padEnd(cap + 100, ' ')
+        for (chunked in listOf(false, true)) {
+            Ima().use { f ->
+                f.overrideResponse = "list_note" to if (chunked) MockResponse().setChunkedBody(Buffer().writeUtf8(body), 8192) else MockResponse().setBody(body)
+                val problem = recordedFailure(f, daily(append = "追加正文"), "ima 返回的笔记列表太大，涛声没能读完", "P1")
+                assertEquals("ima/list_note", problem.getString("endpoint"))
+                assertEquals(if (chunked) cap + 1 else body.length, problem.getInt("bytes"))
+                assertEquals(chunked, problem.getBoolean("atLeast"))
+                assertEquals(listOf("list_note"), f.calls.map { it.first })
+            }
+        }
+    }
+
+    @Test fun unreadableResponsesRecordOnlySafeDetailsAndDoNotStartAnotherWrite() = runBlocking {
+        Ima().use { f ->
+            val body = """{"code":0,"data":{"private":"不应出现在问题记录里的正文"}"""
+            f.overrideResponse = "append_doc" to MockResponse().setBody(body)
+            val problem = recordedFailure(f, daily(append = "新增", noteId = "existing"), "ima 追加笔记后的回复格式异常，涛声没能读懂", "P2")
+            assertEquals("ima/append_doc", problem.getString("endpoint"))
+            assertEquals(body.toByteArray(Charsets.UTF_8).size, problem.getInt("bytes"))
+            assertEquals(listOf("append_doc"), f.calls.map { it.first })
+        }
+    }
+
+    private suspend fun recordedFailure(f: Ima, day: PushMessage, hint: String, category: String): JSONObject = PushTrace.run { trace ->
+        val result = f.transport.send(PushKind.Ima, PushFormat.Markdown, ima, day)
+        val prefs = context.getSharedPreferences("ima-problem-${UUID.randomUUID()}", 0)
+        val channel = PushChannel(1, PushKind.Ima, "测试", true, setOf(PushTopic.DailyMemory), PushFormat.Markdown, "")
+        PushDiagnostics.record(prefs, channel, day.topic, result, trace)
+        val dump = PushDiagnostics.dump(prefs)
+        assertFalse(dump.contains("不应出现在问题记录里的正文"))
+        assertFalse(dump.contains("fake-api-key"))
+        val problem = JSONArray(prefs.getString("diagnostics", "[]")).getJSONObject(0).getJSONObject("responseProblem")
+        val code = problem.getString("code")
+        assertTrue(code.matches(Regex("$category-[0-9A-F]{4}")))
+        assertEquals("$hint（错误码 $code）", result.exceptionOrNull()?.message)
+        assertTrue(dump.contains(code))
+        problem
     }
 
     @Test fun wrongCredentialsAndUnknownNotebookAreExplained() = runBlocking {

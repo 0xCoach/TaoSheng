@@ -69,8 +69,11 @@ internal object PushErrors {
     }
 
     fun failure(error: Throwable, values: Map<String, String>, endpoint: String = ""): PushFailure {
-        val location = (error as? PushFailure)?.location ?: PushExceptionLocation(error)
+        val pushFailure = error as? PushFailure
+        val location = pushFailure?.location ?: PushExceptionLocation(error)
         PushTrace.current()?.exception = location
+        // 响应诊断提示完全由本机生成，保留与问题记录中一致的错误码。
+        if (pushFailure?.responseProblem != null) return pushFailure
         val causes = generateSequence(error) { it.cause }.take(8).toList()
         val url = endpoint.toHttpUrlOrNull()
         val host = url?.host ?: values["host"].orEmpty().ifBlank { "目标主机" }

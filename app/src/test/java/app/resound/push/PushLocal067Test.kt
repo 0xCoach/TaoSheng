@@ -78,7 +78,8 @@ class PushLocal067Test {
             val client = OkHttpClient.Builder().addInterceptor { chain -> chain.proceed(chain.request().newBuilder().url(server.url("/send")).build()) }.build()
             PushTrace.run { trace ->
                 val result = PushTransport(client).send(PushKind.PushPlus, PushFormat.Text, mapOf("token" to "fake-token"), PushMessage("测试", "内容", null, null, at))
-                assertEquals(PushErrors.INVALID_RESPONSE, result.exceptionOrNull()!!.message)
+                val failure = result.exceptionOrNull() as PushFailure
+                assertEquals("${PushErrors.INVALID_RESPONSE}（错误码 ${failure.responseProblem!!.code}）", failure.message)
                 assertEquals("解析回复", trace.stage); assertEquals("JSONException", trace.exception?.type)
             }
             assertFalse(PushErrors.failure(org.json.JSONException("local"), emptyMap()).message!!.contains("服务返回"))

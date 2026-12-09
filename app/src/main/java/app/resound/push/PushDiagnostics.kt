@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.time.Instant
 
@@ -25,6 +26,7 @@ internal class PushExceptionLocation(error: Throwable) {
 internal class PushTrace {
     var stage = "打包本地数据"
     var exception: PushExceptionLocation? = null
+    var responseProblem: PushResponseProblem? = null
     val skipped = linkedSetOf<String>()
     val notices = linkedSetOf<String>()
     fun success(text: String) = if (skipped.isEmpty()) text else "已推送；有 ${skipped.size} 条记录格式异常，已跳过"
@@ -49,27 +51,37 @@ catch (e: Exception) {
     null
 }
 
-internal fun <T> responseJson(block: () -> T): T {
-    val trace = PushTrace.current()
-    val previous = trace?.stage
-    trace?.stage = "解析回复"
-    return try { block().also { if (previous != null) trace.stage = previous } }
-    catch (e: org.json.JSONException) {
-        val location = PushExceptionLocation(e)
-        trace?.exception = location
-        throw PushFailure(PushErrors.INVALID_RESPONSE, location)
+internal data class PushResponseProblem(val code: String, val endpoint: String, val bytes: Long, val atLeast: Boolean) {
+    fun json() = JSONObject().put("code", code).put("endpoint", endpoint).put("bytes", bytes).put("atLeast", atLeast)
+}
+
+internal class PushResponseSource(private val endpoint: String, private val subject: String?) {
+    fun tooLarge(bytes: Long, atLeast: Boolean) = failure(1, bytes, atLeast,
+        subject?.let { "${it}太大，涛声没能读完" } ?: "推送服务响应过大")
+
+    fun invalid(bytes: Long, error: JSONException) = failure(2, bytes, false,
+        subject?.let { "${it}格式异常，涛声没能读懂" } ?: PushErrors.INVALID_RESPONSE, PushExceptionLocation(error))
+
+    private fun failure(category: Int, bytes: Long, atLeast: Boolean, text: String, location: PushExceptionLocation? = null): PushFailure {
+        val code = "P$category-%04X".format(endpoint.hashCode() and 0xFFFF)
+        val problem = PushResponseProblem(code, endpoint, bytes, atLeast)
+        PushTrace.current()?.responseProblem = problem
+        return PushFailure("$text（错误码 $code）", location, responseProblem = problem)
     }
 }
 
 internal object PushDiagnostics {
     @Synchronized fun record(prefs: SharedPreferences, channel: PushChannel, topic: PushTopic?, result: Result<*>, trace: PushTrace) {
         // 不导出远端自定义原因（可能回显请求内容），仅导出固定错误及异常类型。
-        val error = result.exceptionOrNull()?.message.orEmpty()
+        val failure = result.exceptionOrNull()
+        val responseProblem = (failure as? PushFailure)?.responseProblem
+        val error = failure?.message.orEmpty()
         val fixed = (listOf(PushErrors.INVALID_URL, PushErrors.TIMEOUT, PushErrors.NETWORK) +
             (300..599).map { PushErrors.status(it, channel.kind == PushKind.MarkdownFolder) })
             .firstOrNull { error == it || error.startsWith("$it；") }
         val safe = when {
             fixed != null -> fixed
+            responseProblem != null -> error
             error == PushErrors.INVALID_RESPONSE -> error
             error == trace.exception?.internalMessage() -> error
             error.matches(Regex("本地有 [0-9]+ 条记录格式异常，无法生成推送内容")) -> error
@@ -84,6 +96,7 @@ internal object PushDiagnostics {
             }))
             .put("skipped", trace.skipped.size).put("categories", JSONObject(trace.skipped.groupingBy { it.substringBefore(':') }.eachCount()))
             .put("notices", JSONArray(trace.notices.toList()))
+        (responseProblem ?: trace.responseProblem)?.let { entry.put("responseProblem", it.json()) }
         val old = runCatching { JSONArray(prefs.getString("diagnostics", "[]")) }.onFailure {
             FailureNotes.record("push/PushDiagnostics.kt:68", it)
         }.getOrDefault(JSONArray())

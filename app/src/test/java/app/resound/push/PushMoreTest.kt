@@ -204,7 +204,7 @@ class PushMoreTest {
     @Test fun notionDiscoversTitleArchivesPreviousDayAndBatchesBlocksWithCache() = runBlocking {
         Fake().use { f ->
             f.reply("""{"properties":{"名称":{"type":"title"}}}""")
-            f.reply("""{"results":[{"id":"old-page"}],"has_more":false}""")
+            f.reply("""{"results":[{"id":"old-page","metadata":"${"a".repeat(100 * 1024)}"}],"has_more":false}""")
             f.reply("{\"id\":\"new-page\"}"); f.reply("{}"); f.reply("{}")
             val markdown = "# 标题\n- 清单\n> 引用\n" + "长".repeat(2100) + "\n" + (1..92).joinToString("\n") { "段落$it" }
             f.transport.send(PushKind.Notion, PushFormat.Json, notion, document(markdown)).getOrThrow()
@@ -223,6 +223,22 @@ class PushMoreTest {
             assertEquals(6, f.server.requestCount) // 第二次没有重新 GET 属性。
         }
     }
+
+    @Test fun genericHttpResponsesKeepThe64KiBBoundAndWebhookStillIgnoresBody() = runBlocking {
+        Fake().use { f ->
+            val cap = 64 * 1024
+            val values = mapOf("token" to "test-token")
+            val ok = """{"code":200}"""
+            f.reply(ok.padEnd(cap - 1))
+            f.transport.send(PushKind.PushPlus, PushFormat.Text, values, message).getOrThrow()
+            f.reply(ok.padEnd(cap))
+            val error = f.transport.send(PushKind.PushPlus, PushFormat.Text, values, message).exceptionOrNull()
+            assertTrue(error?.message.orEmpty().startsWith("推送服务响应过大（错误码 P1-"))
+            f.reply(ok.padEnd(cap + 1))
+            f.transport.send(PushKind.Webhook, PushFormat.Text, hook, message).getOrThrow()
+        }
+    }
+
     @Test fun webdavAppendsCreatesDirectoriesAndDailyOverwriteUsesSeparatePath() = runBlocking {
         Fake().use { f ->
             val values = mapOf("account" to "user", "password" to "fake", "folder" to "Obsidian/回响")

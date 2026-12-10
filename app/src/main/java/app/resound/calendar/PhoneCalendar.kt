@@ -49,8 +49,8 @@ object PhoneCalendar {
                 "${CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL} >= ?", arrayOf("${CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR}"), null)?.use { c ->
                 while (c.moveToNext()) {
                     val id = c.getLong(0)
-                    val account = c.getString(2).orEmpty()
-                    out += CalendarBatchRules.PhoneCalendar(id, c.getString(1)?.takeIf { it.isNotBlank() } ?: account.ifBlank { "日历" }, account,
+                    val (name, account) = CalendarBatchRules.displayName(c.getString(1), c.getString(2))
+                    out += CalendarBatchRules.PhoneCalendar(id, name, account,
                         primary = c.getInt(4) == 1, visible = c.getInt(5) == 1,
                         local = c.getString(3) == CalendarContract.ACCOUNT_TYPE_LOCAL, recentEvents = counts[id] ?: 0)
                 }
@@ -142,11 +142,38 @@ object PhoneCalendar {
         }.getOrNull().orEmpty()
     }
 
-    /** 在日历 App 里打开这一条 */
-    fun view(context: Context, eventId: Long): Boolean = runCatching {
-        context.startActivity(Intent(Intent.ACTION_VIEW, ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId))
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); true
-    }.getOrDefault(false)
+    /**
+     * 在日历 App 里打开这一条。必须带上开始、结束时间：小米等日历不带时只认日程编号，时间按 0 显示成 1970 年。
+     * 时间从日历里现读（用户可能在日历里改过）；这条已被删掉时返回 false。
+     */
+    fun view(context: Context, eventId: Long): Boolean {
+        val times = runCatching {
+            context.contentResolver.query(ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId),
+                arrayOf(CalendarContract.Events.DTSTART, CalendarContract.Events.DTEND, CalendarContract.Events.DELETED), null, null, null)?.use { c ->
+                if (c.moveToFirst() && c.getInt(2) == 0) c.getLong(0) to c.getLong(1) else null
+            }
+        }.getOrNull() ?: return false
+        val intent = Intent(Intent.ACTION_VIEW, ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, eventId))
+            .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, times.first)
+            .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, times.second)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        calendarApp(context, intent)?.let(intent::setPackage)
+        return runCatching { context.startActivity(intent); true }.getOrDefault(false)
+    }
+
+    /**
+     * 能打开这条日程的应用里，只留真正的日历 App（也能新建日程的），优先系统默认的日历。
+     * WPS、网盘之类也声明能打开这种链接，不指定的话会弹出一长串“打开方式”。找不到就交给系统。
+     */
+    private fun calendarApp(context: Context, view: Intent): String? = runCatching {
+        val pm = context.packageManager
+        val viewers = pm.queryIntentActivities(view, 0).map { it.activityInfo.packageName }.toSet()
+        val insert = Intent(Intent.ACTION_INSERT).setData(CalendarContract.Events.CONTENT_URI)
+        val calendars = pm.queryIntentActivities(insert, 0).map { it.activityInfo.packageName }.filter { it in viewers }
+        val preferred = pm.resolveActivity(insert, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        preferred?.takeIf { it in calendars } ?: calendars.singleOrNull()
+            ?: calendars.firstOrNull { it == "com.android.calendar" || it == "com.google.android.calendar" } ?: calendars.firstOrNull()
+    }.getOrNull()
 
     /** 系统设置里本 App 的权限页（日历权限被拒且不再询问时用） */
     fun openAppSettings(context: Context) = runCatching {

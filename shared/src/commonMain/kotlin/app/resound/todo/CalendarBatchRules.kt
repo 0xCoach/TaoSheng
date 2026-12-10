@@ -73,6 +73,22 @@ object CalendarBatchRules {
             .firstOrNull()
     }
 
+    /**
+     * 给人看的日历名和账号。有的手机在日历数据库里存的是内部代号（如小米的 calendar_displayname_local、account_name_local），
+     * 自己界面上才翻译成“本地日历”；邮箱同步来的日历常叫 INBOX。代号翻成人话，INBOX 用账号名，账号是代号时不显示。
+     */
+    fun displayName(name: String?, account: String?): Pair<String, String> {
+        fun code(s: String) = Regex("[a-z]+(_[a-z]+)+").matches(s)
+        val acc = account?.trim().orEmpty().takeUnless { code(it) }.orEmpty()
+        val raw = name?.trim().orEmpty()
+        val shown = when {
+            code(raw) -> if ("local" in raw) "本地日历" else "手机日历"
+            raw.isEmpty() || raw.equals("INBOX", ignoreCase = true) -> acc.ifEmpty { "手机日历" }
+            else -> raw
+        }
+        return shown to acc.takeUnless { it == shown }.orEmpty()
+    }
+
     /** 日历里已有一条同标题、同开始时间的日程：多半是以前一条条加过的，面板里默认不勾 */
     fun looksAdded(draft: CalendarDraft, zone: TimeZone, existing: List<Pair<String, Long>>): Boolean {
         val t = providerTimes(draft, zone)

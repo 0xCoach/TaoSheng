@@ -1386,7 +1386,11 @@ internal fun ItemSheet(opened: MemoryItem, memory: MemoryRepository, onOpenEvent
                 val ctx = androidx.compose.ui.platform.LocalContext.current
                 val eventId = app.resound.calendar.CalendarLinks.all(ctx)[item.id]
                 if (eventId != null) ActionChip("📅 在日历中查看", ChipTone.AccentSoft, Modifier.fillMaxWidth()) {
-                    if (!app.resound.calendar.PhoneCalendar.view(ctx, eventId)) android.widget.Toast.makeText(ctx, "打不开日历，这条可能已在日历里删掉", 0).show()
+                    // 打不开多半是日历里已删掉：去掉记录，按钮变回“加到手机日历”，可以重新加
+                    if (!app.resound.calendar.PhoneCalendar.view(ctx, eventId)) {
+                        app.resound.calendar.CalendarLinks.remove(ctx, listOf(item.id))
+                        android.widget.Toast.makeText(ctx, "日历里找不到这条了，可以重新加", 0).show()
+                    }
                 }
                 else ActionChip(if (item.dueAt != null) "📅 加到手机日历" else "📅 选日子后加到手机日历", ChipTone.AccentSoft, Modifier.fillMaxWidth()) {
                     app.resound.ui.items.addOneToCalendar(ctx, item)

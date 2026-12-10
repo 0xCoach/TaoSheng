@@ -49,6 +49,15 @@
         <intent>
             <action android:name="android.view.InputMethod" />
         </intent>
+        <!-- 卡 296：找出手机上的日历 App，“在日历中查看”直接交给它，不弹出一堆无关应用 -->
+        <intent>
+            <action android:name="android.intent.action.INSERT" />
+            <data android:mimeType="vnd.android.cursor.dir/event" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="vnd.android.cursor.item/event" />
+        </intent>
     </queries>
 
     <!-- 自用 App：禁止系统备份 / 换机工具带走明文数据 -->

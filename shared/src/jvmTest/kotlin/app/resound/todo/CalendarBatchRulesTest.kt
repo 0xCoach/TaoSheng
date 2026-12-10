@@ -70,6 +70,13 @@ class CalendarBatchRulesTest {
         assertNull(CalendarBatchRules.pickCalendar(emptyList(), null))
     }
 
+    @Test fun displayNameTranslatesInternalCodes() {
+        assertEquals("本地日历" to "", CalendarBatchRules.displayName("calendar_displayname_local", "account_name_local"))
+        assertEquals("a@b.com" to "", CalendarBatchRules.displayName("INBOX", "a@b.com"))
+        assertEquals("工作" to "a@b.com", CalendarBatchRules.displayName("工作", "a@b.com"))
+        assertEquals("Cherry Studio" to "", CalendarBatchRules.displayName("Cherry Studio", "Cherry Studio"))
+    }
+
     @Test fun looksAddedMatchesSameTitleAndStart() {
         val d = CalendarDraftRules.from(item(1, at(today), false), zone)!!
         assertTrue(CalendarBatchRules.looksAdded(d, zone, listOf("事 1 " to utc(2026, 11, 19))))

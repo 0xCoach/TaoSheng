@@ -20,7 +20,12 @@ object SkillGateJson {
                         val value = it as? JsonPrimitive
                         require(value != null && !value.isString && value.booleanOrNull != null) { "countVoiceInput 必须是布尔值" }
                         value.boolean
-                    } ?: false).also(SkillGateRules::validate)
+                    } ?: false,
+                    j["scenes"]?.let { raw ->
+                        val list = raw as? JsonArray
+                        require(list != null && list.all { it is JsonPrimitive && it.isString }) { "scenes 必须是文字列表" }
+                        list.map { it.jsonPrimitive.content }
+                    } ?: emptyList()).also(SkillGateRules::validate)
             }
         }
         return SkillGateSetting(gate, root.containsKey("gate"))
@@ -42,6 +47,7 @@ object SkillGateJson {
                 put("minSpanMinutes", it.minSpanMinutes)
                 put("minLines", it.minLines)
                 put("countVoiceInput", it.countVoiceInput)
+                if (it.scenes.isNotEmpty()) put("scenes", JsonArray(it.scenes.map(::JsonPrimitive)))
             }
         } ?: JsonNull
         return PrettyJson.encodeToString(JsonObject.serializer(), JsonObject(root))

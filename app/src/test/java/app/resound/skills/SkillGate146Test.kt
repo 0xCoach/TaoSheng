@@ -33,6 +33,8 @@ class SkillGate146Test {
     private val day = LocalDate.parse("2026-11-12")
     private val start = day.atTime(10, 0).atZone(java.time.ZoneId.of("Asia/Shanghai")).toInstant().toEpochMilli()
     private val gate = SkillGate(2, 10, 20, false)
+    /** 官方会议纪要的门槛：卡 299 起只看整理标成“会议”的事件 */
+    private val officialGate = gate.copy(scenes = listOf("会议"))
     private lateinit var db: CaptureDatabase
     private lateinit var root: File
     private lateinit var files: SkillFiles
@@ -77,10 +79,10 @@ class SkillGate146Test {
     }
 
     private suspend fun seed(count: Int, minutes: Int, speakers: Int, typed: Boolean = false,
-        unknown: Boolean = false, longText: Boolean = false) {
+        unknown: Boolean = false, longText: Boolean = false, scene: String = "会议") {
         val end = start + minutes * 60_000L
         db.capture().segment(SegmentEntity(1, start, end + 1000, "mic", "/unused", 0, "Done"))
-        db.memory().insertEvent(MemoryEventEntity(1, start, end, "讨论", "流程评审", "讨论流程改进", "[]", "[]",
+        db.memory().insertEvent(MemoryEventEntity(1, start, end, scene, "流程评审", "讨论流程改进", "[]", "[]",
             null, null, null, false, false, end + 2000, "fake"))
         db.transcribe().insertLines((0 until count).map { i ->
             val at = start + minutes * 60_000L * i / (count - 1).coerceAtLeast(1)
@@ -100,8 +102,9 @@ class SkillGate146Test {
     }
 
     @Test fun longMonologueDoesNotBecomeDiscussion() = runBlocking {
-        seed(40, 15, 1)
-        nothing(repo().runNow("meeting", day), "1 个人")
+        // 整理标成“会议”的事件按至少 2 人算；一个人讲很久会被标成独白，会议纪要不看
+        seed(40, 15, 1, scene = "独白")
+        nothing(repo().runNow("meeting", day), "没有会议")
         assertEquals(0, calls)
     }
 
@@ -178,7 +181,7 @@ class SkillGate146Test {
     @Test fun copiedAndLegacyMineInheritCurrentOfficialEvenAfterUnrelatedSave() = runBlocking {
         val id = files.copyAsMine("meeting").getOrThrow()
         assertFalse(JSONObject(mineFile(id).readText()).has("gate"))
-        assertEquals(gate, current(id).gate)
+        assertEquals(officialGate, current(id).gate)
         files.saveMine(current(id).copy(name = "我的例会"), "新的要求").getOrThrow()
         assertFalse(JSONObject(mineFile(id).readText()).has("gate"))
         official = official.copy(skill = official.skill.copy(gate = gate.copy(minSpanMinutes = 12)))
@@ -207,7 +210,7 @@ class SkillGate146Test {
     }
 
     @Test fun gateJsonRoundTripsAndRejectsInvalidValues() {
-        assertEquals(gate, SkillJson.parse(SkillJson.encode(official), SkillOrigin.Builtin).skill.gate)
+        assertEquals(officialGate, SkillJson.parse(SkillJson.encode(official), SkillOrigin.Builtin).skill.gate)
         val base = JSONObject(SkillJson.encode(official))
         val invalid = listOf("minSpeakers" to 0, "minSpeakers" to 21, "minSpanMinutes" to -1,
             "minSpanMinutes" to 601, "minLines" to -1, "minLines" to 5001, "minLines" to 2.5,
@@ -224,7 +227,7 @@ class SkillGate146Test {
     @Test fun drafterAcceptsReasonableGateAndRejectsOutOfRangeInsteadOfDisabling() {
         val skill = JSONObject(SkillJson.encode(official)).put("prompt", "按实际访谈写结论")
         val result = SkillDrafter.step(JSONObject().put("skill", skill).toString(), "my_interview", false) as DraftStep.Done
-        assertEquals(gate, result.draft.skill.gate)
+        assertEquals(officialGate, result.draft.skill.gate)
         skill.getJSONObject("gate").put("minSpanMinutes", 601)
         assertTrue(runCatching { SkillDrafter.step(JSONObject().put("skill", skill).toString(), "my_interview", false) }.isFailure)
         assertTrue(SkillDrafter.SYSTEM.contains("会议、访谈、例会"))

@@ -38,6 +38,7 @@ class Skills031Test {
     private lateinit var files: SkillFiles
     private lateinit var scope: CoroutineScope
     private var version = 1
+    private var wholeDayAfterDigest = false
     private val sent = mutableListOf<String>()
     private val requests = mutableListOf<String>()
     private var key = "test-only"
@@ -45,7 +46,11 @@ class Skills031Test {
     private fun official() = File("src/main/assets/skills").listFiles()!!.map { dir ->
         val d = SkillJson.parse(File(dir, "skill.json").readText(), SkillOrigin.Builtin)
         // 本组验证原有调度/存储规则，沿用无门槛样本；官方门槛由 SkillGate146Test 使用真实 assets 验证。
-        d.copy(skill = d.skill.copy(version = version, gate = null), gateSpecified = false) to File(dir, "prompt.md").readText()
+        val base = d.skill.copy(version = version, gate = null)
+        // 卡 299：模拟自建技能常见设置——全天范围、每轮整理后运行
+        val tuned = if (!wholeDayAfterDigest) base else if (base.id == "evening_note")
+            base.copy(enabled = true, trigger = app.resound.skills.SkillTrigger.AfterDigest(60)) else base.copy(enabled = false)
+        d.copy(skill = tuned, gateSpecified = false) to File(dir, "prompt.md").readText()
     }
     @Before fun setup() {
         root = File(context.cacheDir, "skills031").apply { deleteRecursively(); mkdirs() }
@@ -70,6 +75,14 @@ class Skills031Test {
         val sql = db.testSql
         sql.execSQL("INSERT INTO transcript_lines(id,segmentId,startAt,endAt,text,speakerName,eventId,digestedAt,speakerManual) VALUES(1,1,?,?, '我来推进项目','我',1,?,0)", arrayOf(start + 36_000_000, start + 36_002_000, start + 38_000_000))
         sql.execSQL("INSERT INTO transcript_lines(id,segmentId,startAt,endAt,text,speakerName,eventId,digestedAt,speakerManual) VALUES(2,1,?,?, '我负责预算','小王',1,?,0)", arrayOf(start + 36_900_000, start + 36_902_000, start + 38_000_000))
+    }
+    /** 卡 299：资料不变不再调模型，测调度时每轮先来一件新事件 */
+    private var nextEvent = 100L
+    private suspend fun newEvent() {
+        val id = nextEvent++
+        db.memory().insertEvent(MemoryEventEntity(id, start + 36_000_000 + id * 60_000, start + 36_000_000 + id * 60_000 + 30_000, "会议", "会议$id", "讨论$id", "[]", "[]", null, null, null, false, false, clock - 1, "test"))
+        db.testSql.execSQL("INSERT INTO transcript_lines(id,segmentId,startAt,endAt,text,speakerName,eventId,digestedAt,speakerManual) VALUES(?,1,?,?,?,'我',?,?,0)",
+            arrayOf(id, start + 36_000_000 + id * 60_000, start + 36_000_000 + id * 60_000 + 2000, "第${id}件事", id, clock - 1))
     }
     private fun card(entity: String = "project", at: String = "10:00", end: String? = "10:15", id: String = "meeting"): SkillCardRow {
         val s = skill(id)
@@ -229,15 +242,38 @@ class Skills031Test {
         response = { _, _ -> LlmReply("""{"cards":[{"entity":"project","title":"讨论","summary":"原型","at":"10:00","end":"10:15","values":{"topic":"项目","conclusion":"先做原型"},"evidence":["L1"]}]}""", 10, 1) }
         clock = start + 11 * 3_600_000
         r.afterDigest(); r.afterDigest(); assertEquals(1, requests.size)
-        repeat(6) { clock += 3_600_000; r.afterDigest() }
+        repeat(6) { clock += 3_600_000; newEvent(); r.afterDigest() }
         // 整理后技能只受间隔限制，不受每天 6 次限制
         assertEquals(7, requests.size); assertEquals(1, sent.size); assertEquals(1, r.cards(day).first().size)
         r.runNow("meeting", day); assertEquals(8, requests.size); assertEquals(1, sent.size)
     }
+    @Test fun unchangedInputDoesNotCallModelAgain() = runBlocking {
+        seed(); val r = repo(); clock = start + 11 * 3_600_000
+        r.afterDigest(); assertEquals(1, requests.size)
+        // “上次以来”没有新事件：不调模型
+        clock += 3_600_000; r.afterDigest(); assertEquals(1, requests.size)
+        assertEquals("没有新的事件", db.skills().runsOf("meeting").last().result)
+        // 有新事件才再跑
+        clock += 3_600_000; newEvent(); r.afterDigest(); assertEquals(2, requests.size)
+        // 手动运行照跑
+        r.runNow("meeting", day); assertEquals(3, requests.size)
+    }
+    @Test fun unchangedWholeDayInputDoesNotCallModelAgain() = runBlocking {
+        wholeDayAfterDigest = true; root.deleteRecursively(); root.mkdirs(); files = SkillFiles(root, ::official)
+        seed(); val r = repo(); clock = start + 11 * 3_600_000
+        r.afterDigest(); assertEquals(1, requests.size)
+        // 一小时后又整理了一轮，但这一天我的原话没变：不再把全天原话发一遍
+        clock += 3_600_000; r.afterDigest()
+        assertEquals(1, requests.size)
+        assertEquals("资料和上次一样，没有新内容", db.skills().runsOf("evening_note").last().result)
+        // 多了一句我的原话：资料变了，照跑
+        db.testSql.execSQL("INSERT INTO transcript_lines(id,segmentId,startAt,endAt,text,speakerName,eventId,digestedAt,speakerManual) VALUES(50,1,?,?, '晚上散步','我',1,?,0)", arrayOf(start + 37_000_000, start + 37_002_000, clock - 1))
+        clock += 3_600_000; r.afterDigest(); assertEquals(2, requests.size)
+    }
     @Test fun manualDigestSkipsMinGap() = runBlocking {
         seed(); val r = repo(); clock = start + 11 * 3_600_000
         r.afterDigest(); r.afterDigest(); assertEquals(1, requests.size)
-        r.afterDigest(manual = true); assertEquals(2, requests.size)
+        clock += 60_000; newEvent(); r.afterDigest(manual = true); assertEquals(2, requests.size)
     }
     @Test fun lateDigestedMeetingCardBelongsToMeetingDay() = runBlocking {
         seed(); val r = repo()

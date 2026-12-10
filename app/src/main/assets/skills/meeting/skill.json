@@ -18,7 +18,8 @@
     "minSpeakers": 2,
     "minSpanMinutes": 10,
     "minLines": 20,
-    "countVoiceInput": false
+    "countVoiceInput": false,
+    "scenes": ["会议"]
   },
   "fields": [
     {

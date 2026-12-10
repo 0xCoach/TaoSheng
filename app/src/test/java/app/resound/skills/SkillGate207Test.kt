@@ -76,7 +76,7 @@ class SkillGate207Test {
     }
 
     private suspend fun seed(count: Int, minutes: Int, speakers: Int, typed: Boolean = false,
-        unknown: Boolean = false, longText: Boolean = false, scene: String = "讨论", unknownForty: Boolean = false) {
+        unknown: Boolean = false, longText: Boolean = false, scene: String = "会议", unknownForty: Boolean = false) {
         val end = start + minutes * 60_000L
         db.capture().segment(SegmentEntity(1, start, end + 1000, "mic", "/unused", 0, "Done"))
         db.memory().insertEvent(MemoryEventEntity(1, start, end, scene, "流程评审", "讨论流程改进", "[]", "[]",
@@ -111,8 +111,8 @@ class SkillGate207Test {
     }
 
     @Test fun twentyMinuteMonologueDoesNotCallModel() = runBlocking {
-        seed(30, 20, 1)
-        nothing(repo().runNow("meeting", day), "1 个人")
+        seed(30, 20, 1, scene = "独白")
+        nothing(repo().runNow("meeting", day), "没有会议")
         assertEquals(0, calls)
     }
 
@@ -147,7 +147,8 @@ class SkillGate207Test {
                 at = start - 3_600_000 - i * 120_000L, endAt = start - 3_540_000 - i * 120_000L))
         }
         r.backfillMeetings207(day.toKotlinLocalDate())
-        assertEquals(1, calls)
+        // 卡 299：卡已满、这场会又碰不到已有的卡，出了也存不下，不再调模型
+        assertEquals(0, calls)
         assertEquals(current().maxCardsPerDay, db.skills().dayRows("meeting", day.toEpochDay()).size)
         assertTrue(r.meetingNothingReason(1)!!.contains("每天上限"))
     }

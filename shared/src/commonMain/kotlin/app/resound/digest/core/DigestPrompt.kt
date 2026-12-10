@@ -50,13 +50,22 @@ object DigestPrompt {
     fun system(template: String, today: LocalDate, appName: String) =
         template.replace("{{CALENDAR}}", calendar(today)).replace("{{APP_NAME}}", appName) + "\n\n" + VOICE_INPUT_RULES
 
-    /** 给原话编号（从 1 开始），不同录音之间加分隔行。返回正文和“编号 → 句子”。 */
+    /**
+     * 给原话编号（从 1 开始）。返回正文和“编号 → 句子”。
+     * “说话人1”这类匿名标签是每段录音各自编的号，跨段同名不一定是同一人；
+     * 只在可能撞名的地方加分隔行：上一条分隔行之后已出现过匿名标签，而新的一段也有匿名标签。
+     * 全天录音会被切成很多几秒到几分钟的小段，不在每段之间都插分隔行，免得把一场对话切得七零八落。
+     */
     fun transcript(lines: List<TranscriptLineData>, zone: TimeZone, unseparated: Set<Long> = emptySet(), situationHeadings: Map<Int, String> = emptyMap()): Pair<String, List<TranscriptLineData>> {
-
+        val anonymous = lines.filter { it.segmentId !in unseparated && anonymous(it) }.mapTo(HashSet()) { it.segmentId }
         val text = buildString {
             var segment: Long? = null
+            var anonymousSinceSeparator = false
             lines.forEachIndexed { i, line ->
-                if (segment != null && line.segmentId != segment) appendLine("—— 新录音 ——")
+                if (segment != null && line.segmentId != segment && line.segmentId in anonymous && anonymousSinceSeparator) {
+                    appendLine(SEGMENT_SEPARATOR); anonymousSinceSeparator = false
+                }
+                if (line.segmentId in anonymous) anonymousSinceSeparator = true
                 situationHeadings[i]?.let { appendLine(it) }
                 if (segment != line.segmentId && line.segmentId in unseparated)
                     appendLine(BuiltinPromptTemplates.render("digest.unseparated_user"))
@@ -96,6 +105,11 @@ object DigestPrompt {
             if (item !in allowed || line == null) null else item to line.id
         }.distinct()
     }
+
+    const val SEGMENT_SEPARATOR = "—— 换了一段录音，匿名说话人重新编号 ——"
+
+    /** 只靠分离编号区分的说话人（说话人1、说话人2…），没有名字 */
+    fun anonymous(line: TranscriptLineData): Boolean = line.speakerName == null && line.speakerTag != null && !line.speakerTag.startsWith("uncertain:")
 
     fun speaker(line: TranscriptLineData): String =
         line.speakerName ?: line.speakerTag?.toIntOrNull()?.let { "说话人${it + 1}" } ?: line.speakerTag?.let { if (it.startsWith("uncertain:")) "身份待确认" else "说话人$it" } ?: "某人"

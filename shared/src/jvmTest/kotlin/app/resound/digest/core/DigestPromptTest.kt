@@ -42,11 +42,23 @@ class DigestPromptTest {
         assertEquals(
             "[1] 09:00:00 说话人1：第一行 第二行\n" +
                 "[2] 09:00:01 小王：第2句\n" +
-                "—— 新录音 ——\n[3] 09:00:02 某人：第3句\n" +
-                "—— 新录音 ——\n[4] 09:00:03 某人：第4句\n",
+                "[3] 09:00:02 某人：第3句\n" +
+                "${DigestPrompt.SEGMENT_SEPARATOR}\n[4] 09:00:03 某人：第4句\n",
             text,
         )
         assertEquals(input, indexed)
+    }
+
+    @Test fun separatorOnlyWhereAnonymousLabelsCouldCollide() {
+        fun l(seg: Long, tag: String?, name: String? = null) = lines[0].copy(segmentId = seg, speakerTag = tag, speakerName = name)
+        // 1、2 段只有“我”和没分离的：一场对话不插分隔行
+        assertEquals(0, DigestPrompt.transcript(listOf(l(1, null, "我"), l(2, null), l(3, null, "我")), zone).first.lines().count { it == DigestPrompt.SEGMENT_SEPARATOR })
+        // 只有一段带匿名标签：没有可撞的名字
+        assertEquals(0, DigestPrompt.transcript(listOf(l(1, "0"), l(2, null, "我"), l(3, null)), zone).first.lines().count { it == DigestPrompt.SEGMENT_SEPARATOR })
+        // 匿名 → 无匿名 → 匿名：中间隔了一段也要分开；未分离的段不算匿名
+        val text = DigestPrompt.transcript(listOf(l(1, "0"), l(2, null, "我"), l(3, "0"), l(4, "1"), l(5, "0")), zone, unseparated = setOf(4)).first
+        assertEquals(2, text.lines().count { it == DigestPrompt.SEGMENT_SEPARATOR })
+        assertTrue(text.indexOf(DigestPrompt.SEGMENT_SEPARATOR) < text.indexOf("[3]"))
     }
 
     @Test fun speakerUsesNameThenTagThenFallback() {

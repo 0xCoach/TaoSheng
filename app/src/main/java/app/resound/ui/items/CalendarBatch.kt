@@ -108,6 +108,8 @@ internal fun CalendarBatchSheet(items: List<MemoryItem>, title: String, subtitle
     fun checked(id: Long) = (id !in maybeAdded) xor (id in flipped)
     val count = addable.count { checked(it.item.id) }
     val skipped = plan.filter { it.skip != null }
+    // 没有能直接加的、但有没定日子的：直接展开，让人当场定日子，不用再点一下
+    LaunchedEffect(Unit) { if (addable.isEmpty() && skipped.any { it.skip == CalendarBatchRules.Skip.NoDate }) skippedOpen = true }
 
     RsSheet(title, subtitle, onDismiss = onDismiss, fixedHeight = addable.size + skipped.size > 6) {
         when {
@@ -140,7 +142,11 @@ internal fun CalendarBatchSheet(items: List<MemoryItem>, title: String, subtitle
             }
         }
 
-        if (addable.isEmpty()) Text(if (skipped.isEmpty()) "没有可以加的待办。" else "这些待办都不用加，原因见下面。", style = RsType.subhead, color = c.textSecondary)
+        if (addable.isEmpty()) Text(when {
+            skipped.isEmpty() -> "没有可以加的待办。"
+            skipped.any { it.skip == CalendarBatchRules.Skip.NoDate } -> "没定日子的，定个日子就能加进日历。"
+            else -> "这些待办都不用加，原因见下面。"
+        }, style = RsType.subhead, color = c.textSecondary)
         addable.groupBy { it.draft!!.let { d -> d.day ?: TodoAgendaRules.day(d.begin, zone) } }.forEach { (day, entries) ->
             Text(dayHeader(day), style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.textSecondary, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
             Column(Modifier.clip(RoundedCornerShape(18.dp)).background(c.card)) {

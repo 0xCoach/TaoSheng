@@ -45,6 +45,7 @@ object PreferenceBackupPolicy {
         "transcribe-header-secrets", "location-secrets", "backup-encryption-secrets",
     )
     val excluded = mapOf(
+        "calendar-links" to "待办与手机日历日程的对应关系，日程编号只在本机日历有效，不备份；恢复备份时清空",
         "official-device" to "官方服务的设备身份，与本机硬件密钥绑定，不备份；换机走恢复码",
         "official-strategy" to "官方签名策略、本机版本历史与待发匿名回报，不备份",
         "official-config" to "官方服务发现的签名缓存，启动时重新拉取，不备份",

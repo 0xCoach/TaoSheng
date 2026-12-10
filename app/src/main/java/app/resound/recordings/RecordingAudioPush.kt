@@ -453,8 +453,10 @@ class RecordingAudioPushWorker(context: Context, params: WorkerParameters) : Cor
 @OptIn(FlowPreview::class)
 private const val DATA_REFRESH_GAP_MILLIS = 60_000L
 internal fun attachRecordingArchive(context: Context, database: CaptureDatabase, channels: AndroidPushChannels, scope: CoroutineScope) {
-    val sources = RecordingSources(database, File(context.filesDir, "segments"))
-    AppGraph.recordingPacker = AndroidRecordingPacker(context, sources::load, scope, metadata = sources::metadata, listDays = sources::days)
+    val nightFiles = app.resound.night.NightFiles(context)
+    val sources = RecordingSources(database, File(context.filesDir, "segments"), nightFile = nightFiles::resolve)
+    AppGraph.recordingPacker = AndroidRecordingPacker(context, sources::load, scope, metadata = sources::metadata, listDays = sources::days,
+        night = sources::nightClips)
     val pushSources = RecordingSources(database, File(context.filesDir, "segments"), includeImports = true)
     val audio = RecordingAudioPush(context, channels, { (start, ids) -> pushSources.loadSince(start, extraIds = ids) },
         changes = RecordingSourceChanges(database), byIds = pushSources::loadIds,

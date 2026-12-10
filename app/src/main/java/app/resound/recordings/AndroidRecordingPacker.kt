@@ -24,6 +24,7 @@ internal class AndroidRecordingPacker(
     private val stop: (String) -> Unit = { WorkManager.getInstance(context).cancelUniqueWork("recording-pack-$it"); Unit },
     private val metadata: suspend (Boolean, RecordingRange) -> List<RecordingSource> = { _, range -> load(range) },
     private val listDays: suspend () -> List<LocalDate>,
+    private val night: suspend (RecordingRange) -> List<NightClipSource> = { emptyList() },
     private val refreshDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : RecordingPacker {
     private val prefs = context.getSharedPreferences("recording-pack", Context.MODE_PRIVATE)
@@ -40,7 +41,12 @@ internal class AndroidRecordingPacker(
     }
     private suspend fun refreshDays() { days.value = listDays() }
     override suspend fun estimate(range: RecordingRange, options: RecordingPackOptions) = withContext(Dispatchers.IO) {
-        RecordingZip.estimate(RecordingZip.select(metadata(options.skipMedia, range), range, options))
+        val rows = RecordingZip.select(metadata(options.skipMedia, range), range, options)
+        val base = RecordingZip.estimate(rows)
+        val clips = night(range)
+        if (!options.withNight) base.copy(nightClips = clips.size)
+        else base.copy(days = (rows.map { it.day } + clips.map { it.day }).distinct().size, bytes = base.bytes + clips.sumOf { it.file.length() },
+            audioMs = base.audioMs + clips.sumOf { it.end - it.start }, nightClips = clips.size)
     }
     @Synchronized override fun start(range: RecordingRange, options: RecordingPackOptions): String {
         require(range.startMillis() <= range.endMillis()) { "开始时间不能晚于结束时间" }
@@ -48,7 +54,7 @@ internal class AndroidRecordingPacker(
         val id = UUID.randomUUID().toString()
         entry = JSONObject().put("id", id).put("from", range.from).put("to", range.to)
             .put("fromTime", range.fromTime.toString()).put("toTime", range.toTime.toString()).put("text", options.withText)
-            .put("skip", options.skipMedia).put("state", "running")
+            .put("skip", options.skipMedia).put("night", options.withNight).put("state", "running")
         publish()
         try { enqueue(id) } catch (caught: Exception) {
             FailureNotes.record("recordings/AndroidRecordingPacker.kt:50", caught)
@@ -94,9 +100,11 @@ internal class AndroidRecordingPacker(
             val range = RecordingRange(LocalDate.parse(request.getString("from")), LocalDate.parse(request.getString("to")),
                 request.optString("fromTime").ifBlank { null }?.let(java.time.LocalTime::parse) ?: java.time.LocalTime.MIN,
                 request.optString("toTime").ifBlank { null }?.let(java.time.LocalTime::parse) ?: java.time.LocalTime.MAX)
-            val options = RecordingPackOptions(request.getBoolean("text"), request.getBoolean("skip"))
+            val options = RecordingPackOptions(request.getBoolean("text"), request.getBoolean("skip"), request.optBoolean("night"))
             val rows = RecordingZip.select(load(range), range, options)
-            check(rows.isNotEmpty()) { "所选时间没有可导出的原声" }
+            val clips = if (options.withNight) night(range) else emptyList()
+            val total = rows.size + clips.size
+            check(total > 0) { "所选时间没有可导出的原声" }
             val resolver = context.contentResolver
             val collection = MediaStore.Downloads.EXTERNAL_CONTENT_URI
             val relative = "Download/Resound/录音包/"
@@ -110,16 +118,16 @@ internal class AndroidRecordingPacker(
                     put(MediaStore.MediaColumns.DISPLAY_NAME, name); put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
                     put(MediaStore.MediaColumns.RELATIVE_PATH, relative); put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }) ?: error("无法创建下载文件")
-                entry!!.put("uri", uri.toString()).put("name", name).put("total", rows.size); publish()
+                entry!!.put("uri", uri.toString()).put("name", name).put("total", total); publish()
             }
             var lastProgress = android.os.SystemClock.elapsedRealtime()
-            resolver.openOutputStream(uri!!, "w")!!.use { output -> RecordingZip.write(output, rows, options.withText) { count ->
+            resolver.openOutputStream(uri!!, "w")!!.use { output -> RecordingZip.write(output, rows, options.withText, clips) { count ->
                 val now = android.os.SystemClock.elapsedRealtime()
                 synchronized(this@AndroidRecordingPacker) {
                     if (!running(id)) throw CancellationException()
-                    if (count < rows.size && now - lastProgress < 1000) return@write
+                    if (count < total && now - lastProgress < 1000) return@write
                     lastProgress = now
-                    entry!!.put("done", count).put("fraction", count.toDouble() / rows.size); publish()
+                    entry!!.put("done", count).put("fraction", count.toDouble() / total); publish()
                 }
                 progress()
             } }

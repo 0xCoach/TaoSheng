@@ -24,9 +24,12 @@ data class RecordingPackOptions(
     val withText: Boolean = true,
     /** 跳过媒体（电视、视频）和环境音判断为已跳过的段 */
     val skipMedia: Boolean = false,
+    /** 附上睡眠记录单独保存的声音片段（鼾声、咳嗽等），放在“睡眠声音”文件夹 */
+    val withNight: Boolean = false,
 )
 
-data class RecordingPackEstimate(val days: Int, val segments: Int, val bytes: Long, val audioMs: Long)
+/** [nightClips] 为所选时间里的睡眠声音片段数（不论是否勾选附上），[bytes] 只在勾选时含这些片段 */
+data class RecordingPackEstimate(val days: Int, val segments: Int, val bytes: Long, val audioMs: Long, val nightClips: Int = 0)
 
 sealed interface RecordingPackState {
     data class Running(val fraction: Float, val done: Int, val total: Int) : RecordingPackState

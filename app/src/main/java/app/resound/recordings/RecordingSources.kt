@@ -27,7 +27,38 @@ internal data class RecordingSource(override val row: SegmentWithLines, override
     val speech get() = RecordingTextRules.speech(this)
 }
 
-internal class RecordingSources(private val database: CaptureDatabase, private val root: File, includeImports: Boolean = false) {
+/** 睡眠记录单独保存的一段声音（鼾声、咳嗽等），录音包可选附上 */
+internal data class NightClipSource(val id: Long, val start: Long, val end: Long, val label: String, val file: File) {
+    val day get() = Instant.ofEpochMilli(start).atZone(ZoneId.systemDefault()).toLocalDate()
+    val stem get() = Instant.ofEpochMilli(start).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss")) + " " + label
+}
+
+internal class RecordingSources(private val database: CaptureDatabase, private val root: File, includeImports: Boolean = false,
+                                private val nightFile: ((String) -> File)? = null) {
+    private val nightJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+    /** 所选时间里还保存着声音的睡眠片段，按所属事件命名；用户说“不是”的、或没对上事件的叫“夜间声音” */
+    suspend fun nightClips(range: RecordingRange): List<NightClipSource> {
+        val resolve = nightFile ?: return emptyList()
+        val dao = database.night()
+        val clips = dao.keptClips(range.startMillis(), range.endMillis())
+        val labels = clips.map { it.nightId }.distinct().flatMap { night ->
+            dao.events(night).mapNotNull { row -> runCatching { nightJson.decodeFromString<app.resound.night.NightEvent>(row.payload) }.getOrNull()
+                ?.takeIf { !row.vetoed && it.clipId != null }?.let { it.clipId!! to it } }
+        }.toMap()
+        return clips.mapNotNull { clip ->
+            val file = runCatching { resolve(clip.path!!) }.getOrNull()?.takeIf { it.isFile } ?: return@mapNotNull null
+            val event = labels[clip.id]?.takeIf { it.feedback != app.resound.night.Feedback.No }
+            val label = when (event?.kind) {
+                app.resound.night.NightEventKind.Snore -> "鼾声"
+                app.resound.night.NightEventKind.Cough -> "咳嗽清嗓"
+                app.resound.night.NightEventKind.SleepTalk -> if (event.mine) "梦话" else "夜间人声"
+                else -> "夜间声音"
+            }
+            NightClipSource(clip.id, clip.start, clip.end, label, file)
+        }
+    }
+
     private val queries = RecordingSourceQueries(database) {
         val bases = listOfNotNull(root, if (includeImports) File(root.parentFile, "import-segments") else null).map { it.canonicalPath + File.separator }
         val accept: (String) -> Boolean = { path -> File(path).extension.lowercase() in (if (includeImports) setOf("ogg", "m4a") else setOf("ogg")) && bases.any { File(path).canonicalPath.startsWith(it) } }
@@ -68,7 +99,7 @@ internal object RecordingZip {
     fun name(range: RecordingRange) = RecordingSelection.name(range.from.toString(), range.to.toString(), range.wholeDays,
         { clock(range.fromTime) }, { clock(range.toTime) })
     private fun clock(t: LocalTime) = "%02d.%02d".format(t.hour, t.minute)
-    suspend fun write(output: OutputStream, rows: List<RecordingSource>, withText: Boolean, progress: suspend (Int) -> Unit) {
+    suspend fun write(output: OutputStream, rows: List<RecordingSource>, withText: Boolean, night: List<NightClipSource> = emptyList(), progress: suspend (Int) -> Unit) {
         val context = currentCoroutineContext()
         val used = mutableSetOf<String>()
         // 总表用临时文件，避免将整个包/全部原话攒进内存。
@@ -102,7 +133,16 @@ internal object RecordingZip {
                     }
                     progress(i + 1)
                 } }
-                if (withText) entry("原话.txt", index)
+                if (withText && rows.isNotEmpty()) entry("原话.txt", index)
+                // 睡眠声音单独一个文件夹，按天分，保留原格式
+                night.forEachIndexed { i, clip ->
+                    context.ensureActive()
+                    val extension = clip.file.extension.ifBlank { "ogg" }
+                    val base = "睡眠声音/${clip.day}/${clip.stem}"; var path = "$base.$extension"; var suffix = 2
+                    while (!used.add(path)) path = "$base ${suffix++}.$extension"
+                    entry(path, clip.file)
+                    progress(rows.size + i + 1)
+                }
             }
         } finally { index.delete() }
     }

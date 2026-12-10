@@ -86,8 +86,10 @@ private fun RecordingPackSheet(packer: RecordingPacker, onDismiss: () -> Unit) {
     val pick = if (customOn) custom.takeIf { customValid } else presetPick
     var withText by remember { mutableStateOf(true) }
     var skipMedia by remember { mutableStateOf(false) }
-    val estimate by produceState<RecordingPackEstimate?>(null, pick, skipMedia) {
-        value = pick?.let { runCatching { packer.estimate(it, RecordingPackOptions(withText, skipMedia)) }.getOrNull() }
+    var withNight by remember { mutableStateOf(false) }
+    val options = RecordingPackOptions(withText, skipMedia, withNight)
+    val estimate by produceState<RecordingPackEstimate?>(null, pick, skipMedia, withNight) {
+        value = pick?.let { runCatching { packer.estimate(it, options) }.getOrNull() }
     }
     val mine = current?.takeIf { started == null || it.first == started }
     RsSheet("导出录音包", "原始录音（OGG）按天分文件夹打成一个压缩包，保存到 下载 › Resound › 录音包", onDismiss = onDismiss, fixedHeight = mine?.second !is RecordingPackState.Running && started == null) {
@@ -150,14 +152,19 @@ private fun RecordingPackSheet(packer: RecordingPacker, onDismiss: () -> Unit) {
                     style = RsType.caption, color = c.textTertiary)
                 OptionRow("附上原话", "每段一个同名文字文件，外加一份原话总表", withText) { withText = it }
                 OptionRow("跳过媒体和环境音", "电视、视频的声音和被跳过的片段不导出", skipMedia) { skipMedia = it }
+                // 只在所选时间里有睡眠片段时出现；梦话本来就是录音段，已在上面
+                if (withNight || (estimate?.nightClips ?: 0) > 0)
+                    OptionRow("附上睡眠声音", "鼾声、咳嗽等睡眠记录单独保存的片段，放在“睡眠声音”文件夹", withNight) { withNight = it }
                 estimate?.let { e ->
-                    Text("${e.days} 天 · ${e.segments} 段 · ${formatBytes(e.bytes)} · 共 ${formatDuration(e.audioMs, seconds = false)}",
+                    Text("${e.days} 天 · ${e.segments} 段" + (if (withNight && e.nightClips > 0) " · 睡眠声音 ${e.nightClips} 段" else "") +
+                        " · ${formatBytes(e.bytes)} · 共 ${formatDuration(e.audioMs, seconds = false)}",
                         style = RsType.subhead, color = c.textSecondary,
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.fill).padding(14.dp))
                 }
                 Text("每段按“日期 时刻 事件标题”命名，如 2026-10-30 09.15 项目周会.ogg", style = RsType.caption, color = c.textTertiary)
-                ActionButton("开始打包", ActionKind.Primary, enabled = pick != null && (estimate?.segments ?: 0) > 0) {
-                    pick?.let { started = packer.start(it, RecordingPackOptions(withText, skipMedia)) }
+                ActionButton("开始打包", ActionKind.Primary, enabled = pick != null &&
+                    ((estimate?.segments ?: 0) > 0 || withNight && (estimate?.nightClips ?: 0) > 0)) {
+                    pick?.let { started = packer.start(it, options) }
                 }
             }
         }

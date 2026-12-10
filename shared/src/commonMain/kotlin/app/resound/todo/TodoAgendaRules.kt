@@ -131,8 +131,8 @@ object TodoAgendaRules {
     private fun md(d: LocalDate) = "${d.month.ordinal + 1}月${d.day}日"
 }
 
-/** 加到系统日历用的日程草稿：标题、备注、全天与否、起止时间 */
-data class CalendarDraft(val title: String, val notes: String, val allDay: Boolean, val begin: Long, val end: Long)
+/** 加到系统日历用的日程草稿：标题、备注、全天与否、起止时间；全天日程另记是哪一天（写日历数据库时按这一天换算，见 [CalendarBatchRules.providerTimes]） */
+data class CalendarDraft(val title: String, val notes: String, val allDay: Boolean, val begin: Long, val end: Long, val day: LocalDate? = null)
 
 object CalendarDraftRules {
     /** 没日子的返回 null（界面先让用户选日期，再用 [forDay]） */
@@ -144,7 +144,7 @@ object CalendarDraftRules {
 
     fun forDay(item: MemoryItem, date: LocalDate, zone: TimeZone): CalendarDraft {
         val start = date.atStartOfDayIn(zone).toEpochMilliseconds()
-        return CalendarDraft(item.content, notes(item), true, start, date.plus(1, DateTimeUnit.DAY).atStartOfDayIn(zone).toEpochMilliseconds())
+        return CalendarDraft(item.content, notes(item), true, start, date.plus(1, DateTimeUnit.DAY).atStartOfDayIn(zone).toEpochMilliseconds(), date)
     }
 
     fun notes(item: MemoryItem): String = buildList {

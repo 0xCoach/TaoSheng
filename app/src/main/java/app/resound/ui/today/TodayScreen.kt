@@ -1380,11 +1380,20 @@ internal fun ItemSheet(opened: MemoryItem, memory: MemoryRepository, onOpenEvent
                 }
                 Spacer(Modifier.height(10.dp))
             }
-            // 加到手机日历：打开系统日历的新建日程，填好标题、时间、备注；没定日子的先选日子
+            // 加到手机日历（卡 296）：已经由涛声加过的，改成“在日历中查看”，不会重复加；
+            // 有日历权限时直接写进日历，没有时打开系统日历的新建页；没定日子的先选日子
             if (task && item.status != ItemStatus.Ignored) {
                 val ctx = androidx.compose.ui.platform.LocalContext.current
-                ActionChip(if (item.dueAt != null) "📅 加到手机日历" else "📅 选日子后加到手机日历", ChipTone.AccentSoft, Modifier.fillMaxWidth()) {
-                    app.resound.ui.items.SystemCalendar.add(ctx, item)
+                val eventId = app.resound.calendar.CalendarLinks.all(ctx)[item.id]
+                if (eventId != null) ActionChip("📅 在日历中查看", ChipTone.AccentSoft, Modifier.fillMaxWidth()) {
+                    // 打不开多半是日历里已删掉：去掉记录，按钮变回“加到手机日历”，可以重新加
+                    if (!app.resound.calendar.PhoneCalendar.view(ctx, eventId)) {
+                        app.resound.calendar.CalendarLinks.remove(ctx, listOf(item.id))
+                        android.widget.Toast.makeText(ctx, "日历里找不到这条了，可以重新加", 0).show()
+                    }
+                }
+                else ActionChip(if (item.dueAt != null) "📅 加到手机日历" else "📅 选日子后加到手机日历", ChipTone.AccentSoft, Modifier.fillMaxWidth()) {
+                    app.resound.ui.items.addOneToCalendar(ctx, item)
                 }
                 Spacer(Modifier.height(10.dp))
             }

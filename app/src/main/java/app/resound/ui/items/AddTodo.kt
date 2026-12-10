@@ -357,7 +357,7 @@ internal fun DraftSheet(drafts: TodoDrafts, source: String, onDismiss: () -> Uni
         if (cards.size == 1 && cards[0].day != null) Choice("📅 同时加到手机日历", toCalendar) { toCalendar = !toCalendar }
         ActionButton(if (cards.size > 1) "添加 ${cards.size} 条" else "添加", ActionKind.Primary, enabled = valid) {
             val result = cards.map { it.toDraft() }
-            if (toCalendar && result.size == 1 && result[0].dueAt != null) SystemCalendar.add(context, result[0])
+            if (toCalendar && result.size == 1 && result[0].dueAt != null) addOneToCalendar(context, result[0])
             onConfirm(result)
         }
     }

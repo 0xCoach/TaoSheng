@@ -364,13 +364,16 @@ internal class TimedPush(
         val updated = channel.kind.sendsDocumentMessages && previousRecords.isNotEmpty() && fresh.isNotEmpty() && !wasClosed
         val title = (if (updated) "更新 · " else "") + "每日记忆文档 · $date"
         val payload = doc.payload(at, channel.kind == PushKind.Ima)
+        // 待发包整个存在通道状态里，一行太大就读不出来。ima 发送只用 markdown 和 imaAppend，body 和 data 用不到，不存。
+        val body = if (channel.kind == PushKind.Ima) "" else doc.body
         if (channel.kind == PushKind.Ima) {
             val previous = state.files.optJSONObject(MemoryFolder.dailyPath(date))
             val append = ImaAppend.build(source, subscription, current, previous, date, at, zone)
             append.markdown?.let { payload.put("imaAppend", it) }
             previous?.optString("noteId")?.takeIf(String::isNotBlank)?.let { payload.put("imaNoteId", it) }
+            payload.remove("data")
         }
-        packet.messages.put(date.toString(), PushMessage(title, doc.body, PushTopic.DailyMemory, null, at, memory = payload).json())
+        packet.messages.put(date.toString(), PushMessage(title, body, PushTopic.DailyMemory, null, at, memory = payload).json())
     }
 }
 

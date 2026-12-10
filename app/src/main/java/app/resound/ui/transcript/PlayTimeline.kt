@@ -56,4 +56,6 @@ object PlayerNav {
     var openImport by androidx.compose.runtime.mutableStateOf<Long?>(null)
     /** 回到原话页：哪天、滚到哪段录音 */
     var transcriptFocus by androidx.compose.runtime.mutableStateOf<Pair<LocalDate, Long>?>(null)
+    /** 卡 297：跳到原话页后要直接勾选的那段（首页“多选”跳过来） */
+    var transcriptSelect: Set<Long>? = null
 }

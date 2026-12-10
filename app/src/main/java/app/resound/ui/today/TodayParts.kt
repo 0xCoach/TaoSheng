@@ -8,6 +8,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.padding
+import app.resound.ui.verify.springClick
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -18,7 +21,7 @@ import app.resound.ui.verify.RsCard
 
 
 @Composable
-internal fun EmptyTimeline(memory: MemoryRepository) {
+internal fun EmptyTimeline(memory: MemoryRepository, onShowRaw: (() -> Unit)? = null) {
     val c = Rs.colors
     val digest by memory.state.collectAsStateWithLifecycle()
     RsCard(padding = PaddingValues(vertical = 32.dp, horizontal = 20.dp)) {
@@ -37,5 +40,11 @@ internal fun EmptyTimeline(memory: MemoryRepository) {
             modifier = Modifier.fillMaxWidth(),
             textAlign = TextAlign.Center,
         )
+        // 卡 297：已经有转写好的原话时，不用等整理，直接切到“原话”看
+        onShowRaw?.let {
+            Spacer(Modifier.height(14.dp))
+            Text("先看原话 ›", style = RsType.subhead.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium), color = c.accent,
+                modifier = Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.CircleShape).springClick(it).padding(vertical = 6.dp), textAlign = TextAlign.Center)
+        }
     }
 }

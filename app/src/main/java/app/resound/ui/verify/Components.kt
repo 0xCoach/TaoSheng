@@ -182,10 +182,13 @@ private fun loudness(level: Float): Float =
 
 /** 一组带标题的分节。 */
 @Composable
-fun Section(title: String, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
+fun Section(title: String, modifier: Modifier = Modifier, trailing: (@Composable () -> Unit)? = null,
+            /** 卡 297：标题换成自定义内容（如首页“事件 · 原话”切换）；为 null 显示 [title] */
+            titleContent: (@Composable () -> Unit)? = null, content: @Composable () -> Unit) {
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = RsType.section, color = Rs.colors.textSecondary, modifier = Modifier.weight(1f))
+            if (titleContent != null) Box(Modifier.weight(1f)) { titleContent() }
+            else Text(title, style = RsType.section, color = Rs.colors.textSecondary, modifier = Modifier.weight(1f))
             trailing?.invoke()
         }
         content()

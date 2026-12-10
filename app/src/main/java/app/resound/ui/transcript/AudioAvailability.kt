@@ -18,7 +18,8 @@ internal object AudioAvailability {
             if (waited >= waitMillis) return null
             delay(100); waited += 100
         }
-        return try { AppGraph.originalAudio.available(segmentIds) }
+        // 查文件在不在放到后台线程：首页一屏好几张卡同时查，不占主线程
+        return try { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { AppGraph.originalAudio.available(segmentIds) } }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { null }
     }

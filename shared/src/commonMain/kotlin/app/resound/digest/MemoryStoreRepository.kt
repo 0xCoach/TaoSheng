@@ -52,6 +52,13 @@ class MemoryStoreRepository(
 
     override fun events(date: LocalDate): Flow<List<MemoryEvent>> = events(date, TimeZone.of(zoneProvider.zoneId()))
 
+    override fun waitingLines(date: LocalDate): Flow<Set<Long>> {
+        val zone = TimeZone.of(zoneProvider.zoneId())
+        val start = date.atStartOfDayIn(zone).toEpochMilliseconds()
+        val end = date.plus(1, DateTimeUnit.DAY).atStartOfDayIn(zone).toEpochMilliseconds()
+        return dao.observeUndigestedIds(start, end).map { it.toSet() }.distinctUntilChanged()
+    }
+
     private fun events(date: LocalDate, zone: TimeZone): Flow<List<MemoryEvent>> {
         val start = date.atStartOfDayIn(zone).toEpochMilliseconds()
         val end = date.plus(1, DateTimeUnit.DAY).atStartOfDayIn(zone).toEpochMilliseconds()

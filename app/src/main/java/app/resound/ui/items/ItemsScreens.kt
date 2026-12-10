@@ -262,6 +262,11 @@ fun TodoScreen(memory: MemoryRepository, bottomPadding: Dp) {
     }
     val selection = remember { TodoSelection() }
     var merging by remember { mutableStateOf(false) }
+    // 卡 296：批量加入手机日历（多选的那几条，或周视图里这一周的）
+    var calendarBatch by remember { mutableStateOf<Triple<List<MemoryItem>, String, String?>?>(null) }
+    calendarBatch?.let { (items, title, sub) ->
+        CalendarBatchSheet(items, title, sub, onAdded = { selection.clear() }) { calendarBatch = null }
+    }
     val edits = (memory as? RoomMemoryRepository)?.edits
     androidx.activity.compose.BackHandler(selection.rows.isNotEmpty() && !merging) { selection.clear() }
     if (merging && selection.rows.size >= 2 && edits != null) {
@@ -295,6 +300,9 @@ fun TodoScreen(memory: MemoryRepository, bottomPadding: Dp) {
                         PageTitle("待办", Modifier.weight(1f))
                         recordSearch?.let { app.resound.ui.today.SearchButton { searching = true } }
                     } else SelectionHeader(selection, memory, Modifier.weight(1f)) {
+                        Pill("加入日历", filled = false) {
+                            calendarBatch = Triple(selection.rows.values.toList(), "加入手机日历", "已选 ${selection.rows.size} 条")
+                        }
                         if (selection.rows.size >= 2) Pill("合并", filled = true) { merging = true }
                     }
                 }
@@ -355,6 +363,18 @@ fun TodoScreen(memory: MemoryRepository, bottomPadding: Dp) {
                             item(key = "ongoingHead") {
                                 Row(Modifier.padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text("按日子看", style = RsType.section, color = c.textSecondary, modifier = Modifier.weight(1f).padding(start = 4.dp))
+                                    // 卡 296：把周条上这一周的待办排进手机日历
+                                    Pill("排进日历", filled = false) {
+                                        val start = selectedDay.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
+                                        val from = start.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                                        val to = start.plusDays(7).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                                        val week = ongoingItems.orEmpty().filter { it.dueAt != null && it.dueAt!! >= from && it.dueAt!! < to }
+                                        val thisWeek = start == today.with(java.time.temporal.TemporalAdjusters.previousOrSame(java.time.DayOfWeek.MONDAY))
+                                        val range = start.format(java.time.format.DateTimeFormatter.ofPattern("M月d日")) + "—" +
+                                            start.plusDays(6).format(java.time.format.DateTimeFormatter.ofPattern("M月d日"))
+                                        calendarBatch = Triple(week, if (thisWeek) "把这周排进日历" else "把这一周排进日历", range)
+                                    }
+                                    Spacer(Modifier.width(8.dp))
                                     Pill("提醒", filled = false) { reminders = true }
                                 }
                             }
@@ -845,6 +865,14 @@ internal fun ItemRow(item: MemoryItem, checkable: Boolean, onToggle: () -> Unit,
             Spacer(Modifier.height(6.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CategoryChip(item.category, item.kind)
+                // 卡 296：已经由涛声写进手机日历的，标一个小“日历”；加入、撤销时淡入淡出
+                val inCalendar = app.resound.calendar.CalendarLinks.all(androidx.compose.ui.platform.LocalContext.current).containsKey(item.id)
+                androidx.compose.animation.AnimatedVisibility(inCalendar && !done,
+                    enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.6f),
+                    exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.6f)) {
+                    Text("日历", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textSecondary,
+                        modifier = Modifier.padding(start = 6.dp).clip(CircleShape).background(c.fill).padding(horizontal = 8.dp, vertical = 2.dp))
+                }
                 if (item.doneHint != null && item.status == ItemStatus.Accepted) {
                     Spacer(Modifier.width(6.dp))
                     Text("可能做完了", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.good,

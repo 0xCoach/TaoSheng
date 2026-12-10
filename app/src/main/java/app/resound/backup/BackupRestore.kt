@@ -189,6 +189,8 @@ internal object BackupRestore {
         // 队列是运行时数据，不能继续发送恢复前的消息；密钥与未出现的设置项全部保留。
         check(context.getSharedPreferences("push-retries", Context.MODE_PRIVATE).edit().clear().commit())
         check(context.getSharedPreferences("digest-state", Context.MODE_PRIVATE).edit().clear().commit())
+        // 卡 296：待办编号随恢复的数据库变了，“哪条已在日历”的记录对不上，清掉（日历里的日程不动）
+        app.resound.calendar.CalendarLinks.clear(context)
         // 恢复后的数据库可能来自旧版本，需重新检查其中的环境音证据。
         check(context.getSharedPreferences(app.resound.envsound.EnvSoundHistory.PREFS, Context.MODE_PRIVATE).edit().clear().commit())
     }

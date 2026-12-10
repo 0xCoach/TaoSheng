@@ -23,6 +23,7 @@ class SkillExecution(
  private val running: (String,Boolean) -> Unit,
 ) {
  private val gate = Mutex()
+ private val fingerprints = SkillInputFingerprint()
  private fun now() = clock.now()
     suspend fun runDue() {
         for (s in files.skills.value) if (s.trigger !is SkillTrigger.AfterDigest) isolated { runDays(s, SkillSchedule.DAILY) }
@@ -71,7 +72,15 @@ class SkillExecution(
                     sourceEvents = source.events
                     val gateLines = SkillInputs.gateLines(source.lines, skill.scope.speakers, source.events)
                     val gateFailure = if (skipGate) null else SkillGateRules.failure(skill.gate, gateLines)
-                    if (gateFailure != null) SkillRunResult.Nothing(gateFailure) else {
+                    // 卡 299：“上次以来”没有新事件，自动运行不调模型
+                    val nothingNew = auto && skill.scope.range == SkillRange.SinceLastRun && source.events.isEmpty()
+                    val system = SkillPrompt.system(skill, promptOverride ?: files.prompt(id), date, appName())
+                    val fingerprint = if (auto && !nothingNew) fingerprints.of(system,
+                        SkillInputs.user(SkillInputs.prepare(dao, skill, date, started, source, existing = false), hotwords())) else null
+                    if (gateFailure != null) SkillRunResult.Nothing(gateFailure)
+                    else if (nothingNew) SkillRunResult.Nothing("没有新的事件")
+                    else if (fingerprint != null && fingerprints.unchanged(id, date, fingerprint)) SkillRunResult.Nothing("资料和上次一样，没有新内容")
+                    else {
                         val input = SkillInputs.prepare(dao, skill, date, started, source)
                         if (skill.scope.speakers == SkillSpeakers.MeOnly && skill.scope.includeLines && input.lines.isEmpty()) {
                             SkillRunResult.Nothing(if (skill.id == "mood_diary") "今天没有明显的情绪表达" else "今天记录太少")
@@ -79,7 +88,7 @@ class SkillExecution(
                             var parsed: SkillOutput.Parsed? = null
                             for (attempt in 0..1) {
                                 try {
-                                    val reply = model.request(SkillPrompt.system(skill, promptOverride ?: files.prompt(id), date, appName()), SkillInputs.user(input, hotwords()))
+                                    val reply = model.request(system, SkillInputs.user(input, hotwords()))
                                     tokens += reply.promptTokens + reply.completionTokens
                                     withContext(NonCancellable) { usage(SkillSchedule.date(started).toString(), reply) }
                                     parsed = try { SkillOutput.parse(reply.content, skill, date, input, now(), manual = !auto) } catch (
@@ -92,6 +101,7 @@ class SkillExecution(
                                 }
                             }
                             val output = requireNotNull(parsed)
+                            fingerprint?.let { fingerprints.remember(id, date, it) }
                             val cards = mutableListOf<SkillCard>()
                             var skippedReason = output.reason
                             val rows = output.rows.map { if (skill.gate == null) it else SkillCardTiming.complete(it, source.lines, source.events) }.filter { row ->

@@ -66,7 +66,8 @@ object SkillInputs {
         return SkillSource(events, raw)
     }
 
-    suspend fun prepare(dao: SkillInputStore, skill: Skill, date: LocalDate, until: Long, source: SkillSource): SkillInput {
+    /** [existing]=false 时不列“已出的卡”，只用来判断资料有没有变（见 [SkillInputFingerprint]） */
+    suspend fun prepare(dao: SkillInputStore, skill: Skill, date: LocalDate, until: Long, source: SkillSource, existing: Boolean = true): SkillInput {
         val range = skill.scope.range
         val startDate = if (range == SkillRange.Week) date.monday() else date
         val start = startDate.startMillis()
@@ -101,9 +102,11 @@ object SkillInputs {
                 appendLine(BuiltinPromptTemplates.render("skill.input_week_reviews"))
                 dao.reviews(startDate.toString(), date.toString()).forEach { appendLine("${it.startDate} ${it.brief}\n${it.sectionsJson}") }
             }
-            appendLine(BuiltinPromptTemplates.render("skill.input_existing"))
-            dao.dayRows(skill.id, date.toEpochDay()).filter { it.deletedAt == null }.forEach {
-                appendLine("entity=${it.entity} ${time(it.at)}～${it.endAt?.let(::time) ?: "无结束时间"} ${it.title}")
+            if (existing) {
+                appendLine(BuiltinPromptTemplates.render("skill.input_existing"))
+                dao.dayRows(skill.id, date.toEpochDay()).filter { it.deletedAt == null }.forEach {
+                    appendLine("entity=${it.entity} ${time(it.at)}～${it.endAt?.let(::time) ?: "无结束时间"} ${it.title}")
+                }
             }
             if (lines.size < raw.size) appendLine(BuiltinPromptTemplates.render("skill.input_truncated"))
             appendLine(BuiltinPromptTemplates.render("skill.input_lines"))
@@ -149,3 +152,20 @@ private fun voiceMeta(raw: String?): VoiceMeta? = raw?.let { runCatching {
 }.onFailure {
     FailureNotes.record("skills/core/SkillInput.kt:146", it)
 }.getOrNull() }
+
+/**
+ * 卡 299：自动运行的技能，资料和上次成功运行时一模一样就不再调模型（结果必然相同，白花 token）。
+ * 资料不含“已出的卡”：上次出了卡，这一栏就变了，但该出的卡已经出过。
+ * 只记在内存里：App 重启后最多多跑一次，不用改数据库。
+ */
+class SkillInputFingerprint {
+    private val last = HashMap<Pair<String, LocalDate>, String>()
+    /** 存完整文字逐字比较，不会撞哈希；每个技能每天只留最近一份，最多几十 KB */
+    fun of(system: String, user: String): String = system + "\u0000" + user
+    // 只在 SkillExecution 的串行锁里用，不用另加锁
+    fun unchanged(skillId: String, date: LocalDate, fingerprint: String): Boolean = last[skillId to date] == fingerprint
+    fun remember(skillId: String, date: LocalDate, fingerprint: String) {
+        if (last.size > 64) last.clear()
+        last[skillId to date] = fingerprint
+    }
+}

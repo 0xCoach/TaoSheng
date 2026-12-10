@@ -280,8 +280,8 @@ class NightCapture(private val owner: AndroidNight,parent: CoroutineScope): Auto
             }
             if(levels.size>=10) {
                 val point=levels.take(10);repeat(10) { levels.removeAt(0) }
+                // 底噪只记进包络（每点 3 字节）；不再另记一条信号，否则一晚几千条，睡眠记录一行会涨到几百 KB
                 envelope?.append(point.max().toByte(),NightRules.median(point.map(Int::toLong)).toByte(),w.background.toByte())
-                signals+=NightSignal(w.start,w.start+2_000,"background",w.background.toDouble())
             }
         }
         session=session!!.copy(signals=signals)

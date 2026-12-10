@@ -18,6 +18,7 @@ class AndroidNight(val context: Context,val store: NightStore,val files: NightFi
     suspend fun cleanup() { (AppGraph.privacy as? app.resound.privacy.RoomPrivacyActions)?.retryFileCleanup() }
     suspend fun process() {
         store.expire(System.currentTimeMillis())
+        store.compactSignals()
         val power=context.getSystemService(android.os.PowerManager::class.java)
         val battery=context.getSystemService(android.os.BatteryManager::class.java)
         for(row in store.dao.recentReady(System.currentTimeMillis()-3*86_400_000L)) {

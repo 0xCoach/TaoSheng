@@ -56,7 +56,12 @@ class OversizedPendingPacketTest {
         }
     }
 
-    @Test fun pendingPacketBiggerThanOneRowIsResumedAfterAFailedSend() = runBlocking {
+    @Test fun imaPendingPacketIsResumedAfterAFailedSend() = scenario(PushKind.Ima)
+    @Test fun emailPendingPacketIsResumedAfterAFailedSend() = scenario(PushKind.Email)
+    @Test fun webhookPendingPacketIsResumedAfterAFailedSend() = scenario(PushKind.Webhook)
+    @Test fun telegramPendingPacketIsResumedAfterAFailedSend() = scenario(PushKind.Telegram)
+
+    private fun scenario(kind: PushKind) = runBlocking {
         val db = CaptureDatabase.open(context, temp.newFolder().resolve("capture.db").path)
         val history = HistoricalZones.history
         try {
@@ -65,7 +70,7 @@ class OversizedPendingPacketTest {
             val directory = temp.newFolder()
             val subscription = PushSubscription(summaries = false, records = setOf(RecordKind.Timeline), lines = LinesMode.All,
                 backfillDays = null, fullCheckAt = null, legacyTiming = false)
-            val channel = PushChannel(1, PushKind.Ima, "测试", true, emptySet(), PushFormat.Markdown, "", subscription = subscription)
+            val channel = PushChannel(1, kind, "测试", true, emptySet(), PushFormat.Markdown, "", subscription = subscription)
             val receiver = Receiver()
             val clock = at(today)
             fun runtime() = SubscriptionRuntime(prefs, directory, { channel }, { channel to emptyMap() }, receiver,
@@ -88,18 +93,30 @@ class OversizedPendingPacketTest {
             receiver.failAt = 2
             assertTrue(runtime().run(1, manual = true).isFailure)
             assertEquals(1, receiver.sent.size)
-            // 没发完的消息留在通道状态里，这一行比一行能读的 2 MB 大
+            // 没发完的消息按条存，一条一行；meta 只剩包头，不随天数和原话多少变大
             SQLiteDatabase.openOrCreateDatabase(File(directory, "1.receipts"), null).use { sqlite ->
                 sqlite.rawQuery("SELECT length(CAST(value AS BLOB)) FROM meta", null).use {
-                    assertTrue(it.moveToFirst()); assertTrue(it.getLong(0) > 2 * 1024 * 1024)
+                    assertTrue(it.moveToFirst()); assertTrue("meta ${it.getLong(0)} 字节", it.getLong(0) < 64 * 1024)
+                }
+                sqlite.rawQuery("SELECT COUNT(*) FROM receipt WHERE section='timedPending/messages'", null).use {
+                    assertTrue(it.moveToFirst()); assertEquals(2, it.getInt(0))
                 }
             }
             // 重新打开状态（相当于下一次推送）接着发完，每条只发一遍
             runtime().run(1, manual = true).getOrThrow()
-            assertEquals((0..2).map { today.minusDays(it.toLong()).toString() }.sorted(), receiver.sent.map { it.memory!!.getString("date") }.sorted())
-            assertEquals(4, receiver.count)
+            val daily = receiver.sent.filter { it.topic == PushTopic.DailyMemory }
+            assertEquals((0..2).map { today.minusDays(it.toLong()).toString() }.sorted(),
+                daily.map { it.title.substringAfterLast(" · ") }.sorted())
+            // 失败的那条重发一次，其余每条只发一遍
+            assertEquals(receiver.sent.size + 1, receiver.count)
             // ima 的消息只带 markdown 和 imaAppend，不带用不到的 body 和 data
-            receiver.sent.forEach { assertTrue(it.body.isEmpty()); assertFalse(it.memory!!.has("data")) }
+            if (kind == PushKind.Ima) receiver.sent.forEach { assertTrue(it.body.isEmpty()); assertFalse(it.memory!!.has("data")) }
+            // 推完后包和它的各条都清掉
+            SQLiteDatabase.openOrCreateDatabase(File(directory, "1.receipts"), null).use { sqlite ->
+                sqlite.rawQuery("SELECT COUNT(*) FROM receipt WHERE section LIKE 'timedPending/%'", null).use {
+                    assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0))
+                }
+            }
         } finally {
             HistoricalZones.history = history
             db.close()

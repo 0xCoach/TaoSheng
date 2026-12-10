@@ -28,15 +28,13 @@ internal class ReplayDocuments(private val database: File) {
         var after = ""
         while (true) {
             val page = use { db ->
-                db.rawQuery("SELECT day,packet,digest FROM day_delivery WHERE day>? ORDER BY day LIMIT 8", arrayOf(after)).use { c ->
-                    buildList {
-                        while (c.moveToNext()) {
-                            val date = c.getString(0)
-                            val packet = c.getString(1)?.takeIf { sha256(it) == c.getString(2) }
-                                ?.let(::JSONObject)?.takeIf { it.optString("date") == date }
-                            add(Delivery(LocalDate.parse(date), packet))
-                        }
-                    }
+                // 一天的投递包可能超过安卓一行能读的 2 MB：先只取键，包按段取
+                db.rawQuery("SELECT rowid,day,digest FROM day_delivery WHERE day>? ORDER BY day LIMIT 8", arrayOf(after)).use { c ->
+                    buildList { while (c.moveToNext()) add(Triple(c.getLong(0), c.getString(1), c.getString(2))) }
+                }.map { (rowid, date, digest) ->
+                    val packet = db.longText("day_delivery", "packet", rowid)?.takeIf { sha256(it) == digest }
+                        ?.let(::JSONObject)?.takeIf { it.optString("date") == date }
+                    Delivery(LocalDate.parse(date), packet)
                 }
             }
             if (page.isEmpty()) break

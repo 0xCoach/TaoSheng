@@ -62,6 +62,9 @@ data class NightDreamRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val 
     @Query("SELECT EXISTS(SELECT 1 FROM night_feedback WHERE nightId=:id)")
     suspend fun hasFeedback(id: Long): Boolean
     @Query("SELECT * FROM nights WHERE id = :id") suspend fun get(id: Long): NightRow?
+    /** 旧版本留下底噪信号的已整理夜晚（只取编号，不读大字段） */
+    @Query("SELECT id FROM nights WHERE state='Ready' AND instr(signals,'\"kind\":\"background\"')>0 AND id IN (SELECT nightId FROM night_envelope)")
+    suspend fun nightsWithLegacyBackground(): List<Long>
     @Query("SELECT * FROM nights WHERE date = :date AND kind = :kind") suspend fun onDate(date: String, kind: String = "night"): NightRow?
     @Query("SELECT payload FROM nights WHERE kind='night' AND state='Ready' AND date BETWEEN :from AND :to")
     fun autoSamples(from: String, to: String): Flow<List<String>>

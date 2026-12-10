@@ -47,6 +47,47 @@ object SkillInputs {
             .map { SkillGateLine(it.startAt, speaker(it), it.voiceInputJson != null,
                 events.any { event -> event.scene == "会议" && it.startAt <= event.endAt && it.endAt >= event.startAt }) }
 
+    data class Gated(val source: SkillSource, val failure: String?)
+
+    /**
+     * 卡 299：门槛按一段段对话判断。相邻事件间隔不到 [joinGapMs] 的并成一段（被整理切开的同一场会还是一段），
+     * 每段用自己的原话过门槛，只保留过了的段；一段都没过时给出最长那段没过的原因。
+     */
+    fun gatedSource(source: SkillSource, gate: SkillGate, speakers: SkillSpeakers, joinGapMs: Long = 20 * 60_000L): Gated {
+        if (gate.scenes.isNotEmpty() && source.events.none { it.scene in gate.scenes })
+            return Gated(SkillSource(emptyList(), emptyList()), "没出卡：新整理的事件里没有${gate.scenes.joinToString("、")}")
+        if (gate.scenes.isNotEmpty()) {
+            val kept = source.events.filter { it.scene in gate.scenes }
+            val ids = kept.mapTo(HashSet()) { it.id }
+            return gatedSource(SkillSource(kept, source.lines.filter { it.eventId in ids }), gate.copy(scenes = emptyList()), speakers, joinGapMs)
+        }
+        if (source.events.isEmpty()) return Gated(source, SkillGateRules.failure(gate, gateLines(source.lines, speakers, source.events)))
+        val clusters = mutableListOf<MutableList<app.resound.digest.core.MemoryEventData>>()
+        var end = Long.MIN_VALUE
+        for (e in source.events.sortedWith(compareBy({ it.startAt }, { it.id }))) {
+            if (clusters.isNotEmpty() && e.startAt - end <= joinGapMs) clusters.last() += e else clusters += mutableListOf(e)
+            end = if (clusters.last().size == 1) e.endAt else maxOf(end, e.endAt)
+        }
+        val byEvent = source.lines.groupBy { it.eventId }
+        val judged = clusters.map { events ->
+            val lines = events.flatMap { byEvent[it.id].orEmpty() }
+            Triple(events, lines, SkillGateRules.failure(gate, gateLines(lines, speakers, events)))
+        }
+        val passed = judged.filter { it.third == null }
+        if (passed.isEmpty()) return Gated(SkillSource(emptyList(), emptyList()), judged.maxBy { it.second.size }.third)
+        val events = passed.flatMap { it.first }
+        val ids = events.mapTo(HashSet()) { it.id }
+        return Gated(SkillSource(events, source.lines.filter { it.eventId in ids }), null)
+    }
+
+    /** 卡 299：今天的卡已到上限，且新事件和已有的卡在时间上都不挨着（前后 [nearMs] 内），返回不运行的原因 */
+    suspend fun fullFor(dao: SkillInputStore, skill: Skill, date: LocalDate, source: SkillSource, nearMs: Long = 10 * 60_000L): String? {
+        val cards = dao.dayRows(skill.id, date.toEpochDay()).filter { it.deletedAt == null }
+        if (cards.size < skill.maxCardsPerDay || source.events.isEmpty()) return null
+        val touches = source.events.any { e -> cards.any { c -> e.startAt <= (c.endAt ?: c.at) + nearMs && e.endAt >= c.at - nearMs } }
+        return if (touches) null else "今天已经有 ${cards.size} 张，达到每天上限"
+    }
+
     suspend fun load(dao: SkillInputStore, skill: Skill, date: LocalDate, since: Long?, until: Long): SkillInput =
         prepare(dao, skill, date, until, source(dao, skill, date, since, until))
 

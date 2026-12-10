@@ -65,6 +65,11 @@ data class SkillGate(
     val minLines: Int = 0,
     /** 语音输入打的字算不算（会议默认不算） */
     val countVoiceInput: Boolean = false,
+    /**
+     * 卡 299：只看整理标成这些场景的事件（如会议纪要只看“会议”），空=不限。
+     * 整理已经判断过是不是会议，时间线上也这么显示；闲聊、逗猫、看视频不再被当成会议去写纪要。
+     */
+    val scenes: List<String> = emptyList(),
 )
 
 /** 卡片积木：卡片上一项内容的类型 */

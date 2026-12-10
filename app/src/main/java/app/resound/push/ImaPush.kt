@@ -127,7 +127,7 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
                 val (hitId, searchEnd) = call(PushDocumentApi.ImaSearch, JSONObject().put("search_type", 0)
                     .put("query_info", JSONObject().put("title", title)).put("start", start).put("end", start + 10)) {
                     val data = it.getJSONObject("data")
-                    val notes = data.rows("search_note_infos").map { row -> row.getJSONObject("note_book_info") }
+                    val notes = data.rows("search_note_infos").mapNotNull { row -> row.optJSONObject("note_book_info") }
                     exact(notes, title) to data.optBoolean("is_end")
                 }
                 if (hitId != null || searchEnd) return hitId
@@ -186,7 +186,8 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
     private fun exact(rows: List<JSONObject>, title: String): String? {
         for (row in rows) {
             val note = row.optJSONObject("basic_info")?.let { it.optJSONObject("basic_info") ?: it } ?: row
-            if (note.optInt("status", 0) != 1 && note.getString("title") == title) {
+            // ima 返回按 protobuf 约定省掉空字段：没有标题的笔记（标题为空）只是对不上，不算格式错误
+            if (note.optInt("status", 0) != 1 && note.optString("title") == title) {
                 return if (note.has("note_id")) note.requiredId("note_id") else note.requiredId("docid")
             }
         }

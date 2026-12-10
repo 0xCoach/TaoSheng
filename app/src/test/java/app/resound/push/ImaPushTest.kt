@@ -189,6 +189,22 @@ class ImaPushTest {
         }
     }
 
+    /** ima 省掉空字段：列表里有没有标题的笔记、搜索结果缺笔记信息时，照常找到同名笔记 */
+    @Test fun notesWithoutTitleDoNotBreakTheLookup() = runBlocking {
+        Ima().use { f ->
+            val allNotes = ima - "folder"
+            f.recent = JSONArray().put(JSONObject().put("note_id", "untitled"))
+                .put(JSONObject().put("basic_info", JSONObject().put("note_id", "untitled-2")))
+                .put(JSONObject().put("note_id", "recent").put("title", message.title))
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, allNotes, daily(append = "新增")).getOrThrow()
+            assertEquals(listOf("list_note", "append_doc"), f.calls.map { it.first }); assertEquals("recent", f.calls.last().second.getString("note_id"))
+            f.recent = JSONArray().put(JSONObject().put("note_id", "untitled")); f.listEnd = false
+            f.search = JSONArray().put(JSONObject()).put(JSONObject().put("note_book_info", JSONObject().put("note_id", "old").put("title", message.title)))
+            f.transport.send(PushKind.Ima, PushFormat.Markdown, allNotes, daily(append = "新增")).getOrThrow()
+            assertEquals(listOf("list_note", "search_note", "append_doc"), f.calls.drop(2).map { it.first }); assertEquals("old", f.calls.last().second.getString("note_id"))
+        }
+    }
+
     @Test fun largeRecentAndSearchResponsesStillAppendToTheExactNote() = runBlocking {
         Ima().use { f ->
             f.listEnd = false

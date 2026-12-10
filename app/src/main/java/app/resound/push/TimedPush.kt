@@ -364,14 +364,14 @@ internal class TimedPush(
         val updated = channel.kind.sendsDocumentMessages && previousRecords.isNotEmpty() && fresh.isNotEmpty() && !wasClosed
         val title = (if (updated) "更新 · " else "") + "每日记忆文档 · $date"
         val payload = doc.payload(at, channel.kind == PushKind.Ima)
-        // 待发包整个存在通道状态里，一行太大就读不出来。ima 发送只用 markdown 和 imaAppend，body 和 data 用不到，不存。
-        val body = if (channel.kind == PushKind.Ima) "" else doc.body
+        // 待发包按条存进通道状态，只存这个通道发送时用得到的字段
+        val body = if (channel.keepsMessageBody()) doc.body else ""
+        if (!channel.keepsMessageData()) payload.remove("data")
         if (channel.kind == PushKind.Ima) {
             val previous = state.files.optJSONObject(MemoryFolder.dailyPath(date))
             val append = ImaAppend.build(source, subscription, current, previous, date, at, zone)
             append.markdown?.let { payload.put("imaAppend", it) }
             previous?.optString("noteId")?.takeIf(String::isNotBlank)?.let { payload.put("imaNoteId", it) }
-            payload.remove("data")
         }
         packet.messages.put(date.toString(), PushMessage(title, body, PushTopic.DailyMemory, null, at, memory = payload).json())
     }
@@ -386,3 +386,8 @@ internal fun PushSubscription.forContent(contents: Set<PushContent>) = copy(
     skillCards = skillCards && PushContent.SkillCards in contents,
     legacyTiming = false,
 )
+
+/** 每日记忆消息里的结构化数据 data：只有整包原样发出去（PushPlus、Webhook 选 JSON 格式）时才用得到 */
+internal fun PushChannel.keepsMessageData() = format == PushFormat.Json && kind in setOf(PushKind.PushPlus, PushKind.Webhook)
+/** 每日记忆消息的正文 body：ima 用 markdown 建笔记，Webhook 发 markdown 或整包，都用不到 */
+internal fun PushChannel.keepsMessageBody() = kind !in setOf(PushKind.Ima, PushKind.Webhook)

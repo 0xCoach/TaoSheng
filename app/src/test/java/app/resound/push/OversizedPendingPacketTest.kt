@@ -111,6 +111,9 @@ class OversizedPendingPacketTest {
             assertEquals(receiver.sent.size + 1, receiver.count)
             // ima 的消息只带 markdown 和 imaAppend，不带用不到的 body 和 data
             if (kind == PushKind.Ima) receiver.sent.forEach { assertTrue(it.body.isEmpty()); assertFalse(it.memory!!.has("data")) }
+            // 各通道只存发送时用得到的字段：非 JSON 整包发送的不带 data，ima、Webhook 不带 body
+            daily.forEach { assertEquals(channel.keepsMessageData(), it.memory?.has("data") == true) }
+            if (!channel.keepsMessageBody()) daily.forEach { assertTrue(it.body.isEmpty()) }
             // 推完后包和它的各条都清掉
             SQLiteDatabase.openOrCreateDatabase(File(directory, "1.receipts"), null).use { sqlite ->
                 sqlite.rawQuery("SELECT COUNT(*) FROM receipt WHERE section LIKE 'timedPending/%'", null).use {

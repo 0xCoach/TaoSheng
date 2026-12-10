@@ -381,6 +381,20 @@ class ImaPushTest {
         }
     }
 
+    /** ima 的笔记列表不是末页时也不带 next_cursor（官方只约定了 is_end）：只查这一页，接着按标题搜，不报格式异常 */
+    @Test fun noteListWithoutNextCursorOnlyChecksThatPage() = runBlocking {
+        Ima(prefs()).use { f ->
+            f.folderNotes["f1" to ""] = JSONObject().put("note_book_list", JSONArray((0 until 20).map {
+                JSONObject().put("note_id", "other-$it").put("title", "每日记忆文档 · 更早的日子 $it")
+            }))
+            f.recent = JSONArray(); f.listEnd = false
+            f.search = JSONArray().put(JSONObject().put("note_book_info", JSONObject().put("note_id", "old").put("title", message.title)))
+            f.transport.send(channel, ima, daily(append = "新增")).getOrThrow()
+            assertEquals(listOf("list_notebook", "list_note", "list_note", "search_note", "append_doc"), f.calls.map { it.first })
+            assertEquals("old", f.calls.last().second.getString("note_id"))
+        }
+    }
+
     private fun channels(f: Ima, directory: File = temp.newFolder()): AndroidPushChannels =
         AndroidPushChannels(prefs(), prefs(), object : PushSecrets {
             private val secrets = mutableMapOf<String, String>()

@@ -162,11 +162,11 @@ class ResoundApp : Application() {
         AppGraph.prompts = prompts
         AppGraph.inputs = inputs
         val speechDao = database.transcribe()
-        val playbackOptions = playbackSettings(getSharedPreferences("transcribe", MODE_PRIVATE))
+        val playbackOptions = playbackSettings(this)
         with(AppGraph) {
             playbackSettings = playbackOptions
             playbackSkip = LegacyPlaybackControls(playbackOptions, scope)
-            scope.launch { app.resound.notice.RemoteNotices.get(this@ResoundApp).watchPlayback(speechDao) }
+            playbackHints = app.resound.capture.PlaybackHints(getSharedPreferences("playback-hints", MODE_PRIVATE))
             playback = PlaybackMonitor(this@ResoundApp, scope)
         }
         CaptureNotifications.channels(this)

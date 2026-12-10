@@ -38,6 +38,7 @@ object PreferenceBackupPolicy {
         "device-ui" to "用户确认过的关灯提示",
         "playback-title" to "记录播放标题开关及开启时刻",
         "screen-time" to "屏幕时间采集开关及开/关时刻；排除上次拉取节流时间",
+        "playback-hints" to "首页外放提醒：不再显示的选择、已提醒过的 App 和待看的提醒",
     )
     val secretPrefs = setOf(
         "transcribe", "digest-secrets", "push-secrets", "backup-secrets",

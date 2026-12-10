@@ -25,7 +25,7 @@ import java.time.format.DateTimeFormatter
 
 /** 先持久化完整 PCM 到队列，再串行编码；进程死亡后重试已经完成的片段。 */
 class SegmentFiles(private val context: Context, private val dao: CaptureDao, scope: CoroutineScope,
-    private val settings: PlaybackSettings = playbackSettings(context.getSharedPreferences("transcribe", 0)),
+    private val settings: PlaybackSettings = playbackSettings(context),
     private val rows: suspend (Long, Long) -> List<app.resound.screentime.DevicePlayback> = { _, _ -> emptyList() },
     private val remembered: (Long) -> Boolean = { false },
 ) {

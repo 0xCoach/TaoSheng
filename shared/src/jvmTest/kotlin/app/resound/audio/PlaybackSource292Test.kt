@@ -35,7 +35,7 @@ class PlaybackSource292Test {
         val unknown = resolvePlaybackSource(listOf(signal("podcast", now, false)), null, now)
         assertEquals(PlaybackAttribution(PlaybackSource.Unknown), unknown)
         val prefs = PlaybackPreferences(apps = mapOf("podcast" to PlaybackOverride.Digest))
-        assertEquals(PlaybackOverride.NoRecord, prefs.rule(unknown.source.pkg))
+        assertEquals(PlaybackOverride.Digest, prefs.rule(unknown.source.pkg))
     }
 
     @Test fun attributedRecordingUsesSamePackageForRulesAndLabels() {
@@ -107,7 +107,7 @@ class PlaybackSource292Test {
         val snapshot = PlaybackSnapshot(listOf(SpeakerInterval(0, 100, source = foreground)), PlaybackPreferences())
         val restored = Json.decodeFromString<PlaybackSnapshot>(Json.encodeToString(snapshot))
         assertEquals(snapshot.spans, restored.spans)
-        assertEquals(1, restored.decide(0, 100, emptyList()).digest)
+        assertEquals(2, restored.decide(0, 100, emptyList()).digest)
     }
 
     private fun signal(pkg: String, updated: Long, playing: Boolean = true) =

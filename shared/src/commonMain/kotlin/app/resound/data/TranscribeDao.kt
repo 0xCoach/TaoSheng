@@ -45,9 +45,6 @@ abstract class TranscribeDao {
     abstract suspend fun recordedSpeechMillis(since: Long, until: Long): Long
 
     @Transaction open suspend fun <T> transaction(block: suspend () -> T): T = block()
-    @Query("""SELECT EXISTS(SELECT 1 FROM segments WHERE (sourceId='mic' OR speakerIntervals IS NOT NULL) AND status='Done' AND playbackMillis>0
-        GROUP BY date(startAt/1000.0, 'unixepoch', 'localtime') HAVING SUM(playbackMillis)>1800000)""")
-    abstract fun hasHeavyPlaybackDay(): Flow<Boolean>
 
     /** 只读时间元数据；空白句子不算首次转写。 */
     @Query("SELECT MIN(startAt) FROM transcript_lines WHERE LENGTH(TRIM(text, CHAR(9) || CHAR(10) || CHAR(13) || ' ' || CHAR(12288))) > 0")

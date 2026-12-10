@@ -204,7 +204,10 @@ object AppGraph {
 
     lateinit var playbackSentences: app.resound.transcribe.PlaybackSentences
     lateinit var playbackSettings: app.resound.transcribe.PlaybackSettings
+    val isPlaybackSettingsReady get() = ::playbackSettings.isInitialized
     lateinit var playbackApps: app.resound.capture.PlaybackAppRepository
+    lateinit var playbackHints: app.resound.capture.PlaybackHints
+    val isPlaybackHintsReady get() = ::playbackHints.isInitialized
     val isPlaybackAppsReady get() = ::playbackApps.isInitialized
     lateinit var playbackSkip: app.resound.capture.LegacyPlaybackControls
     val playbackDigestSettings get() = playbackSkip

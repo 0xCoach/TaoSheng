@@ -7,7 +7,7 @@ enum class PlaybackOverride { Default, Digest, Transcribe, Skip, NotPlayback, No
 
 @kotlinx.serialization.Serializable
 data class PlaybackPreferences(
-    val mode: PlaybackMode = PlaybackMode.NoRecord,
+    val mode: PlaybackMode = PlaybackMode.Digest,
     val apps: Map<String, PlaybackOverride> = emptyMap(),
 ) {
     fun rule(pkg: String?): PlaybackOverride = apps[pkg].takeUnless { it == PlaybackOverride.Default }

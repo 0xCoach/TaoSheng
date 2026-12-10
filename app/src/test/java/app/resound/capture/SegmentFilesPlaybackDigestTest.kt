@@ -41,7 +41,7 @@ class SegmentFilesPlaybackDigestTest {
             .setDriver(AndroidSQLiteDriver()).allowMainThreadQueries().build()
         val spool = File(context.filesDir, "segment-spool")
         val scope1 = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val settings = playbackSettings(context.getSharedPreferences("transcribe", 0))
+        val settings = playbackSettings(context.getSharedPreferences("transcribe", 0), 0L)
         val files1 = SegmentFiles(context, db.capture(), scope1, settings)
         files1.awaitReady()
         scope1.coroutineContext[Job]!!.cancelAndJoin()

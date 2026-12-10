@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class Playback205Test {
-    @Test fun fresh() = assertEquals(PlaybackMode.NoRecord, migratePlayback(null, null))
+    @Test fun fresh() = assertEquals(PlaybackMode.Digest, migratePlayback(null, null))
     @Test fun bothOn() = assertEquals(PlaybackMode.Digest, migratePlayback(true, true))
     @Test fun digestOnly() = assertEquals(PlaybackMode.Digest, migratePlayback(false, true))
     @Test fun bothOff() = assertEquals(PlaybackMode.Transcribe, migratePlayback(false, false))

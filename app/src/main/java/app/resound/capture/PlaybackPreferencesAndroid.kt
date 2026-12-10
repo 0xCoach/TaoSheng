@@ -7,15 +7,19 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
-fun playbackSettings(prefs: SharedPreferences): PlaybackSettingsStore {
+/** [installedAt]：本机首次安装涛声的时间，用来区分默认“不录”和自己选的“不录”（见 [migratePlaybackDefault]）。 */
+fun playbackSettings(prefs: SharedPreferences, installedAt: Long): PlaybackSettingsStore = synchronized(PlaybackDefaultLock) {
     val key = "playbackMode"
     val prefix = "playbackApp."
     val values = prefs.all
-    val mode = if (key in values) {
+    val saved = if (key in values) {
         PlaybackMode.entries.find { it.name == values[key] } ?: PlaybackMode.Digest
     } else migratePlayback(
         values["skipPlayback"] as? Boolean, values["includePlaybackDigest"] as? Boolean,
-    ).also { check(prefs.edit().putString(key, it.name).commit()) }
+    )
+    val mode = if (values[DEFAULT_MIGRATED] == true) saved else migratePlaybackDefault(saved, installedAt)
+    if (values[key] != mode.name || values[DEFAULT_MIGRATED] != true)
+        check(prefs.edit().putString(key, mode.name).putBoolean(DEFAULT_MIGRATED, true).commit())
     val apps = values.entries.filter { it.key.startsWith(prefix) }.mapNotNull { (key, value) ->
         PlaybackOverride.entries.find { it.name == value && it != PlaybackOverride.Default }
             ?.let { key.removePrefix(prefix) to it }
@@ -27,6 +31,18 @@ fun playbackSettings(prefs: SharedPreferences): PlaybackSettingsStore {
         check(edit.commit())
     }
 }
+
+/** 0.8.5 起外放默认改回“照常记录”的迁移只做一次 */
+private const val DEFAULT_MIGRATED = "playbackDefault085"
+private object PlaybackDefaultLock
+
+fun playbackSettings(context: android.content.Context): PlaybackSettingsStore =
+    playbackSettings(context.getSharedPreferences("transcribe", 0), installedAt(context))
+
+private fun installedAt(context: android.content.Context): Long = try {
+    @Suppress("DEPRECATION")
+    context.packageManager.getPackageInfo(context.packageName, 0).firstInstallTime
+} catch (e: Exception) { 0L }
 
 /** 供现有两个 Compose 控件过渡，所有写入均进入统一设置。 */
 class LegacyPlaybackControls(private val settings: PlaybackSettings, private val scope: CoroutineScope) {

@@ -407,13 +407,20 @@ fun ScreenTimePermissionNotice(topGap: Dp = 0.dp) {
 }
 
 
-/** 卡 205：外放默认也转写整理；某天外放转写超过 30 分钟时提示一次，可按 App 关。看过或关掉不再出现 */
+/**
+ * 外放提醒（0.8.5）：外放声音被录下时，在改版后第一次、某个 App 第一次、某个 App 当天外放超过 30 分钟时出一张，
+ * 一天最多一张。规则见 [app.resound.transcribe.PlaybackHintRules]。
+ */
 @Composable
 fun PlaybackHintNotice(topGap: Dp = 0.dp) {
+    if (!AppGraph.isPlaybackHintsReady || !AppGraph.isPlaybackSettingsReady) return
+    val hints = AppGraph.playbackHints
+    val hint by hints.pending.collectAsStateWithLifecycle()
+    val current = hint ?: return
     val context = LocalContext.current
-    val notices = remember { app.resound.notice.RemoteNotices.get(context) }
-    val show by notices.showPlaybackHint.collectAsStateWithLifecycle(initialValue = false)
-    if (!show) return
+    val name = remember(current.pkg) {
+        current.pkg?.let { pkg -> app.resound.screentime.appLabels(context, setOf(pkg))[pkg] ?: pkg }
+    }
     val c = Rs.colors
     Spacer(Modifier.height(topGap))
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
@@ -421,19 +428,39 @@ fun PlaybackHintNotice(topGap: Dp = 0.dp) {
             Text("🔊", style = RsType.headline)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("本机外放的声音也在转写和整理", style = RsType.body, color = c.text)
+                Text(playbackHintTitle(current.reason, name), style = RsType.body, color = c.text)
                 Spacer(Modifier.height(4.dp))
-                Text("刷视频多的 App 可以单独设成「不录音」", style = RsType.caption, color = c.textSecondary)
+                Text(playbackHintBody(current.reason), style = RsType.caption, color = c.textSecondary)
                 Spacer(Modifier.height(12.dp))
-                Row {
-                    Pill("按 App 设置", filled = true) { notices.playbackHintShown(); ShellNav.openSettings(SettingsPage.Playback) }
-                    Spacer(Modifier.width(8.dp))
-                    Pill("知道了", filled = false) { notices.playbackHintShown() }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    current.pkg?.let { pkg ->
+                        Pill("这个 App 不录", filled = true) {
+                            AppGraph.playbackSettings.setApp(pkg, app.resound.transcribe.PlaybackOverride.NoRecord); hints.dismiss()
+                        }
+                    }
+                    Pill("全部不录", filled = current.pkg == null) {
+                        AppGraph.playbackSettings.setDefault(app.resound.transcribe.PlaybackMode.NoRecord); hints.turnOff()
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Pill("知道了", filled = false) { hints.dismiss() }
+                    Pill("不再显示", filled = false) { hints.turnOff() }
                 }
             }
         }
     }
 }
+
+internal fun playbackHintTitle(reason: app.resound.transcribe.PlaybackHintReason, appName: String?): String {
+    val who = appName?.let { "「$it」" } ?: "手机"
+    return if (reason == app.resound.transcribe.PlaybackHintReason.Heavy) "${who}今天外放超过 30 分钟，都录下来了"
+    else "${who}外放的声音也录下来了"
+}
+
+internal fun playbackHintBody(reason: app.resound.transcribe.PlaybackHintReason): String =
+    if (reason == app.resound.transcribe.PlaybackHintReason.Heavy) "刷视频多的 App 可以单独设成不录，省电也省转写。在「外放声音」里随时可改。"
+    else "这样放着音乐、视频时你说的话也不会漏。节目内容会归为灰色的“媒体”，不会进待办；不想录可以关，在「外放声音」里随时可改。"
 
 /** 升级后“整理前先思考”被打开，提示一次为什么开、费用多少、在哪关 */
 @Composable

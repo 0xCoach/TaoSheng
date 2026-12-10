@@ -123,6 +123,9 @@ class CaptureService : Service() {
                     FailureNotes.record("capture/playback-app-history", it)
                 }
             }
+            if (AppGraph.isPlaybackHintsReady) runCatching {
+                AppGraph.playbackHints.observe(at, audible, source?.pkg, playbackRule, source?.pkg in prefs.apps)
+            }.onFailure { FailureNotes.record("capture/playback-hints", it) }
             reportPlayback(at)
             audible && playbackRule == PlaybackOverride.NoRecord
         }.stablePlaybackPause().catch { e ->

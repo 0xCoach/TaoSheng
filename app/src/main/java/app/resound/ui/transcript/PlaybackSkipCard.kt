@@ -66,7 +66,7 @@ internal fun PlaybackSkipCard() {
     Text("手机用扬声器放视频、音乐时，麦克风会录到这些声音。只有「不录音」会暂停麦克风，其余三档都会录下来",
         style = RsType.caption, color = c.textSecondary)
     Spacer(Modifier.height(12.dp))
-    ModeTable(prefs.mode) { settings.setDefault(it) }
+    ModeTable(prefs.mode) { settings.setDefault(it); userConfigured() }
     Text(
         when (prefs.mode) {
             PlaybackMode.NoRecord -> "外放时麦克风暂停，停播两秒后接着录；外放期间身边有人说话也不会录下来"
@@ -112,7 +112,7 @@ internal fun PlaybackSkipCard() {
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ruleOrder.forEach { r ->
                         ChoicePill(ruleTitle.getValue(r), rule == r, Modifier.width(80.dp)) {
-                            settings.setApp(pkg, r); open = null
+                            settings.setApp(pkg, r); userConfigured(); open = null
                         }
                     }
                 }
@@ -225,4 +225,9 @@ internal fun playbackSummary(): String {
     }
     val exceptions = prefs.apps.count { it.value != PlaybackOverride.Default }
     return if (exceptions > 0) "$base · $exceptions 个 App 例外" else base
+}
+
+/** 用户自己改过外放设置，说明已经知道可以调，首页外放提醒不再出现 */
+private fun userConfigured() {
+    if (app.resound.AppGraph.isPlaybackHintsReady) app.resound.AppGraph.playbackHints.turnOff()
 }

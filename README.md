@@ -23,7 +23,7 @@
 ![On-device](https://img.shields.io/badge/声纹%20%2F%20人声检测-本机运行-F07B2E)
 [![Stars](https://img.shields.io/github/stars/0xCoach/TaoSheng?style=social)](https://github.com/0xCoach/TaoSheng/stargazers)
 
-[![下载 APK](https://img.shields.io/badge/下载安装包-v0.8.5-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.5/TaoSheng-v0.8.5-arm64.apk)
+[![下载 APK](https://img.shields.io/badge/下载安装包-v0.8.6-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.6/TaoSheng-v0.8.6-arm64.apk)
 
 简体中文 | [English](README_EN.md)
 
@@ -258,7 +258,8 @@ PushPlus · 企业微信机器人 · Server 酱 · 飞书 · 钉钉 · Telegram 
 
 | 版本 | 发布日期 | 下载 | 说明 |
 | --- | --- | --- | --- |
-| **v0.8.5**（最新） | 2026-12-10 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.5/TaoSheng-v0.8.5-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.8.5-arm64.apk) | 外放时也照常录音，首页提醒可以按 App 关；推送状态逐条保存更稳，修复 ima 报格式错误（P2-FF21）；睡眠记录更省空间；录音包可附上睡眠声音。可直接覆盖安装。[详细更新日志](CHANGELOG.md#085--2026-12-10) |
+| **v0.8.6**（最新） | 2026-12-11 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.6/TaoSheng-v0.8.6-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.8.6-arm64.apk) | 首页能直接看还没整理的原话，可播放、导出；待办可以一次加进手机日历；会议纪要只在真开会时出；技能和整理少做重复请求，更省额度。可直接覆盖安装。[详细更新日志](CHANGELOG.md#086--2026-12-11) |
+| **v0.8.5** | 2026-12-10 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.5/TaoSheng-v0.8.5-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.8.5-arm64.apk) | 外放时也照常录音，首页提醒可以按 App 关；推送状态逐条保存更稳，修复 ima 报格式错误（P2-FF21）；睡眠记录更省空间；录音包可附上睡眠声音。可直接覆盖安装。[详细更新日志](CHANGELOG.md#085--2026-12-10) |
 | **v0.8.4** | 2026-12-10 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.4/TaoSheng-v0.8.4-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.8.4-arm64.apk) | 修复“录音管理 → 录音包”一直提示没有录音、无法导出。可直接覆盖安装。[详细更新日志](CHANGELOG.md#084--2026-12-10) |
 | **v0.8.3** | 2026-12-09 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.3/TaoSheng-v0.8.3-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.8.3-arm64.apk) | 锁屏耗电大幅降低；推送设置重做，每样内容自己定什么时候推，新增睡眠、专题、物品，ima 可写进指定笔记本；坚果云备份按额度自动续传；外放声音有独立设置页、可给任意 App 单独设置；修复部分小米手机录音偶尔退出。可直接覆盖安装。[详细更新日志](CHANGELOG.md#083--2026-12-09) |
 | **v0.8.2** | 2026-12-06 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.2/TaoSheng-v0.8.2-arm64.apk) | 专题整理更稳更快、纪要按半小时分段更精简；事件里不再出现“说话人1”这类编号；本机外放的声音可以选择不录；环境声音标签更准；修复安卓 15/16 上应用内更新被“更新前备份”拦住。可直接覆盖安装。[详细更新日志](CHANGELOG.md#082--2026-12-06) |

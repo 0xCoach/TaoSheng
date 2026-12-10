@@ -162,6 +162,10 @@ abstract class MemoryDao {
     @Query("SELECT COUNT(*) FROM transcript_lines l CROSS JOIN segments s ON s.id = l.segmentId WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $OUTSIDE_TOPICS")
     abstract fun observeUndigestedCount(): Flow<Int>
 
+    /** 卡 297：某段时间里等着整理的句子编号（条件和上面的“N 句等着整理”一致），首页原话视图标状态用 */
+    @Query("SELECT l.id FROM transcript_lines l CROSS JOIN segments s ON s.id = l.segmentId WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $OUTSIDE_TOPICS AND l.startAt >= :start AND l.startAt < :end")
+    abstract fun observeUndigestedIds(start: Long, end: Long): Flow<List<Long>>
+
     @Insert abstract suspend fun insertEvent(row: MemoryEventEntity): Long
     @Insert abstract suspend fun insertItems(rows: List<MemoryItemEntity>)
     @Insert protected abstract suspend fun insertManualItem(row: MemoryItemEntity): Long

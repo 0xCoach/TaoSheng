@@ -210,6 +210,15 @@ fun TodayScreen(
         shownCards.filter { c -> folded.none { it.cardId == c.id } }.map { TimelineEntry.Card(it) } + importEntries + pendingTopics + listedEntries)
         .let { l -> if (newestFirst) l.sortedByDescending { it.at } else l.sortedBy { it.at } }
     val groups = entries.groupBy { partOfDay(it.at) }.toList()
+    // 卡 297（#99）：时间线的另一种看法“原话”——同一天转写好的原话按时段排，不用等整理；换一天、重进首页都回到“事件”
+    var rawMode by remember(date) { mutableStateOf(false) }
+    val rawLineCount = remember(segments) { segments.sumOf { if (it.status == app.resound.transcribe.TranscriptStatus.Done) it.lines.size else 0 } }
+    // 只在看“原话”时才排列表、查整理状态：看“事件”时不多花一点电，录音中原话不断更新也不会让首页跟着重画
+    val rawList = if (rawMode) remember(segments, newestFirst) { rawItems(segments, newestFirst) } else emptyList()
+    val untranscribed = if (rawMode) app.resound.transcribe.SegmentDigestRules.untranscribed(segments) else 0
+    val waitingLines = if (!rawMode) emptySet() else remember(date) { memory.waitingLines(date.toKotlinLocalDate()) }
+        .collectAsStateWithLifecycle(initialValue = emptySet()).value
+    LaunchedEffect(rawLineCount) { if (rawLineCount == 0 && rawMode) rawMode = false }
 
     // 多选：换一天就重置；按显示顺序排好的事件 id 用来算“选到这儿”和“全选”的范围（只算筛选出来的）
     val selection = remember(date) { TimelineSelection() }
@@ -253,6 +262,23 @@ fun TodayScreen(
     // 时间线标题那一格在列表里的位置（前面几格按是否显示来数），节奏卡片点数字/柱子时滚到这里
     fun pendingIndex() = 2 + (if (rhythmShown) 1 else 0) + (if (importing) 1 else 0)
     fun timelineIndex() = pendingIndex() + (if (pendingCount > 0) 1 else 0)
+    // 卡 297：切换“事件 / 原话”时停在同一时段：正看下午的事，切过去落在下午的原话（看到的是时间线上面时不动）
+    fun switchTimeline(raw: Boolean) {
+        val t = timelineIndex()
+        val first = listState.firstVisibleItemIndex
+        // 正在看哪个时段：事件视图里标题那项是第一组、后面每项一组；原话视图里标题后面是一串“时段标题 + 对话”
+        val part = when {
+            first < t -> null
+            rawMode -> rawList.getOrNull(first - t - 1)?.part ?: rawList.firstOrNull()?.part
+            else -> groups.getOrNull(first - t)?.first
+        }
+        selection.exit(); rawMode = raw
+        if (part != null) rhythmScope.launch {
+            val target = if (raw) rawItems(segments, newestFirst).indexOfFirst { it is RawItem.Header && it.part == part }.let { if (it < 0) 0 else it + 1 }
+                else groups.indexOfFirst { it.first == part }.coerceAtLeast(0)
+            listState.scrollToItem(t + target)
+        }
+    }
     // 主卡上点了暂停：底部浮一条“已暂停 30 分钟 · 改时长 · 撤销”
     var pausedNote by remember { mutableStateOf<Pair<Int, Long>?>(null) }
     // 议题 #34：按关键词搜原话和事件；预览里没有数据库就不显示按钮
@@ -348,7 +374,14 @@ fun TodayScreen(
             // 标题和第一组放在同一行，间距与“待确认”一致
             Section(when { list.isEmpty() -> "时间线"; filter == TimelineFilter.All -> "时间线 · ${list.size} 件事"; else -> "时间线 · ${shownEvents.size}/${list.size} 件" }, trailing = {
                 DaySwitcher(dayOffset, compact = true) { dayOffset = it }
-            }) {
+            }, titleContent = if (rawLineCount == 0) null else { {
+                TimelineModeSwitch(if (filter == TimelineFilter.All) list.size else shownEvents.size, rawLineCount, rawMode) { raw -> switchTimeline(raw) }
+            } }) {
+                if (rawMode) {
+                    // 还没转完的录音只用一行带过，不占卡片
+                    if (untranscribed > 0) Text("另有 $untranscribed 段录音还在转写", style = RsType.caption, color = c.textTertiary,
+                        modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
+                } else {
                 FilterChips(filterOptions, filter, Modifier.padding(bottom = 12.dp)) {
                     filter = it
                     if (it is TimelineFilter.Person && memory is RoomMemoryRepository) renamePerson = it
@@ -357,10 +390,20 @@ fun TodayScreen(
                     modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
                 groups.firstOrNull()?.let { (part, evs) -> TimelineGroup(part, evs, onOpenCard = { openedCard = it }, onOpenImport = { openedImport = it.id },
                     onStar = { memory.setStarred(it.id, !it.starred) }, onDelete = { deleteNow(it) }, selection = selection, order = order) { opened = it } }
-                if (events != null && list.isEmpty() && pendingTopics.isEmpty()) EmptyTimeline(memory)
+                if (events != null && list.isEmpty() && pendingTopics.isEmpty())
+                    EmptyTimeline(memory, onShowRaw = if (rawLineCount > 0) { { switchTimeline(true) } } else null)
+                }
             }
         }
-        items(groups.drop(1), key = { it.first }) { (part, evs) ->
+        // 原话视图：时段标题和每段对话各占一项，滑到才画、离开就回收，原话再多也只画屏幕上的几张
+        if (rawMode) items(rawList, key = { it.key }, contentType = { if (it is RawItem.Header) "rawHeader" else "rawSpan" }) { item ->
+            when (item) {
+                is RawItem.Header -> RawHeader(item)
+                is RawItem.Span -> RawSpanCard(item, waitingLines, list, date, transcripts,
+                    onExport = { ids, seg -> homeExport = ids to app.resound.ui.transcript.exportTitle(list, seg.startAt, seg.endAt) }) { opened = it }
+            }
+        }
+        else items(groups.drop(1), key = { it.first }) { (part, evs) ->
             TimelineGroup(part, evs, Modifier.animateItem(), onOpenCard = { openedCard = it }, onOpenImport = { openedImport = it.id },
                 onStar = { memory.setStarred(it.id, !it.starred) }, onDelete = { deleteNow(it) }, selection = selection, order = order) { opened = it }
         }

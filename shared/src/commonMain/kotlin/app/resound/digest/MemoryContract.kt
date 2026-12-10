@@ -22,6 +22,9 @@ interface MemoryRepository {
     /** 等确认的待办、约定、备忘（新的在前） */
     fun pendingItems(): Flow<List<MemoryItem>>
 
+    /** 卡 297：某一天还等着整理的原话句子编号（和“N 句等着整理”同一口径）；预览里没有数据库时为空 */
+    fun waitingLines(date: LocalDate): Flow<Set<Long>> = kotlinx.coroutines.flow.flowOf(emptySet())
+
     /** 跨天查条目：按类别、状态过滤（null 表示不限），新的在前 */
     fun items(categories: Set<String>, statuses: Set<ItemStatus>?): Flow<List<MemoryItem>>
 

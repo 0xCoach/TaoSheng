@@ -122,6 +122,11 @@ internal class AndroidStrategies(
 
 class StrategyWork(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
+        // 顺带重新读取服务发现文件：长时间不重启的进程也能跟上服务地址的变化
+        (AppGraph.official as? OfficialClient)?.let { client ->
+            try { client.refreshDiscovery() } catch (e: CancellationException) { throw e }
+            catch (e: Exception) { FailureNotes.record("official/discovery", e) }
+        }
         val strategies = (applicationContext as ResoundApp).officialStrategies
         return if (strategies.sync(force = true)) Result.success() else Result.retry()
     }

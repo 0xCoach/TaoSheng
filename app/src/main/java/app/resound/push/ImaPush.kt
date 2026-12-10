@@ -173,7 +173,8 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
 
     private fun pageRequest(cursor: String) = JSONObject().put("cursor", cursor).put("limit", 20)
 
-    private fun JSONObject.nextCursor(): String? = if (optBoolean("is_end")) null else requiredId("next_cursor")
+    // shortcut: list_note 不是末页时也不带 next_cursor（官方只约定了 is_end），没有游标就只查到这一页，更早的笔记靠标题搜索；ima 约定下一页游标后再接着翻。
+    private fun JSONObject.nextCursor(): String? = if (optBoolean("is_end")) null else optString("next_cursor").takeIf(String::isNotBlank)
 
     private fun JSONObject.rows(field: String, alternate: String = field): List<JSONObject> {
         val key = if (optJSONArray(field) == null && !isNull(alternate)) alternate else field

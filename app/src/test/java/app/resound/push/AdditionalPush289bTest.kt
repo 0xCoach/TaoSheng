@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import app.resound.data.CaptureDatabase
 import app.resound.data.MemoryEventEntity
+import app.resound.data.SegmentEntity
+import app.resound.data.TranscriptLineEntity
 import app.resound.data.open
 import app.resound.night.NightRow
 import app.resound.night.NightState
@@ -61,12 +63,12 @@ class AdditionalPush289bTest {
         val directory = temp.newFolder()
         val sources = AdditionalPushSources(db)
         var clock = at(8)
+        var queuedAt: Long? = null
         var channel = PushChannel(1, kind, "测试", true, emptySet(), PushFormat.Markdown, "", subscription = subscription)
         var runtime = newRuntime()
         fun newRuntime() = SubscriptionRuntime(prefs, directory, { channel }, { channel to emptyMap() }, output,
-            { _, _, _ -> }, { _, _, _ -> }, { clock }, { zone }).apply {
-            withFixtureSource { _, _ -> PushSnapshot() }
-            publicationChanges = PublicationChanges(db)
+            { _, at, _ -> queuedAt = at }, { _, _, _ -> }, { clock }, { zone }).apply {
+            attachPublicationSources(db) { at(0) }
             additionalSources = sources
             sleepSource = { day, _, _ ->
                 db.night().onDate(day.toString())?.let { row ->
@@ -79,6 +81,11 @@ class AdditionalPush289bTest {
         }
         suspend fun run(manual: Boolean = false) = runtime.run(1, manual = manual).getOrThrow()
         fun changed(content: PushContent) = runtime.additionalChanged(channel, setOf(content))
+        suspend fun line(id: Long, day: LocalDate, text: String) {
+            val start = day.atTime(9, 0).toInstant(zone).toEpochMilli()
+            db.capture().segment(SegmentEntity(id, start, start + 1_000, "mic", "synthetic-$id", 4, "Done"))
+            db.transcribe().insertLines(listOf(TranscriptLineEntity(id, id, start, start + 500, text, null)))
+        }
         suspend fun topic(name: String, body: String): TopicRow {
             val eventId = db.memory().insertEvent(MemoryEventEntity(startAt = clock, endAt = clock + 60_000,
                 scene = "工作", title = name, summary = body, pointsJson = "[]", peopleJson = "[]", place = null,
@@ -113,6 +120,107 @@ class AdditionalPush289bTest {
         } finally {
             db.close()
         }
+    }
+
+    private val topicsOnChange = PushSubscription(topics = true, topicsTiming = PushTiming.OnChange(30), legacyTiming = false)
+    private val linesAndTopics = topicsOnChange.copy(lines = LinesMode.All, linesTiming = PushTiming.OnChange(5),
+        backfillDays = null, fullCheckAt = null, layout = FolderLayout.ByDay)
+
+    private suspend fun Fixture.firstTopicBatch(count: Int) {
+        repeat(count) { topic("历史专题 ${it + 1}", "历史纪要") }
+        changed(PushContent.Topics)
+        assertEquals(NextPush(clock, setOf(PushContent.Topics)), runtime.nextPush(channel))
+        assertFalse(runtime.scheduled(channel.id))
+        assertEquals(20, output.files.keys.count { it.startsWith("专题/") })
+    }
+
+    private fun topicBatches(count: Int, added: Boolean) = fixture(PushKind.LocalFolder, topicsOnChange) {
+        clock = at(10)
+        runtime.configure(channel, fresh = true)
+        firstTopicBatch(count)
+        val continuation = NextPush(at(10) + 30_000, setOf(PushContent.Topics))
+        assertEquals(continuation.takeIf { count > 20 }, runtime.nextPush(channel))
+
+        val newPath = "专题/新专题.md"
+        if (added) {
+            clock = at(10) + 10_000
+            topic("新专题", "新增纪要")
+            changed(PushContent.Topics)
+        }
+        if (count > 20) {
+            clock = continuation.at
+            assertEquals(continuation, runtime.nextPush(channel))
+            assertFalse(runtime.scheduled(channel.id))
+        }
+        assertEquals(count, output.files.size)
+        assertFalse(newPath in output.files)
+
+        val next = at(10) + 30 * 60_000L
+        assertEquals(if (added) NextPush(next, setOf(PushContent.Topics)) else null, runtime.nextPush(channel))
+        if (added) {
+            clock = next
+            assertFalse(runtime.scheduled(channel.id))
+            assertEquals(count + 1, output.files.size)
+            assertTrue("新增纪要" in output.files.getValue(newPath))
+            assertNull(runtime.nextPush(channel))
+        }
+    }
+
+    @Test fun singleTopicBatchSchedulesTheTwentyFirstTopic() = topicBatches(20, added = true)
+
+    @Test fun completingTopicBatchesWithNoChangesLeavesNoDeadline() = topicBatches(21, added = false)
+
+    @Test fun completingTopicBatchesPreservesTheDeadlineForTheTwentySecondTopic() = topicBatches(21, added = true)
+
+    @Test fun topicChangesGetTheirOwnDeadlineBetweenLineBatches() = fixture(PushKind.LocalFolder, linesAndTopics) {
+        run() // 消耗首次配置的排期，让两个内容各自等待后续变化。
+        clock = at(10)
+        repeat(21) { line(it + 1L, date.minusDays(it.toLong()), "历史原话 $it") }
+        runtime.changed(channel, contents = setOf(PushContent.Lines))
+        assertFalse(runtime.scheduled(channel.id))
+        val continuation = NextPush(at(10) + 30_000, setOf(PushContent.Lines))
+        assertEquals(continuation, runtime.nextPush(channel))
+
+        clock += 10_000
+        topic("新专题", "原话续传期间的专题")
+        changed(PushContent.Topics)
+        val next = NextPush(clock + 1, setOf(PushContent.Topics))
+        assertEquals(next, runtime.nextPush(channel))
+        assertEquals(next.at, queuedAt)
+        assertFalse(runtime.scheduled(channel.id))
+        assertFalse("专题/新专题.md" in output.files)
+        clock = next.at
+        assertFalse(runtime.scheduled(channel.id))
+        assertTrue("原话续传期间的专题" in output.files.getValue("专题/新专题.md"))
+        assertEquals(continuation, runtime.nextPush(channel))
+        clock = continuation.at
+        assertFalse(runtime.scheduled(channel.id))
+        assertNull(runtime.nextPush(channel))
+    }
+
+    @Test fun lineChangesGetTheirOwnDeadlineBetweenTopicBatches() = fixture(PushKind.LocalFolder, linesAndTopics) {
+        run()
+        clock = at(10)
+        firstTopicBatch(21)
+        val continuation = NextPush(at(10) + 30_000, setOf(PushContent.Topics))
+        assertEquals(continuation, runtime.nextPush(channel))
+
+        clock += 10_000
+        val path = MemoryFolder.transcriptPath(date)
+        line(1, date, "专题续传期间的原话")
+        runtime.changed(channel, contents = setOf(PushContent.Lines))
+        val next = NextPush(clock + 1, setOf(PushContent.Lines))
+        assertEquals(next, runtime.nextPush(channel))
+        assertEquals(next.at, queuedAt)
+        assertFalse(runtime.scheduled(channel.id))
+        assertFalse(path in output.files)
+        clock = next.at
+        assertFalse(runtime.scheduled(channel.id))
+        assertTrue("专题续传期间的原话" in output.files.getValue(path))
+        assertEquals(continuation, runtime.nextPush(channel))
+        clock = continuation.at
+        assertFalse(runtime.scheduled(channel.id))
+        assertNull(runtime.nextPush(channel))
     }
 
     @Test fun readyNightPushesOnceAcrossRuntimeRestarts() = fixture(PushKind.PushPlus, PushSubscription(sleep = true)) {

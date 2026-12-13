@@ -21,4 +21,20 @@ class SummaryGap210Test {
         val edits = SubscriptionPlan.completed(s, mapOf("summaryAt" to 5L), mapOf("summaryAt" to 5L), 7L, false, true, false, NowMillis { 7L }) { "UTC" }
         assertEquals(7L, edits["lastSummaryAt"]); assertFalse("lastRecordsAt" in edits)
     }
+
+    @Test fun summaryContinuationKeepsTheRecordDeadlineItDidNotCover() {
+        val due = mapOf("batchAt" to 30_000L, "changeAt" to 300_000L)
+        val edits = SubscriptionPlan.completed(s, due, due, 30_000, more = false, summaryOnly = true,
+            reminderOnly = false, now = { 30_000 }) { "UTC" }
+        assertFalse("changeAt" in edits)
+        assertTrue("batchAt" in edits)
+        assertNull(edits["batchAt"])
+    }
+
+    @Test fun reminderRunKeepsTheDeadlinesItDidNotCover() {
+        val due = mapOf("batchAt" to 30_000L, "changeAt" to 300_000L, "summaryAt" to 60_000L)
+        val edits = SubscriptionPlan.completed(s, due, due, 10_000, more = false, summaryOnly = false,
+            reminderOnly = true, now = { 10_000 }) { "UTC" }
+        assertTrue(edits.isEmpty())
+    }
 }

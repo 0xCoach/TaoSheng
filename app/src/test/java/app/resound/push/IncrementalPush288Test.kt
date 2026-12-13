@@ -139,6 +139,64 @@ class IncrementalPush288Test {
     private val timed = PushSubscription(summaries = false, records = setOf(RecordKind.Timeline), lines = LinesMode.All,
         backfillDays = null, fullCheckAt = null, legacyTiming = false)
     private val timedKinds = listOf(PushKind.MarkdownFolder, PushKind.Email, PushKind.Notion, PushKind.Webhook)
+    private val linesOnChange = timed.copy(records = emptySet(), layout = FolderLayout.ByDay,
+        linesTiming = PushTiming.OnChange(5), fullCheckAt = 22 * 60)
+
+    private suspend fun Fixture.firstLinesPush(days: Int) {
+        repeat(days) { offset -> line(offset + 1L, today.minusDays(offset.toLong()), "历史原话 $offset") }
+        runtime.configure(channel, true)
+        assertEquals(NextPush(clock, setOf(PushContent.Lines)), runtime.nextPush(channel))
+        assertFalse(runtime.scheduled(channel.id))
+        // 首批包含使用说明，19 天原话加上它正好写满 20 个文件。
+        assertEquals(20, receiver.files.size)
+    }
+
+    @Test fun singleBatchSchedulesNewLinesAtTheChangeInterval() = scenario(PushKind.LocalFolder, linesOnChange) {
+        val started = clock
+        firstLinesPush(days = 19)
+        assertEquals(NextPush(at(today, 22), setOf(PushContent.Lines)), runtime.nextPush(channel))
+
+        clock = started + 10_000
+        line(100, today, "单批完成后的新原话")
+        runtime.changed(channel, contents = setOf(PushContent.Lines))
+
+        clock = started + 5 * 60_000
+        assertEquals(NextPush(clock, setOf(PushContent.Lines)), runtime.nextPush(channel))
+        assertFalse(runtime.scheduled(channel.id))
+        assertTrue("单批完成后的新原话" in receiver.files.getValue(MemoryFolder.transcriptPath(today)))
+    }
+
+    @Test fun batchWithoutNewLinesLeavesOnlyTheDailyCheck() = scenario(PushKind.LocalFolder, linesOnChange) {
+        val started = clock
+        firstLinesPush(days = 20)
+        clock = started + 30_000
+        assertEquals(NextPush(clock, setOf(PushContent.Lines)), runtime.nextPush(channel))
+        assertFalse(runtime.scheduled(channel.id))
+        assertEquals(21, receiver.files.size)
+        assertEquals(NextPush(at(today, 22), setOf(PushContent.Lines)), runtime.nextPush(channel))
+    }
+
+    @Test fun linesAddedBetweenBatchesKeepTheirNextPush() = scenario(PushKind.LocalFolder, linesOnChange) {
+        val started = clock
+        firstLinesPush(days = 20)
+        assertEquals(NextPush(started + 30_000, setOf(PushContent.Lines)), runtime.nextPush(channel))
+
+        clock += 10_000
+        val newLine = "两批之间新增的原话"
+        val path = MemoryFolder.transcriptPath(today)
+        line(100, today, newLine)
+        runtime.changed(channel, contents = setOf(PushContent.Lines))
+
+        clock += 20_000
+        assertFalse(runtime.scheduled(channel.id))
+        assertEquals(21, receiver.files.size)
+        assertFalse(newLine in receiver.files.getValue(path))
+        assertEquals(NextPush(started + 5 * 60_000, setOf(PushContent.Lines)), runtime.nextPush(channel))
+
+        clock = started + 5 * 60_000
+        assertFalse(runtime.scheduled(channel.id))
+        assertTrue(newLine in receiver.files.getValue(path))
+    }
 
     @Test fun yesterdayIsFinalAcrossRestartsAndNewDaysForEveryDocumentTransport() {
         for (kind in timedKinds) scenario(kind, timed.copy(

@@ -183,9 +183,7 @@ class ResoundApp : Application() {
         val scheduler = TranscribeScheduler(this, settings)
         transcribeScheduler = scheduler
         segmentFiles.onSaved = {
-            // 会中和结束后的专题段录完就转；仍使用调度器原有网络约束。
-            if (database.topics().pendingAudio() > 0) scheduler.runNow()
-            else scheduler.segmentSaved(database.transcribe().pendingMillis())
+            scheduler.segmentSaved(database.transcribe().pendingMillis(), topicPending = database.topics().pendingAudio() > 0)
         }
         val hotwords = AndroidHotwordSettings(this, database.voiceprint(), scope)
         AppGraph.hotwords = hotwords

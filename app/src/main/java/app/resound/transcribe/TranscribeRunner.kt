@@ -74,8 +74,9 @@ class TranscribeRunner(
     }
     /** true 表示仍有暂时错误，交 WorkManager 退避重试；鉴权失败立即结束本轮。 */
     suspend fun run(retryLocalFailures: Boolean = false): Boolean {
-        if (!gate.tryLock()) return false
         val deferLocal = currentCoroutineContext()[DeferLocalAsr]
+        // 进程内通知已被消费，遇到启动恢复或连接测试时等锁，避免错过这段录音。
+        if (deferLocal?.takeMore != null) gate.lock() else if (!gate.tryLock()) return false
         var producedLines = false
         try {
             beginBatch()
@@ -92,17 +93,19 @@ class TranscribeRunner(
             fun configuredSource(segment: SegmentEntity) = segment.asrSource?.let(TranscribeSource::valueOf) ?: queueSource
             fun sourceOf(segment: SegmentEntity) =
                 if (segment.waitingForLocalFallback) TranscribeSource.Local else configuredSource(segment)
-            val candidates = if (deferLocal == null) queued else queued.filterNot {
+            fun eligible(rows: List<SegmentEntity>) = if (deferLocal == null) rows else rows.filterNot {
                 val waiting = sourceOf(it)?.canRunOffline == true
                 if (waiting) deferLocal.needsBatch = true
                 waiting
             }
+            var candidates = eligible(queued)
+            var total = candidates.size
             val hasOfficial = candidates.any { sourceOf(it) == TranscribeSource.OfficialCloud }
             var done = 0
             val progress = Mutex()
             // 环境音、本地转写和声纹互斥；两路豆包仅重叠网络等待。
             val heavy = Mutex()
-            updateProgress(candidates.size, done)
+            updateProgress(total, done)
             suspend fun process(candidate: SegmentEntity): RoundDecision {
                 currentCoroutineContext().ensureActive()
                 val selected = sourceOf(candidate)
@@ -268,7 +271,7 @@ class TranscribeRunner(
                         currentCoroutineContext()[SegmentTimings]?.outcome = outcome
                         if (!primaryAttemptRecorded) dao.attempt(AsrAttemptEntity(segmentId = candidate.id, at = began, result = outcome,
                             errorType = error?.name, elapsedMillis = (now() - began).coerceAtLeast(0), sentMillis = reserved, logId = logId))
-                        progress.withLock { updateProgress(candidates.size, ++done) }
+                        progress.withLock { updateProgress(total, ++done) }
                     }
                     }
                 }
@@ -282,8 +285,16 @@ class TranscribeRunner(
             }
             var index = 0
             var waitsForNetwork = false
-            while (index < candidates.size) {
+            while (true) {
                 currentCoroutineContext().ensureActive()
+                if (index == candidates.size) {
+                    if (deferLocal?.takeMore?.invoke() != true) break
+                    // 仍在本轮 gate 内，复用相同的来源筛选、双路并发和失败退避。
+                    candidates = eligible(dao.candidates(now()))
+                    total += candidates.size
+                    index = 0
+                    continue
+                }
                 val first = candidates[index]
                 fun cloud(segment: SegmentEntity) = sourceOf(segment) == TranscribeSource.Doubao
                 val count = if (cloud(first) && DoubaoConcurrency.global.limit == 2 && index + 1 < candidates.size && cloud(candidates[index + 1])) 2 else 1

@@ -4,6 +4,8 @@ import app.resound.testing.takeRequestOrFail
 import android.content.Context
 import app.resound.digest.*
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.SocketPolicy
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -13,6 +15,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.net.ConnectException
+import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [32], application = android.app.Application::class)
@@ -58,6 +61,37 @@ class CustomHttp055Test {
                 assertEquals("你好", reply.sentences.single().text)
                 val request = server.takeRequestOrFail()
                 assertNull(request.getHeader("Authorization")); assertEquals("/v1/audio/transcriptions", request.path)
+            } finally { file.delete() }
+        }
+    }
+    @Test fun stalledCustomAttemptTimesOut() =
+        assertAttemptTimeout(MockResponse().setResponseCode(404), MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+
+    @Test fun changingEndpointDoesNotResetDeadline() =
+        assertAttemptTimeout(MockResponse().setResponseCode(404).setHeadersDelay(1100, TimeUnit.MILLISECONDS),
+            MockResponse().setBody("""{"text":"迟到"}""").setHeadersDelay(1300, TimeUnit.MILLISECONDS))
+
+    @Test fun streamingBodyCannotExtendDeadline() =
+        assertAttemptTimeout(MockResponse().setResponseCode(404),
+            MockResponse().setBody("""{"text":"迟到"}""").setBodyDelay(3, TimeUnit.SECONDS))
+
+    private fun assertAttemptTimeout(first: MockResponse, second: MockResponse) = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        MockWebServer().use { server ->
+            server.enqueue(first)
+            server.enqueue(second)
+            val settings = AndroidTranscribeSettings(context).apply {
+                setSource(TranscribeSource.Custom)
+                saveCustomAll(server.url("/").toString(), "whisper", "")
+            }
+            val file = java.io.File.createTempFile("audio", ".wav", context.cacheDir).apply { writeBytes(byteArrayOf(1, 2)) }
+            try {
+                val provider = CustomAsrProvider(settings, attemptTimeoutMillis = 2_000)
+                val failure = runCatching {
+                    withTimeout(6_000) { provider.recognize(AsrAudio(file, "wav", 1000), "") {} }
+                }.exceptionOrNull()
+                assertEquals(failure.toString(), 2, server.requestCount)
+                assertEquals(failure.toString(), AsrError.Timeout, (failure as? AsrException)?.type)
             } finally { file.delete() }
         }
     }

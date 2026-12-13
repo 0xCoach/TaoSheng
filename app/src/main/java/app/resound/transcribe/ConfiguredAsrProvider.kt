@@ -21,10 +21,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
 
 /** 自定义服务共用长超时客户端，按接口发送 OpenAI multipart 或千问 JSON。 */
-class CustomAsrProvider(private val settings: AndroidTranscribeSettings, private val hotwords: () -> List<String> = { emptyList() }) : AsrProvider {
+class CustomAsrProvider(
+    private val settings: AndroidTranscribeSettings,
+    private val attemptTimeoutMillis: Long = 5 * 60_000L,
+    private val hotwords: () -> List<String> = { emptyList() },
+) : AsrProvider {
     override suspend fun recognize(audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit): AsrResult =
         recognize(AudioUpload(audio.file.name, audio.format, audio.file.length()) { consume ->
             audio.file.inputStream().use { input ->
@@ -46,6 +51,14 @@ class CustomAsrProvider(private val settings: AndroidTranscribeSettings, private
 
     private suspend fun recognize(upload: AudioUpload, duration: Long, separateSpeakers: Boolean, key: String,
         beforeAudio: suspend () -> Unit, probe: Boolean = false): AsrResult = withContext(Dispatchers.IO) {
+        // 同一段的路径探测、格式协商和正文收发共用时限。外层取消仍交给队列按中断处理。
+        withTimeoutOrNull(attemptTimeoutMillis) {
+            request(upload, duration, separateSpeakers, key, beforeAudio, probe)
+        } ?: throw AsrException(AsrError.Timeout)
+    }
+
+    private suspend fun request(upload: AudioUpload, duration: Long, separateSpeakers: Boolean, key: String,
+        beforeAudio: suspend () -> Unit, probe: Boolean): AsrResult {
         val api = settings.customApi.value
         val speakerFormat = settings.customSpeakerFormat.value
         val attachPrompt = !probe && settings.customPrompt.value
@@ -59,10 +72,10 @@ class CustomAsrProvider(private val settings: AndroidTranscribeSettings, private
         // 议题 #46：慢速链路（如约 7 KB/s 的中继）上传一段录音要几十秒，中途偶尔卡住；
         // 上传不能沿用默认的 10 秒写入限制，总时限也要容得下“上传 + 服务端转写”。固定值，避免每次新建一套网络客户端。
         val http = defaultAndroidHttp.newBuilder().connectTimeout(30,TimeUnit.SECONDS).writeTimeout(2,TimeUnit.MINUTES)
-            .readTimeout(8,TimeUnit.MINUTES).callTimeout(15,TimeUnit.MINUTES).retryOnConnectionFailure(false)
+            .readTimeout(8,TimeUnit.MINUTES).callTimeout(attemptTimeoutMillis,TimeUnit.MILLISECONDS).retryOnConnectionFailure(false)
             .followRedirects(false).followSslRedirects(false).build()
         val network = androidNetwork(http)
-        try {
+        return try {
             if (api == CustomAsrApi.Qwen) {
                 qwenRecognize(network, urls.single(), key, headers, upload, duration, model,
                     if (attachPrompt) hotwords() else emptyList(), beforeAudio, separateSpeakers)
@@ -73,9 +86,11 @@ class CustomAsrProvider(private val settings: AndroidTranscribeSettings, private
                     java.util.UUID.randomUUID().toString(), beforeAudio, separateSpeakers,
                     settings.customFormats(endpoint, model, mode), speakerFormat, if (sendHotwords) hotwords() else emptyList())
             }
-        } catch(e:kotlinx.coroutines.CancellationException){throw e}
-        catch(e:AsrException){throw e}
-        catch(e:java.io.IOException){throw AsrException(AsrError.Network,detail=modelServiceError(endpoint,e,AsrError.Network.human))}
+        } catch (e: java.io.IOException) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if (e.isModelServiceTimeout()) throw AsrException(AsrError.Timeout)
+            throw AsrException(AsrError.Network, detail = modelServiceError(endpoint, e, AsrError.Network.human))
+        }
     }
 }
 /** 一秒单声道 PCM 16 kHz，测试只发全零采样。 */
@@ -111,7 +126,7 @@ class ConfiguredAsrProvider(
     private val doubao = DoubaoAsrProvider(AsrAudioReader(context.cacheDir), hotwords = hotwords,
         headers = { settings.headers(TranscribeSource.Doubao.name) }, plan = { settings.doubaoPlan.value })
     private val local = tracked(LocalAsrProvider(context, settings, hotwords))
-    private val customProvider = CustomAsrProvider(settings, hotwords)
+    private val customProvider = CustomAsrProvider(settings, hotwords = hotwords)
     private val custom = tracked(customProvider)
     private val cloud = official?.let { OfficialAsrProvider(it, local, officialNetwork) } ?: local
     override suspend fun recognize(audio:AsrAudio,key:String,beforeAudio:suspend()->Unit):AsrResult =

@@ -3,6 +3,8 @@ package app.resound.transcribe
 import android.app.Application
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.PowerManager
 import androidx.room.Room
@@ -19,7 +21,11 @@ import app.resound.data.CaptureDatabase
 import app.resound.data.SegmentEntity
 import app.resound.transcribe.local.InferenceWakeLock
 import app.resound.transcribe.local.LocalModels
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.*
@@ -29,6 +35,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 import org.robolectric.util.ReflectionHelpers.ClassParameter
@@ -80,6 +87,15 @@ class ScreenOffBatch126Test {
         }
         scheduler = TranscribeScheduler(context, settings)
         power(false, false)
+        network(unmetered = true)
+    }
+
+    private fun network(unmetered: Boolean) {
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val caps = ShadowNetworkCapabilities.newInstance()
+        shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        if (unmetered) shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+        shadowOf(cm).setNetworkCapabilities(cm.activeNetwork, caps)
     }
     @After fun close() {
         manager.cancelAllWork().result.get()
@@ -105,14 +121,108 @@ class ScreenOffBatch126Test {
         assertEquals("", TranscribePowerDiagnostics.dump(context)) // 入队不计为执行，也不持锁。
     }
 
-    @Test fun customCloudEnqueuesImmediatelyWithScreenOffUnplugged() = runBlocking {
-        settings.setSource(TranscribeSource.Custom)
-        settings.saveCustom("https://example.com/v1", "test-model")
-        scheduler.segmentSaved(1000)
-        val work = spec(infos().single().id)
-        assertTrue("自定义云端录完应排加急任务", work.expedited)
-        assertEquals(0L, work.initialDelay)
+    @Test fun cloudSavesDuringUploadShareOnePipelineRound() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        withWorkerRunner(null, serviceAlive = true, onCloud = {
+            started.complete(Unit)
+            release.await()
+        }) { app, calls ->
+            val dao = app.database.transcribe()
+            insert(app.database, 1)
+            scheduler.segmentSaved(1000)
+            withTimeout(5_000) { started.await() }
+            try {
+                for (id in 2L..4L) {
+                    insert(app.database, id)
+                    scheduler.segmentSaved(dao.pendingMillis(), topicPending = id == 3L)
+                }
+                assertEquals(listOf(TranscribeSource.Custom), calls)
+                assertTrue(manager.getWorkInfosByTag(TranscribeScheduler.TAG).get().isEmpty())
+            } finally { release.complete(Unit) }
+            withTimeout(5_000) { PipelineScheduler.gate.mutex.withLock {} }
+            assertEquals(List(4) { TranscribeSource.Custom }, calls)
+            for (id in 1L..4L) assertEquals("Done", dao.segment(id).status)
+            assertTrue(manager.getWorkInfosByTag(TranscribeScheduler.TAG).get().isEmpty())
+            assertTrue(TranscribePowerDiagnostics.dump(context).contains(
+                "realtimeExecutions=1 expedited=0 batched=0 inProcess=1"))
+        }
+    }
+
+    @Test fun meteredNetworkLeavesOneConstrainedRecoveryInsteadOfStartingUploads() = runBlocking {
+        network(unmetered = false)
+        withWorkerRunner(null, serviceAlive = true) { app, calls ->
+            for (id in 1L..2L) {
+                insert(app.database, id)
+                scheduler.segmentSaved(app.database.transcribe().pendingMillis())
+            }
+            recoveryWork()
+            assertTrue(calls.isEmpty())
+            assertEquals(2000L, app.database.transcribe().pendingMillis())
+        }
+    }
+
+    @Test fun stoppedServiceQueuesOneOrdinaryWorkerAndRecoversInterruptedSegment() = runBlocking {
+        withWorkerRunner(null) { app, calls ->
+            val dao = app.database.transcribe()
+            insert(app.database, 1)
+            assertEquals(1, dao.claim(1))
+            for (id in 2L..3L) {
+                insert(app.database, id)
+                scheduler.segmentSaved(dao.pendingMillis())
+            }
+            val recovery = recoveryWork()
+            assertEquals(ListenableWorker.Result.success(), runWorker(app, recovery))
+            assertEquals(List(3) { TranscribeSource.Custom }, calls)
+            for (id in 1L..3L) assertEquals("Done", dao.segment(id).status)
+            assertTrue(TranscribePowerDiagnostics.dump(context).contains("expedited=0 batched=0 inProcess=0 recovery=1"))
+        }
+    }
+
+    @Test fun inProcessTimeoutRetainsBackoffAndSchedulesOrdinaryRetry() = runBlocking {
+        withWorkerRunner(AsrError.Timeout, serviceAlive = true) { app, calls ->
+            insert(app.database, 1)
+            scheduler.segmentSaved(1000)
+            withTimeout(5_000) {
+                while (manager.getWorkInfosByTag(TranscribeWork.RECOVERY).get().isEmpty()) delay(10)
+            }
+            val dao = app.database.transcribe()
+            val failed = dao.segment(1)
+            assertEquals("Failed", failed.status)
+            assertEquals(1, failed.attempts)
+            assertEquals(AsrError.Timeout.name, dao.recentAttempts().single().errorType)
+            assertEquals(failed.firstFailedAt!! + 60_000L, failed.nextRetryAt)
+            val work = recoveryWork(30_000L)
+            assertEquals(ListenableWorker.Result.retry(), runWorker(app, work))
+            assertEquals(listOf(TranscribeSource.Custom), calls)
+        }
+    }
+
+    @Test fun inProcessFailureKeepsDeferredLocalMarkerUntilBatch() = runBlocking {
+        withWorkerRunner(AsrError.Protocol, serviceAlive = true) { app, calls ->
+            insert(app.database, 1)
+            scheduler.segmentSaved(1000)
+            withTimeout(5_000) {
+                while (manager.getWorkInfosByTag(TranscribeScheduler.BATCH_TAG).get().isEmpty()) delay(10)
+            }
+            val dao = app.database.transcribe()
+            assertEquals("Pending", dao.segment(1).status)
+            assertEquals(0, dao.segment(1).attempts)
+            assertEquals(ListenableWorker.Result.success(), runWorker(app, waitingBatch()))
+            assertEquals(listOf(TranscribeSource.Custom, TranscribeSource.Local), calls)
+            assertEquals("Done", dao.segment(1).status)
+            assertEquals(1000L, dao.segment(1).sentMillis)
+        }
+    }
+
+    private fun recoveryWork(delayMillis: Long = 0): WorkInfo {
+        val info = manager.getWorkInfosByTag(TranscribeScheduler.TAG).get().single()
+        val work = spec(info.id)
+        assertFalse(work.expedited)
+        assertEquals(delayMillis, work.initialDelay)
         assertFalse(work.input.getBoolean(TranscribeWork.BATCHED, true))
+        assertEquals(NetworkType.UNMETERED, work.constraints.requiredNetworkType)
+        return info
     }
 
     @Test fun screenOffCloudFailureDefersLocalFallbackToBatch() = runBlocking {
@@ -120,7 +230,7 @@ class ScreenOffBatch126Test {
             val dao = app.database.transcribe()
             insert(app.database, id = 1)
             scheduler.segmentSaved(1000)
-            assertEquals(ListenableWorker.Result.success(), runWorker(app, infos().single()))
+            assertEquals(ListenableWorker.Result.success(), runWorker(app, recoveryWork()))
             assertEquals(listOf(TranscribeSource.Custom), calls)
             val pending = dao.segment(1)
             assertEquals("Pending", pending.status)
@@ -145,7 +255,7 @@ class ScreenOffBatch126Test {
             insert(app.database, id = 1, source = TranscribeSource.Local)
             insert(app.database, id = 2)
             scheduler.segmentSaved(2000)
-            assertEquals(ListenableWorker.Result.success(), runWorker(app, infos().single()))
+            assertEquals(ListenableWorker.Result.success(), runWorker(app, recoveryWork()))
             assertEquals(listOf(TranscribeSource.Custom), calls)
             assertEquals("Pending", dao.segment(1).status)
             assertEquals(0, dao.segment(1).attempts)
@@ -187,7 +297,8 @@ class ScreenOffBatch126Test {
         File(dir, "verified").writeText(model.modelHash)
     }
 
-    private suspend fun withWorkerRunner(cloudError: AsrError?,
+    private suspend fun withWorkerRunner(cloudError: AsrError?, serviceAlive: Boolean = false,
+                                         onCloud: suspend () -> Unit = {},
                                          check: suspend (ResoundApp, List<TranscribeSource>) -> Unit) {
         settings.setSource(TranscribeSource.Custom)
         settings.saveCustom("https://example.com/v1", "test-model")
@@ -203,6 +314,7 @@ class ScreenOffBatch126Test {
                 calls += source
                 if (source == TranscribeSource.Custom) {
                     beforeAudio()
+                    onCloud()
                     if (cloudError != null) throw AsrException(cloudError)
                 }
                 return AsrResult(listOf(AsrSentence(0, 1000, "已转写", null)), 1000, null)
@@ -214,6 +326,7 @@ class ScreenOffBatch126Test {
         val app = ResoundApp()
         ReflectionHelpers.callInstanceMethod<Unit>(app, "attachBaseContext", ClassParameter.from(Context::class.java, context))
         ReflectionHelpers.setField(app, "captureDatabase", lazyOf(database))
+        scheduler = TranscribeScheduler(app, settings) { serviceAlive }
         ReflectionHelpers.setField(app, "transcribeScheduler", scheduler)
         ReflectionHelpers.setField(app, "transcribeRunner", TranscribeRunner(database.transcribe(), provider, { "test-key" }, { _, _ -> },
             defaultSource = { settings.queueSource }, localFallbackReady = { settings.ready(TranscribeSource.Local) }))
@@ -323,8 +436,8 @@ class ScreenOffBatch126Test {
 
     @Test fun dailyDiagnosticsAccumulateSplitMidnightAndExportThroughPipeline() {
         val midnight = LocalDate.of(2026, 11, 10).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        TranscribePowerDiagnostics.execution(context, false, midnight)
-        repeat(2) { TranscribePowerDiagnostics.execution(context, true, midnight) }
+        TranscribePowerDiagnostics.execution(context, TranscribePowerDiagnostics.Execution.Expedited, midnight)
+        repeat(2) { TranscribePowerDiagnostics.execution(context, TranscribePowerDiagnostics.Execution.Batched, midnight) }
         TranscribePowerDiagnostics.held(context, midnight - 100, 300)
         TranscribePowerDiagnostics.held(context, midnight, 50)
         val rows = PipelineTimes.dump(context).lines().filter { it.startsWith("转写省电") }

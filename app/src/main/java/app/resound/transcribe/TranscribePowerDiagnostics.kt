@@ -15,9 +15,13 @@ import java.time.ZoneId
 internal object TranscribePowerDiagnostics {
     private const val DAYS = 30
 
-    fun execution(context: Context, batched: Boolean, at: Long = System.currentTimeMillis()) = update(context) { days ->
+    enum class Execution(val key: String) {
+        Expedited("expedited"), Batched("batched"), InProcess("inProcess"), Recovery("recovery")
+    }
+
+    fun execution(context: Context, execution: Execution, at: Long = System.currentTimeMillis()) = update(context) { days ->
         val day = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate().toString()
-        add(days, day, if (batched) "batched" else "expedited", 1)
+        add(days, day, execution.key, 1)
     }
 
     /** 用单调时钟算出的实际持有时间；跨午夜按本地日期拆分。 */
@@ -65,10 +69,10 @@ internal object TranscribePowerDiagnostics {
             val days = read(file)
             days.keys().asSequence().toList().sorted().joinToString("\n") { day ->
                 val row = days.getJSONObject(day)
-                val expedited = row.optLong("expedited")
-                val batched = row.optLong("batched")
+                val executions = Execution.entries.sumOf { row.optLong(it.key) }
                 "转写省电 day=$day localAsrHeldMillis=${row.optLong("heldMillis")} " +
-                    "realtimeExecutions=${expedited + batched} expedited=$expedited batched=$batched"
+                    "realtimeExecutions=$executions " +
+                    Execution.entries.joinToString(" ") { "${it.key}=${row.optLong(it.key)}" }
             }
         }
     }.onFailure {

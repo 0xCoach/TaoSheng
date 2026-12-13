@@ -22,7 +22,7 @@ class PublishedDiscoveryTest {
         val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()))
         val verify = { b: ByteArray, s: ByteArray -> Signature.getInstance("SHA256withECDSA").run { initVerify(key); update(b); verify(s) } }
         val config = OfficialDiscovery(listOf("ms"), { SignedConfig(bytes, sig) }, verify, { null }, {}, null).resolve()
-        assertEquals("https://api.taosheng.app", config.api)
+        assertEquals("https://api.taosheng.cc", config.api)
         assertEquals(true, config.switches["digest"])
     }
 }

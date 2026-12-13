@@ -348,6 +348,18 @@ class ImaPushTest {
         }
     }
 
+    @Test fun incompleteNotebookListWithoutCursorFailsBeforeImporting() = runBlocking {
+        Ima(prefs()).use { f ->
+            f.folders.getValue("0").put("is_end", false)
+
+            val result = f.transport.send(channel, ima, message)
+
+            assertEquals(listOf("list_notebook"), f.calls.map { it.first })
+            val failure = result.exceptionOrNull() as? PushFailure
+            assertEquals("P2-C18A", failure?.responseProblem?.code)
+        }
+    }
+
     @Test fun refreshesAStaleNotebookIdAtMostOnce() = runBlocking {
         Ima(prefs()).use { f ->
             f.transport.send(channel, ima, message).getOrThrow()
@@ -378,6 +390,36 @@ class ImaPushTest {
             assertEquals(listOf("list_note", "list_note", "append_doc"), f.calls.drop(4).map { it.first })
             assertEquals("outside", f.calls.last().second.getString("note_id"))
             assertFalse(f.calls.last().second.has("folder_id"))
+        }
+    }
+
+    /** ima 的笔记列表不是末页时也不带 next_cursor（官方只约定了 is_end）：只查这一页，接着按标题搜，不报格式异常 */
+    @Test fun noteListWithoutNextCursorOnlyChecksThatPage() = runBlocking {
+        Ima(prefs()).use { f ->
+            f.folderNotes["f1" to ""] = JSONObject().put("note_book_list", JSONArray((0 until 20).map {
+                JSONObject().put("note_id", "other-$it").put("title", "每日记忆文档 · 更早的日子 $it")
+            }))
+            f.recent = JSONArray(); f.listEnd = false
+            f.search = JSONArray().put(JSONObject().put("note_book_info", JSONObject().put("note_id", "old").put("title", message.title)))
+            f.transport.send(channel, ima, daily(append = "新增")).getOrThrow()
+            assertEquals(listOf("list_notebook", "list_note", "list_note", "search_note", "append_doc"), f.calls.map { it.first })
+            assertEquals("old", f.calls.last().second.getString("note_id"))
+        }
+    }
+
+    @Test fun noteListWithJsonNullCursorOnlyChecksThatPage() = runBlocking {
+        Ima(prefs()).use { f ->
+            f.folderNotes["f1" to ""] = Ima.page("note_book_list", JSONArray())
+                .put("is_end", false).put("next_cursor", JSONObject.NULL)
+            f.recent.put(JSONObject().put("note_id", "recent").put("title", message.title))
+
+            f.transport.send(channel, ima, daily(append = "新增")).getOrThrow()
+
+            val noteListRequests = f.calls.filter { it.first == "list_note" }.map { it.second }
+            assertEquals(listOf("f1" to "", "" to ""), noteListRequests.map {
+                it.getString("folder_id") to it.getString("cursor")
+            })
+            assertEquals(mapOf("recent" to "新增"), f.notes)
         }
     }
 

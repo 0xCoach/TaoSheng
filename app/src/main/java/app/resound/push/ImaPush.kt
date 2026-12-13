@@ -65,7 +65,7 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
                         if (folder.optInt("folder_type", 0) == 0 && folder.optInt("status", 0) != 1 &&
                             folder.optString("name").trim() == name) folder.requiredId("folder_id") else null
                     }
-                    Page(matches, data.nextCursor())
+                    Page(matches, if (data.optBoolean("is_end")) null else data.requiredId("next_cursor"))
                 }
             }) ids += matches
             val first = ids.firstOrNull() ?: throw PushFailure("ima 里没有叫『$name』的笔记本，请检查名字或先在 ima 里建好")
@@ -110,7 +110,7 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
                         call(PushDocumentApi.ImaList, pageRequest(cursor).put("folder_id", id).put("sort_type", 0)) {
                             val data = it.getJSONObject("data")
                             val noteId = exact(data.rows("note_book_list"), title)
-                            Page(noteId, if (noteId == null) data.nextCursor() else null)
+                            Page(noteId, if (noteId == null) data.nextNoteCursor() else null)
                         }
                     }.firstNotNullOfOrNull { it }
                 }
@@ -173,7 +173,12 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
 
     private fun pageRequest(cursor: String) = JSONObject().put("cursor", cursor).put("limit", 20)
 
-    private fun JSONObject.nextCursor(): String? = if (optBoolean("is_end")) null else requiredId("next_cursor")
+    // list_note 的响应未约定 next_cursor，缺省时结束列表分页。
+    private fun JSONObject.nextNoteCursor(): String? {
+        if (optBoolean("is_end") || isNull("next_cursor")) return null
+        val cursor = opt("next_cursor") as? String ?: throw JSONException("无效的 next_cursor")
+        return cursor.takeIf(String::isNotBlank)
+    }
 
     private fun JSONObject.rows(field: String, alternate: String = field): List<JSONObject> {
         val key = if (optJSONArray(field) == null && !isNull(alternate)) alternate else field

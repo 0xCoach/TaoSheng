@@ -11,16 +11,26 @@ internal class EnvSoundGapExtractor(private val context: Context) {
     private var batch = false
     private var retained: SileroVad? = null
     @Synchronized fun beginBatch() { batch = true }
-    @Synchronized fun endBatch() { batch = false; retained?.close(); retained = null }
+    @Synchronized fun endBatch() {
+        batch = false
+        val vad = retained
+        retained = null
+        vad?.close()
+    }
 
     suspend fun extract(pcm: ShortArray): EnvSoundGaps.Result {
         val coroutine = currentCoroutineContext()
+        return extract(pcm) { coroutine.ensureActive() }
+    }
+
+    // 开关批次在转写协程上，逐帧计算在环境音线程上。持有期间不能被另一线程关闭。
+    @Synchronized private fun extract(pcm: ShortArray, checkActive: () -> Unit): EnvSoundGaps.Result {
         val vad = retained ?: SileroVad(context).also { if (batch) retained = it }
         try {
             vad.reset()
             val collector = EnvSoundGaps.Collector()
             val consume = StreamingVad.FrameConsumer { frame, speech, _ ->
-                coroutine.ensureActive()
+                checkActive()
                 collector.accept(frame.size, speech)
             }
             vad.accept(pcm, consume)

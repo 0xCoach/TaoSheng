@@ -110,6 +110,8 @@ class NightCapture(private val owner: AndroidNight,parent: CoroutineScope): Auto
         catch (e: Throwable) { app.resound.diagnostics.FailureNotes.record("night/signals",e); NightCaptureState.update { it.copy(lastError = e.javaClass.simpleName) } }
     }
     init {
+        // close 可能与进入/结束一夜并发。等所有子协程退出，避免与 reset 重复归还或漏掉刚取得的引用。
+        scope.coroutineContext.job.invokeOnCompletion { releaseModel() }
         context.registerReceiver(receiver,IntentFilter().apply {addAction(Intent.ACTION_SCREEN_OFF);addAction(Intent.ACTION_SCREEN_ON);addAction(Intent.ACTION_USER_PRESENT);addAction(Intent.ACTION_POWER_DISCONNECTED)})
         scope.launch {
             // 上次进程中断：保留已落盘数据，补未知缺口，交给整理；不伪造连续录音。
@@ -308,8 +310,16 @@ class NightCapture(private val owner: AndroidNight,parent: CoroutineScope): Auto
         id?.let {owner.store.finishSession(it,session!!,at)}
         reset();NightWork.run(context)
     }
-    private fun reset() {activeWindow=null;candidates.finish();levels.clear();lastWindow=0L;envelope=null;writes=NightSessionWrites();inference=newInferenceGate();id=null;session=null;processor=null;quietAt=null;if(modelHeld) {owner.model.endNight();modelHeld=false};owner.store.setLive(NightLive(NightState.Waiting,null,null))}
-    override fun close() {sensor.unregisterListener(listener);context.unregisterReceiver(receiver);frames.close();scope.cancel();if(modelHeld) {owner.model.endNight();modelHeld=false}}
+    private fun releaseModel() {
+        if (!modelHeld) return
+        modelHeld = false
+        owner.model.endNight()
+    }
+    private fun reset() {activeWindow=null;candidates.finish();levels.clear();lastWindow=0L;envelope=null;writes=NightSessionWrites();inference=newInferenceGate();id=null;session=null;processor=null;quietAt=null;releaseModel();owner.store.setLive(NightLive(NightState.Waiting,null,null))}
+    override fun close() {
+        try { sensor.unregisterListener(listener); context.unregisterReceiver(receiver); frames.close() }
+        finally { scope.cancel() }
+    }
 }
 
 /** #59：夜里主循环的实时状态，写进“问题记录”，下次一眼看出卡在哪一步 */

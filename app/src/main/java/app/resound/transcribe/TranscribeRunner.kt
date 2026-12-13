@@ -310,7 +310,10 @@ class TranscribeRunner(
             }
             return waitsForNetwork || dao.earliestRetry() != null
         } finally {
-            try { sharedPcm?.clear(); endBatch(); updateProgress(0, 0) } finally { gate.unlock(); if (producedLines) afterRound() }
+            try {
+                try { sharedPcm?.clear() } finally { endBatch() }
+                updateProgress(0, 0)
+            } finally { gate.unlock(); if (producedLines) afterRound() }
         }
     }
     private suspend fun restoreFallback(segment: SegmentEntity, configured: TranscribeSource?): LocalFallback {

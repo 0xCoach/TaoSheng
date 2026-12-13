@@ -83,7 +83,10 @@ object SubscriptionPlan {
     }
     fun completed(s: PushSubscription, values: Map<String, Long>, due: Map<String, Long>, started: Long,
         more: Boolean, summaryOnly: Boolean, reminderOnly: Boolean, now: NowMillis, zone: ZoneProvider): Map<String, Long?> = buildMap {
-        listOf("changeAt", "summaryAt", "batchAt").forEach { key -> if ((values[key] ?: 0) == (due[key] ?: 0)) put(key, null) }
+        if (!reminderOnly) {
+            val covered = if (summaryOnly) listOf("summaryAt", "batchAt") else listOf("changeAt", "summaryAt", "batchAt")
+            for (key in covered) if ((values[key] ?: 0) == (due[key] ?: 0)) put(key, null)
+        }
         if (more) put("batchAt", now.now() + 30_000)
         val trigger = s.trigger
         if (summaryOnly) put("lastSummaryAt", started)

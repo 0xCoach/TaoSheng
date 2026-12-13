@@ -234,6 +234,21 @@ internal class SubscriptionRuntime(
     private fun JSONObject.applyTimes(edits: Map<String, Long?>) {
         edits.forEach { (key, value) -> if (value == null) remove(key) else put(key, value) }
     }
+
+    // 两类续传都沿用首批快照，通知在执行中或续传空档到达时都要更新排期。
+    private fun inFlight(id: Long, due: JSONObject): Boolean =
+        status(id).value.running || due.optBoolean("timedBatch") || due.has(EXTRA_BATCH_AT)
+
+    private fun JSONObject.completeOnChange(content: PushContent, timing: PushTiming.OnChange,
+        original: JSONObject, started: Long) {
+        val key = SubscriptionPlan.contentKey(content)
+        val current = optLong(key)
+        put(SubscriptionPlan.lastKey(content), started)
+        // 只消费首批已到期的排期，用首批开始时间约束仍待处理的变化。
+        if (current in 1L..started && current == original.optLong(key)) remove(key)
+        else if (current > 0) put(key, SubscriptionPlan.onChangeAt(timing, started, current))
+    }
+
     fun configure(channel: PushChannel, fresh: Boolean) {
         if (fresh) queued.remove(channel.id)
         change(channel.id) { j ->
@@ -279,10 +294,8 @@ internal class SubscriptionRuntime(
                 val pending = if (j.has("summaryAt")) j.summaryContents() else emptySet()
                 j.put("summaryContents", JSONArray((pending + requested).map { it.name }))
             }
-            // 续传仍使用首批快照，两批之间的变化也要排到本轮之后。
-            j.applyTimes(SubscriptionPlan.changed(s, summary, j.times(), {
-                status(channel.id).value.running || j.optBoolean("timedBatch")
-            }, NowMillis(now), contents))
+            val active = inFlight(channel.id, j)
+            j.applyTimes(SubscriptionPlan.changed(s, summary, j.times(), { active }, NowMillis(now), contents))
         }
         plan(channel.id)
     }
@@ -292,7 +305,7 @@ internal class SubscriptionRuntime(
         if (enabled.isEmpty()) return
         change(channel.id) { j ->
             val at = now()
-            val running = status(channel.id).value.running
+            val active = inFlight(channel.id, j)
             for (content in enabled) {
                 val timing = SubscriptionRules.timing(channel.subscription, content)
                 val key = if (content == PushContent.Sleep) SLEEP_READY_AT else SubscriptionPlan.contentKey(content)
@@ -301,7 +314,7 @@ internal class SubscriptionRuntime(
                     timing is PushTiming.OnChange -> SubscriptionPlan.onChangeAt(timing, j.optLong(SubscriptionPlan.lastKey(content)), at)
                     else -> continue
                 }
-                if (running || !j.has(key)) j.put(key, maxOf(next, if (running) at + 1 else at))
+                if (active || !j.has(key)) j.put(key, maxOf(next, if (active) at + 1 else at))
             }
         }
         plan(channel.id)
@@ -384,6 +397,7 @@ internal class SubscriptionRuntime(
         }
     }
     private fun plan(id: Long, continuation: Boolean = false) {
+        // 续传空档也要提交任务。只有执行中的任务会在退出时统一排期。
         if (channelById(id)?.enabled != true || status(id).value.running) return
         deadline(id)?.let { at ->
             if (!continuation && queued[id]?.let { it <= at } == true) return
@@ -735,7 +749,7 @@ internal class SubscriptionRuntime(
                 if (!dayFinal) {
                     change(id) { j ->
                         j.applyTimes(SubscriptionPlan.completed(s, j.times(), due.times(), started, more, summaryOnly, reminderOnly, NowMillis(now)) { zone().id })
-                        if (more) j.put("summaryBatch", summaryOnly) else j.remove("summaryBatch")
+                        if (more) j.put("summaryBatch", summaryOnly) else if (!reminderOnly) j.remove("summaryBatch")
                     }
                     reminderSchedule(channel, reminderData)
                 }
@@ -875,14 +889,11 @@ internal class SubscriptionRuntime(
                 }
                 val key = SubscriptionPlan.contentKey(content)
                 val timing = SubscriptionRules.timing(channel.subscription, content)
-                val deadline = original.optLong(key)
                 val current = j.optLong(key)
                 if (timing is PushTiming.OnChange) {
-                    j.put(SubscriptionPlan.lastKey(content), started)
-                    if (current == deadline && current in 1..started) j.remove(key)
-                    else if (current > 0) j.put(key, SubscriptionPlan.onChangeAt(timing, started, current))
+                    j.completeOnChange(content, timing, original, started)
                 }
-                if (timing is PushTiming.Today && current == deadline && current in 1..started)
+                if (timing is PushTiming.Today && current == original.optLong(key) && current in 1..started)
                     j.put(key, SubscriptionPlan.next(timing, maxOf(started, now()), zone().id))
             }
         }
@@ -964,18 +975,14 @@ internal class SubscriptionRuntime(
         change(id) { j ->
             j.remove("batchAt"); j.remove("timedBatch"); j.remove("batchContents")
             for (content in SubscriptionPlan.timedContents.intersect(selected.toSet())) {
-                val key = SubscriptionPlan.contentKey(content)
                 val t = SubscriptionRules.timing(s, content) ?: continue
-                val deadline = originalDue.optLong(key)
-                j.put(SubscriptionPlan.lastKey(content), at)
                 when (t) {
-                    is PushTiming.OnChange -> {
-                        val current = j.optLong(key)
-                        if (current in 1L..at && current == deadline) j.remove(key)
-                        else if (current > 0) j.put(key, SubscriptionPlan.onChangeAt(t, at, current))
-                    }
+                    is PushTiming.OnChange -> j.completeOnChange(content, t, originalDue, at)
                     else -> {
+                        val key = SubscriptionPlan.contentKey(content)
+                        val deadline = originalDue.optLong(key)
                         val future = j.optLong(key)
+                        j.put(SubscriptionPlan.lastKey(content), at)
                         val manualCovered = manual && t is PushTiming.Yesterday && future > at &&
                             day(future, localZone) == day(at, localZone)
                         if (deadline > 0 && future == deadline || manualCovered) {

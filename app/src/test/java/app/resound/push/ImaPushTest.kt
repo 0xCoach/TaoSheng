@@ -348,6 +348,18 @@ class ImaPushTest {
         }
     }
 
+    @Test fun incompleteNotebookListWithoutCursorFailsBeforeImporting() = runBlocking {
+        Ima(prefs()).use { f ->
+            f.folders.getValue("0").put("is_end", false)
+
+            val result = f.transport.send(channel, ima, message)
+
+            assertEquals(listOf("list_notebook"), f.calls.map { it.first })
+            val failure = result.exceptionOrNull() as? PushFailure
+            assertEquals("P2-C18A", failure?.responseProblem?.code)
+        }
+    }
+
     @Test fun refreshesAStaleNotebookIdAtMostOnce() = runBlocking {
         Ima(prefs()).use { f ->
             f.transport.send(channel, ima, message).getOrThrow()
@@ -392,6 +404,22 @@ class ImaPushTest {
             f.transport.send(channel, ima, daily(append = "新增")).getOrThrow()
             assertEquals(listOf("list_notebook", "list_note", "list_note", "search_note", "append_doc"), f.calls.map { it.first })
             assertEquals("old", f.calls.last().second.getString("note_id"))
+        }
+    }
+
+    @Test fun noteListWithJsonNullCursorOnlyChecksThatPage() = runBlocking {
+        Ima(prefs()).use { f ->
+            f.folderNotes["f1" to ""] = Ima.page("note_book_list", JSONArray())
+                .put("is_end", false).put("next_cursor", JSONObject.NULL)
+            f.recent.put(JSONObject().put("note_id", "recent").put("title", message.title))
+
+            f.transport.send(channel, ima, daily(append = "新增")).getOrThrow()
+
+            val noteListRequests = f.calls.filter { it.first == "list_note" }.map { it.second }
+            assertEquals(listOf("f1" to "", "" to ""), noteListRequests.map {
+                it.getString("folder_id") to it.getString("cursor")
+            })
+            assertEquals(mapOf("recent" to "新增"), f.notes)
         }
     }
 

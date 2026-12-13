@@ -279,7 +279,10 @@ internal class SubscriptionRuntime(
                 val pending = if (j.has("summaryAt")) j.summaryContents() else emptySet()
                 j.put("summaryContents", JSONArray((pending + requested).map { it.name }))
             }
-            j.applyTimes(SubscriptionPlan.changed(s, summary, j.times(), { status(channel.id).value.running }, NowMillis(now), contents))
+            // 续传仍使用首批快照，两批之间的变化也要排到本轮之后。
+            j.applyTimes(SubscriptionPlan.changed(s, summary, j.times(), {
+                status(channel.id).value.running || j.optBoolean("timedBatch")
+            }, NowMillis(now), contents))
         }
         plan(channel.id)
     }

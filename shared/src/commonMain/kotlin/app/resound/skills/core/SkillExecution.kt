@@ -60,7 +60,8 @@ class SkillExecution(
         running(id, true)
         var sourceEvents = emptyList<app.resound.digest.core.MemoryEventData>()
         var tokens = 0L; var retryable = false; var gateDiscarded = 0
-        try {
+        var completedFingerprint: String? = null
+        val runAttempt = try {
             // 每周回顾实际是内置 weekly 技能；通过共用入口覆盖自动、手动和试跑。
             if (id == "weekly") { beforeWeeklyReview(); started = now() }
             val result = try {
@@ -109,7 +110,6 @@ class SkillExecution(
                                 }
                             }
                             val output = requireNotNull(parsed)
-                            fingerprint?.let { fingerprints.remember(id, date, it) }
                             val cards = mutableListOf<SkillCard>()
                             var skippedReason = output.reason
                             val rows = output.rows.map { if (skill.gate == null) it else SkillCardTiming.complete(it, source.lines, source.events) }.filter { row ->
@@ -149,6 +149,7 @@ class SkillExecution(
                                     }
                                 }
                             }
+                            completedFingerprint = fingerprint
                             if (cards.isEmpty()) SkillRunResult.Nothing(skippedReason) else SkillRunResult.Cards(cards)
                         }
                     }
@@ -179,6 +180,9 @@ class SkillExecution(
             withContext(NonCancellable) { record(id, date, started, kind, SkillRunResult.Failed(if (background) "系统暂停，等待后台重试" else "运行已中断"), tokens, true, gateDiscarded) }
             throw e
         } finally { running(id, false) }
+        // 卡片和运行记录都处理完，才更新上次成功运行的资料。
+        completedFingerprint?.let { fingerprints.remember(id, date, it) }
+        runAttempt
     }
     private suspend fun record(id: String, date: LocalDate, at: Long, kind: String, result: SkillRunResult, tokens: Long, retryable: Boolean, gateDiscarded: Int = 0) {
         val text = SkillRunRules.resultText(result,gateDiscarded)

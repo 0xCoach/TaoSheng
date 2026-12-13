@@ -124,13 +124,16 @@ class ScreenOffBatch126Test {
             assertEquals(listOf(TranscribeSource.Custom), calls)
             val pending = dao.segment(1)
             assertEquals("Pending", pending.status)
+            assertEquals(0, pending.attempts)
+            assertEquals(1000L, pending.sentMillis)
             assertNull(pending.nextRetryAt)
             assertEquals(listOf(AsrError.Protocol.name), dao.recentAttempts().map { it.errorType })
 
             val batch = waitingBatch()
             ShadowSystemClock.advanceBy(Duration.ofMinutes(10))
             assertEquals(ListenableWorker.Result.success(), runWorker(app, batch))
-            assertEquals(1, calls.count { it == TranscribeSource.Local })
+            assertEquals(listOf(TranscribeSource.Custom, TranscribeSource.Local), calls)
+            assertEquals(1000L, dao.segment(1).sentMillis)
             assertEquals("Done", dao.segment(1).status)
             assertEquals("已转写", dao.linesForRedo(1).single().text)
         }

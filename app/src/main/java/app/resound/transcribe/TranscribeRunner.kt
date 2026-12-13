@@ -9,6 +9,20 @@ import java.time.LocalDate
 
 private const val WAITING_FOR_LOCAL_FALLBACK = "等待攒批后在本机转写"
 
+private val SegmentEntity.waitingForLocalFallback: Boolean
+    get() = status == "Pending" && error?.substringBefore('|') == WAITING_FOR_LOCAL_FALLBACK
+
+/** 与云端失败记录一起保存。默认来源可能在两轮之间改变，提示仍应指向出错的服务。 */
+private data class LocalFallback(val source: TranscribeSource?, val failure: AsrException) {
+    fun marker() = "$WAITING_FOR_LOCAL_FALLBACK|${source?.name}|${failure.type.name}|${failure.detail}"
+
+    val reason get() = failure.detail.takeIf { it != failure.type.human } ?: when (failure.type) {
+        AsrError.Server -> "服务暂时不可用"
+        AsrError.Timeout -> "转写超时"
+        else -> failure.type.human
+    }
+}
+
 /** 一个进程只有一个实例；周期、手动与密钥测试共用同一把锁。 */
 class TranscribeRunner(
     private val dao: TranscribeDao,
@@ -72,13 +86,14 @@ class TranscribeRunner(
             if (retryLocalFailures) dao.retryLocalFailures(now(), queueSource?.name)
             cleanupImportedAudio(dao, now())
             val started = now()
-            if (!ready() && dao.candidates(now()).none { it.asrSource != null }) { updateState(started, "转写未就绪，请配置服务或下载本地模型"); return false }
-            updateState(started, null)
-            fun sourceOf(segment: SegmentEntity) = segment.asrSource?.let(TranscribeSource::valueOf) ?: queueSource
             val queued = dao.candidates(now())
+            if (!ready() && queued.none { it.asrSource != null || it.waitingForLocalFallback }) { updateState(started, "转写未就绪，请配置服务或下载本地模型"); return false }
+            updateState(started, null)
+            fun configuredSource(segment: SegmentEntity) = segment.asrSource?.let(TranscribeSource::valueOf) ?: queueSource
+            fun sourceOf(segment: SegmentEntity) =
+                if (segment.waitingForLocalFallback) TranscribeSource.Local else configuredSource(segment)
             val candidates = if (deferLocal == null) queued else queued.filterNot {
-                val waiting = sourceOf(it)?.canRunOffline == true ||
-                    (it.status == "Pending" && it.error == WAITING_FOR_LOCAL_FALLBACK)
+                val waiting = sourceOf(it)?.canRunOffline == true
                 if (waiting) deferLocal.needsBatch = true
                 waiting
             }
@@ -91,17 +106,21 @@ class TranscribeRunner(
             suspend fun process(candidate: SegmentEntity): RoundDecision {
                 currentCoroutineContext().ensureActive()
                 val selected = sourceOf(candidate)
-                if (selected?.canRunOffline == true && localResume?.deferred(candidate.id) == true) return RoundDecision.Continue
-                if (selected != null && !sourceReady(selected)) { updateState(started, "指定转写方式未就绪"); return RoundDecision.Continue }
-                if (selected == null && !ready()) return RoundDecision.Continue
-                val credential = try { if (selected != null) sourceKey(selected) else key() }
-                catch (_: Exception) { updateState(started, "密钥安全读取失败，请重新填写"); return RoundDecision.Continue }
-                if (!(selected?.let(sourceNetwork) ?: networkAllowed())) {
-                    updateState(started, "等待不计流量网络")
-                    return if (hasOfficial) RoundDecision.WaitNetwork else RoundDecision.Retry
+                val deferred = if (candidate.waitingForLocalFallback) restoreFallback(candidate, configuredSource(candidate)) else null
+                val credential = if (deferred != null) "" else {
+                    if (selected?.canRunOffline == true && localResume?.deferred(candidate.id) == true) return RoundDecision.Continue
+                    if (selected != null && !sourceReady(selected)) { updateState(started, "指定转写方式未就绪"); return RoundDecision.Continue }
+                    if (selected == null && !ready()) return RoundDecision.Continue
+                    val value = try { if (selected != null) sourceKey(selected) else key() }
+                    catch (_: Exception) { updateState(started, "密钥安全读取失败，请重新填写"); return RoundDecision.Continue }
+                    if (!(selected?.let(sourceNetwork) ?: networkAllowed())) {
+                        updateState(started, "等待不计流量网络")
+                        return if (hasOfficial) RoundDecision.WaitNetwork else RoundDecision.Retry
+                    }
+                    // 清除/更换密钥后不继续使用本轮旧密钥。
+                    if (runCatching { identity() }.getOrDefault("") != configuration) return RoundDecision.Stop
+                    value
                 }
-                // 清除/更换密钥后不继续使用本轮旧密钥。
-                if (runCatching { identity() }.getOrDefault("") != configuration) return RoundDecision.Stop
                 // 清理任务或本轮前一段的声纹收尾可能已删除过期导入音频，不能上传旧快照。
                 // 缺失文件也走统一失败落库，避免永久留在队列。
                 val running = candidate.copy(status = "Running", attempts = candidate.attempts + 1, nextRetryAt = null, error = null)
@@ -113,7 +132,7 @@ class TranscribeRunner(
                 var error: AsrError? = null
                 var logId: String? = null
                 var primaryAttemptRecorded = false
-                var usedLocal = selected == TranscribeSource.Local
+                var usedLocal = selected == TranscribeSource.Local && deferred == null
                 // 重做失败移交队列时沿用原请求编号，服务端可识别同一笔扣点。
                 val redoRequestId = candidate.logId?.takeIf { selected == TranscribeSource.OfficialCloud && candidate.redoPending }
                 try {
@@ -140,8 +159,18 @@ class TranscribeRunner(
                     }
                     suspend fun recognize() = if (selected != null && provider is SourceAsrProvider)
                         provider.recognize(selected, audio, credential, ::reserve) else provider.recognize(audio, credential, ::reserve)
-                    var fellBack: AsrException? = null
-                    val primary = try { when (selected) {
+                    var fellBack = deferred
+                    suspend fun recognizeFallback(fallback: LocalFallback): AsrResult {
+                        primaryAttemptRecorded = true
+                        reserved = 0
+                        if (provider !is SourceAsrProvider || (deferred != null && !localFallbackReady())) throw fallback.failure
+                        return try {
+                            heavy.withLock { provider.recognize(TranscribeSource.Local, audio, "") {} }
+                                .also { primaryAttemptRecorded = false }
+                        } catch (e: CancellationException) { throw e }
+                        catch (_: Exception) { throw fallback.failure }
+                    }
+                    val primary = if (deferred != null) recognizeFallback(deferred) else try { when (selected) {
                         TranscribeSource.Local -> heavy.withLock { recognize() }
                         TranscribeSource.OfficialCloud -> {
                             val scope = "segment:${candidate.id}:${candidate.startAt}:${candidate.endAt}"
@@ -154,9 +183,9 @@ class TranscribeRunner(
                         }
                         else -> recognize()
                     } } catch (cloudError: AsrException) {
-                        val routed = provider as? SourceAsrProvider
-                        if (routed == null || !TranscribePolicy.shouldFallBackToLocal(selected, candidate.redoPending, cloudError.type, running.attempts)
+                        if (selected == null || provider !is SourceAsrProvider || !TranscribePolicy.shouldFallBackToLocal(selected, candidate.redoPending, cloudError.type, running.attempts)
                             || !localFallbackReady()) throw cloudError
+                        val fallback = LocalFallback(selected, cloudError)
                         val attempt = AsrAttemptEntity(segmentId = candidate.id, at = began, result = "Failed", errorType = cloudError.type.name,
                             elapsedMillis = (now() - began).coerceAtLeast(0), sentMillis = reserved, logId = TranscribePolicy.safeLogId(cloudError.logId, credential))
                         if (deferLocal != null) {
@@ -166,7 +195,7 @@ class TranscribeRunner(
                                     dao.attempt(attempt)
                                     dao.findSegment(candidate.id)?.let { current ->
                                         dao.update(current.copy(status = "Pending", attempts = candidate.attempts,
-                                            error = WAITING_FOR_LOCAL_FALLBACK, logId = attempt.logId))
+                                            error = fallback.marker(), logId = attempt.logId))
                                     }
                                 }
                                 primaryAttemptRecorded = true
@@ -177,12 +206,8 @@ class TranscribeRunner(
                         }
                         // 先记下云端这次失败，再交给本机；本机也失败时仍按云端的错误走重试。
                         dao.attempt(attempt)
-                        reserved = 0
-                        primaryAttemptRecorded = true
-                        fellBack = cloudError
-                        try { heavy.withLock { routed.recognize(TranscribeSource.Local, audio, "") {} }.also { primaryAttemptRecorded = false } }
-                        catch (local: CancellationException) { throw local }
-                        catch (_: Exception) { throw cloudError }
+                        fellBack = fallback
+                        recognizeFallback(fallback)
                     }
                     val primaryElapsed = (now() - began).coerceAtLeast(0)
                     if (selected != TranscribeSource.OfficialCloud && fellBack == null) withContext(NonCancellable) { dao.recordTokens(today(), primary.inputTokens, primary.outputTokens) }
@@ -206,8 +231,7 @@ class TranscribeRunner(
                         if (current.redoPending) dao.completeRedo(completed, lines, now()) else dao.complete(completed, lines)
                         if (usedLocal || selected == TranscribeSource.OfficialCloud) localResume?.success(candidate.id)
                         if (lines.isNotEmpty()) producedLines = true }
-                    fellBack?.let { cloudError -> selected?.let { onLocalFallback(it, cloudError.detail?.takeIf { d -> d != cloudError.type.human } ?: when (cloudError.type) {
-                        AsrError.Server -> "服务暂时不可用"; AsrError.Timeout -> "转写超时"; else -> cloudError.type.human }) } }
+                    fellBack?.let { fallback -> fallback.source?.let { onLocalFallback(it, fallback.reason) } }
                 } catch (e: Exception) {
                     error = when (e) {
                         is CancellationException -> AsrError.Interrupted
@@ -278,6 +302,17 @@ class TranscribeRunner(
             try { sharedPcm?.clear(); endBatch(); updateProgress(0, 0) } finally { gate.unlock(); if (producedLines) afterRound() }
         }
     }
+    private suspend fun restoreFallback(segment: SegmentEntity, configured: TranscribeSource?): LocalFallback {
+        val fields = checkNotNull(segment.error).split('|', limit = 4)
+        val source = TranscribeSource.entries.find { it.name == fields.getOrNull(1) } ?: configured
+        // 旧版只写等待标记，按片段找同一事务写入的失败记录，不受全局最近记录条数限制。
+        val errorName = fields.getOrNull(2) ?: dao.lastAttemptError(segment.id)
+        val type = AsrError.entries.find { it.name == errorName }
+        val failure = if (type == null) AsrException(AsrError.Protocol, segment.logId, "云端转写失败")
+            else AsrException(type, segment.logId, fields.getOrNull(3) ?: type.human)
+        return LocalFallback(source, failure)
+    }
+
     private enum class RoundDecision { Continue, Stop, Retry, WaitNetwork }
 
     private data class FallbackTranscript(val response: AsrResult, val logId: String?)

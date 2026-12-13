@@ -6,9 +6,11 @@ import android.content.Context
 import androidx.room.Room
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import app.resound.data.CaptureDatabase
+import app.resound.data.AsrAttemptEntity
 import app.resound.data.SegmentEntity
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -102,6 +104,86 @@ class LocalFallbackTest {
         assertEquals("千问接口返回错误（CLIENT_ERROR）", dao.segment(id).error)
         assertEquals(3000L, dao.recentAttempts().single().sentMillis)
         assertTrue(notices.isEmpty())
+    }
+
+    @Test fun removedModelRestoresCloudBackoffAndAllowsRetryWhenDue() = runBlocking {
+        val id = insert(attempts = 1)
+        cloud = { throw AsrException(AsrError.Timeout) }
+        withContext(DeferLocalAsr()) { runner().run() }
+        assertEquals(1, dao.segment(id).attempts)
+
+        val withoutModel = runner(localReady = false)
+        assertTrue(withoutModel.run())
+        val failed = dao.segment(id)
+        assertEquals("Failed", failed.status)
+        assertEquals(AsrError.Timeout.human, failed.error)
+        assertEquals(2, failed.attempts)
+        assertEquals(clock + 120_000L, failed.nextRetryAt)
+        assertEquals(listOf(TranscribeSource.Custom), calls)
+        assertEquals(3000L, failed.sentMillis)
+
+        clock = failed.nextRetryAt!!
+        cloud = { AsrResult(listOf(AsrSentence(0, 1000, "已恢复", null)), 3000, null) }
+        assertFalse(withoutModel.run())
+        assertEquals(listOf(TranscribeSource.Custom, TranscribeSource.Custom), calls)
+        assertEquals("Done", dao.segment(id).status)
+        assertEquals(3, dao.segment(id).attempts)
+        assertEquals(6000L, dao.segment(id).sentMillis)
+        assertTrue(notices.isEmpty())
+    }
+
+    @Test fun deferredLocalFailureKeepsOriginalCloudErrorAndCountsOnce() = runBlocking {
+        val id = insert()
+        cloud = { throw AsrException(AsrError.Protocol, logId = "trace1", detail = "响应缺少文字") }
+        local = { throw AsrException(AsrError.LocalEngine) }
+        withContext(DeferLocalAsr()) { runner().run() }
+        assertFalse(runner().run())
+        val failed = dao.segment(id)
+        assertEquals(listOf(TranscribeSource.Custom, TranscribeSource.Local), calls)
+        assertEquals("Failed", failed.status)
+        assertEquals("响应缺少文字", failed.error)
+        assertEquals("trace1", failed.logId)
+        assertEquals(1, failed.attempts)
+        assertNull(failed.nextRetryAt)
+        assertEquals(3000L, failed.sentMillis)
+        assertEquals(AsrError.Protocol.name, dao.recentAttempts().single().errorType)
+        assertTrue(notices.isEmpty())
+    }
+
+    @Test fun legacyWaitingMarkerRecoversTimeoutBeyondRecentHistory() = runBlocking {
+        val id = insert(attempts = 1)
+        dao.update(dao.segment(id).copy(error = "等待攒批后在本机转写", sentMillis = 3000))
+        val attempt = AsrAttemptEntity(segmentId = id, at = clock, result = "Failed",
+            errorType = AsrError.Timeout.name, elapsedMillis = 100, sentMillis = 3000, logId = null)
+        dao.attempt(attempt)
+        repeat(20) { dao.attempt(attempt.copy(segmentId = null, errorType = AsrError.Protocol.name)) }
+        local = { throw AsrException(AsrError.LocalEngine) }
+        assertTrue(runner().run())
+        val failed = dao.segment(id)
+        assertEquals(listOf(TranscribeSource.Local), calls)
+        assertEquals(AsrError.Timeout.human, failed.error)
+        assertEquals(2, failed.attempts)
+        assertEquals(clock + 120_000L, failed.nextRetryAt)
+        assertEquals(3000L, failed.sentMillis)
+    }
+
+    @Test fun deferredFallbackNeedsNeitherCloudReadinessNorNetworkAndPreservesNotice() = runBlocking {
+        val id = insert()
+        cloud = { throw AsrException(AsrError.Auth, detail = "鉴权失败，请检查密钥") }
+        withContext(DeferLocalAsr()) {
+            runner().run()
+            runner().run()
+        }
+        assertEquals(listOf(TranscribeSource.Custom), calls)
+        assertTrue(notices.isEmpty())
+        val offline = TranscribeRunner(dao, provider, { error("无需凭据") }, { _, _ -> },
+            ready = { false }, networkAllowed = { false }, defaultSource = { TranscribeSource.Doubao },
+            localFallbackReady = { true }, onLocalFallback = { source, reason -> notices += source to reason })
+        assertFalse(offline.run())
+        assertEquals(listOf(TranscribeSource.Custom, TranscribeSource.Local), calls)
+        assertEquals(1, dao.segment(id).attempts)
+        assertEquals(listOf(3000L, 0L), dao.recentAttempts().reversed().map { it.sentMillis })
+        assertEquals(listOf(TranscribeSource.Custom to "鉴权失败，请检查密钥"), notices)
     }
 
     @Test fun networkLossWaitsInsteadOfFallingBack() = runBlocking {

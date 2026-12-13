@@ -295,5 +295,7 @@ abstract class TranscribeDao {
         addTokens(day, (input ?: 0).coerceAtLeast(0), (output ?: 0).coerceAtLeast(0))
     }
     @Insert abstract suspend fun attempt(row: AsrAttemptEntity)
+    @Query("SELECT errorType FROM asr_attempts WHERE segmentId = :segmentId ORDER BY id DESC LIMIT 1")
+    abstract suspend fun lastAttemptError(segmentId: Long): String?
     @Query("SELECT * FROM asr_attempts ORDER BY id DESC LIMIT 20") abstract suspend fun recentAttempts(): List<AsrAttemptEntity>
 }

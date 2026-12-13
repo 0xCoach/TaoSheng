@@ -12,7 +12,9 @@ import androidx.core.app.NotificationCompat
 import androidx.work.*
 import app.resound.ResoundApp
 import app.resound.diagnostics.FailureNotes
+import app.resound.scheduling.PipelineOffer
 import app.resound.scheduling.PipelineModes
+import app.resound.transcribe.TranscribePowerDiagnostics.Execution
 import app.resound.scheduling.PipelineRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -21,7 +23,7 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
-internal class DeferLocalAsr : AbstractCoroutineContextElement(Key) {
+internal class DeferLocalAsr(val takeMore: (() -> Boolean)? = null) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<DeferLocalAsr>
     @Volatile var needsBatch = false
 }
@@ -53,14 +55,17 @@ class TranscribeWork(context: Context, params: WorkerParameters) : CoroutineWork
         val deferLocal = if (mode == MODE_REALTIME && !batched &&
             !app.getSystemService(PowerManager::class.java).isInteractive &&
             !app.getSystemService(BatteryManager::class.java).isCharging) DeferLocalAsr() else null
-        var batchEnqueued = true
-        val result = try {
-            withContext(DigestRetryConsent(id.toString()) + (deferLocal ?: EmptyCoroutineContext)) {
+        val retry = app.withDeferredBatch(deferLocal) {
+            withContext(DigestRetryConsent(id.toString())) {
                 app.pipelineScheduler.offer(source, mode, periodic,
                     manual = request.manual,
                     prepare = {
                         if (mode == MODE_REALTIME) {
-                            TranscribePowerDiagnostics.execution(app, batched)
+                            TranscribePowerDiagnostics.execution(app, when {
+                                batched -> Execution.Batched
+                                RECOVERY in tags -> Execution.Recovery
+                                else -> Execution.Expedited
+                            })
                             BackgroundTranscribeDiagnostics.delayed(applicationContext, inputData)
                             null
                         } else {
@@ -70,17 +75,8 @@ class TranscribeWork(context: Context, params: WorkerParameters) : CoroutineWork
                         }
                     })
             }
-        } finally {
-            // 已留在队列的本机段需要后继，即使本轮被系统取消或还有云端请求要重试。
-            if (deferLocal?.needsBatch == true) withContext(NonCancellable + Dispatchers.IO) {
-                try { app.transcribeScheduler.enqueueDeferredBatch() }
-                catch (e: Exception) {
-                    FailureNotes.record("transcribe/延后本机转写入队", e)
-                    batchEnqueued = false
-                }
-            }
         }
-        return if (result.retry || !batchEnqueued) Result.retry() else Result.success()
+        return if (retry) Result.retry() else Result.success()
     }
 
     companion object {
@@ -98,6 +94,7 @@ class TranscribeWork(context: Context, params: WorkerParameters) : CoroutineWork
         internal fun isPeriodic(mode: String, guard: Boolean) = PipelineModes.periodic(mode, guard)
         const val MODE = "mode"
         const val MODE_REALTIME = PipelineModes.REALTIME
+        internal const val RECOVERY = "transcribe-early-recovery"
         internal const val BATCHED = "earlyBatched"
         const val MODE_TRANSCRIBE = PipelineModes.TRANSCRIBE
         const val MODE_DIGEST = PipelineModes.DIGEST
@@ -106,4 +103,24 @@ class TranscribeWork(context: Context, params: WorkerParameters) : CoroutineWork
         const val MODE_TIMED = PipelineModes.TIMED
         internal const val MODE_AUTO = PipelineModes.AUTO
     }
+}
+
+/** 两种实时入口共用延后标记和收尾，即使取消或云端需要重试也要安排本机批次。 */
+internal suspend fun ResoundApp.withDeferredBatch(
+    deferLocal: DeferLocalAsr?,
+    offer: suspend () -> PipelineOffer,
+): Boolean {
+    var batchEnqueued = true
+    val result = try {
+        withContext(deferLocal ?: EmptyCoroutineContext) { offer() }
+    } finally {
+        if (deferLocal?.needsBatch == true) withContext(NonCancellable + Dispatchers.IO) {
+            try { transcribeScheduler.enqueueDeferredBatch() }
+            catch (e: Exception) {
+                FailureNotes.record("transcribe/延后本机转写入队", e)
+                batchEnqueued = false
+            }
+        }
+    }
+    return result.retry || !batchEnqueued
 }

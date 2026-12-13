@@ -5,17 +5,26 @@ import android.os.PowerManager
 import android.os.BatteryManager
 import androidx.work.*
 import app.resound.PipelineProgress
+import app.resound.ResoundApp
 import app.resound.capture.CaptureTuning
+import app.resound.capture.CaptureService
 import app.resound.diagnostics.FailureNotes
 import app.resound.digest.*
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-class TranscribeScheduler(private val context: Context, private val settings: TranscribeSettings) {
+class TranscribeScheduler(
+    private val context: Context,
+    private val settings: TranscribeSettings,
+    private val captureAlive: () -> Boolean = { CaptureService.alive },
+) {
     private val manager get() = WorkManager.getInstance(context)
     /** 整理要调大模型，只要求联网（与转写的 WiFi 设置无关） */
     private fun digestConstraints() = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
@@ -112,28 +121,57 @@ class TranscribeScheduler(private val context: Context, private val settings: Tr
     /** 设置/系统时钟改变后重新调度；进程启动和闹钟接续不取消已触发的任务。 */
     fun timingChanged() { manager.cancelAllWorkByTag(TIMED_TAG); scheduleDigest() }
     /** 每存好一段录音调用。可能在本机推理的队列锁屏未充电时攒批，低电或偏热时交给周期兜底。 */
-    suspend fun segmentSaved(pendingMillis: Long) = earlyMutex.withLock {
-        if (!queueReady || !EarlyTranscribe.deviceAllows(context, realtime, pendingMillis)) return@withLock
-        enqueueEarly(EarlyTranscribe.shouldBatch(
-            context.getSystemService(PowerManager::class.java).isInteractive,
-            context.getSystemService(BatteryManager::class.java).isCharging,
-            mayRunLocally = advanced?.queueCanRunOffline == true))
+    suspend fun segmentSaved(pendingMillis: Long, topicPending: Boolean = false) = earlyMutex.withLock {
+        if (!topicPending && (!queueReady || !EarlyTranscribe.deviceAllows(context, realtime, pendingMillis))) return@withLock
+        val interactive = context.getSystemService(PowerManager::class.java).isInteractive
+        val charging = context.getSystemService(BatteryManager::class.java).isCharging
+        val local = advanced?.queueCanRunOffline == true
+        when {
+            !interactive && !charging && !local && realtime && queueReady -> {
+                if (captureAlive() && waitingReason() == null) cloudSaves.trySend(Unit)
+                else enqueueEarly(Early.Recovery)
+            }
+            // 专题即使关闭实时转写也优先处理。
+            topicPending -> runNow()
+            EarlyTranscribe.shouldBatch(interactive, charging, local) -> enqueueEarly(Early.Batch)
+            else -> enqueueEarly(Early.Immediate)
+        }
+    }
+
+    // 片段已在 Room，只合并通知。最后一次检查之后到达的信号由外层循环接住。
+    private val cloudSaves by lazy {
+        val app = context as ResoundApp
+        val saves = Channel<Unit>(Channel.CONFLATED)
+        app.scope.launch {
+            for (signal in saves) {
+                try {
+                    val retry = app.pipelineScheduler.screenOffRealtime {
+                        realtime && advanced?.queueCanRunOffline == false && saves.tryReceive().isSuccess
+                    }
+                    if (retry) earlyMutex.withLock { enqueueEarly(Early.Retry) }
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    // 单轮异常不能结束后续消费。待转和中断片段仍由周期任务接手。
+                    FailureNotes.record("transcribe/进程内实时转写", e)
+                }
+            }
+        }
+        saves
     }
 
     // 单独排队，云端任务退避时也能按时开始本机批次。
     internal suspend fun enqueueDeferredBatch() = earlyMutex.withLock {
-        enqueueEarly(batch = true, name = BATCH_TAG)
+        enqueueEarly(Early.Batch, name = BATCH_TAG)
     }
 
-    private fun enqueueEarly(batch: Boolean, name: String = EARLY_WORK) {
+    private fun enqueueEarly(kind: Early, name: String = kind.workName) {
         val infos = manager.getWorkInfosForUniqueWork(name).get()
+        // 正在跑时补一轮覆盖快照后的新段。已有等待批次或补偿任务时直接并入。
+        if (kind.mergeTag != null && infos.any { kind.mergeTag in it.tags &&
+                it.state in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED) }) return
         val running = infos.any { it.state == WorkInfo.State.RUNNING }
-        val waitingBatch = infos.any { BATCH_TAG in it.tags &&
-            it.state in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED) }
-        // 正在跑时仍补一轮，但已有等待批次就合并进去，避免每段追加一个空批次。
-        val append = running && !(batch && waitingBatch)
-        manager.enqueueUniqueWork(name, if (append) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
-            earlyRequest(constraints(), batch)).result.get()
+        manager.enqueueUniqueWork(name, if (running) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
+            earlyRequest(constraints(), kind)).result.get()
     }
 
     /** 由录音服务的亮屏/接电广播调用；不创建空任务，也不取消当前正在推理的一轮。 */
@@ -158,17 +196,26 @@ class TranscribeScheduler(private val context: Context, private val settings: Tr
         private val immediateLock = Any()
         private val earlyMutex = Mutex()
         internal const val BATCH_TAG = "transcribe-early-batch"
-        internal fun earlyRequest(constraints: Constraints, batch: Boolean = false,
+        internal enum class Early(val workName: String, val mergeTag: String? = null) {
+            Immediate(EARLY_WORK), Batch(EARLY_WORK, BATCH_TAG),
+            Recovery(TranscribeWork.RECOVERY, TranscribeWork.RECOVERY),
+            Retry(TranscribeWork.RECOVERY, TranscribeWork.RECOVERY)
+        }
+
+        internal fun earlyRequest(constraints: Constraints, kind: Early = Early.Immediate,
                                   id: java.util.UUID? = null): OneTimeWorkRequest =
             OneTimeWorkRequestBuilder<TranscribeWork>().setConstraints(constraints).addTag(TAG)
                 .setInputData(Data.Builder().putAll(BackgroundTranscribeDiagnostics.input())
-                    .putBoolean(TranscribeWork.BATCHED, batch).build())
+                    .putBoolean(TranscribeWork.BATCHED, kind == Early.Batch).build())
                 .apply {
                     if (id != null) setId(id)
-                    if (batch) {
-                        addTag(BATCH_TAG)
-                        setInitialDelay(CaptureTuning.BATCH_DELAY_MS, TimeUnit.MILLISECONDS)
-                    } else setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                    kind.mergeTag?.let { addTag(it) }
+                    when (kind) {
+                        Early.Immediate -> setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                        Early.Batch -> setInitialDelay(CaptureTuning.BATCH_DELAY_MS, TimeUnit.MILLISECONDS)
+                        Early.Recovery -> Unit
+                        Early.Retry -> setInitialDelay(30, TimeUnit.SECONDS)
+                    }
                 }
                 .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS).build()
         const val TAG = "transcribe"

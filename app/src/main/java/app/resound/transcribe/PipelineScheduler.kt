@@ -13,6 +13,7 @@ import app.resound.digest.DigestMode
 import app.resound.scheduling.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.withLock
 
 /** 安卓条件与资源适配；所有系统、进程内、手动和回顾机会都进入 offer。 */
 internal class PipelineScheduler(private val app: ResoundApp) {
@@ -39,6 +40,19 @@ internal class PipelineScheduler(private val app: ResoundApp) {
             // offer 已记录本轮；偏好存储本身失败时，仍保留一条系统日志。
             android.util.Log.e("PipelineScheduler", "流水线未完成：${e.javaClass.simpleName}")
         }
+    }
+
+    suspend fun screenOffRealtime(takeMore: () -> Boolean): Boolean = app.withDeferredBatch(DeferLocalAsr(takeMore)) {
+        var result: PipelineOffer
+        do {
+            result = offer("进程内实时转写", PipelineModes.REALTIME, inProcess = true, prepare = {
+                TranscribePowerDiagnostics.execution(app, TranscribePowerDiagnostics.Execution.InProcess)
+                null
+            })
+            // 手动或周期轮可能只看到了保存前的快照。等它退出后再走同一个入口。
+            if (result is PipelineOffer.Busy) gate.mutex.withLock {}
+        } while (result is PipelineOffer.Busy)
+        result
     }
 
     suspend fun offer(source: String, mode: String = PipelineModes.AUTO, periodic: Boolean = false,

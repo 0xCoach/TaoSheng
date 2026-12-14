@@ -316,7 +316,6 @@ class DigestRunner(
     private suspend fun cached(lines: List<TranscriptLineEntity>, primary: LlmPreset): PendingDigest? =
         dao.pendingDigest(identity(lines)) ?: dao.pendingDigests().firstOrNull { it.ids() == lines.map { l -> l.id } && matches(it, lines, primary) }
 
-    private class UnknownRequest(val failure: LlmException) : Exception(failure)
     private class BatchInterrupted(val result: DigestOutcome) : Exception()
 
     private class ResizeBatch(val parts: List<List<TranscriptLineEntity>>, val actual: LlmPreset) : Exception()
@@ -353,6 +352,7 @@ class DigestRunner(
             var thingAttempt: FeatureAttempt? = null
             storedId = cached?.id ?: batchId
             val stored = cached ?: run {
+                val batch = settings.failover.DigestBatch(preset, lines.size)
                 val settingsAllowContext = settings.includeSituation.value
                 val segmentIds = lines.map { it.segmentId }.distinct()
                 val contextInputs = mutableMapOf<Boolean, Pair<SituationPrompt, String>>()
@@ -375,6 +375,7 @@ class DigestRunner(
                                     val thing = thingAttempt
                                     kotlinx.coroutines.withContext(OfficialLlmRequest(OfficialFeature.Digest, batchId, attempt.deterministicDigest)) {
                                         suspend fun persist(raw: LlmReply) {
+                                            batch.received = true
                                             stage = "暂存回复"
                                             val row = PendingDigest(batchId, ids, (if (requireEvidence) EVIDENCE_PREFIX else "") + raw.content,
                                                 LocalDate.now().toString(), raw.promptTokens, raw.completionTokens, thingBatch?.revision,
@@ -392,24 +393,25 @@ class DigestRunner(
                             settings.slowStreak.result(p, false)
                             reply
                         } catch (e: LlmException) {
-                            if (thinkingChars > 0) settings.batchBudget.observedThinking(p, settings.deepThinking.value)
+                            batch.failed(e)
                             settings.batchBudget.failed(p, e.type == LlmError.TooSlow)
                             val hint = settings.slowStreak.result(p, e.type == LlmError.TooSlow)
-                            if (e.type == LlmError.TooSlow || e.type == LlmError.Network ||
-                                e.officialError == app.resound.official.OfficialError.Network || e.status in setOf(408, 504))
-                                throw UnknownRequest(e)
-                            if (hint != null) throw LlmException(e.type, e.status, hint, e.usage, e.truncated)
+                            // 只换展示文案，保留 silent 等分类字段，失败切换照原错误判断。
+                            if (hint != null) throw LlmException(e.type, e.status, hint, e.usage, e.truncated,
+                                silent = e.silent, officialError = e.officialError, diagnosis = e.diagnosis)
                             throw e
                         } finally {
                             if (thinkingChars > 0) settings.batchBudget.observedThinking(p, settings.deepThinking.value)
                         }
                     }
                     kotlinx.coroutines.withContext(LlmSplitsOnSlow + OfficialLlmRequest(OfficialFeature.Digest, batchId)) {
-                        settings.failover.chatPrepared("整理", preset, key, preferred, failedUsage = { usage ->
+                        settings.failover.chatPrepared("整理", preset, key, preferred, batch = batch, failedUsage = { usage ->
                             dao.addUsage(LocalDate.now().toString(), usage.promptTokens, usage.completionTokens, app.resound.usage.UsagePurpose.Digest, usage.cachedTokens)
                         }, prepare = { p ->
                             val attempt = task.resolve("digest", p)
-                            val resized = batches(lines, preset, p, attempt)
+                            // 主模型刚缩小的预算只约束后续批次。备用必须能接下原批，不能拆掉未决凭据。
+                            val resized = batches(lines, if (batch.unresolved == null) preset else p, p, attempt)
+                            if (resized.size > 1 && batch.unresolved != null) throw LlmInputLimitException()
                             if (resized.size > 1) throw ResizeBatch(resized, p)
                             digestAttempt = attempt
                             thingAttempt = thingTask?.resolve("things", p)
@@ -435,9 +437,18 @@ class DigestRunner(
                         }, request = adaptiveRequest)
                     }.also { actualModels[batchId] = it.actualModel ?: preset.model
                         it.diagnostics?.let { trace -> responseTraces[batchId] = trace } }
-                } catch (e: LlmException) { journal.clearActive(); throw e }
-                catch (e: LlmInputLimitException) { journal.clearActive(); throw e }
-                catch (e: ResizeBatch) { if (requested) journal.clearActive(); throw e }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    if (!batch.received) batch.unresolved?.let {
+                        FailureNotes.record("digest/等待回复/${batchId.takeLast(12)}", it)
+                        throw BatchInterrupted(DigestOutcome.NeedsUser(UNKNOWN))
+                    }
+                    if (requested && (e is LlmException || e is LlmInputLimitException || e is ResizeBatch)) {
+                        val splitting = e is LlmException && e.type == LlmError.TooSlow && !batch.received
+                        journal.clearActive(splitFirstLine = if (splitting) lines.first().id else null)
+                    }
+                    throw e
+                }
                 stage = "清请求凭据"
                 journal.clearActive()
                 if (!sourcePresent) { responseTraces.remove(batchId); actualModels.remove(batchId); return null }
@@ -513,9 +524,6 @@ class DigestRunner(
             throw e
         } catch (e: BatchInterrupted) {
             throw e
-        } catch (e: UnknownRequest) {
-            FailureNotes.record("digest/等待回复/${batchId.takeLast(12)}", e.failure)
-            throw BatchInterrupted(DigestOutcome.NeedsUser(UNKNOWN))
         } catch (e: ResizeBatch) {
             for (part in e.parts) digest(part, preset, key, onEvents, task, e.actual)?.let { return it }
             null

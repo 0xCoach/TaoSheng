@@ -25,8 +25,14 @@ internal class DigestJournal(private val prefs: SharedPreferences, private val d
             .putLong("inflight-at", now()).putString("inflight-consent", consent).commit())
     }
 
-    fun clearActive() {
-        check(prefs.edit().remove("inflight").remove("inflight-lines").remove("inflight-consent").remove("inflight-at").commit())
+    fun clearActive(splitFirstLine: Long? = null) {
+        val editor = prefs.edit()
+        // 部分输出超时后，用同一次提交把原批凭据换成拆批标记，重启也不重发原批。
+        if (splitFirstLine != null) {
+            val batch = checkNotNull(prefs.getString("inflight", null))
+            editor.putLong("split-$batch", splitFirstLine)
+        }
+        check(editor.remove("inflight").remove("inflight-lines").remove("inflight-consent").remove("inflight-at").commit())
     }
 
     /** 同一次 commit 把旧全局凭据转成按批保护。重启不会漏掉或覆盖上一批。 */

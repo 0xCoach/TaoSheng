@@ -76,7 +76,7 @@ class TranscribeRunner(
     suspend fun run(retryLocalFailures: Boolean = false): Boolean {
         val deferLocal = currentCoroutineContext()[DeferLocalAsr]
         // 进程内通知已被消费，遇到启动恢复或连接测试时等锁，避免错过这段录音。
-        if (deferLocal?.takeMore != null) gate.lock() else if (!gate.tryLock()) return false
+        if (deferLocal?.continueRound != null) gate.lock() else if (!gate.tryLock()) return false
         var producedLines = false
         try {
             beginBatch()
@@ -93,10 +93,11 @@ class TranscribeRunner(
             fun configuredSource(segment: SegmentEntity) = segment.asrSource?.let(TranscribeSource::valueOf) ?: queueSource
             fun sourceOf(segment: SegmentEntity) =
                 if (segment.waitingForLocalFallback) TranscribeSource.Local else configuredSource(segment)
-            fun eligible(rows: List<SegmentEntity>) = if (deferLocal == null) rows else rows.filterNot {
-                val waiting = sourceOf(it)?.canRunOffline == true
-                if (waiting) deferLocal.needsBatch = true
-                waiting
+            suspend fun eligible(rows: List<SegmentEntity>): List<SegmentEntity> {
+                if (deferLocal == null) return rows
+                val cloud = rows.filterNot { sourceOf(it)?.canRunOffline == true }
+                if (cloud.size < rows.size) deferLocal.requestBatch()
+                return cloud
             }
             var candidates = eligible(queued)
             var total = candidates.size
@@ -203,7 +204,7 @@ class TranscribeRunner(
                                 }
                                 primaryAttemptRecorded = true
                                 outcome = "Pending"
-                                deferLocal.needsBatch = true
+                                deferLocal.requestBatch()
                             }
                             return RoundDecision.Continue
                         }
@@ -288,7 +289,7 @@ class TranscribeRunner(
             while (true) {
                 currentCoroutineContext().ensureActive()
                 if (index == candidates.size) {
-                    if (deferLocal?.takeMore?.invoke() != true) break
+                    if (deferLocal?.continueRound?.invoke(false) != true) break
                     // 仍在本轮 gate 内，复用相同的来源筛选、双路并发和失败退避。
                     candidates = eligible(dao.candidates(now()))
                     total += candidates.size
@@ -307,6 +308,7 @@ class TranscribeRunner(
                 if (RoundDecision.Retry in decisions) return true
                 waitsForNetwork = waitsForNetwork || RoundDecision.WaitNetwork in decisions
                 index += count
+                if (index < candidates.size && deferLocal?.continueRound?.invoke(true) == false) break
             }
             return waitsForNetwork || dao.earliestRetry() != null
         } finally {

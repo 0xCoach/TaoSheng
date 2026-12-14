@@ -7,6 +7,7 @@ import android.os.SystemClock
 import app.resound.AppGraph
 import app.resound.ResoundApp
 import app.resound.PipelineProgress
+import app.resound.capture.CaptureTuning
 import app.resound.digest.AndroidDigestTiming
 import app.resound.digest.AndroidDigestSettings
 import app.resound.digest.DigestMode
@@ -42,24 +43,36 @@ internal class PipelineScheduler(private val app: ResoundApp) {
         }
     }
 
-    suspend fun screenOffRealtime(takeMore: () -> Boolean): Boolean = app.withDeferredBatch(DeferLocalAsr(takeMore)) {
-        var result: PipelineOffer
-        do {
-            result = offer("进程内实时转写", PipelineModes.REALTIME, inProcess = true, prepare = {
-                TranscribePowerDiagnostics.execution(app, TranscribePowerDiagnostics.Execution.InProcess)
-                null
-            })
-            // 手动或周期轮可能只看到了保存前的快照。等它退出后再走同一个入口。
-            if (result is PipelineOffer.Busy) gate.mutex.withLock {}
-        } while (result is PipelineOffer.Busy)
-        result
+    suspend fun screenOffRealtime(signalRemaining: () -> Unit, takeMore: () -> Boolean): Boolean {
+        var started = 0L
+        val deferLocal = DeferLocalAsr(app.transcribeScheduler::enqueueDeferredBatch) { hasRemaining ->
+            // 最多连续并入半个攒批周期。有人等锁则在当前上传组结束后交接，不抢走下一轮信号。
+            if (gate.shouldYield || SystemClock.elapsedRealtime() - started >= CaptureTuning.BATCH_DELAY_MS / 2) {
+                if (hasRemaining) signalRemaining()
+                false
+            } else hasRemaining || takeMore()
+        }
+        return withDeferredBatch(deferLocal) {
+            var result: PipelineOffer
+            do {
+                result = offer("进程内实时转写", PipelineModes.REALTIME, inProcess = true, prepare = {
+                    started = SystemClock.elapsedRealtime()
+                    TranscribePowerDiagnostics.execution(app, TranscribePowerDiagnostics.Execution.InProcess)
+                    null
+                })
+                // 手动或周期轮可能只看到了保存前的快照。等它退出后再走同一个入口。
+                if (result is PipelineOffer.Busy) gate.mutex.withLock {}
+            } while (result is PipelineOffer.Busy)
+            result
+        }
     }
 
     suspend fun offer(source: String, mode: String = PipelineModes.AUTO, periodic: Boolean = false,
-                      manual: Boolean = false, inProcess: Boolean = false,
+                      manual: Boolean = false, inProcess: Boolean = false, batched: Boolean = false,
                       round: PipelineRound = app.pipelineDiagnostics.round(source, mode),
                       prepare: suspend () -> String? = { null }): PipelineOffer {
-        val request = PipelineRequest(mode, periodic, manual)
+        val request = PipelineRequest(mode, periodic, manual,
+            merging = inProcess && mode == PipelineModes.REALTIME, batched = batched)
         var entered = false
         var lockStart: Long? = null
         try {

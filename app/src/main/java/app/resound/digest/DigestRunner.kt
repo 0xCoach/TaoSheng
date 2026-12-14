@@ -395,7 +395,10 @@ class DigestRunner(
                         } catch (e: LlmException) {
                             batch.failed(e)
                             settings.batchBudget.failed(p, e.type == LlmError.TooSlow)
-                            settings.slowStreak.result(p, e.type == LlmError.TooSlow)
+                            val hint = settings.slowStreak.result(p, e.type == LlmError.TooSlow)
+                            // 只换展示文案，保留 silent 等分类字段，失败切换照原错误判断。
+                            if (hint != null) throw LlmException(e.type, e.status, hint, e.usage, e.truncated,
+                                silent = e.silent, officialError = e.officialError, diagnosis = e.diagnosis)
                             throw e
                         } finally {
                             if (thinkingChars > 0) settings.batchBudget.observedThinking(p, settings.deepThinking.value)

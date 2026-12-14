@@ -19,13 +19,31 @@ import app.resound.scheduling.PipelineRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.EmptyCoroutineContext
 
-internal class DeferLocalAsr(val takeMore: (() -> Boolean)? = null) : AbstractCoroutineContextElement(Key) {
+internal class DeferLocalAsr(
+    private val enqueue: suspend () -> Unit,
+    val continueRound: ((hasRemaining: Boolean) -> Boolean)? = null,
+) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<DeferLocalAsr>
-    @Volatile var needsBatch = false
+    private val requested = AtomicBoolean()
+    @Volatile var enqueueFailed = false
+        private set
+
+    suspend fun requestBatch() {
+        // 同一轮持有流水线锁，攒批还不能取快照。双路失败和后续重查只需排一次。
+        if (!requested.compareAndSet(false, true)) return
+        withContext(NonCancellable + Dispatchers.IO) {
+            try { enqueue() }
+            catch (e: Exception) {
+                FailureNotes.record("transcribe/延后本机转写入队", e)
+                enqueueFailed = true
+            }
+        }
+    }
 }
 
 class TranscribeWork(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
@@ -54,11 +72,12 @@ class TranscribeWork(context: Context, params: WorkerParameters) : CoroutineWork
         // 每轮只采样一次，避免云端请求等待期间锁屏或接电改变同一轮的兜底权限。
         val deferLocal = if (mode == MODE_REALTIME && !batched &&
             !app.getSystemService(PowerManager::class.java).isInteractive &&
-            !app.getSystemService(BatteryManager::class.java).isCharging) DeferLocalAsr() else null
-        val retry = app.withDeferredBatch(deferLocal) {
+            !app.getSystemService(BatteryManager::class.java).isCharging)
+            DeferLocalAsr(app.transcribeScheduler::enqueueDeferredBatch) else null
+        val retry = withDeferredBatch(deferLocal) {
             withContext(DigestRetryConsent(id.toString())) {
                 app.pipelineScheduler.offer(source, mode, periodic,
-                    manual = request.manual,
+                    manual = request.manual, batched = batched,
                     prepare = {
                         if (mode == MODE_REALTIME) {
                             TranscribePowerDiagnostics.execution(app, when {
@@ -105,22 +124,11 @@ class TranscribeWork(context: Context, params: WorkerParameters) : CoroutineWork
     }
 }
 
-/** 两种实时入口共用延后标记和收尾，即使取消或云端需要重试也要安排本机批次。 */
-internal suspend fun ResoundApp.withDeferredBatch(
+/** 两种实时入口共用入队结果，排期失败也需重试。 */
+internal suspend fun withDeferredBatch(
     deferLocal: DeferLocalAsr?,
     offer: suspend () -> PipelineOffer,
 ): Boolean {
-    var batchEnqueued = true
-    val result = try {
-        withContext(deferLocal ?: EmptyCoroutineContext) { offer() }
-    } finally {
-        if (deferLocal?.needsBatch == true) withContext(NonCancellable + Dispatchers.IO) {
-            try { transcribeScheduler.enqueueDeferredBatch() }
-            catch (e: Exception) {
-                FailureNotes.record("transcribe/延后本机转写入队", e)
-                batchEnqueued = false
-            }
-        }
-    }
-    return result.retry || !batchEnqueued
+    val result = withContext(deferLocal ?: EmptyCoroutineContext) { offer() }
+    return result.retry || deferLocal?.enqueueFailed == true
 }

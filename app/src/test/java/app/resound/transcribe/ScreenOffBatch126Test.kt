@@ -7,6 +7,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.room.Room
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import androidx.work.*
@@ -19,10 +20,16 @@ import app.resound.ResoundApp
 import app.resound.capture.CaptureTuning
 import app.resound.data.CaptureDatabase
 import app.resound.data.SegmentEntity
+import app.resound.scheduling.PipelineDue
+import app.resound.scheduling.PipelineOffer
+import app.resound.scheduling.PipelineRequest
 import app.resound.transcribe.local.InferenceWakeLock
 import app.resound.transcribe.local.LocalModels
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
@@ -199,19 +206,123 @@ class ScreenOffBatch126Test {
     }
 
     @Test fun inProcessFailureKeepsDeferredLocalMarkerUntilBatch() = runBlocking {
-        withWorkerRunner(AsrError.Protocol, serviceAlive = true) { app, calls ->
+        val start = SystemClock.elapsedRealtime()
+        withWorkerRunner(AsrError.Protocol, serviceAlive = true, onCloud = {
+            ShadowSystemClock.advanceBy(Duration.ofMinutes(1))
+        }) { app, calls ->
             insert(app.database, 1)
             scheduler.segmentSaved(1000)
             withTimeout(5_000) {
                 while (manager.getWorkInfosByTag(TranscribeScheduler.BATCH_TAG).get().isEmpty()) delay(10)
             }
             val dao = app.database.transcribe()
+            withTimeout(5_000) { PipelineScheduler.gate.mutex.withLock {} }
+            assertEquals(60_000L, batchEnqueuedAt() - start)
             assertEquals("Pending", dao.segment(1).status)
             assertEquals(0, dao.segment(1).attempts)
             assertEquals(ListenableWorker.Result.success(), runWorker(app, waitingBatch()))
             assertEquals(listOf(TranscribeSource.Custom, TranscribeSource.Local), calls)
             assertEquals("Done", dao.segment(1).status)
             assertEquals(1000L, dao.segment(1).sentMillis)
+        }
+    }
+
+    private fun batchEnqueuedAt() = spec(waitingBatch().id).input
+        .getLong(BackgroundTranscribeDiagnostics.ENQUEUED_AT, -1)
+
+    @Test fun continuousSavesKeepFirstFailureTimerAndFinishEverySegmentOnce() = runBlocking {
+        val uploading = Channel<Unit>()
+        val release = Channel<Unit>()
+        var first = true
+        withWorkerRunner(null, serviceAlive = true, onCloud = {
+            uploading.send(Unit)
+            release.receive()
+            if (first) {
+                first = false
+                throw AsrException(AsrError.Protocol)
+            }
+        }) { app, calls ->
+            val dao = app.database.transcribe()
+            val start = SystemClock.elapsedRealtime()
+            insert(app.database, 1)
+            scheduler.segmentSaved(1000)
+            withTimeout(15_000) {
+                for (id in 1L..31L) {
+                    uploading.receive()
+                    if (id == 2L) assertEquals(60_000L, batchEnqueuedAt() - start)
+                    ShadowSystemClock.advanceBy(Duration.ofMinutes(1))
+                    if (id < 31) {
+                        insert(app.database, id + 1)
+                        scheduler.segmentSaved(dao.pendingMillis())
+                    }
+                    val periodic = if (id == 15L || id == 30L) async(start = CoroutineStart.UNDISPATCHED) {
+                        PipelineScheduler.gate.offer(PipelineRequest(periodic = true),
+                            { PipelineDue.Decision.NotDue }) { error("无需执行") }
+                    } else null
+                    release.send(Unit)
+                    if (periodic != null) assertEquals(PipelineOffer.Skipped, periodic.await())
+                }
+                PipelineScheduler.gate.mutex.withLock {}
+            }
+            assertEquals(60_000L, batchEnqueuedAt() - start)
+            assertEquals(1, PipelineTimes.dump(context).lines().count { "stage=deferred-batch-enqueued" in it })
+            assertTrue(TranscribePowerDiagnostics.dump(context).contains("inProcess=7 "))
+            assertEquals(List(31) { TranscribeSource.Custom }, calls)
+            assertEquals("Pending", dao.segment(1).status)
+            assertEquals(ListenableWorker.Result.success(), runWorker(app, waitingBatch()))
+            assertEquals(List(31) { TranscribeSource.Custom } + TranscribeSource.Local, calls)
+            for (id in 1L..31L) {
+                assertEquals("Done", dao.segment(id).status)
+                assertEquals(1000L, dao.segment(id).sentMillis)
+            }
+        }
+    }
+
+    @Test fun yieldingMidSnapshotContinuesWithoutAnotherSave() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        withWorkerRunner(null, serviceAlive = true, onCloud = {
+            started.complete(Unit)
+            release.await()
+        }) { app, calls ->
+            for (id in 1L..3L) insert(app.database, id)
+            scheduler.segmentSaved(3000)
+            withTimeout(5_000) { started.await() }
+            ShadowSystemClock.advanceBy(Duration.ofMinutes(5))
+            release.complete(Unit)
+            withTimeout(5_000) {
+                while (app.database.transcribe().segment(3).status != "Done") delay(10)
+                PipelineScheduler.gate.mutex.withLock {}
+            }
+            assertEquals(List(3) { TranscribeSource.Custom }, calls)
+            assertTrue(TranscribePowerDiagnostics.dump(context).contains("inProcess=2 "))
+        }
+    }
+
+    @Test fun dueBatchGetsGateBeforeContinuousSavesCanExtendUpload() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        withWorkerRunner(null, serviceAlive = true, onCloud = {
+            started.complete(Unit)
+            release.await()
+        }) { app, calls ->
+            insert(app.database, 1, TranscribeSource.Local)
+            scheduler.enqueueDeferredBatch()
+            ShadowSystemClock.advanceBy(Duration.ofMinutes(9))
+            insert(app.database, 2)
+            scheduler.segmentSaved(2000)
+            withTimeout(5_000) { started.await() }
+            insert(app.database, 3)
+            scheduler.segmentSaved(2000)
+            ShadowSystemClock.advanceBy(Duration.ofMinutes(1))
+            val batch = async(start = CoroutineStart.UNDISPATCHED) { runWorker(app, waitingBatch()) }
+            release.complete(Unit)
+            withTimeout(5_000) {
+                assertEquals(ListenableWorker.Result.success(), batch.await())
+                PipelineScheduler.gate.mutex.withLock {}
+            }
+            assertEquals(listOf(TranscribeSource.Custom, TranscribeSource.Local, TranscribeSource.Custom), calls)
+            for (id in 1L..3L) assertEquals("Done", app.database.transcribe().segment(id).status)
         }
     }
 

@@ -8,6 +8,8 @@ import androidx.sqlite.driver.AndroidSQLiteDriver
 import app.resound.data.CaptureDatabase
 import app.resound.data.AsrAttemptEntity
 import app.resound.data.SegmentEntity
+import app.resound.diagnostics.FailureNotes
+import app.resound.scheduling.PipelineOffer
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -109,7 +111,7 @@ class LocalFallbackTest {
     @Test fun removedModelRestoresCloudBackoffAndAllowsRetryWhenDue() = runBlocking {
         val id = insert(attempts = 1)
         cloud = { throw AsrException(AsrError.Timeout) }
-        withContext(DeferLocalAsr()) { runner().run() }
+        withContext(DeferLocalAsr(enqueue = {})) { runner().run() }
         assertEquals(1, dao.segment(id).attempts)
 
         val withoutModel = runner(localReady = false)
@@ -136,7 +138,7 @@ class LocalFallbackTest {
         val id = insert()
         cloud = { throw AsrException(AsrError.Protocol, logId = "trace1", detail = "响应缺少文字") }
         local = { throw AsrException(AsrError.LocalEngine) }
-        withContext(DeferLocalAsr()) { runner().run() }
+        withContext(DeferLocalAsr(enqueue = {})) { runner().run() }
         assertFalse(runner().run())
         val failed = dao.segment(id)
         assertEquals(listOf(TranscribeSource.Custom, TranscribeSource.Local), calls)
@@ -170,7 +172,7 @@ class LocalFallbackTest {
     @Test fun deferredFallbackNeedsNeitherCloudReadinessNorNetworkAndPreservesNotice() = runBlocking {
         val id = insert()
         cloud = { throw AsrException(AsrError.Auth, detail = "鉴权失败，请检查密钥") }
-        withContext(DeferLocalAsr()) {
+        withContext(DeferLocalAsr(enqueue = {})) {
             runner().run()
             runner().run()
         }
@@ -184,6 +186,23 @@ class LocalFallbackTest {
         assertEquals(1, dao.segment(id).attempts)
         assertEquals(listOf(3000L, 0L), dao.recentAttempts().reversed().map { it.sentMillis })
         assertEquals(listOf(TranscribeSource.Custom to "鉴权失败，请检查密钥"), notices)
+    }
+
+    @Test fun enqueueFailureRetriesRoundWithoutOverwritingWaitingMarker() = runBlocking {
+        val id = insert()
+        cloud = { throw AsrException(AsrError.Protocol) }
+        val retry = withDeferredBatch(DeferLocalAsr(enqueue = {
+            assertEquals("Pending", dao.segment(id).status)
+            throw IllegalStateException()
+        })) {
+            assertFalse(runner().run())
+            PipelineOffer.Skipped
+        }
+        assertTrue(retry)
+        assertTrue(FailureNotes.dump().contains("transcribe/延后本机转写入队 IllegalStateException"))
+        assertEquals(0, dao.segment(id).attempts)
+        runner().run()
+        assertEquals(listOf(TranscribeSource.Custom, TranscribeSource.Local), calls)
     }
 
     @Test fun networkLossWaitsInsteadOfFallingBack() = runBlocking {

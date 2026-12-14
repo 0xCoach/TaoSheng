@@ -145,7 +145,7 @@ class TranscribeScheduler(
         app.scope.launch {
             for (signal in saves) {
                 try {
-                    val retry = app.pipelineScheduler.screenOffRealtime {
+                    val retry = app.pipelineScheduler.screenOffRealtime(signalRemaining = { saves.trySend(Unit) }) {
                         realtime && advanced?.queueCanRunOffline == false && saves.tryReceive().isSuccess
                     }
                     if (retry) earlyMutex.withLock { enqueueEarly(Early.Retry) }
@@ -172,6 +172,7 @@ class TranscribeScheduler(
         val running = infos.any { it.state == WorkInfo.State.RUNNING }
         manager.enqueueUniqueWork(name, if (running) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
             earlyRequest(constraints(), kind)).result.get()
+        if (name == BATCH_TAG) BackgroundTranscribeDiagnostics.record(context, "deferred-batch-enqueued")
     }
 
     /** 由录音服务的亮屏/接电广播调用；不创建空任务，也不取消当前正在推理的一轮。 */

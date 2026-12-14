@@ -82,6 +82,46 @@ class LlmFailover(
     fun hasBackup(primary: LlmPreset, feature: OfficialPurpose = OfficialFeature.Digest): Boolean = enabled.value && synchronized(providers.guard) {
         backups(primary).any { eligible(it.id, primary, feature) }
     }
+    @Synchronized private fun ready(id: String) = (cooling[id]?.until ?: 0) <= now()
+
+    /** 仅跟随本轮这一批。备用的明确失败不能抹掉前一次请求仍未确定的事实。 */
+    internal inner class DigestBatch(private val primary: LlmPreset, private val size: Int) {
+        private val remaining = mutableSetOf<String>()
+        var unresolved: LlmException? = null
+            private set
+        var received = false
+
+        fun order(candidates: List<FailoverCandidate>): List<FailoverCandidate> {
+            // 规则只取前三个候选。先把冷却的备用排后，避免它们占掉仍可用的名额。
+            candidates.mapTo(remaining) { it.preset.id }
+            remaining.remove(primary.id)
+            val (first, cooling) = candidates.partition { it.preset.id == primary.id || ready(it.preset.id) }
+            return first + cooling
+        }
+
+        fun attempting(id: String) { remaining.remove(id) }
+
+        fun failed(error: LlmException) {
+            if (received || unresolved != null) return
+            val hold = when {
+                error.networkFailure || error.gatewayTimeout -> true
+                error.truncated || error.type == LlmError.Truncated -> size < 2
+                // 有输出且能切小，才交还给整理拆批。没有可用备用时保留原批等用户确认。
+                error.type == LlmError.TooSlow -> error.silent || size < MIN_SPLIT_LINES || !hasAlternative()
+                else -> false
+            }
+            if (hold) unresolved = error
+        }
+
+        private fun hasAlternative() = enabled.value && remaining.any {
+            eligible(it, primary, OfficialFeature.Digest) && ready(it)
+        }
+
+        fun canSwitch() = !received && (unresolved == null || hasAlternative())
+    }
+
+    private val LlmException.networkFailure get() = type == LlmError.Network || officialError == OfficialError.Network
+    private val LlmException.gatewayTimeout get() = status == 408 || status == 504
     private fun candidates(primary: LlmPreset, key: String, enabled: Boolean): List<FailoverCandidate> {
         val credentials = synchronized(providers.guard) {
             listOf(primary to key) + if (!enabled) emptyList() else backups(primary)
@@ -121,8 +161,12 @@ class LlmFailover(
             else -> e
         } })
 
-    private fun classify(e: Exception, splits: Boolean): FailoverFailure? = when (e) {
+    private fun classify(e: Exception, splits: Boolean, batch: DigestBatch? = null): FailoverFailure? = when (e) {
         is LlmInputLimitException -> FailoverFailure(reason(e), capacity = true)
+        is LlmException if batch != null && e.networkFailure -> null
+        is LlmException if batch != null && e.gatewayTimeout -> FailoverFailure("模型长时间没有响应")
+        is LlmException if batch?.unresolved != null && (e.truncated || e.type == LlmError.Truncated) ->
+            FailoverFailure("模型输出未完成")
         is LlmException if e.officialError != null -> FailoverFailure(reason(e),
             cool = e.officialError.retryable && e.officialError != OfficialError.FeatureDisabled, needsUser = e.type == LlmError.OfficialNeedsUser,
             continueAfterNeedsUser = e.officialError == OfficialError.InsufficientCredits)
@@ -135,15 +179,16 @@ class LlmFailover(
     /** 这一轮预计实际会用哪个模型：主模型冷却中时是第一个没冷却的备用模型，用于按它的批次预算分批。 */
     fun expected(primary: LlmPreset): LlmPreset {
         val available = eligible(primary.id, primary, OfficialFeature.Digest)
-        if (!enabled.value || (available && synchronized(this) { cooling[primary.id]?.until?.let { it > now() } } != true)) return primary
+        if (!enabled.value || (available && ready(primary.id))) return primary
         val backups = synchronized(providers.guard) {
             backups(primary).filter { eligible(it.id, primary, OfficialFeature.Digest) }.map { it.preset() }
         }
-        return synchronized(this) { backups.take(if (available) 2 else 3).firstOrNull { (cooling[it.id]?.until ?: 0) <= now() } } ?: primary
+        return backups.firstOrNull { ready(it.id) } ?: primary
     }
     private suspend fun <T> execute(feature: String, primary: LlmPreset, key: String,
         selected: LlmPreset = primary, officialFeature: OfficialPurpose = OfficialFeature.Digest,
         canSwitch: () -> Boolean = { true }, previousServices: Set<String> = emptySet(), preferred: LlmPreset? = null,
+        batch: DigestBatch? = null,
         call: suspend (LlmPreset, String) -> T): Pair<T, LlmPreset> {
         val on = enabled.value && canSwitch()
         val context = kotlin.coroutines.coroutineContext
@@ -151,16 +196,17 @@ class LlmFailover(
         val available = candidates(primary, key, on).filter { it.preset.id !in previousServices }.let { list ->
             if (preferred == null) list else list.sortedBy { it.preset.id != preferred.id }
         }
-        return rules.execute(primary, available, on, canSwitch, switched = { p, reason ->
+        return rules.execute(primary, batch?.order(available) ?: available, on, canSwitch, switched = { p, reason ->
             recent.value = LlmSwitch(now(), feature, primary.name + " / " + primary.model, p.name + " / " + p.model, reason)
             recent.value?.let { diagnostics.switched(it.at, it.originalModel, it.actualModel, it.reason) }
-        }, classifyHere = { e -> classify(e, splits) },
-            eligible = { eligible(it.preset.id, selected, officialFeature) },
+        }, classifyHere = { e -> classify(e, splits && batch?.unresolved == null, batch) },
+            eligible = { eligible(it.preset.id, selected, officialFeature) && (batch?.unresolved == null || ready(it.preset.id)) },
             unavailable = {
                 officialBlocker(officialFeature)?.toLlmException()
                     ?: LlmException(LlmError.OfficialNeedsUser, detail = "未开启官方整理服务点数兜底")
             }) { candidate ->
             val p = candidate.preset
+            batch?.attempting(p.id)
             val trace = runCatching { diagnostics.start(feature, p) }.onFailure {
                 FailureNotes.record("digest/LlmFailover.kt:108", it)
             }.getOrNull()
@@ -183,12 +229,14 @@ class LlmFailover(
 
     internal suspend fun chatPrepared(feature: String, primary: LlmPreset, key: String,
         preferred: LlmPreset? = null,
+        batch: DigestBatch? = null,
         failedUsage: suspend (LlmReply) -> Unit = {},
         prepare: suspend (LlmPreset) -> Pair<String, String>,
         request: suspend (LlmPreset, String, String, String) -> LlmReply,
     ): LlmReply {
         val officialFeature = kotlin.coroutines.coroutineContext[OfficialLlmRequest]?.feature ?: OfficialFeature.Digest
-        val (reply, actual) = execute(feature, primary, key, officialFeature = officialFeature, preferred = preferred) { p, secret ->
+        val (reply, actual) = execute(feature, primary, key, officialFeature = officialFeature, preferred = preferred,
+            batch = batch, canSwitch = { batch?.canSwitch() != false }) { p, secret ->
             try {
                 if (secret.isBlank() && !p.allowsEmptyKey() && !providers.hasHeaderAuth(p.id)) throw LlmException(LlmError.Auth)
                 val (system, user) = prepare(p)

@@ -6,6 +6,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.math.ceil
 
 class OfficialClient(
@@ -23,6 +25,12 @@ class OfficialClient(
     override val available = online.asStateFlow()
     override val registered: Boolean get() = requests.registered
     override val identityIssue = requests.identityIssue
+    private val recoveryLock = Mutex()
+    override val savedRecovery = requests.recovery?.saved ?: MutableStateFlow(SavedRecovery()).asStateFlow()
+    override suspend fun dismissFoundRecovery() = operation {
+        recoveryLock.withLock { requests.recovery?.dismiss() }
+        Unit
+    }
 
     /** null 表示服务发现尚未完成。成功发现后，缺省的用途可用。 */
     private val blockers = MutableStateFlow<Map<OfficialPurpose, OfficialError>?>(null)
@@ -87,7 +95,9 @@ class OfficialClient(
     private fun walletResponse(json: JsonElement) = accept(parseWallet(json.jsonObject))
     private fun fields(vararg values: Pair<String, String>) = buildJsonObject { values.forEach { put(it.first, it.second) } }
 
-    override suspend fun startNewIdentity() = operation {
+    override suspend fun startNewIdentity() = recoveryLock.withLock { startIdentity() }
+
+    private suspend fun startIdentity() = operation {
         val config = resolveConfig()
         if (config.minVersionCode > version) throw OfficialException(OfficialError.UpdateRequired)
         requests.observe(OfficialOperation.Recovery) { trace ->
@@ -162,12 +172,18 @@ class OfficialClient(
         call("orders", fields("productId" to productId, "channel" to kind.wire, "kind" to kind.wire), purchase = true) { json, _ -> parseOrder(json.jsonObject) }
     override suspend fun orderState(orderId: String) =
         call("orders/${orderId.encodeURLParameter()}") { json, _ -> parseOrder(json.jsonObject) }
-    override suspend fun createRecoveryCode() = call("recovery/create", fields()) { json, _ -> recoveryCode(json.jsonObject) }
-    private fun recoveryCode(o: JsonObject) = (o["code"] ?: o.getValue("recoveryCode")).jsonPrimitive.content
-    override suspend fun restore(code: String) = call("recovery/restore", fields("code" to code)) { json, _ ->
-        val newCode = recoveryCode(json.jsonObject)
-        walletResponse(json) to newCode
+    private suspend fun <T> recover(input: String?, read: (JsonObject, String) -> T): T = operation {
+        recoveryLock.withLock {
+            val config = resolveConfig()
+            if (config.minVersionCode > version) throw OfficialException(OfficialError.UpdateRequired)
+            requests.observe(OfficialOperation.Recovery) { trace ->
+                requests.recover(config.api, input, trace, read)
+            }.also { online.value = usable(config) }
+        }
     }
+
+    override suspend fun createRecoveryCode() = recover(null) { _, code -> code }
+    override suspend fun restore(code: String) = recover(code) { json, next -> walletResponse(json) to next }
     override suspend fun estimateDailyAsrCredits(): Int = operation {
         val minutes = (catalog.value ?: refreshCatalog()).minutesPerCredit[OfficialFeature.Asr]
         if (minutes == null || minutes <= 0) throw OfficialException(OfficialError.FeatureDisabled)

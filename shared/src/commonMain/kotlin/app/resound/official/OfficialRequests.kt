@@ -22,7 +22,9 @@ fun officialSigningBytes(method: String, path: String, time: Long, nonce: String
     listOf(method.uppercase(), path, time.toString(), nonce, sha256(body).toHexString())
         .joinToString("\n").encodeToByteArray()
 
-data class OfficialResponse(val status: Int, val body: String, val ref: String? = null)
+data class OfficialResponse(val status: Int, val body: String, val ref: String? = null) {
+    override fun toString() = "OfficialResponse(status=$status)"
+}
 internal const val PROCESSORS_HEADER = "X-TaoEcho-Processors-Revision"
 
 /** 与生成请求绑定，独立于服务用途和重试凭据。 */
@@ -69,6 +71,7 @@ class OfficialRequests(
 ) {
     /** 本机是否已注册过（只读本地，不发请求） */
     val registered: Boolean get() = identity.registered
+    internal val recovery get() = identity.recovery
 
     private class Flight(val startNew: Boolean) {
         val result = CompletableDeferred<OfficialDevice>()
@@ -134,14 +137,47 @@ class OfficialRequests(
         return result.getOrThrow()
     }
 
+    private fun commonHeaders() = consent()?.let { listOf(PROCESSORS_HEADER to it) }.orEmpty() +
+        language()?.let { listOf("Accept-Language" to it) }.orEmpty()
+
     internal suspend fun request(api: String, path: String, payload: JsonObject?, signed: Boolean,
                                  trace: OfficialResponseTrace): JsonElement {
         val body = payload?.toString()?.encodeToByteArray()
         val url = api + path
-        val consentHeader = consent()?.let { listOf(PROCESSORS_HEADER to it) }.orEmpty() +
-            language()?.let { listOf("Accept-Language" to it) }.orEmpty()
+        val consentHeader = commonHeaders()
         if (!signed) return send(url, consentHeader, body, trace)
-        return signed(api, path, body, consentHeader, trace) { headers -> send(url, headers, body, trace) }
+        return signed(api, path, body, consentHeader, trace) { _, headers -> send(url, headers, body, trace) }
+    }
+
+    internal suspend fun <T> recover(api: String, input: String?, trace: OfficialResponseTrace,
+                                     read: (JsonObject, String) -> T): T {
+        val path = if (input == null) "/v1/recovery/create" else "/v1/recovery/restore"
+        val body = buildJsonObject { input?.let { put("code", it) } }.toString().encodeToByteArray()
+        return signed(api, path, body, commonHeaders(), trace) { device, headers ->
+            val attempt = recovery?.begin(device, input)
+            val response = exchange(api + path, headers, body, trace)
+            // 解析异常常带回包原文。只将已知错误和安全的关联编号交给问题记录。
+            try {
+                val json = Json.parseToJsonElement(response.body).jsonObject
+                trace.inspect(json)
+                if (response.status !in 200..299 || "error" in json) {
+                    val failure = parseError(json)
+                    val refusal = (json["error"] as? JsonObject)?.get("code") as? JsonPrimitive
+                    if (response.status in 200..499 && refusal?.isString == true && refusal.content.isNotBlank()) {
+                        attempt?.rejected(failure.error)
+                    }
+                    throw failure
+                }
+                val code = (json["code"] ?: json["recoveryCode"]) as? JsonPrimitive
+                require(code != null && code.isString && code.content.isNotBlank())
+                val result = read(json, code.content)
+                try { attempt?.succeeded(code.content) } catch (_: Exception) {
+                    app.resound.diagnostics.FailureNotes.note("official/recovery-save")
+                }
+                result
+            } catch (e: OfficialException) { throw e }
+            catch (_: Exception) { throw OfficialException(OfficialError.Unknown) }
+        }
     }
 
     /** 取服务端图片资源（不签名），超过 [limit] 字节或状态不是 2xx 都算失败 */
@@ -171,7 +207,7 @@ class OfficialRequests(
         val body = payload.toString().encodeToByteArray()
         val strategy = currentCoroutineContext()[OfficialStrategyTrace] ?: OfficialStrategyTrace(purpose.wire)
         val extra = listOf(PROCESSORS_HEADER to revision, "X-TS-Strategy" to strategy.value)
-        return signed(api, path, body, extra, trace) { headers ->
+        return signed(api, path, body, extra, trace) { _, headers ->
             transport.consume(api + path, headers, body) { status, type, ref, source ->
                 trace.received(ref)
                 read(status, type, source)
@@ -181,7 +217,7 @@ class OfficialRequests(
 
     internal suspend fun postAudio(api: String, path: String, body: ByteArray, revision: String, trace: OfficialResponseTrace,
                                    checkAllowed: () -> Unit): JsonElement =
-        signed(api, path, body, listOf(PROCESSORS_HEADER to revision), trace) { headers ->
+        signed(api, path, body, listOf(PROCESSORS_HEADER to revision), trace) { _, headers ->
             checkAllowed()
             send(api + path, headers, body, trace, audioTransport)
         }
@@ -193,7 +229,7 @@ class OfficialRequests(
             path.matches(Regex("/v1/strategy/modules/[a-z_]+/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")))
         val limit = if (path == "/v1/strategy/manifest") 128 * 1024 else 65536
         // 策略请求不进「联系客服」的最近问题，错误编号不需要留
-        return signed(api, path, payload, etag?.let { listOf(HttpHeaders.IfNoneMatch to it) }.orEmpty(), OfficialResponseTrace()) { headers ->
+        return signed(api, path, payload, etag?.let { listOf(HttpHeaders.IfNoneMatch to it) }.orEmpty(), OfficialResponseTrace()) { _, headers ->
             http.consume(api + path, headers, payload) { response ->
                 if (response.status.value !in 200..299 && response.status.value != 304) {
                     throw parseError(Json.parseToJsonElement(response.limitedText(8192, "策略响应过大")).jsonObject)
@@ -215,7 +251,7 @@ class OfficialRequests(
 
     private suspend fun <T> signed(api: String, path: String, body: ByteArray?, extra: List<Pair<String, String>>,
                                    trace: OfficialResponseTrace,
-                                   send: suspend (List<Pair<String, String>>) -> T): T {
+                                   send: suspend (String, List<Pair<String, String>>) -> T): T {
         val device = device(api, trace)
         val rawPath = api.substringAfter("://").substringAfter('/', "").let { if (it.isEmpty()) path else "/$it$path" }
         suspend fun attempt(): T {
@@ -231,7 +267,10 @@ class OfficialRequests(
             }
             val headers = extra + listOf("X-TS-Device" to device.id, "X-TS-Time" to time.toString(),
                 "X-TS-Nonce" to nonce, "X-TS-Signature" to signature)
-            return send(headers)
+            return try { send(device.id, headers) } catch (e: OfficialException) {
+                if (e.error == OfficialError.WalletMoved) recovery?.moved(device.id)
+                throw e
+            }
         }
         return try { attempt() } catch (e: OfficialException) {
             if (e.error != OfficialError.ClockSkew || e.serverTime == null) throw e

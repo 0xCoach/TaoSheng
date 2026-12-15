@@ -302,6 +302,7 @@ fun TodayScreen(
                 if (dayOffset == 0) {
                     app.resound.ui.settings.CrashNotice(topGap = 20.dp)
                     UpdatePrompt(topGap = 16.dp)
+                    FoundRecoveryNotice(topGap = 12.dp)
                     BackgroundLimitNotice(topGap = 12.dp)
                     HeldRecordingsNotice(topGap = 12.dp)
                     val captureStatus by capture.status.collectAsStateWithLifecycle()

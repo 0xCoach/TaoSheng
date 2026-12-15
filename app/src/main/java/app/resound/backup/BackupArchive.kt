@@ -225,7 +225,7 @@ internal object BackupArchive {
                 }
             }
         } catch (e: Exception) {
-            android.util.Log.w("ResoundBackup", "校验失败: ${e.javaClass.simpleName}: ${e.message} @ ${e.stackTrace.firstOrNull { it.className.startsWith("app.resound") }}")
+            android.util.Log.w("ResoundBackup", "校验失败: ${e.javaClass.simpleName} @ ${e.stackTrace.firstOrNull { it.className.startsWith("app.resound") }}")
             staging.deleteRecursively()
             throw (e as? BackupFailure ?: BackupFailure("备份校验失败，未恢复数据"))
         }
@@ -250,7 +250,7 @@ internal object BackupArchive {
             val settings = File(staging, "settings.json")
             val secrets = File(staging, "secrets.json")
             require(settings.isFile == secrets.isFile)
-            if (settings.isFile) BackupSettings.validate(JSONObject(settings.readText()), JSONObject(secrets.readText()))
+            if (settings.isFile) BackupSettings.validate(JSONObject(settings.readText()), BackupSettings.secrets(secrets.readText()))
             // 校验的是暂存副本，可写打开：安卓的 FTS4 完整性检查要写临时数据，只读打开会报“attempt to write a readonly database”
             AndroidSQLiteDriver().open(File(staging, DATABASE).path).use { db ->
                 require(db.userVersion == sourceVersion)
@@ -261,7 +261,7 @@ internal object BackupArchive {
                 }
             }
         } catch (e: Exception) {
-            android.util.Log.w("ResoundBackup", "校验失败: ${e.javaClass.simpleName}: ${e.message} @ ${e.stackTrace.firstOrNull { it.className.startsWith("app.resound") }}")
+            android.util.Log.w("ResoundBackup", "校验失败: ${e.javaClass.simpleName} @ ${e.stackTrace.firstOrNull { it.className.startsWith("app.resound") }}")
             staging.deleteRecursively()
             throw (e as? BackupFailure ?: BackupFailure("备份校验失败，未恢复数据"))
         }

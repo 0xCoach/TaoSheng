@@ -125,6 +125,37 @@ internal fun UpdateBanner(version: String, state: UpdateState, onClick: () -> Un
     }
 }
 
+/** 恢复备份后找到额度恢复码：提醒去转回。本机已有自己的恢复码时多半是旧备份，只在额度页显示。 */
+@Composable
+fun FoundRecoveryNotice(topGap: Dp = 0.dp) {
+    val service = AppGraph.official ?: return
+    val saved by service.savedRecovery.collectAsStateWithLifecycle()
+    val prefs = LocalContext.current.let { remember { it.getSharedPreferences("home-notices", Context.MODE_PRIVATE) } }
+    var hiddenAt by remember { mutableStateOf(prefs.getLong("foundRecoveryHiddenAt", 0)) }
+    val now = System.currentTimeMillis()
+    if (saved.found == null || saved.current != null || (now >= hiddenAt && now - hiddenAt < 3 * 24 * 60 * 60_000L)) return
+    Spacer(Modifier.height(topGap))
+    FoundRecoveryHomeCard(onOpen = { ShellNav.openSettings(SettingsPage.Credits) }) {
+        hiddenAt = System.currentTimeMillis()
+        prefs.edit().putLong("foundRecoveryHiddenAt", hiddenAt).apply()
+    }
+}
+
+@Composable
+internal fun FoundRecoveryHomeCard(onOpen: () -> Unit, onHide: () -> Unit) {
+    val c = Rs.colors
+    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
+        Text("从备份里找到了额度恢复码", style = RsType.body, color = c.text)
+        Spacer(Modifier.height(4.dp))
+        Text("可以把原来的官方服务额度转回这台手机。", style = RsType.caption, color = c.textSecondary)
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Pill("去转回", filled = true, onClick = onOpen)
+            Pill("过几天再说", filled = false, onClick = onHide)
+        }
+    }
+}
+
 /** 系统在压着后台：按间隔整理、录音一直开着，系统却好几个小时没给后台机会。关掉后 3 天内不再出现。 */
 @Composable
 fun BackgroundLimitNotice(topGap: Dp = 0.dp) {

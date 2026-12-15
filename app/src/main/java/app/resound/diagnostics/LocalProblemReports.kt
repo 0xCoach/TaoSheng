@@ -84,7 +84,7 @@ internal class LocalProblemReports(
 }
 
 /** 宁可遮掉看似凭证的长标识，也不把密钥交给分享目标。 */
-internal fun scrubProblemReport(text: String): String = text
+internal fun scrubProblemReport(text: String): String = app.resound.official.RecoveryCodeFile.redact(text)
     .replace(Regex("sk-[A-Za-z0-9_-]+"), "[密钥已隐藏]")
     .replace(Regex("[A-Za-z0-9+/_-]{32,}={0,2}")) {
         if (it.value.trimEnd('=') == app.resound.onboarding.LocalOnboarding.ELAPSED) it.value else "[长串已隐藏]"

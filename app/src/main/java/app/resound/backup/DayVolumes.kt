@@ -88,7 +88,7 @@ internal object DayVolumes {
                 val declared = entries(manifest.getJSONArray("files"))
                 require(declared.map { it.getString("path") }.toSet() + "manifest.json" == dir.walkTopDown().filter { it.isFile }.map { it.relativeTo(dir).invariantSeparatorsPath }.toSet())
                 declared.forEach { verifyFile(File(dir, it.getString("path")), it) }
-                BackupSettings.validate(JSONObject(File(dir, "settings.json").readText()), JSONObject(File(dir, "secrets.json").readText()))
+                BackupSettings.validate(JSONObject(File(dir, "settings.json").readText()), BackupSettings.secrets(File(dir, "secrets.json").readText()))
                 states += State(manifest, dir, file.length())
             } catch (e: Exception) { failure = e }
         }

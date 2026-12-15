@@ -14,6 +14,7 @@ internal class AndroidOfficialIdentity(
     private val keys: OfficialKeys,
     private val androidId: () -> String?,
     private val report: (IdentityStatus) -> Unit,
+    override val recovery: AndroidRecoveryStore,
 ) : OfficialIdentity {
     private val random = SecureRandom()
     private val encoder = Base64.getEncoder()
@@ -82,6 +83,7 @@ internal class AndroidOfficialIdentity(
             putString("fingerprint", key.fingerprint)
             remove("pendingChallenge")
         }
+        recovery.refresh()
         report(if (recovered) IdentityStatus.Recovered else IdentityStatus.Normal)
         return OfficialDevice(id, key::sign)
     }
@@ -114,6 +116,7 @@ internal class AndroidOfficialIdentity(
                 // 只有待确认记录时，这个身份从没用过，不会有余额，缺钥可以直接重新注册。
                 if (!startNew && id != null) throw OfficialException(OfficialError.IdentityLost)
                 archive(alias, id, fingerprint, pending)
+                recovery.refresh()
                 registrar.onArchived()
             } else if (id != null) {
                 report(IdentityStatus.Normal)

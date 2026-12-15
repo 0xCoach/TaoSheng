@@ -60,16 +60,73 @@ class DigestRunnerFailover311Test {
         })
     }
 
-    private fun runner(failure: (String, Int) -> LlmException?) =
+    private fun runner(failure: (String, Int) -> LlmException?) = replying { model, size ->
+        failure(model, size)?.let { throw it }
+        LlmReply("""{"events":[{"from":1,"to":$size,"title":"合成事件"}],"items":[]}""", 1, 1)
+    }
+
+    private fun replying(reply: (String, Int) -> LlmReply) =
         DigestRunner(context, db.memory(), client, settings, { "合成" }, { true }, now = { 3_600_000 },
             request = { p, _, _, _ ->
                 val id = checkNotNull(state.getString("inflight", null))
                 assertEquals(id, currentCoroutineContext()[OfficialLlmRequest]?.requestId)
                 val size = checkNotNull(state.getString("inflight-lines", null)).split(',').size
                 calls += p.model to id
-                failure(p.model, size)?.let { throw it }
-                LlmReply("""{"events":[{"from":1,"to":$size,"title":"合成事件"}],"items":[]}""", 1, 1)
+                reply(p.model, size)
             })
+
+    private fun addBackup(model: String): LlmPreset = settings.providers.run {
+        credentials(saveNow(null, null, model, backup.baseUrl, model, "fixture", "", "")).first
+    }
+
+    @Test fun backupsThatNeedResizingDoNotBlockSameCapacityCandidateBeyondShortlist() = runBlocking {
+        seed(40, "合".repeat(550))
+        val second = addBackup("second")
+        val third = addBackup("third")
+        listOf(backup, second).forEach { settings.batchBudget.failed(it, shrink = true) }
+        val digest = runner { model, _ -> if (model == "primary") LlmException(LlmError.TooSlow, silent = true) else null }
+
+        assertEquals(DigestOutcome.Done, digest.runOutcome())
+        assertEquals(listOf("primary", third.model), calls.map { it.first })
+        assertEquals(1, calls.map { it.second }.distinct().size)
+        assertEquals(1, db.redoData().events(0, 50_000).size)
+        assertEquals(backup.id, settings.failover.expected(settings.preset).id)
+        assertEquals("模型长时间没有响应", settings.failover.latestSwitch.value?.reason)
+    }
+
+    @Test fun stopsAfterThreeSentRequestsEvenWithAnotherReadyBackup() = runBlocking {
+        seed()
+        val second = addBackup("second")
+        addBackup("third")
+        val digest = runner { model, _ ->
+            when (model) {
+                "primary" -> LlmException(LlmError.TooSlow, silent = true)
+                backup.model, second.model -> LlmException(LlmError.Server, 503)
+                else -> null
+            }
+        }
+
+        assertEquals(unknown, digest.runOutcome())
+        assertEquals(unknown, digest.runOutcome())
+        assertEquals(listOf("primary", backup.model, second.model), calls.map { it.first })
+        assertEquals(1, calls.map { it.second }.distinct().size)
+    }
+
+    @Test fun malformedBackupBodyIsCountedAgainstTheModelThatReturnedIt() = runBlocking {
+        seed()
+        fun failures() = DigestHealthLog.summary(DigestHealthLog.rows(context).value)
+            .associate { (model, totals) -> model to totals.formatFailures }
+        val before = failures()
+        val digest = replying { model, _ ->
+            if (model == "primary") throw LlmException(LlmError.TooSlow, silent = true)
+            LlmReply("not-json", 1, 1)
+        }
+        assertTrue(digest.runOutcome() is DigestOutcome.Retryable)
+        assertEquals(listOf("primary", backup.model), calls.map { it.first })
+        val after = failures()
+        assertEquals(before["primary"] ?: 0, after["primary"] ?: 0)
+        assertEquals((before[backup.model] ?: 0) + 1, after[backup.model])
+    }
 
     @Test fun silentTimeoutKeepsBatchIdentityAndCommitsOnceEvenWhenBudgetShrinks() = runBlocking {
         seed(40, "合".repeat(550))
@@ -183,13 +240,9 @@ class DigestRunnerFailover311Test {
 
     @Test fun coolingBackupsDoNotHideReadyCandidate() = runBlocking {
         seed()
-        val providers = settings.providers
-        fun add(model: String) = providers.credentials(
-            providers.saveNow(null, null, model, backup.baseUrl, model, "fixture", "", "")
-        ).first
         cool(backup)
-        cool(add("second"))
-        val ready = add("third")
+        cool(addBackup("second"))
+        val ready = addBackup("third")
         val digest = runner { model, _ -> if (model == "primary") LlmException(LlmError.TooSlow, silent = true) else null }
         assertEquals(DigestOutcome.Done, digest.runOutcome())
         assertEquals(listOf("primary", "third"), calls.map { it.first })

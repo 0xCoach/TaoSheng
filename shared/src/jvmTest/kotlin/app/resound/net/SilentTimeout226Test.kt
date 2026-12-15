@@ -22,6 +22,7 @@ class SilentTimeout226Test {
     private suspend fun chat(core: NetLlmClient) = core.chat(preset, "", emptyList(), "合成提示", "合成原话", false, null)
     private fun event(delta: String) = "data: {\"choices\":[{\"index\":0,\"delta\":$delta,\"finish_reason\":null}]}\n\n"
     private val sseHeaders = headersOf(HttpHeaders.ContentType, "text/event-stream; charset=utf-8")
+    private val jsonHeaders = headersOf(HttpHeaders.ContentType, "application/json")
     private suspend fun TestScope.timeout(client: HttpClient): NetLlmException =
         try { chat(core(client)); fail(); throw AssertionError() } catch (e: NetLlmException) { e }
 
@@ -60,6 +61,43 @@ class SilentTimeout226Test {
         try {
             val e = timeout(client)
             assertEquals(NetLlmError.TooSlow, e.type); assertFalse(e.silent)
+        } finally { writer.cancel(); client.close() }
+    }
+
+    @Test fun mislabeledStreamCompletesOnEitherEndMarkerWhileConnectionStaysOpen() = runTest {
+        for (finish in listOf(
+            event("""{"content":"{}"}""").replace("\"finish_reason\":null", "\"finish_reason\":\"stop\""),
+            event("""{"content":"{}"}""") + "data: [DONE]\n\n",
+        )) {
+            val channel = ByteChannel(autoFlush = true)
+            val client = HttpClient(mock { respond(channel, headers = jsonHeaders) })
+            val writer = launch {
+                channel.writeStringUtf8(" \r\n")
+                for (part in listOf("d", "a", "t", "a", ":")) {
+                    channel.writeStringUtf8(part)
+                    delay(1)
+                }
+                channel.writeStringUtf8(finish.removePrefix("data:"))
+            }
+            try {
+                val before = currentTime
+                assertEquals("{}", chat(core(client)).content)
+                assertTrue(currentTime - before < 90_000L)
+            } finally { writer.cancel(); client.close() }
+        }
+    }
+
+    @Test fun reasoningOnMislabeledStreamCountsBeforeTheIdleDeadline() = runTest {
+        val channel = ByteChannel(autoFlush = true)
+        val client = HttpClient(mock { respond(channel, headers = jsonHeaders) })
+        val writer = launch { channel.writeStringUtf8(event("""{"reasoning_content":"abc"}""")) }
+        var progress = 0 to 0
+        try {
+            val e = withContext(LlmReceiveProgress { r, c -> progress = r to c }) { timeout(client) }
+            assertEquals(NetLlmError.TooSlow, e.type)
+            assertFalse(e.silent)
+            assertEquals(3 to 0, progress)
+            assertEquals(90_000L, currentTime)
         } finally { writer.cancel(); client.close() }
     }
 }

@@ -24,6 +24,8 @@ import java.time.LocalDate
 /** 仅保存安全的展示信息，不含密钥、原话、提示词或服务端错误正文。 */
 data class LlmSwitch(val at: Long, val feature: String, val originalModel: String, val actualModel: String, val reason: String)
 
+internal class DigestBatchNeedsSplit : Exception()
+
 internal enum class LlmUse(val label: String, val usage: UsagePurpose, val official: OfficialPurpose) {
     Merge("合并事件", UsagePurpose.Digest, OfficialFeature.Digest),
     Review("回顾", UsagePurpose.Review, OfficialFeature.DigestPurpose.Review),
@@ -92,7 +94,6 @@ class LlmFailover(
         var received = false
 
         fun order(candidates: List<FailoverCandidate>): List<FailoverCandidate> {
-            // 规则只取前三个候选。先把冷却的备用排后，避免它们占掉仍可用的名额。
             candidates.mapTo(remaining) { it.preset.id }
             remaining.remove(primary.id)
             val (first, cooling) = candidates.partition { it.preset.id == primary.id || ready(it.preset.id) }
@@ -162,6 +163,7 @@ class LlmFailover(
         } })
 
     private fun classify(e: Exception, splits: Boolean, batch: DigestBatch? = null): FailoverFailure? = when (e) {
+        is DigestBatchNeedsSplit -> FailoverFailure("当前批次需要拆小", cool = false)
         is LlmInputLimitException -> FailoverFailure(reason(e), capacity = true)
         is LlmException if batch != null && e.networkFailure -> null
         is LlmException if batch != null && e.gatewayTimeout -> FailoverFailure("模型长时间没有响应")
@@ -189,7 +191,7 @@ class LlmFailover(
         selected: LlmPreset = primary, officialFeature: OfficialPurpose = OfficialFeature.Digest,
         canSwitch: () -> Boolean = { true }, previousServices: Set<String> = emptySet(), preferred: LlmPreset? = null,
         batch: DigestBatch? = null,
-        call: suspend (LlmPreset, String) -> T): Pair<T, LlmPreset> {
+        prepare: suspend (LlmPreset, String) -> (suspend () -> T)): Pair<T, LlmPreset> {
         val on = enabled.value && canSwitch()
         val context = kotlin.coroutines.coroutineContext
         val splits = context[LlmSplitsOnSlow.Key] != null || context[app.resound.topic.core.TopicRequestContext] != null
@@ -207,16 +209,19 @@ class LlmFailover(
             }) { candidate ->
             val p = candidate.preset
             batch?.attempting(p.id)
-            val trace = runCatching { diagnostics.start(feature, p) }.onFailure {
-                FailureNotes.record("digest/LlmFailover.kt:108", it)
-            }.getOrNull()
-            kotlin.coroutines.coroutineContext[TopicRequestContext]?.let { t -> trace?.topic(t.id, t.phase, t.block, t.total) }
-            if (trace == null) call(p, candidate.key) else {
-                // 保持取消异常原对象，不让 withContext 复制异常。
-                var thrown: Throwable? = null
-                val value = withContext(trace) { try { call(p, candidate.key) } catch (e: Throwable) { thrown = e; null } }
-                thrown?.let { trace.complete(it); throw it }
-                @Suppress("UNCHECKED_CAST") (value as T)
+            val request = prepare(p, candidate.key)
+            suspend {
+                val trace = runCatching { diagnostics.start(feature, p) }.onFailure {
+                    FailureNotes.record("digest/LlmFailover.kt:108", it)
+                }.getOrNull()
+                kotlin.coroutines.coroutineContext[TopicRequestContext]?.let { t -> trace?.topic(t.id, t.phase, t.block, t.total) }
+                if (trace == null) request() else {
+                    // 保持取消异常原对象，不让 withContext 复制异常。
+                    var thrown: Throwable? = null
+                    val value = withContext(trace) { try { request() } catch (e: Throwable) { thrown = e; null } }
+                    thrown?.let { trace.complete(it); throw it }
+                    @Suppress("UNCHECKED_CAST") (value as T)
+                }
             }
         }
     }
@@ -237,14 +242,16 @@ class LlmFailover(
         val officialFeature = kotlin.coroutines.coroutineContext[OfficialLlmRequest]?.feature ?: OfficialFeature.Digest
         val (reply, actual) = execute(feature, primary, key, officialFeature = officialFeature, preferred = preferred,
             batch = batch, canSwitch = { batch?.canSwitch() != false }) { p, secret ->
-            try {
-                if (secret.isBlank() && !p.allowsEmptyKey() && !providers.hasHeaderAuth(p.id)) throw LlmException(LlmError.Auth)
-                val (system, user) = prepare(p)
-                if (system.length.toLong() + user.length > LlmInputBudget.inputChars(p)) throw LlmInputLimitException()
-                request(p, secret, system, user)
-            } catch (e: LlmException) {
-                e.usage?.let { withContext(NonCancellable) { failedUsage(it.copy(actualModel = p.model)) } }
-                throw e
+            if (secret.isBlank() && !p.allowsEmptyKey() && !providers.hasHeaderAuth(p.id)) throw LlmException(LlmError.Auth)
+            val (system, user) = prepare(p)
+            if (system.length.toLong() + user.length > LlmInputBudget.inputChars(p)) throw LlmInputLimitException()
+            suspend {
+                try {
+                    request(p, secret, system, user)
+                } catch (e: LlmException) {
+                    e.usage?.let { withContext(NonCancellable) { failedUsage(it.copy(actualModel = p.model)) } }
+                    throw e
+                }
             }
         }
         return reply.copy(actualModel = actual.model)
@@ -286,8 +293,7 @@ class LlmFailover(
         client: LlmClient, onText: (String) -> Unit, usage: suspend (Long, Long, Long) -> Unit, allowTools: Boolean,
     ): LlmStreamReply {
         var requestFormatRejected = false
-        val (reply, actual) = execute(feature, session.primary, session.key, session.selected, OfficialFeature.Ask,
-            { !requestFormatRejected && !session.emitted && session.previousAskServices.size < 2 }, session.previousAskServices) { p, secret ->
+        suspend fun send(p: LlmPreset, secret: String): LlmStreamReply {
             if (session.restartAskOnSwitch && p.id != session.primary.id) {
                 session.previousAskServices += session.primary.id
                 session.primary = p
@@ -295,7 +301,7 @@ class LlmFailover(
                 throw app.resound.ask.core.AskServiceChanged()
             }
             var prompt = 0L; var completion = 0L; var cached = 0L
-            try {
+            return try {
                 if (secret.isBlank() && !p.allowsEmptyKey() && !providers.hasHeaderAuth(p.id)) throw LlmException(LlmError.Auth)
                 val result = client.streamChat(p, secret, messages, tools, { delta ->
                     if (!session.planning && delta.isNotEmpty()) session.emitted = true
@@ -307,6 +313,10 @@ class LlmFailover(
                 requestFormatRejected = e.status in setOf(400,422) || e.type == LlmError.Format
                 throw e
             } finally { withContext(NonCancellable) { usage(prompt, completion, cached) } }
+        }
+        val (reply, actual) = execute(feature, session.primary, session.key, session.selected, OfficialFeature.Ask,
+            { !requestFormatRejected && !session.emitted && session.previousAskServices.size < 2 }, session.previousAskServices) { p, secret ->
+            suspend { send(p, secret) }
         }
         session.primary = actual
         return reply

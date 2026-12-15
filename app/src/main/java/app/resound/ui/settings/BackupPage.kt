@@ -152,7 +152,7 @@ fun BackupPage(repo: BackupRepository, bottomPadding: Dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("备份加密", style = RsType.body, color = c.text)
-                    Text(if (s.encrypted) "已开启：之后的备份（本机和云端）都用你的口令加密" else "备份里有你的密钥和账号，建议开启。口令只存在手机里，忘了就无法恢复",
+                    Text(if (s.encrypted) "已开启：之后的备份（本机和云端）都用你的口令加密" else "备份里有你的密钥、账号和额度恢复码，拿到的人可以转走你的额度，不要发给别人。建议开启；口令只存在手机里，忘了就无法恢复",
                         style = RsType.caption, color = if (s.encrypted) c.textSecondary else c.warning)
                 }
                 Toggle(s.encrypted) { on -> if (on) settingPass = true else repo.setEncryption(null) }

@@ -7,9 +7,12 @@ object RecoveryCodeFile {
         RegexOption.IGNORE_CASE,
     )
 
-    // 用户输入按服务端规则接受 I / L / O。诊断中只匹配实际生成的字符集，避免拼接普通单词和数字。
+    // 用户输入按服务端规则接受 I / L / O。
     private val input = pattern("[0-9A-TV-Z]")
-    private val issued = pattern("[0-9A-HJKMNP-TV-Z]")
+    // 诊断里只匹配实际写法：20 位连写，或 5 位一组、分隔一致，且含字母。放得太宽会误遮相邻的日期和编号。
+    private val issued = "[0-9A-HJKMNP-TV-Z]{5}".let {
+        Regex("(?<![A-Za-z0-9])(?=[0-9 -]*[A-Z])$it([ -]?)$it\\1$it\\1$it(?![A-Za-z0-9])", RegexOption.IGNORE_CASE)
+    }
 
     fun text(code: String): String {
         val clean = requireNotNull(parse(code)) { "恢复码格式不正确" }

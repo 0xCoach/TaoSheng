@@ -22,6 +22,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import app.resound.official.Catalog
 import app.resound.official.DailyUsage
 import app.resound.official.LedgerEntry
@@ -36,6 +39,7 @@ import app.resound.official.PaymentLauncher
 import app.resound.official.PaymentOutcome
 import app.resound.official.Processors
 import app.resound.official.Product
+import app.resound.official.RecoveryCodeFile
 import app.resound.official.RecoveryCodeFormat
 import app.resound.official.Wallet
 import app.resound.official.Storefront
@@ -81,6 +85,7 @@ fun CreditsPage(
     val catalog by service.catalog.collectAsStateWithLifecycle()
     val available by service.available.collectAsStateWithLifecycle()
     val identityIssue by service.identityIssue.collectAsStateWithLifecycle()
+    val saved by service.savedRecovery.collectAsStateWithLifecycle()
     val consented by settings.consentedProcessorsRevision.collectAsStateWithLifecycle()
     var error by remember { mutableStateOf<String?>(null) }
     var usage by remember { mutableStateOf<List<DailyUsage>>(emptyList()) }
@@ -140,9 +145,12 @@ fun CreditsPage(
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottom + 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         val issue = identityIssue
-        if (issue != null) IdentityCard(issue, onRetry = { scope.launch { runCatching { service.refreshWallet() }; reload() } },
+        if (issue != null) IdentityCard(issue, hasCode = saved.current != null || saved.found != null, onRetry = { scope.launch { runCatching { service.refreshWallet() }; reload() } },
             onRestore = { sheet = Sheet.Restore }, onStartNew = { sheet = Sheet.StartNew })
-        else if (!available) Banner("官方服务暂时不可用。转写会用本机完成，整理稍后自动补做，录音不受影响。")
+        else if (saved.found != null) FoundRecoveryCard(onRestore = { sheet = Sheet.Restore }) {
+            scope.launch { runCatching { service.dismissFoundRecovery() }.onFailure { error = describe(it) } }
+        }
+        if (issue == null && !available) Banner("官方服务暂时不可用。转写会用本机完成，整理稍后自动补做，录音不受影响。")
         BalanceHero(wallet, catalog, trialOffer, claiming) {
             claiming = true
             scope.launch {
@@ -165,7 +173,7 @@ fun CreditsPage(
         else if (wallet != null) Link("额度明细") { sheet = Sheet.Ledger }
 
         UseCard(settings, onOpenTranscript)
-        RecoveryCard(wallet, onRestore = { sheet = Sheet.Restore }, onRegenerate = { sheet = Sheet.SaveRecovery(null) })
+        RecoveryCard(wallet, saved = saved.current != null, onRestore = { sheet = Sheet.Restore }, onView = { sheet = Sheet.ViewRecovery }, onRegenerate = { sheet = Sheet.SaveRecovery(null) })
         RulesCard(catalog)
     }
 
@@ -183,6 +191,7 @@ fun CreditsPage(
             onDone = { w -> sheet = if (!w.hasRecoveryCode) Sheet.SaveRecovery(null) else null; scope.launch { reload() } },
             onDismiss = { sheet = null })
         is Sheet.SaveRecovery -> SaveRecoverySheet(service, s.code, first = wallet?.hasRecoveryCode != true) { sheet = null; scope.launch { reload() } }
+        Sheet.ViewRecovery -> ViewRecoverySheet(service, onRegenerate = { sheet = Sheet.SaveRecovery(null) }) { sheet = null }
         Sheet.Restore -> RestoreSheet(service, onRestored = { newCode -> sheet = Sheet.SaveRecovery(newCode); scope.launch { reload() } }, onDismiss = { sheet = null })
         Sheet.Ledger -> LedgerSheet(service) { sheet = null }
         Sheet.StartNew -> StartNewSheet(service, offerRestore = identityIssue == OfficialError.IdentityLost, onDone = { sheet = null; scope.launch { reload() } },
@@ -199,6 +208,7 @@ private sealed interface Sheet {
     data object Restore : Sheet
     data object Ledger : Sheet
     data object StartNew : Sheet
+    data object ViewRecovery : Sheet
 }
 
 // ---------- 余额 ----------
@@ -630,16 +640,17 @@ private fun UseCard(settings: OfficialSettings, onOpenTranscript: () -> Unit) {
 
 /** 手机里证明“额度是你的”的密钥没了或读不出来。额度还在服务器上，给出找回的路。 */
 @Composable
-internal fun IdentityCard(issue: OfficialError, onRetry: () -> Unit, onRestore: () -> Unit, onStartNew: () -> Unit) {
+internal fun IdentityCard(issue: OfficialError, hasCode: Boolean, onRetry: () -> Unit, onRestore: () -> Unit, onStartNew: () -> Unit) {
     val c = Rs.colors
     val lost = issue == OfficialError.IdentityLost
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
         Text(if (lost) "这台手机的额度凭证失效了" else "暂时读不到这台手机的额度凭证", style = RsType.headline, color = c.text)
-        Text(if (lost) "额度还在服务器上，用恢复码就能转回来。没有恢复码但充过值，请联系客服核实。这期间录音和本机转写不受影响。"
+        Text(if (lost && hasCode) "额度还在服务器上，这台手机记着恢复码，可以直接转回来。这期间录音和本机转写不受影响。"
+            else if (lost) "额度还在服务器上，用恢复码就能转回来。没有恢复码但充过值，请联系客服核实。这期间录音和本机转写不受影响。"
             else "额度没有丢。请先重启手机再试。如果一直这样，先重新开通，再用恢复码把额度转回来。",
             style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp))
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (lost) Pill("输入恢复码", true, onRestore) else Pill("再试一次", true, onRetry)
+            if (lost) Pill(if (hasCode) "转回额度" else "输入恢复码", true, onRestore) else Pill("再试一次", true, onRetry)
             Pill("重新开通", false, onStartNew)
         }
     }
@@ -674,7 +685,7 @@ private fun RecoveryCodeWarning() {
 }
 
 @Composable
-internal fun RecoveryCard(wallet: Wallet?, onRestore: () -> Unit, onRegenerate: () -> Unit) {
+internal fun RecoveryCard(wallet: Wallet?, saved: Boolean, onRestore: () -> Unit, onView: () -> Unit, onRegenerate: () -> Unit) {
     val c = Rs.colors
     val paid = wallet != null && (wallet.paidMillicredits > 0 || wallet.membership != null)
     // 只有体验点的也可以生成，但不主动催
@@ -682,7 +693,8 @@ internal fun RecoveryCard(wallet: Wallet?, onRestore: () -> Unit, onRegenerate: 
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
         Text("换手机或重装", style = RsType.headline, color = c.text)
         Text(when {
-            wallet?.hasRecoveryCode == true -> "额度只存在服务器上。换手机或重装后，用恢复码把额度转过来。"
+            saved -> "恢复码已记在这台手机里，每次数据备份都会带上。换手机或重装后恢复备份，就能把额度转回来。"
+            wallet?.hasRecoveryCode == true -> "恢复码没有记在这台手机里，备份里也没有。以前存好的可以继续用；找不到了，或想让备份自动带上，就重新生成一个，旧的会作废。"
             paid -> "你已经充值了，生成一个恢复码存好：换手机、重装时用它把额度转过来。"
             canCreate -> "想在换手机或重装后接着用现在的额度，可以先生成一个恢复码存好。"
             else -> "以前用过官方服务的，用恢复码把额度转过来。没有恢复码但充过值，请联系客服核实。"
@@ -691,8 +703,66 @@ internal fun RecoveryCard(wallet: Wallet?, onRestore: () -> Unit, onRegenerate: 
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (canCreate && wallet?.hasRecoveryCode != true) Pill("生成恢复码", paid, onRegenerate)
             Pill("输入恢复码", false, onRestore)
-            if (wallet?.hasRecoveryCode == true) Pill("恢复码丢了，重新生成", false, onRegenerate)
+            if (saved) Pill("查看恢复码", false, onView)
+            else if (wallet?.hasRecoveryCode == true) Pill("重新生成", false, onRegenerate)
         }
+    }
+}
+
+/** 恢复备份后找到了恢复码：只问，不自动转。“不用了”要点两次，免得误删。 */
+@Composable
+internal fun FoundRecoveryCard(onRestore: () -> Unit, onDismiss: () -> Unit) {
+    val c = Rs.colors
+    var sure by remember { mutableStateOf(false) }
+    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
+        Text("从备份里找到了恢复码", style = RsType.headline, color = c.text)
+        Text(if (sure) "忘掉后，这台手机不再保留这个恢复码，以后的备份也不再带它。" else "可以把原来的额度转回这台手机。原来那台手机还在用的话，先别转，转过来后那边就不能用了。",
+            style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp))
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Pill("转回额度", true, onRestore)
+            Pill(if (sure) "确定忘掉" else "不用了", false) { if (sure) onDismiss() else sure = true }
+        }
+    }
+}
+
+/** 码的展示、复制和存成文件。保存成功后回调，让“已经存好”自动打勾。 */
+@Composable
+private fun RecoveryCodeBox(code: String, onSaved: () -> Unit) {
+    val c = Rs.colors
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var copied by remember { mutableStateOf(false) }
+    var file by remember { mutableStateOf<Boolean?>(null) }
+    val create = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null) scope.launch {
+            file = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(RecoveryCodeFile.text(code).encodeToByteArray()) } }.isSuccess
+            }
+            if (file == true) onSaved()
+        }
+    }
+    Text(groupCode(code), style = RsType.title.copy(fontFamily = FontFamily.Monospace),
+        color = c.text, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.fill).padding(vertical = 18.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        ActionButton(if (copied) "已复制" else "复制", ActionKind.Secondary, Modifier.weight(1f)) {
+            clipboard.setText(AnnotatedString(groupCode(code))); copied = true
+        }
+        ActionButton(if (file == true) "已存成文件" else "存成文件", ActionKind.Secondary, Modifier.weight(1f)) {
+            runCatching { create.launch("涛声恢复码.txt") }.onFailure { file = false }
+        }
+    }
+    if (file == false) Text("文件没存成，请换个位置，或先复制保存。", style = RsType.subhead, color = c.critical)
+}
+
+@Composable
+private fun ViewRecoverySheet(service: OfficialService, onRegenerate: () -> Unit, onDismiss: () -> Unit) {
+    val code = service.savedRecovery.collectAsStateWithLifecycle().value.current
+    RsSheet("你的恢复码", "换手机、重装时，用它把额度转过来。每次数据备份都会带上它。", onDismiss = onDismiss) {
+        RecoveryCodeWarning()
+        if (code != null) RecoveryCodeBox(code) {}
+        Text("怀疑被别人看到了？重新生成，旧的马上作废。", style = RsType.subhead, color = Rs.colors.accent,
+            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().springClick(onRegenerate).padding(vertical = 6.dp))
     }
 }
 
@@ -701,26 +771,20 @@ internal fun SaveRecoverySheet(service: OfficialService, given: String?, first: 
     // 生成后钱包会刷新成“已有恢复码”，标题按打开时的状态定，不跟着变
     val first = remember { first }
     val c = Rs.colors
-    val clipboard = LocalClipboardManager.current
+    val saved by service.savedRecovery.collectAsStateWithLifecycle()
     var code by remember { mutableStateOf(given) }
     var error by remember { mutableStateOf<String?>(null) }
-    var copied by remember { mutableStateOf(false) }
     var confirmed by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (code == null) runCatching { service.createRecoveryCode() }.onSuccess { code = it }.onFailure { error = describe(it) } }
     // 强制保存：没确认前不能点外面关掉
-    RsSheet(if (first) "保存你的恢复码" else "新的恢复码", "额度只存在服务器上。换手机、重装时，用它把额度转过来。丢了就找不回。" +
-        if (!first) "旧的恢复码已失效。" else "", onDismiss = { if (confirmed) onDone() }) {
+    RsSheet(if (first) "保存你的恢复码" else "新的恢复码", "换手机、重装时，用它把额度转过来。" +
+        (if (code != null && saved.current == code) "已记在这台手机里，数据备份会带上；没开备份的话，请另存一份。" else "请存好，丢了就找不回。") +
+        if (!first && code != null) "旧的恢复码已失效，以前存的文件请换成新的。" else "", onDismiss = { if (confirmed) onDone() }) {
         RecoveryCodeWarning()
         val shown = code
         if (shown == null) Text(error ?: "正在生成…", style = RsType.body, color = if (error != null) c.critical else c.textSecondary)
         else {
-            Text(groupCode(shown), style = RsType.title.copy(fontFamily = FontFamily.Monospace),
-                color = c.text, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.fill).padding(vertical = 18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                ActionButton(if (copied) "已复制" else "复制", ActionKind.Secondary, Modifier.weight(1f)) {
-                    clipboard.setText(AnnotatedString(groupCode(shown))); copied = true
-                }
-            }
+            RecoveryCodeBox(shown) { confirmed = true }
             Row(Modifier.fillMaxWidth().springClick { confirmed = !confirmed }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 RsToggle(confirmed) { confirmed = it }
                 Text("  我已经存好了（比如存进密码管理器或截图）", style = RsType.subhead, color = c.text)
@@ -735,14 +799,40 @@ internal fun SaveRecoverySheet(service: OfficialService, given: String?, first: 
 internal fun RestoreSheet(service: OfficialService, onRestored: (String) -> Unit, onDismiss: () -> Unit) {
     val c = Rs.colors
     val scope = rememberCoroutineScope()
-    var code by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    // 从备份找到的码直接填好；凭证失效时，本机记着的码也能用。点“转入”才算用户确认。
+    val known = remember {
+        val saved = service.savedRecovery.value
+        saved.found ?: saved.current.takeIf { service.identityIssue.value == OfficialError.IdentityLost }
+    }
+    var code by remember { mutableStateOf(known?.let(::groupCode).orEmpty()) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val clean = code.filter { it.isLetterOrDigit() }
-    RsSheet("用恢复码转入额度", "转过来后，原来那台手机上的额度会失效，恢复码也会换成新的。", onDismiss = onDismiss) {
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val found = withContext(Dispatchers.IO) {
+                runCatching {
+                    // 恢复码文件只有几百字节，选错成大文件时只读开头
+                    val head = ByteArray(16_384)
+                    val size = context.contentResolver.openInputStream(uri)!!.use { input ->
+                        var n = 0
+                        while (n < head.size) { val r = input.read(head, n, head.size - n); if (r < 0) break; n += r }
+                        n
+                    }
+                    RecoveryCodeFile.parse(head.decodeToString(0, size))
+                }.getOrNull()
+            }
+            if (found != null) { code = groupCode(found); error = null } else error = "这个文件里没找到恢复码"
+        }
+    }
+    RsSheet("用恢复码转入额度", (if (known != null) "已经帮你填好恢复码。" else "") + "转过来后会和这台手机现有的额度合在一起，原来那台手机上的额度会失效，恢复码也会换成新的。", onDismiss = onDismiss) {
         RecoveryCodeWarning()
         SheetInput(code, "XXXXX-XXXXX-XXXXX-XXXXX") { code = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' || ch == ' ' }.take(30); error = null }
         error?.let { Text(it, style = RsType.subhead, color = c.critical) }
+        ActionButton("从文件选择", ActionKind.Secondary, enabled = !busy) {
+            runCatching { pick.launch(arrayOf("text/*", "application/octet-stream")) }.onFailure { error = "打不开文件选择，请手动输入" }
+        }
         ActionButton(if (busy) "转入中…" else "转入", ActionKind.Primary, enabled = !busy && clean.length == RecoveryCodeFormat.LENGTH) {
             busy = true
             scope.launch {

@@ -100,12 +100,17 @@ class AndroidRecoveryStore internal constructor(
         val old = prefs.getString(CURRENT, null).takeIf { owner == device }
         val found = prefs.getString(FOUND, null)
         val retry = input != null && same(read(FOUND), input)
+        // 记住输入码只为断网后省得重输，密钥库加密不了时不该挡住转入。
+        val typed = if (input == null || retry) null else try { secrets.encrypt(input) } catch (_: Exception) {
+            FailureNotes.note("official/recovery-encrypt")
+            null
+        }
         // 明确被拒才可放回旧密文。断网、取消、杀进程均不执行放回。
         try {
             commit {
                 putString(OWNER, device)
                 remove(CURRENT)
-                if (input != null && !retry) putString(FOUND, secrets.encrypt(input))
+                if (typed != null) putString(FOUND, typed)
             }
         } catch (_: Exception) {
             // commit 失败也可能已改内存。请求尚未发出，恢复原值。

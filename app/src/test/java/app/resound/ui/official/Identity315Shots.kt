@@ -22,7 +22,7 @@ import java.io.File
 /** 卡 315、316 凭证失效与恢复码卡片截图（人工看效果）。SCREEN_SHOTS=目录 时才画 */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(application = android.app.Application::class, sdk = [35], qualifiers = "w393dp-h1500dp-xhdpi")
+@Config(application = android.app.Application::class, sdk = [35], qualifiers = "w393dp-h1750dp-xhdpi")
 class Identity315Shots {
     @get:Rule val compose = createAndroidComposeRule<androidx.activity.ComponentActivity>()
     private fun wallet(trial: Long, paid: Long, code: Boolean = false) = Wallet(trial, paid, null, 1, null, trial > 0, code)
@@ -36,6 +36,7 @@ class Identity315Shots {
                     IdentityCard(OfficialError.IdentityLost, true, {}, {}, {})
                     IdentityCard(OfficialError.IdentityUnavailable, false, {}, {}, {})
                     FoundRecoveryCard({}, {})
+                    RegenerateConfirm({}, {})
                     app.resound.ui.today.FoundRecoveryHomeCard({}, {})
                     RecoveryCard(wallet(0, 0), false, {}, {}, {})
                     RecoveryCard(wallet(300_000, 0), false, {}, {}, {})

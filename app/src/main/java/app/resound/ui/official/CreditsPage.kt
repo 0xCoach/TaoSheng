@@ -173,7 +173,8 @@ fun CreditsPage(
         else if (wallet != null) Link("额度明细") { sheet = Sheet.Ledger }
 
         UseCard(settings, onOpenTranscript)
-        RecoveryCard(wallet, saved = saved.current != null, onRestore = { sheet = Sheet.Restore }, onView = { sheet = Sheet.ViewRecovery }, onRegenerate = { sheet = Sheet.SaveRecovery(null) })
+        RecoveryCard(wallet, saved = saved.current != null, onRestore = { sheet = Sheet.Restore }, onView = { sheet = Sheet.ViewRecovery },
+            onRegenerate = { sheet = if (wallet?.hasRecoveryCode == true) Sheet.ConfirmRegenerate else Sheet.SaveRecovery(null) })
         RulesCard(catalog)
     }
 
@@ -191,7 +192,10 @@ fun CreditsPage(
             onDone = { w -> sheet = if (!w.hasRecoveryCode) Sheet.SaveRecovery(null) else null; scope.launch { reload() } },
             onDismiss = { sheet = null })
         is Sheet.SaveRecovery -> SaveRecoverySheet(service, s.code, first = wallet?.hasRecoveryCode != true) { sheet = null; scope.launch { reload() } }
-        Sheet.ViewRecovery -> ViewRecoverySheet(service, onRegenerate = { sheet = Sheet.SaveRecovery(null) }) { sheet = null }
+        Sheet.ViewRecovery -> ViewRecoverySheet(service, onRegenerate = { sheet = Sheet.ConfirmRegenerate }) { sheet = null }
+        Sheet.ConfirmRegenerate -> RsSheet("重新生成恢复码？", "旧的恢复码会马上作废，以前存的文件也不能用了。额度不变，这台手机照常使用。", onDismiss = { sheet = null }) {
+            RegenerateConfirm(onConfirm = { sheet = Sheet.SaveRecovery(null) }, onCancel = { sheet = null })
+        }
         Sheet.Restore -> RestoreSheet(service, onRestored = { newCode -> sheet = Sheet.SaveRecovery(newCode); scope.launch { reload() } }, onDismiss = { sheet = null })
         Sheet.Ledger -> LedgerSheet(service) { sheet = null }
         Sheet.StartNew -> StartNewSheet(service, offerRestore = identityIssue == OfficialError.IdentityLost, onDone = { sheet = null; scope.launch { reload() } },
@@ -209,6 +213,7 @@ private sealed interface Sheet {
     data object Ledger : Sheet
     data object StartNew : Sheet
     data object ViewRecovery : Sheet
+    data object ConfirmRegenerate : Sheet
 }
 
 // ---------- 余额 ----------
@@ -753,6 +758,14 @@ private fun RecoveryCodeBox(code: String, onSaved: () -> Unit) {
         }
     }
     if (file == false) Text("文件没存成，请换个位置，或先复制保存。", style = RsType.subhead, color = c.critical)
+}
+
+@Composable
+internal fun RegenerateConfirm(onConfirm: () -> Unit, onCancel: () -> Unit) {
+    Text("如果是网盘或备份文件泄露，请先改网盘密码，或开启备份加密，再重新生成。否则新的恢复码会随下次备份又被看到。",
+        style = RsType.subhead, color = Rs.colors.warning)
+    ActionButton("重新生成", ActionKind.Primary, onClick = onConfirm)
+    ActionButton("先不换", ActionKind.Secondary, onClick = onCancel)
 }
 
 @Composable

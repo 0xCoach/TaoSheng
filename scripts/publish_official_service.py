@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "official-service"
 KEY = Path.home() / ".config/taosheng/cards-signing.key"
 REPO_MS = "OpenRecode/TaoSheng-releases"
-TOKEN_FILE = Path.home() / "Downloads/UU/ModelScope.txt"
+TOKEN_FILE = Path.home() / ".config/taosheng/modelscope.token"
 FEATURES = ("digest", "ask", "asr", "purchase")
 
 

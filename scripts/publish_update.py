@@ -13,7 +13,7 @@ from pathlib import Path
 
 REPO_GH = "0xCoach/TaoSheng"
 REPO_MS = "OpenRecode/TaoSheng-releases"
-TOKEN_FILE = Path.home() / "Downloads/UU/ModelScope.txt"
+TOKEN_FILE = Path.home() / ".config/taosheng/modelscope.token"
 KEEP = 5
 CACHE = Path.home() / ".cache/taosheng-release-bases"
 MS_BASE = "https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/"

@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "notices"
 KEY = Path.home() / ".config/taosheng/cards-signing.key"
 REPO_MS = "OpenRecode/TaoSheng-releases"
-TOKEN_FILE = Path.home() / "Downloads/UU/ModelScope.txt"
+TOKEN_FILE = Path.home() / ".config/taosheng/modelscope.token"
 REMOTE = "https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/notices/notices.json"
 CST = timezone(timedelta(hours=8))
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.(png|jpg|jpeg|webp)")

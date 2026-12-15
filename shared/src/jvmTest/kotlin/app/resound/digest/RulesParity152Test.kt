@@ -27,27 +27,30 @@ class RulesParity152Test {
         val cooling = mutableMapOf<String, FailoverCooling>()
         val calls = mutableListOf<String>()
         val core = rules(cooling)
-        val result = core.execute(presets[0], candidates, true, {true}, { _, _ -> }) {
-            calls += it.preset.id
-            if (it.preset.id == "1") throw Exception("鉴权")
-            "ok"
+        val result = core.execute(presets[0], candidates, true, {true}, { _, _ -> }) { candidate ->
+            suspend {
+                calls += candidate.preset.id
+                if (candidate.preset.id == "1") throw Exception("鉴权")
+                "ok"
+            }
         }
         assertEquals(listOf("1","2"), calls)
         assertEquals("2", result.second.id)
         assertEquals(1801000L, cooling["1"]!!.until)
         calls.clear()
-        core.execute(presets[0], candidates, true, {true}, { _, _ -> }) { calls += it.preset.id; "ok" }
+        core.execute(presets[0], candidates, true, {true}, { _, _ -> }) { candidate ->
+            suspend { calls += candidate.preset.id; "ok" }
+        }
         assertEquals(listOf("2"), calls)
     }
     @Test fun capacityFailureSkipsSmallCandidatesWithoutConsumingAttempt() = runBlocking {
         val cooling = mutableMapOf<String, FailoverCooling>()
         val calls = mutableListOf<String>()
-        val result = rules(cooling, listOf(20,10,20,40)).execute(presets[0], candidates, true, {true}, { _, _ -> }) {
-            calls += it.preset.id
-            if (it.preset.id == "1") throw Exception("容量")
-            "ok"
+        val result = rules(cooling, listOf(20,10,20,40)).execute(presets[0], candidates, true, {true}, { _, _ -> }) { candidate ->
+            if (candidate.preset.id == "1") throw Exception("容量")
+            suspend { calls += candidate.preset.id; "ok" }
         }
-        assertEquals(listOf("1","4"), calls)
+        assertEquals(listOf("4"), calls)
         assertEquals("4", result.second.id)
         assertTrue(cooling.isEmpty())
     }

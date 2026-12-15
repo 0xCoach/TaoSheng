@@ -57,14 +57,13 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
                                 val status = response.status.value
                                 trace?.http(status)
                                 if (status in setOf(404, 405) && index < bases.lastIndex) return@execute null
+                                val source = response.bodyAsChannel()
                                 val sse = response.headers[HttpHeaders.ContentType]?.substringBefore(';')?.trim()?.equals("text/event-stream", true) == true
-                                if (status in 200..299 && sse) {
-                                    receiveSse(response.bodyAsChannel(), tick, trace, progress) { heard = true }
+                                val prefix = if (status in 200..299 && streaming && !sse) readPrefix(source, tick) else null
+                                if (status in 200..299 && (sse || prefix?.sseStart != null)) {
+                                    receiveSse(source, tick, trace, progress, prefix) { heard = true }
                                 } else {
-                                    val raw = receiveText(response.bodyAsChannel(), tick)
-                                    // 有的中转把流式内容标成 application/json：按内容认出“data:”分段，仍按流式解析。
-                                    if (status in 200..299 && streaming && raw.trimStart().startsWith("data:"))
-                                        return@execute receiveSse(ByteReadChannel(raw.encodeToByteArray()), tick, trace, progress) { heard = true }
+                                    val raw = receiveText(source, tick, prefix?.bytes)
                                     if (streaming && status in 400..499 && status != 429 && rejectsStream(raw)) {
                                         support?.rememberNonStreaming(preset)
                                         streaming = false; retry = true
@@ -122,21 +121,51 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
         }
     }
 
-    private suspend fun receiveText(source: ByteReadChannel, tick: () -> Unit): String {
+    private data class ResponsePrefix(val bytes: ByteArray, val sseStart: Int? = null)
+
+    /** 流式请求允许按响应开头识别 SSE，保留预读字节供所选解析器消费。 */
+    private suspend fun readPrefix(source: ByteReadChannel, tick: () -> Unit): ResponsePrefix {
         val buffer = kotlinx.io.Buffer()
+        val bytes = ByteArray(8192)
+        val marker = "data:"
+        var start = 0
+        var matched = 0
+        while (true) {
+            val n = source.readAvailable(bytes)
+            if (n < 0) return ResponsePrefix(buffer.readByteArray())
+            if (n == 0) continue
+            tick()
+            buffer.write(bytes, 0, n)
+            if (buffer.size > MAX_RESPONSE_SIZE) throw NetLlmException(NetLlmError.Format)
+            for (i in 0 until n) {
+                val b = bytes[i]
+                if (matched == 0 && b >= 0 && b.toInt().toChar().isWhitespace()) {
+                    start++
+                    continue
+                }
+                if (b != marker[matched].code.toByte()) return ResponsePrefix(buffer.readByteArray())
+                matched++
+                if (matched == marker.length) return ResponsePrefix(buffer.readByteArray(), start)
+            }
+        }
+    }
+
+    private suspend fun receiveText(source: ByteReadChannel, tick: () -> Unit, prefix: ByteArray?): String {
+        val buffer = kotlinx.io.Buffer()
+        prefix?.let { buffer.write(it, 0, it.size) }
         val bytes = ByteArray(8192)
         while (true) {
             val n = source.readAvailable(bytes)
             if (n < 0) break
             if (n == 0) continue
             tick(); buffer.write(bytes, 0, n)
-            if (buffer.size > 2_000_000) throw NetLlmException(NetLlmError.Format)
+            if (buffer.size > MAX_RESPONSE_SIZE) throw NetLlmException(NetLlmError.Format)
         }
         return buffer.readByteArray().decodeToString()
     }
 
     private suspend fun receiveSse(source: ByteReadChannel, tick: () -> Unit, trace: NetworkTrace?, progress: LlmReceiveProgress?,
-        heard: () -> Unit = {}): NetReply {
+        prefix: ResponsePrefix?, heard: () -> Unit): NetReply {
         val text = StringBuilder()
         var reasoningChars = 0
         var tokens: NetReply? = null
@@ -162,7 +191,7 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
                 for (field in listOf("reasoning_content", "reasoning")) {
                     if (!delta.isNull(field)) reasoningChars += delta.optString(field).length
                 }
-                if (text.length + reasoningChars > 2_000_000) throw NetLlmException(NetLlmError.Format)
+                if (text.length + reasoningChars > MAX_RESPONSE_SIZE) throw NetLlmException(NetLlmError.Format)
                 if (text.isNotEmpty() || reasoningChars > 0) heard()
                 progress?.update(reasoningChars, text.length)
             }
@@ -178,25 +207,45 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
                 if (data.length > 256_000) throw NetLlmException(NetLlmError.Format)
             }
         }
-        try {
-            while (!done) {
-                val n = source.readAvailable(bytes)
-                if (n < 0) { if (line.size > 0) endLine(); dispatch(); break }
-                if (n == 0) continue
-                tick()
-                for (i in 0 until n) {
-                    val b = bytes[i]
-                    if (b == 13.toByte()) { endLine(); previousCr = true }
-                    else {
-                        if (b == 10.toByte()) { if (!previousCr) endLine() }
-                        else { line.writeByte(b); if (line.size > 256_000) throw NetLlmException(NetLlmError.Format) }
-                        previousCr = false
-                    }
-                    if (done) break
+        var receivedBytes = prefix?.bytes?.size ?: 0
+        fun consume(chunk: ByteArray, start: Int, end: Int) {
+            for (i in start until end) {
+                val b = chunk[i]
+                if (b == 13.toByte()) { endLine(); previousCr = true }
+                else {
+                    if (b == 10.toByte()) { if (!previousCr) endLine() }
+                    else { line.writeByte(b); if (line.size > 256_000) throw NetLlmException(NetLlmError.Format) }
+                    previousCr = false
                 }
+                if (done) break
+            }
+        }
+        suspend fun readChunk(): Boolean {
+            val n = source.readAvailable(bytes)
+            if (n < 0) {
+                if (line.size > 0) endLine()
+                dispatch()
+                return false
+            }
+            if (n > 0) {
+                tick()
+                if (prefix != null) {
+                    receivedBytes += n
+                    if (receivedBytes > MAX_RESPONSE_SIZE) throw NetLlmException(NetLlmError.Format)
+                }
+                consume(bytes, 0, n)
+            }
+            return true
+        }
+        try {
+            prefix?.let { consume(it.bytes, checkNotNull(it.sseStart), it.bytes.size) }
+            while (!done && finish == null && readChunk()) { /* 读正文 */ }
+            if (!done && finish != null) {
+                // 回答已结束，给单独发送的用量和结束标记留一小段接收时间。
+                withTimeoutOrNull(SSE_TAIL_MS) { while (!done && readChunk()) { /* 读尾部事件 */ } }
             }
             if (finish == "length") throw truncated(tokens)
-            if (finish == null) throw NetLlmException(NetLlmError.Network, detail = "模型响应中断，稍后重试", usage = tokens)
+            if (!done && finish == null) throw NetLlmException(NetLlmError.Network, detail = "模型响应中断，稍后重试", usage = tokens)
             // 各家结束标记不统一（stop/eos/end_turn…），除截断外交给后面的 JSON 校验判断内容是否完整。
             return tokens?.copy(content = text.toString()) ?: NetReply(text.toString(), 0, 0)
         } finally { trace?.content(text.toString()) }
@@ -204,7 +253,13 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
     private fun usage(json: Obj?) = json?.optJSONObject("usage")?.tokenUsage()
     private fun truncated(usage: NetReply?) = NetLlmException(NetLlmError.Truncated,
         detail = "回答没写完就被截断了，正在尝试缩小每批内容", usage = usage, truncated = true)
-    companion object { const val IDLE_MS = 90_000L; const val PLAIN_IDLE_MS = 300_000L; const val TOTAL_MS = 600_000L }
+    companion object {
+        const val IDLE_MS = 90_000L
+        const val PLAIN_IDLE_MS = 300_000L
+        const val TOTAL_MS = 600_000L
+        private const val SSE_TAIL_MS = 1_000L
+        private const val MAX_RESPONSE_SIZE = 2_000_000
+    }
 }
 
 /**

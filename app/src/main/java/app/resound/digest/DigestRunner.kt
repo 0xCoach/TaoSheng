@@ -411,7 +411,7 @@ class DigestRunner(
                             val attempt = task.resolve("digest", p)
                             // 主模型刚缩小的预算只约束后续批次。备用必须能接下原批，不能拆掉未决凭据。
                             val resized = batches(lines, if (batch.unresolved == null) preset else p, p, attempt)
-                            if (resized.size > 1 && batch.unresolved != null) throw LlmInputLimitException()
+                            if (resized.size > 1 && batch.unresolved != null) throw DigestBatchNeedsSplit()
                             if (resized.size > 1) throw ResizeBatch(resized, p)
                             digestAttempt = attempt
                             thingAttempt = thingTask?.resolve("things", p)
@@ -435,7 +435,7 @@ class DigestRunner(
                             val thingSystem = thingAttempt?.let { "\n\n${thingExtraction!!.system(it)}" }.orEmpty()
                             contextPrompt.system(DigestPrompt.system(prompt, today, appName)) + thingSystem to user
                         }, request = adaptiveRequest)
-                    }.also { actualModels[batchId] = it.actualModel ?: preset.model
+                    }.also { actualModels[batchId] = it.actualModel ?: usedPreset.model
                         it.diagnostics?.let { trace -> responseTraces[batchId] = trace } }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
@@ -481,9 +481,10 @@ class DigestRunner(
                     request(actual, secret, system, user)
                 }
             }
+            val model = actualModels[storedId] ?: usedPreset.model
             // 整理体检：只记结构计数，换模型、换提示词后哪里坏了一眼可见
             runCatching {
-                DigestHealthLog.record(appContext, actualModels[stored.id] ?: preset.model, app.resound.digest.core.DigestHealth.measure(
+                DigestHealthLog.record(appContext, model, app.resound.digest.core.DigestHealth.measure(
                     content, indexed.size, events.map { it.startAt to it.endAt }, items.count { it.category == "待办" }))
             }.onFailure { app.resound.diagnostics.FailureNotes.record("digest/DigestRunner.kt:health", it) }
             stage = "写事件和待办"
@@ -495,7 +496,7 @@ class DigestRunner(
                             startAt = e.startAt, endAt = e.endAt, scene = if (items.none { it.eventIndex == eventIndex && it.category in setOf("待办", "约定") } && isMedia(e.startAt, e.endAt)) "媒体" else e.scene, title = e.title, summary = e.summary,
                             pointsJson = JSONArray(e.points).toString(), peopleJson = JSONArray(e.people).toString(),
                             place = e.place, emotion = e.emotion, intensity = e.intensity, important = e.important,
-                            createdAt = at, model = actualModels[stored.id] ?: preset.model, strategy = e.strategy,
+                            createdAt = at, model = model, strategy = e.strategy,
                         ) to e.lineIds
                     },
                     items = { ids ->
@@ -538,7 +539,7 @@ class DigestRunner(
             }
             diagnostics.error(e.type, now())
             if (e.type == LlmError.Format) runCatching {
-                DigestHealthLog.record(appContext, preset.model, app.resound.digest.core.DigestHealth.formatFailure())
+                DigestHealthLog.record(appContext, actualModels[storedId] ?: usedPreset.model, app.resound.digest.core.DigestHealth.formatFailure())
             }
             failureDetail = e.detail
             if (e.type == LlmError.Format) settings.batchBudget.failed(usedPreset, shrink = false)

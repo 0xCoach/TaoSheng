@@ -25,25 +25,29 @@ class FailoverRules(private val store: FailoverStore, private val now: NowMillis
         classifyHere: ((Exception) -> FailoverFailure?)? = null,
         eligible: (FailoverCandidate) -> Boolean = { true },
         unavailable: (() -> Exception)? = null,
-        call: suspend (FailoverCandidate) -> T): Pair<T, LlmPreset> {
+        prepare: suspend (FailoverCandidate) -> (suspend () -> T)): Pair<T, LlmPreset> {
         val classify = classifyHere ?: this.classify
+        val attemptLimit = 3
         fun ordered(list: List<FailoverCandidate>): List<FailoverCandidate> {
             if (!enabled) return list
             val cooling = store.coolingSnapshot(list.map { it.preset.id })
             return list.sortedBy { (cooling[it.preset.id]?.until ?: 0) > now.now() }
         }
-        var remaining = ordered(candidates.filter(eligible).take(3)).toMutableList()
+        val available = candidates.filter(eligible)
+        // 先按原有顺序检查前三个候选，准备阶段被跳过的名额再由后续候选补入。
+        var remaining = (ordered(available.take(attemptLimit)) + ordered(available.drop(attemptLimit))).toMutableList()
         var attempts = 0
         val errors = linkedMapOf<String, Exception>()
         var minimumCapacity = -1
         val initialReason = store.cooling(primary.id)?.reason
-        while (remaining.isNotEmpty() && attempts < 3) {
+        while (remaining.isNotEmpty() && attempts < attemptLimit) {
             val candidate = remaining.removeAt(0)
             val preset = candidate.preset
             if (!eligible(candidate) || capacity(preset) <= minimumCapacity) continue
-            attempts++
             try {
-                val result = call(candidate)
+                val request = prepare(candidate)
+                attempts++
+                val result = request()
                 if (preset.id != primary.id) switched(preset, errors.values.firstOrNull()?.let { classify(it)?.reason } ?: initialReason ?: "主模型暂不可用")
                 return result to preset
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }

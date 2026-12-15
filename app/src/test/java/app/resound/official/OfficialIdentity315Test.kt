@@ -356,4 +356,52 @@ class OfficialIdentity315Test {
         assertEquals(listOf("redeem", "redeem", "restore", "restore"), codes)
         intact()
     }
+
+    @Test fun permanentlyUnreadableKeyStillAllowsUserToStartOver() = runBlocking {
+        legacy()
+        val service = client()
+        readErrors = 3
+        failure(OfficialError.IdentityUnavailable) { service.refreshWallet() }
+        assertEquals(OfficialError.IdentityUnavailable, service.identityIssue.value)
+        devices.clear() // 原设备仍在服务端，这里只数新建的身份
+        readErrors = 3
+        service.startNewIdentity()
+        assertNull(service.identityIssue.value)
+        assertTrue(disk.contains("archive:$LEGACY_ALIAS"))
+        assertTrue(LEGACY_ALIAS in entries && deleted.isEmpty())
+        assertEquals(devices.values.single(), disk.getString("id", null))
+    }
+
+    @Test fun startOverReusesKeyThatBecameReadableAgain() = runBlocking {
+        legacy()
+        val service = client()
+        readErrors = 3
+        failure(OfficialError.IdentityUnavailable) { service.refreshWallet() }
+        service.startNewIdentity()
+        assertNull(service.identityIssue.value)
+        assertFalse("devices/register" in paths)
+        intact()
+    }
+
+    @Test fun unreadableOrphanBlocksQuietlyUntilUserStartsOver() = runBlocking {
+        legacy(record = false)
+        val service = client()
+        readErrors = 3
+        failure(OfficialError.IdentityUnavailable) { service.refreshWallet() }
+        assertTrue(paths.isEmpty())
+        devices.clear()
+        readErrors = 3
+        service.startNewIdentity()
+        assertTrue(LEGACY_ALIAS in entries && deleted.isEmpty())
+        assertEquals(1, devices.size)
+    }
+
+    @Test fun unconfirmedIdentityWithoutKeyRegistersAgainByItself() = runBlocking {
+        beforeRegister = { throw IOException() }
+        failure(OfficialError.Network) { client().refreshWallet() }
+        entries.clear()
+        beforeRegister = {}
+        client().refreshWallet()
+        intact()
+    }
 }

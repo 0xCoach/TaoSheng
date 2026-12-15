@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.resound.AppGraph
 import app.resound.official.OfficialAsrFallbackReason
+import app.resound.official.OfficialError
 import app.resound.official.OfficialException
 import app.resound.official.Processors
 import app.resound.ui.theme.Rs
@@ -122,7 +123,9 @@ internal fun CloudAsrDetails(onOpenCredits: () -> Unit) {
                 scope.launch { consent = runCatching { service.processors() }.getOrNull() }
             }
         } else fallback?.let { f ->
-            fallbackText(f.reason)?.let { text -> Notice(text, if (f.reason == OfficialAsrFallbackReason.InsufficientCredits) "去充值" else null, onOpenCredits) }
+            if (f.identityError == OfficialError.IdentityLost)
+                Notice("这台手机的额度凭证失效了，最近的录音改用本机转写。找回后自动恢复官方转写。", "去找回", onOpenCredits)
+            else fallbackText(f.reason)?.let { text -> Notice(text, if (f.reason == OfficialAsrFallbackReason.InsufficientCredits) "去充值" else null, onOpenCredits) }
         }
     }
     consent?.let { p ->

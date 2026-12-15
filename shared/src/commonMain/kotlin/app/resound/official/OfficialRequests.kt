@@ -10,6 +10,7 @@ import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.*
@@ -73,6 +74,9 @@ class OfficialRequests(
         val result = CompletableDeferred<OfficialDevice>()
     }
     private val registration = MutableStateFlow<Flight?>(null)
+    private val issue = MutableStateFlow<OfficialError?>(null)
+    /** 最近一次取本机身份的结果：[OfficialError.IdentityLost]、[OfficialError.IdentityUnavailable] 或 null（正常） */
+    val identityIssue = issue.asStateFlow()
     private val offset = MutableStateFlow(0L)
 
     internal suspend fun <T> observe(operation: OfficialOperation, call: suspend (OfficialResponseTrace) -> T): T {
@@ -115,13 +119,16 @@ class OfficialRequests(
             } catch (e: CancellationException) {
                 currentCoroutineContext().ensureActive()
             } catch (e: OfficialException) {
-                if (!mine.startNew || active.startNew || e.error != OfficialError.IdentityLost) throw e
+                if (!mine.startNew || active.startNew || !e.error.identityProblem) throw e
             }
         }
         val registrar = OfficialRegistrar({ path, body ->
             exchange("$api/v1/$path", emptyList(), body.toString().encodeToByteArray(), trace)
         }, trace, onArchived ?: {})
         val result = runCatching { identity.resolve(registrar, mine.startNew) }
+        // 断网等其他失败说明不了密钥好坏，保留原来的判断。
+        val error = (result.exceptionOrNull() as? OfficialException)?.error
+        if (result.isSuccess || error?.identityProblem == true) issue.value = error
         registration.value = null
         result.fold(mine.result::complete, mine.result::completeExceptionally)
         return result.getOrThrow()
@@ -217,8 +224,13 @@ class OfficialRequests(
             val nonce = identity.nonce()
             val bytes = officialSigningBytes(if (body == null) "GET" else "POST", rawPath, time, nonce,
                 body ?: byteArrayOf(), identity::sha256)
+            // 密钥读得到却签不了名，同样要让界面给出找回入口
+            val signature = try { device.sign(bytes) } catch (e: OfficialException) {
+                if (e.error.identityProblem) issue.value = e.error
+                throw e
+            }
             val headers = extra + listOf("X-TS-Device" to device.id, "X-TS-Time" to time.toString(),
-                "X-TS-Nonce" to nonce, "X-TS-Signature" to device.sign(bytes))
+                "X-TS-Nonce" to nonce, "X-TS-Signature" to signature)
             return send(headers)
         }
         return try { attempt() } catch (e: OfficialException) {

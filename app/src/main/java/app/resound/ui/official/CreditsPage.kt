@@ -80,6 +80,7 @@ fun CreditsPage(
     val wallet by service.wallet.collectAsStateWithLifecycle()
     val catalog by service.catalog.collectAsStateWithLifecycle()
     val available by service.available.collectAsStateWithLifecycle()
+    val identityIssue by service.identityIssue.collectAsStateWithLifecycle()
     val consented by settings.consentedProcessorsRevision.collectAsStateWithLifecycle()
     var error by remember { mutableStateOf<String?>(null) }
     var usage by remember { mutableStateOf<List<DailyUsage>>(emptyList()) }
@@ -119,9 +120,9 @@ fun CreditsPage(
     }
     // 有充值点数却还没恢复码（例如在新手引导里兑换的）：进页面时提醒一次存好，否则换机会丢额度
     var recoveryPrompted by remember { mutableStateOf(false) }
-    LaunchedEffect(wallet?.paidMillicredits, wallet?.hasRecoveryCode) {
+    LaunchedEffect(wallet?.paidMillicredits, wallet?.membership != null, wallet?.hasRecoveryCode) {
         val w = wallet ?: return@LaunchedEffect
-        if (!recoveryPrompted && w.paidMillicredits > 0 && !w.hasRecoveryCode && sheet == null) {
+        if (!recoveryPrompted && (w.paidMillicredits > 0 || w.membership != null) && !w.hasRecoveryCode && sheet == null) {
             recoveryPrompted = true
             sheet = Sheet.SaveRecovery(null)
         }
@@ -138,7 +139,10 @@ fun CreditsPage(
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottom + 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        if (!available) Banner("官方服务暂时不可用。转写会用本机完成，整理稍后自动补做，录音不受影响。")
+        val issue = identityIssue
+        if (issue != null) IdentityCard(issue, onRetry = { scope.launch { runCatching { service.refreshWallet() }; reload() } },
+            onRestore = { sheet = Sheet.Restore }, onStartNew = { sheet = Sheet.StartNew })
+        else if (!available) Banner("官方服务暂时不可用。转写会用本机完成，整理稍后自动补做，录音不受影响。")
         BalanceHero(wallet, catalog, trialOffer, claiming) {
             claiming = true
             scope.launch {
@@ -147,7 +151,8 @@ fun CreditsPage(
                 finally { claiming = false }
             }
         }
-        error?.let { Text(it, style = RsType.caption, color = c.critical, modifier = Modifier.padding(horizontal = 4.dp)) }
+        // 身份有问题时上面的卡片已经说清楚了，不再重复报错
+        if (issue == null) error?.let { Text(it, style = RsType.caption, color = c.critical, modifier = Modifier.padding(horizontal = 4.dp)) }
 
         // 目录没拉到时，渠道允许兑换就照样给兑换入口（兑换不依赖目录）
         val payments = (catalog?.payments ?: setOf(PaymentKind.Redeem)) intersect channelPayments
@@ -180,6 +185,8 @@ fun CreditsPage(
         is Sheet.SaveRecovery -> SaveRecoverySheet(service, s.code, first = wallet?.hasRecoveryCode != true) { sheet = null; scope.launch { reload() } }
         Sheet.Restore -> RestoreSheet(service, onRestored = { newCode -> sheet = Sheet.SaveRecovery(newCode); scope.launch { reload() } }, onDismiss = { sheet = null })
         Sheet.Ledger -> LedgerSheet(service) { sheet = null }
+        Sheet.StartNew -> StartNewSheet(service, offerRestore = identityIssue == OfficialError.IdentityLost, onDone = { sheet = null; scope.launch { reload() } },
+            onRestore = { sheet = Sheet.Restore }, onDismiss = { sheet = null })
     }
 }
 
@@ -191,6 +198,7 @@ private sealed interface Sheet {
     data class SaveRecovery(val code: String?) : Sheet
     data object Restore : Sheet
     data object Ledger : Sheet
+    data object StartNew : Sheet
 }
 
 // ---------- 余额 ----------
@@ -618,6 +626,45 @@ private fun UseCard(settings: OfficialSettings, onOpenTranscript: () -> Unit) {
     }
 }
 
+// ---------- 本机身份失效 ----------
+
+/** 手机里证明“额度是你的”的密钥没了或读不出来。额度还在服务器上，给出找回的路。 */
+@Composable
+internal fun IdentityCard(issue: OfficialError, onRetry: () -> Unit, onRestore: () -> Unit, onStartNew: () -> Unit) {
+    val c = Rs.colors
+    val lost = issue == OfficialError.IdentityLost
+    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
+        Text(if (lost) "这台手机的额度凭证失效了" else "暂时读不到这台手机的额度凭证", style = RsType.headline, color = c.text)
+        Text(if (lost) "额度还在服务器上，用恢复码就能转回来。没有恢复码但充过值，请联系客服核实。这期间录音和本机转写不受影响。"
+            else "额度没有丢。请先重启手机再试。如果一直这样，先重新开通，再用恢复码把额度转回来。",
+            style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp))
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (lost) Pill("输入恢复码", true, onRestore) else Pill("再试一次", true, onRetry)
+            Pill("重新开通", false, onStartNew)
+        }
+    }
+}
+
+@Composable
+private fun StartNewSheet(service: OfficialService, offerRestore: Boolean, onDone: () -> Unit, onRestore: () -> Unit, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    RsSheet("重新开通官方服务", "会新建一个空的额度账户，原来的额度不会自动转过来。以后找到恢复码，还可以再转入。充过值又没有恢复码的，建议先联系客服。",
+        onDismiss = { if (!busy) onDismiss() }) {
+        error?.let { Text(it, style = RsType.subhead, color = Rs.colors.critical) }
+        // 凭证只是暂时读不到时，要先重新开通才能转入，不给这个捷径
+        if (offerRestore) ActionButton("我有恢复码", ActionKind.Primary, enabled = !busy, onClick = onRestore)
+        ActionButton(if (busy) "正在开通…" else "重新开通", ActionKind.Secondary, enabled = !busy) {
+            busy = true
+            scope.launch {
+                runCatching { service.startNewIdentity() }.onSuccess { onDone() }.onFailure { error = describe(it) }
+                busy = false
+            }
+        }
+    }
+}
+
 // ---------- 恢复码 ----------
 
 @Composable
@@ -627,14 +674,22 @@ private fun RecoveryCodeWarning() {
 }
 
 @Composable
-private fun RecoveryCard(wallet: Wallet?, onRestore: () -> Unit, onRegenerate: () -> Unit) {
+internal fun RecoveryCard(wallet: Wallet?, onRestore: () -> Unit, onRegenerate: () -> Unit) {
     val c = Rs.colors
+    val paid = wallet != null && (wallet.paidMillicredits > 0 || wallet.membership != null)
+    // 只有体验点的也可以生成，但不主动催
+    val canCreate = paid || (wallet?.trialMillicredits ?: 0) > 0
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
-        Text("换手机", style = RsType.headline, color = c.text)
-        Text(if (wallet?.hasRecoveryCode == true) "额度只存在服务器上。换手机或重装后，用恢复码把额度转过来。" else if ((wallet?.paidMillicredits ?: 0) > 0) "你已经充值了，生成一个恢复码存好：换手机、重装时用它把额度转过来。" else "第一次充值后会给你一个恢复码，换手机时用它把额度转过来。",
+        Text("换手机或重装", style = RsType.headline, color = c.text)
+        Text(when {
+            wallet?.hasRecoveryCode == true -> "额度只存在服务器上。换手机或重装后，用恢复码把额度转过来。"
+            paid -> "你已经充值了，生成一个恢复码存好：换手机、重装时用它把额度转过来。"
+            canCreate -> "想在换手机或重装后接着用现在的额度，可以先生成一个恢复码存好。"
+            else -> "以前用过官方服务的，用恢复码把额度转过来。没有恢复码但充过值，请联系客服核实。"
+        },
             style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp))
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (wallet != null && !wallet.hasRecoveryCode && wallet.paidMillicredits > 0) Pill("生成恢复码", true, onRegenerate)
+            if (canCreate && wallet?.hasRecoveryCode != true) Pill("生成恢复码", paid, onRegenerate)
             Pill("输入恢复码", false, onRestore)
             if (wallet?.hasRecoveryCode == true) Pill("恢复码丢了，重新生成", false, onRegenerate)
         }
@@ -691,7 +746,15 @@ internal fun RestoreSheet(service: OfficialService, onRestored: (String) -> Unit
         ActionButton(if (busy) "转入中…" else "转入", ActionKind.Primary, enabled = !busy && clean.length == RecoveryCodeFormat.LENGTH) {
             busy = true
             scope.launch {
-                runCatching { service.restore(clean) }.onSuccess { (_, newCode) -> onRestored(newCode) }.onFailure { error = describe(it) }
+                runCatching {
+                    try { service.restore(clean) }
+                    catch (e: OfficialException) {
+                        // 本机凭证已经没了，用户又拿着恢复码：先重新开通，再把原额度转进来
+                        if (e.error != OfficialError.IdentityLost) throw e
+                        service.startNewIdentity()
+                        service.restore(clean)
+                    }
+                }.onSuccess { (_, newCode) -> onRestored(newCode) }.onFailure { error = describe(it) }
                 busy = false
             }
         }
@@ -802,12 +865,15 @@ internal fun describe(e: Throwable): String = when ((e as? OfficialException)?.e
     OfficialError.InsufficientCredits -> "额度不够了"
     OfficialError.DailyLimit -> "今天的用量到上限了，明天恢复"
     OfficialError.WalletMoved -> "额度已经转到另一台手机上了"
+    OfficialError.IdentityLost -> "这台手机的额度凭证失效了，请到“官方服务”页用恢复码找回，或联系客服"
+    OfficialError.IdentityUnavailable -> "暂时读不到这台手机的额度凭证，请重启手机后再试"
+    OfficialError.TrialUnavailable -> "现在领不到体验点。以前领过或充过值的，可以用恢复码把额度转过来"
     OfficialError.WalletFrozen -> "官方服务暂时无法处理这台手机的请求，我们正在核对用量，一般会在 24 小时内恢复。这期间可以先用自己的密钥，点数不受影响。"
     OfficialError.ProcessorsChanged -> "数据处理方有变化，请重新确认"
     OfficialError.FeatureDisabled, OfficialError.ServiceBusy -> "官方服务暂时不可用，请稍后再试"
     OfficialError.RedeemInvalid -> "兑换码不对或已经用过"
     OfficialError.RedeemLocked -> "试错太多次，请稍后再试"
-    OfficialError.RecoveryInvalid -> "恢复码不对"
+    OfficialError.RecoveryInvalid -> "恢复码不对，或者已经换过新的了"
     OfficialError.RecoveryLimit -> "最近转移太频繁，请过几天再试"
     OfficialError.OrderInvalid -> "订单有问题，请重新下单"
     OfficialError.UpdateRequired -> "请先更新涛声到最新版"

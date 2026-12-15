@@ -33,18 +33,59 @@ class LocalOriginalAudio(
 ) : OriginalAudio {
     private val dao = database.transcribe()
     private val index = OriginalAudioIndex(database, ::pending)
-    internal var heldIds: Set<Long> = emptySet()
-        private set
     override val heldSummary = MutableStateFlow(app.resound.recordings.HeldSummary())
     override val keepStatus = MutableStateFlow(app.resound.recordings.KeepStatus())
-    /** 仅统计按原规则可清理而被推录音闸门扣住的文件。 */
-    internal suspend fun refreshHeld() { trim(retentionDays.value, !keepStarred.value, false) }
+    /** 通知只要汇总。按时间顺序逐页统计，不让整个过期目录和段号集合常驻。 */
+    internal suspend fun refreshHeld(check: suspend (Set<Long>) -> Set<Long> = protection) {
+        val names = keepChannels()
+        keepStatus.value = app.resound.recordings.KeepStatus(names, names.isNotEmpty())
+        if (names.isEmpty()) {
+            heldSummary.value = app.resound.recordings.HeldSummary()
+            return
+        }
+        guard { reading ->
+            val timestamp = now()
+            val retention = retentionDays.value
+            val zone = ZoneId.systemDefault()
+            var count = 0
+            var days = 0
+            var lastDay: String? = null
+            var first: String? = null
+            var bytes = 0L
+            var remind = false
+            dao.refreshFailures(timestamp)
+            index.expired(retention, !keepStarred.value, timestamp) { rows ->
+                val candidates = rows.filter { s ->
+                    s.id !in reading && originalAudioRemainingDays(s.completedAt ?: s.firstFailedAt ?: timestamp,
+                        s.status, retention, false, timestamp) == 0
+                }
+                val ids = candidates.mapTo(mutableSetOf()) { it.id }
+                val held = if (ids.isEmpty()) emptySet() else check(ids)
+                val missing = mutableListOf<Long>()
+                for (s in candidates) {
+                    val file = File(s.path)
+                    if (s.id !in held) {
+                        if (!file.isFile) missing += s.id
+                        continue
+                    }
+                    val day = Instant.ofEpochMilli(s.startAt).atZone(zone).toLocalDate().toString()
+                    if (day != lastDay) days++
+                    lastDay = day
+                    if (first == null) first = day
+                    count++
+                    bytes += file.length()
+                    if (timestamp - (s.completedAt ?: s.firstFailedAt ?: timestamp) >= (retention + 7L) * 86_400_000L) remind = true
+                }
+                if (missing.isNotEmpty()) dao.setAudioState(missing, -1)
+            }
+            heldSummary.value = app.resound.recordings.HeldSummary(count, days, bytes, first, remind)
+        }
+    }
     private fun publishHeld(rows: List<SegmentEntity>, held: Set<Long>, timestamp: Long, retention: Int) {
         val zone = ZoneId.systemDefault()
         val data = rows.filter { it.id in held }.map { s -> app.resound.recordings.KeepRecording(s.id,
             Instant.ofEpochMilli(s.startAt).atZone(zone).toLocalDate().toString(), File(s.path).length(),
             (s.completedAt ?: s.firstFailedAt ?: timestamp) + retention * 86_400_000L) }
-        heldIds = data.mapTo(mutableSetOf()) { it.id }
         heldSummary.value = app.resound.recordings.RecordingKeepRules.summary(data, held, timestamp)
         val names = keepChannels()
         keepStatus.value = app.resound.recordings.KeepStatus(names, names.isNotEmpty())

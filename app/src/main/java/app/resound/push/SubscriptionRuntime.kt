@@ -99,7 +99,7 @@ internal class SubscriptionRuntime(
 
     private suspend fun openState(channel: PushChannel, values: Map<String, String>): PushSyncState {
         val indexed = publicationChanges != null
-        val state = PushSyncState(File(directory, "${channel.id}.json"), indexed, partial = indexed)
+        val state = PushSyncState(File(directory, "${channel.id}.json"), indexed, partial = indexed, folder = channel.kind in folderKinds)
         val identity = if (channel.kind == PushKind.Ima) {
             val previous = state.json.optString("destination")
             val account = values["clientId"]?.takeIf(String::isNotBlank)?.let { "ima:" + sha256(it) } ?: previous
@@ -1009,9 +1009,52 @@ internal class SubscriptionRuntime(
         return description to false
     }
 
+    /** 按已冻结的文件逐页投递。失败时沿用原包，当前页传到一半靠路径回执去重。 */
+    private fun deliverFolderPages(channel: PushChannel, values: Map<String, String>, state: PushSyncState,
+        packet: TimedPacket, at: Long): String? {
+        val index = requireNotNull(state.folderIndex)
+        val paths = packet.deletePaths.strings().toMutableList()
+        if (index.folderPart("timedPending/files", "README.md") != null) paths += "README.md"
+        var position = packet.json.optInt("filePosition")
+        var updated = 0
+        var deleted = 0
+        while (position < paths.size) {
+            val remaining = 20 - updated - deleted
+            if (remaining <= 0) return null
+            val page = paths.subList(position, minOf(paths.size, position + minOf(remaining, 4)))
+            state.loadPaths(page)
+            val files = mutableMapOf<String, String>()
+            val scope = mutableSetOf<String>()
+            for (path in page) {
+                val content = index.folderPart("timedPending/files", path) as? String
+                val date = dailyReceiptDate(path)
+                val sleep = date?.let { state.sentSleep(channel, it) }
+                if (content != null) files[path] = if (date == null) content else withSleepSection(content, sleep)
+                if (path != "README.md" && (content != null || sleep == null)) scope += path
+            }
+            if (packet.json.optBoolean("rebuild") && !packet.json.optBoolean("pageStarted")) {
+                state.json.put("rebuilding", true).put("scopedRebuild", true)
+                packet.json.put("pageStarted", true)
+                state.save()
+            }
+            val batch = transport.syncFolder(values, state, files, channel.subscription.layout == FolderLayout.ByCategory,
+                at, remaining, scope)
+            updated += batch.updated
+            deleted += batch.deleted
+            if (batch.more) return null
+            position += page.size
+            packet.json.put("filePosition", position).remove("pageStarted")
+            state.save()
+            state.releaseFolderPage()
+        }
+        return SyncBatch(updated, deleted, false).description
+    }
+
     private suspend fun deliverTimed(channel: PushChannel, values: Map<String, String>, state: PushSyncState,
         packet: TimedPacket, at: Long): String? {
-        val description = if (channel.kind in folderKinds && packet.files.length() + packet.deletePaths.length() > 0) {
+        val description = if (packet.json.optBoolean("pagedFolder")) {
+            deliverFolderPages(channel, values, state, packet, at) ?: return null
+        } else if (channel.kind in folderKinds && packet.files.length() + packet.deletePaths.length() > 0) {
             val paths = packet.deletePaths.strings().toSet()
             state.loadPaths(paths + "README.md")
             if (packet.json.optBoolean("rebuild") && !packet.json.optBoolean("rebuildStarted")) {

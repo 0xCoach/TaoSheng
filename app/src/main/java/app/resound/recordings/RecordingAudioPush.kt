@@ -22,12 +22,16 @@ import kotlinx.coroutines.sync.withLock
 internal class RecordingAudioPush(
     private val context: Context,
     private val channels: AndroidPushChannels,
-    private val source: suspend (Pair<Long, Set<Long>>) -> List<RecordingSource>,
+    private val source: suspend (Set<Long>) -> List<RecordingSource>,
     private val remoteFactory: ((PushChannel, Map<String, String>) -> RecordingRemote)? = null,
     private val enqueueDeletes: (() -> Unit)? = null,
     private val changes: RecordingSourceChanges? = null,
-    private val byIds: suspend (Set<Long>) -> List<RecordingSource> = { source(Long.MAX_VALUE to it) },
-    private val daySource: (suspend (Long, Long) -> List<RecordingSource>)? = null,
+    private val byIds: suspend (Set<Long>) -> List<RecordingSource> = source,
+    private val pendingSource: suspend (Set<Long>) -> List<RecordingSource> = source,
+    private val daySource: suspend (Set<Long>) -> List<RecordingSource> = source,
+    private val continueUpload: (PushChannel) -> Unit = { channel ->
+        WorkManager.getInstance(context).enqueueUniqueWork("recording-upload-${channel.id}", ExistingWorkPolicy.APPEND_OR_REPLACE, request(channel))
+    },
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     // 同一把协程锁覆盖上传、核对凭据、隐私删除日志和保留快照。
@@ -44,87 +48,106 @@ internal class RecordingAudioPush(
     private var refreshCursor: String? = null
     private var refreshDate: Pair<ZoneId, LocalDate>? = null
     private var sweepEnabled: Boolean? = null
-    private var protectionCursor: String? = null
-    private var protectionZone: ZoneId? = null
-    private val protectionRows = mutableMapOf<Long, KeepRecording?>()
     private val directory = File(context.filesDir, "recording-uploads")
     private fun state(id: Long) = RecordingUploadState(File(directory, "$id.json"), scoped = true)
-    private fun journal(scoped: Boolean=false) = RecordingUploadState(File(directory,"pending-deletes.json"),scoped)
+    private fun journal() = RecordingUploadState(File(directory,"pending-deletes.json"), scoped = true)
     private fun visible(rows: List<RecordingSource>): List<RecordingSource> {
         if(rows.isEmpty())return rows
-        val j=journal(scoped=true)
+        val j=journal()
         j.loadTombstones(rows.map { it.id })
         return rows.filterNot { j.tombstones.has(it.id.toString()) }
     }
     private fun date(at: Long, zone: ZoneId = ZoneId.systemDefault()) = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
-    private fun segmentConfig(zone: ZoneId, channel: PushChannel) = "$zone/${channel.subscription}"
+    private fun segmentConfig(zone: ZoneId, channel: PushChannel) = "paged/$zone/${channel.subscription}"
 
-    private suspend fun load(forChannel: PushChannel? = null, includeDailyHistory: Boolean = false,
-        today: LocalDate = date(now())): List<RecordingSource> {
-        val targets = forChannel?.let(::listOf) ?: channels.channels.value.filter(::active)
-        if (targets.isEmpty()) return emptyList()
-        val extra = mutableSetOf<Long>()
-        val lower = targets.minOf { channel ->
-            val receipts = state(channel.id)
-            destination(channel)?.let { prepare(channel, receipts, it) }
-            if (includeDailyHistory && RecordingKeepRules.daily(channel.subscription)) {
-                receipts.loadAll()
-                receipts.records.keys().asSequence().mapNotNull(String::toLongOrNull).forEach(extra::add)
-            }
-            receipts.since(channel.subscription, today)?.atStartOfDay(java.time.ZoneId.systemDefault())
-                ?.toInstant()?.toEpochMilli() ?: Long.MIN_VALUE
-        }
-        return visible(source(lower to extra))
-    }
-    private data class Batch(val rows: List<RecordingSource>, val token: String?, val today: java.time.LocalDate, val config: String)
-    private suspend fun loadWindow(channel: PushChannel, state: RecordingUploadState, prefix: String, at: Long): Batch {
+    /** 同一份磁盘队列供状态页和 Worker 使用。只重算封口后的变更和跨日新增的范围。 */
+    private suspend fun reconcile(channel: PushChannel, state: RecordingUploadState, today: LocalDate): RecordingQueue {
         val zone = ZoneId.systemDefault()
-        val today = date(at, zone)
+        val s = channel.subscription
+        val daily = RecordingKeepRules.daily(s)
         val config = segmentConfig(zone, channel)
-        val lastDay = state.json.optString(prefix + "SegmentDate").takeIf { it.isNotEmpty() }?.let(java.time.LocalDate::parse)
-        val cursor = state.json.optString(prefix + "SegmentCursor").takeIf {
-            state.json.optString(prefix + "SegmentConfig") == config && lastDay != null && lastDay <= today
+        val meta = state.json
+        val last = meta.optString("audioSegmentDate").takeIf(String::isNotEmpty)?.let(LocalDate::parse)
+        val cursor = meta.optString("audioSegmentCursor").takeIf {
+            meta.optString("audioSegmentConfig") == config && last != null && last <= today
         }
         val window = changes?.seal(cursor)
-        val ids = window?.ids
-        val rows = if (ids == null || daySource == null) {
-            if (prefix == "audio") state.loadAll()
-            load(channel, includeDailyHistory = prefix == "audio", today = today)
-        } else {
-            val pending = state.json.optJSONArray(prefix + "SegmentPending")
-            val requested = ids + (0 until (pending?.length() ?: 0)).map { pending!!.getLong(it) }
-            val delta = if (requested.isEmpty()) emptyList() else byIds(requested)
-            suspend fun dates(from: java.time.LocalDate, through: java.time.LocalDate) = daySource(
-                from.atStartOfDay(zone).toInstant().toEpochMilli(), through.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1)
-            val previousDay = requireNotNull(lastDay)
-            val rolled = if (previousDay < today) {
-                val from = if (prefix == "audio" && RecordingKeepRules.daily(channel.subscription)) previousDay else previousDay.plusDays(1)
-                dates(from, today)
-            } else emptyList()
-            val daily = if (prefix == "audio" && RecordingKeepRules.daily(channel.subscription)) {
-                // 日文件仍由当日完整内容生成。上传凭据提供段被移走或删除前的日期。
-                state.loadIds(ids.toList())
-                val old = ids.mapNotNull { id -> state.recordedDay(id) }
-                val dirty = state.outstandingDays().map(java.time.LocalDate::parse)
-                val affected = (old + dirty + delta.map { it.day }).filterTo(sortedSetOf()) { it < today }
-                state.loadDates(affected.mapTo(mutableSetOf()) { it.toString() })
-                affected.filter { previousDay == today || it < previousDay }.flatMap { dates(it, it) }
-            } else emptyList()
-            visible((delta + rolled + daily).distinctBy { it.id }
-                .sortedWith(compareBy({ it.row.segment.startAt }, { it.id })))
+        val queue = state.queue
+        val since = state.since(s, today)
+        fun start(date: LocalDate) = date.atStartOfDay(zone).toInstant().toEpochMilli()
+        suspend fun index(ids: Set<Long>, rows: List<RecordingSource>, delta: Boolean) {
+            state.loadIds(ids.toList())
+            val candidates = state.candidates(visible(rows), s, today)
+            val days = mutableSetOf<LocalDate>()
+            if (daily) {
+                if (delta) ids.mapNotNullTo(days, state::recordedDay)
+                candidates.mapTo(days) { it.day }
+                rows.filter { state.uploaded(it.id) }.mapTo(days) { it.day }
+                days.removeAll { it > today }
+            }
+            queue.update(ids, candidates.filter { state.pending(it, s) }, days)
+            state.releasePage()
         }
-        if (prefix == "audio" && RecordingKeepRules.daily(channel.subscription)) state.loadRows(rows)
-        else state.loadIds(rows.map { it.id })
-        return Batch(rows, window?.token, today, config)
+        val after = window?.after
+        if (after == null) {
+            // 重建期间进程退出，不能把半份队列当成旧配置的完整结果。
+            meta.remove("audioSegmentCursor")
+            meta.remove("audioSegmentPending")
+            meta.remove("statusSegmentPending")
+            state.save()
+            queue.reset()
+            if (changes == null) {
+                val rows = source(emptySet())
+                index(rows.mapTo(mutableSetOf()) { it.id }, rows, false)
+            } else {
+                val from = since?.let(::start) ?: Long.MIN_VALUE
+                changes.range(from, start(today.plusDays(1)) - 1) { index(it, source(it), false) }
+                // 窗口外只复核已发段，避免新通道为了日文件扫描范围外的全部历史。
+                if (daily && since != null) queue.earlier(since) { ids ->
+                    index(ids, source(ids), false)
+                }
+            }
+        } else {
+            val log = requireNotNull(changes)
+            log.changed(after, window.through) { index(it, byIds(it), true) }
+            val previous = requireNotNull(last)
+            if (previous < today) {
+                log.range(start(previous.plusDays(1)), start(today.plusDays(1)) - 1) { index(it, source(it), false) }
+            }
+        }
+        if (daily) queue.includeDays(today, after == null)
+        meta.put("audioSegmentConfig", config).put("audioSegmentCursor", window?.token)
+            .put("audioSegmentDate", today.toString())
+        state.save()
+        return queue
     }
 
-    private fun rememberWindow(state: RecordingUploadState, batch: Batch, prefix: String, pending: List<Long>) {
-        val token = batch.token ?: return
-        state.json.put(prefix + "SegmentPending", org.json.JSONArray(pending))
-            .put(prefix + "SegmentConfig", batch.config).put(prefix + "SegmentCursor", token)
-            .put(prefix + "SegmentDate", batch.today.toString())
-        state.save()
+    /** 日文件只包含已核验的段。逐页释放 Room 行与凭据，仅保留正在生成的一份正文。 */
+    private suspend fun dailyText(day: LocalDate, today: LocalDate, state: RecordingUploadState, s: PushSubscription): String {
+        val zone = ZoneId.systemDefault()
+        val sections = mutableListOf<Pair<String, String>>()
+        fun append(rows: List<RecordingSource>) {
+            state.loadIds(rows.map { it.id })
+            for (row in visible(rows)) {
+                if (row.day != day || !state.uploaded(row.id) || !row.completed ||
+                    !RecordingKeepRules.eligible(row.keep(), s, null, today.toString())) continue
+                val filename = state.records.getJSONObject(row.id.toString()).getString("path").substringAfterLast('/')
+                sections += filename to row.dailyLines
+            }
+            state.releasePage()
+        }
+        if (changes == null) append(source(emptySet()))
+        else changes.range(day.atStartOfDay(zone).toInstant().toEpochMilli(),
+            day.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1) { ids ->
+            val verified = state.verifiedIds(ids)
+            if (verified.isNotEmpty()) append(daySource(verified))
+        }
+        val key = day.toString()
+        state.loadKeys("dailyHash", listOf(key))
+        state.loadKeys("dirtyDays", listOf(key))
+        return RecordingKeepRules.dailyText(key, sections)
     }
+
     private fun active(c: PushChannel) = c.enabled && channels.capabilities(c.kind).audio && c.subscription.audio != AudioPush.Off
     fun channelNames() = channels.channels.value.filter(::active).map { it.name }
     fun anyActive() = channels.channels.value.any(::active)
@@ -153,74 +176,77 @@ internal class RecordingAudioPush(
         }
     }
 
-    private suspend fun keepRows(ids: Set<Long>): List<KeepRecording> {
-        if (ids.isEmpty()) return emptyList()
-        val zone = ZoneId.systemDefault()
-        val window = changes?.seal(protectionCursor)
-        if (window?.ids == null || zone != protectionZone) protectionRows.clear()
-        else window.ids.forEach(protectionRows::remove)
-        val missing = ids - protectionRows.keys
-        if (missing.isNotEmpty()) {
-            val found = visible(byIds(missing)).associate { it.id to it.keep() }
-            missing.forEach { protectionRows[it] = found[it] }
-        }
-        protectionCursor = window?.token
-        protectionZone = zone
-        return ids.mapNotNull(protectionRows::get)
-    }
-    // 没有开启推录音的渠道时不需要逐段读取全部录音和原话。
-    suspend fun protectedIds(ids: Set<Long>?=null): Set<Long> = if (ids?.isEmpty()==true || channels.channels.value.none(::active)) emptySet() else urgent {
+    // 保留与清理共用同一个判定。按页统计，状态页只需要本通道的计数。
+    private suspend fun heldPage(ids: Set<Long>, countFor: Long? = null, exclusive: Boolean = false): Pair<Set<Long>, Int> {
+        val targets = protectionChannels(ids)
+        val unconfirmed = ids - targets.flatMap { it.uploaded }.toSet()
+        if (unconfirmed.isEmpty()) return emptySet<Long>() to 0
+        suspend fun read(keys: Set<Long>) = byIds(keys).map { it.keep() }
+        val rows = changes?.keep(unconfirmed, ZoneId.systemDefault().id, ::read) ?: read(unconfirmed)
+        val journal = journal()
+        journal.loadTombstones(rows.map { it.id })
+        val visible = rows.filterNot { journal.tombstones.has(it.id.toString()) }
         val today = date(now()).toString()
-        if (ids == null) {
-            val rows = load().map { it.keep() }
-            RecordingKeepRules.held(rows, protectionChannels(rows.mapTo(mutableSetOf()) { it.id }), today)
-        } else {
-            val channels = protectionChannels(ids)
-            val unconfirmed = ids - channels.flatMap { it.uploaded }.toSet()
-            protectionRows.keys.retainAll(unconfirmed)
-            RecordingKeepRules.held(keepRows(unconfirmed), channels, today)
+        val held = RecordingKeepRules.held(visible, targets, today)
+        val count = when {
+            countFor == null -> 0
+            exclusive -> (held - RecordingKeepRules.held(visible, targets.filterNot { it.id == countFor }, today)).size
+            else -> held.intersect(RecordingKeepRules.held(visible, targets.filter { it.id == countFor }, today)).size
         }
+        return held to count
     }
-    suspend fun offPreview(id: Long): Int {
-        (AppGraph.originalAudio as? app.resound.transcribe.LocalOriginalAudio)?.refreshHeld()
+
+    suspend fun protectedIds(ids: Set<Long>? = null): Set<Long> {
+        if (!anyActive() || ids?.isEmpty() == true) return emptySet()
         return urgent {
-            val expired = (AppGraph.originalAudio as? app.resound.transcribe.LocalOriginalAudio)?.heldIds.orEmpty()
-            val rows = keepRows(expired)
-            val channels = protectionChannels(expired)
-            val today = date(now()).toString()
-            val lost = RecordingKeepRules.held(rows, channels, today) -
-                RecordingKeepRules.held(rows, channels.filterNot { it.id == id }, today)
-            lost.size
+            val held = mutableSetOf<Long>()
+            if (ids == null && changes != null) {
+                changes.range(Long.MIN_VALUE, Long.MAX_VALUE) { held.addAll(heldPage(it).first) }
+            } else {
+                val keys = ids ?: source(emptySet()).mapTo(mutableSetOf()) { it.id }
+                for (page in keys.asSequence().chunked(RecordingSourceChanges.PAGE)) held.addAll(heldPage(page.toSet()).first)
+            }
+            held
         }
     }
+
+    private suspend fun heldCount(id: Long, exclusive: Boolean): Int {
+        var count = 0
+        (AppGraph.originalAudio as? app.resound.transcribe.LocalOriginalAudio)?.refreshHeld { ids ->
+            val (held, n) = gate.withLock { heldPage(ids, id, exclusive) }
+            count += n
+            held
+        }
+        return count
+    }
+    suspend fun offPreview(id: Long) = heldCount(id, exclusive = true)
+
     fun status(id: Long): Flow<AudioPushStatus> = combine(
         channels.channels.map { list -> list.find { it.id == id } }.distinctUntilChanged(), revision,
     ) { channel, _ -> channel }.conflate()
-        .map { c -> gate.withLock {
-            if (c == null || !active(c)) AudioPushStatus(0, 0, 0, null, null, null)
-            else {
-                val state = state(id)
-                destination(c)?.let { prepare(c, state, it) }
-                val batch = loadWindow(c, state, "status", now())
-                val expired = (AppGraph.originalAudio as? app.resound.transcribe.LocalOriginalAudio)?.heldIds.orEmpty()
-                val pending = state.pendingIds(batch.rows, c.subscription, batch.today)
-                rememberWindow(state, batch, "status", pending)
-                val current = state.status(c.subscription, batch.today, pending.size)
-                val today = batch.today.toString()
-                val held = keepRows(expired)
-                val stillHeld = RecordingKeepRules.held(held, protectionChannels(expired), today)
-                val since = state.since(c.subscription, batch.today)?.toString()
-                current.copy(held = held.count { it.id in stillHeld && RecordingKeepRules.eligible(it, c.subscription, since, today) },
-                    quotaHint = state.json.optString("quotaHint").takeIf { it.isNotBlank() && state.json.optString("quotaMonth") == today.take(7) })
+        .map { c ->
+            val held = if (c != null && active(c)) heldCount(id, exclusive = false) else 0
+            gate.withLock {
+                if (c == null || !active(c)) AudioPushStatus(0, 0, 0, null, null, null)
+                else {
+                    val state = state(id)
+                    destination(c)?.let { prepare(c, state, it) }
+                    val todayDate = date(now())
+                    val queue = reconcile(c, state, todayDate)
+                    val current = state.status(c.subscription, todayDate, queue.count())
+                    val today = todayDate.toString()
+                    current.copy(held = held,
+                        quotaHint = state.json.optString("quotaHint").takeIf { it.isNotBlank() && state.json.optString("quotaMonth") == today.take(7) })
+                }
             }
-        } }.distinctUntilChanged().flowOn(Dispatchers.IO)
+        }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
-    val pendingDeletes: Flow<List<PendingRemoteDelete>> = deletionRevision.map { gate.withLock { if(File(directory,"pending-deletes.json").exists()) pending(journal(scoped=true).apply { loadDeleteList() }) else emptyList() } }.flowOn(Dispatchers.IO)
+    val pendingDeletes: Flow<List<PendingRemoteDelete>> = deletionRevision.map { gate.withLock { if(File(directory,"pending-deletes.json").exists()) pending(journal().apply { loadDeleteList() }) else emptyList() } }.flowOn(Dispatchers.IO)
     private fun pending(j: RecordingUploadState) = j.records.keys().asSequence().map { key -> j.records.getJSONObject(key).let {
         PendingRemoteDelete(it.getString("channelName"), it.getString("path"), it.getLong("channelId"), it.optBoolean("manual"))
     } }.toList().distinct()
     suspend fun dismiss(channelId: Long, path: String) = gate.withLock {
-        val j = journal(scoped=true).apply { loadDeletePath(path) }
+        val j = journal().apply { loadDeletePath(path) }
         j.records.keys().asSequence().toList().filter { key -> j.records.getJSONObject(key).let { it.getLong("channelId") == channelId && it.getString("path") == path } }
             .forEach { j.records.remove(it) }
         j.save(); deletionRevision.value++
@@ -233,7 +259,7 @@ internal class RecordingAudioPush(
         val files = directory.listFiles().orEmpty().filter { it.extension == "json" }
         val journalFile = File(directory,"pending-deletes.json")
         val existed = journalFile.exists()
-        val j = journal(scoped=true)
+        val j = journal()
         j.loadTombstones(ids)
         // 只记录本次修改的键。失败时事务恢复原值，原有凭据和同日其他段均保留。
         val undo = mutableListOf<() -> Unit>()
@@ -287,7 +313,6 @@ internal class RecordingAudioPush(
             }
             throw e
         } finally {
-            ids.forEach(protectionRows::remove)
             revision.update { it + 1 }
             deletionRevision.update { it + 1 }
         }
@@ -315,20 +340,22 @@ internal class RecordingAudioPush(
     }
     /** 远端文件不再自动删：旧版本留下的“正在删”条目一律转成“需要你自己删”。 */
     suspend fun retryDeletes(): Boolean = gate.withLock {
-        val j=journal(scoped=true);j.pendingDeleteRecords(); var changed = false
-        for (key in j.records.keys().asSequence().toList()) {
-            val item = j.records.optJSONObject(key) ?: continue
-            if (!item.optBoolean("manual")) { item.put("manual", true); changed = true }
-        }
-        if (changed) {
+        val j = journal()
+        while (j.pendingDeleteRecords().length() > 0) {
+            currentCoroutineContext().ensureActive()
+            for (key in j.records.keys()) {
+                val row = j.records.getJSONObject(key)
+                check(!row.optBoolean("manual"))
+                row.put("manual", true)
+            }
             j.save()
+            j.releasePage()
             deletionRevision.update { it + 1 }
         }
         false
     }
     private fun scheduleDeletes() {
-        val records = journal(scoped=true).pendingDeleteRecords()
-        if (records.keys().asSequence().none { !records.getJSONObject(it).optBoolean("manual") }) return
+        if (!journal().hasAutomaticDeletes()) return
         enqueueDeletes?.let { it(); return }
         WorkManager.getInstance(context).enqueueUniqueWork("recording-privacy-deletes", ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<RecordingRemoteDeleteWorker>()
@@ -369,7 +396,8 @@ internal class RecordingAudioPush(
                 val ready = window != null && state.json.optString("audioSegmentCursor") == window.token &&
                     state.json.optString("audioSegmentDate") == today.toString() &&
                     state.json.optString("audioSegmentConfig") == segmentConfig(zone, c) &&
-                    state.json.optJSONArray("audioSegmentPending")?.length() == 0
+                    state.queue.count() == 0 && state.queue.days(today).isEmpty() &&
+                    (!RecordingKeepRules.daily(c.subscription) || !state.hasDirtyBefore(today))
                 if (!changed && ready) continue
                 // 只认 Worker 的成功水位。KEEP 可能命中正收尾的旧 Worker，下次刷新仍能补排。
                 WorkManager.getInstance(context).enqueueUniqueWork("recording-upload-${c.id}",
@@ -383,10 +411,10 @@ internal class RecordingAudioPush(
             statusChanged
         }
         val original = AppGraph.originalAudio as? app.resound.transcribe.LocalOriginalAudio
-        val previousHeld = original?.heldIds
+        val previousHeld = original?.heldSummary?.value
         original?.refreshHeld()
         RecordingKeepNotice(context).show(AppGraph.originalAudio.heldSummary.value)
-        if (changed || previousHeld != original?.heldIds) revision.update { it + 1 }
+        if (changed || previousHeld != original?.heldSummary?.value) revision.update { it + 1 }
     }
     suspend fun run(id: Long): Boolean = withContext(Dispatchers.IO) { gate.withLock {
         val state = state(id)
@@ -395,25 +423,45 @@ internal class RecordingAudioPush(
             if (!active(channel)) return@withLock false
             prepare(channel, state, folderIdentity(values))
             // 清单处理完成前不重建日文件，避免先重建再被迟到的删除任务删掉。
-            val pending = journal(scoped=true).pendingDeleteRecords()
-            if (pending.keys().asSequence().any { pending.getJSONObject(it).let { row -> !row.optBoolean("manual") && row.getLong("channelId") == id && row.optString("destination") == folderIdentity(values) } }) { scheduleDeletes(); return@withLock true }
-            val at = now()
-            val batch = loadWindow(channel, state, "audio", at)
-            val rows=batch.rows
-            val count = RecordingUploader(state, remote(channel, values)).run(rows, channel.subscription, at) {
-                channels.channels.value.find { it.id == id } == channel && waiting.get() == 0
+            if (journal().hasAutomaticDeletes(id, folderIdentity(values))) {
+                scheduleDeletes()
+                return@withLock true
             }
-            if (count > 0) channels.recordAudio(channel, count)
-            val pendingIds = state.pendingIds(rows, channel.subscription, batch.today)
-            if (waiting.get() == 0) rememberWindow(state, batch, "audio", pendingIds)
-            val status = state.status(channel.subscription, batch.today, pendingIds.size)
-            val month = batch.today.toString().take(7)
+            val at = now()
+            val today = date(at)
+            val s = channel.subscription
+            val queue = reconcile(channel, state, today)
+            val uploader = RecordingUploader(state, remote(channel, values))
+            fun allowed() = channels.channels.value.find { it.id == id } == channel && waiting.get() == 0
+            val ids = queue.next()
+            if (ids.isNotEmpty()) {
+                val rows = visible(pendingSource(ids)).filter { it.id in ids }
+                state.loadIds(ids.toList())
+                val count = uploader.run(rows, s, at, includeDaily = false, allowed = ::allowed)
+                if (count > 0) channels.recordAudio(channel, count)
+                val days = if (RecordingKeepRules.daily(s)) rows.mapNotNullTo(mutableSetOf()) {
+                    it.day.takeIf { day -> day <= today }
+                } else emptySet()
+                queue.update(ids, state.candidates(rows, s, today).filter { state.pending(it, s) }, days)
+                state.releasePage()
+            }
+            for (day in queue.days(today)) {
+                if (!allowed()) break
+                val content = dailyText(day, today, state, s)
+                if (!allowed()) break
+                uploader.writeDaily(day.toString(), content, at)
+                queue.done(day)
+                state.releasePage()
+            }
+            if (allowed()) state.json.remove("error")
+            val status = state.status(s, today, queue.count())
+            val month = today.toString().take(7)
             if (state.json.optString("quotaMonth") != month) { state.json.remove("quotaHint") }
             val hint = RecordingKeepRules.quotaHint(channel.kind == PushKind.MarkdownFolder && values["cloudKind"] != "S3" &&
                 values["url"].orEmpty().ifBlank { "https://dav.jianguoyun.com/dav/" }.contains("jianguoyun", true), status.bytesThisMonth)
             if (hint != null && state.json.optString("quotaMonth") != month) state.json.put("quotaMonth", month).put("quotaHint", hint)
             state.save()
-            if (status.pending > 0) WorkManager.getInstance(context).enqueueUniqueWork("recording-upload-$id", ExistingWorkPolicy.APPEND_OR_REPLACE, request(channel))
+            if ((status.pending > 0 || queue.days(today).isNotEmpty()) && channels.channels.value.any { it == channel }) continueUpload(channel)
             false
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
@@ -450,17 +498,15 @@ class RecordingAudioPushWorker(context: Context, params: WorkerParameters) : Cor
 }
 
 /** 装配入口仅在 ResoundApp 调用一次。Room 通知 + 周期校对覆盖落盘、转写、重转和原声过期。 */
-@OptIn(FlowPreview::class)
 private const val DATA_REFRESH_GAP_MILLIS = 60_000L
+@OptIn(FlowPreview::class)
 internal fun attachRecordingArchive(context: Context, database: CaptureDatabase, channels: AndroidPushChannels, scope: CoroutineScope) {
     val nightFiles = app.resound.night.NightFiles(context)
     val sources = RecordingSources(database, File(context.filesDir, "segments"), nightFile = nightFiles::resolve)
     AppGraph.recordingPacker = AndroidRecordingPacker(context, sources::load, scope, metadata = sources::metadata, listDays = sources::days,
         night = sources::nightClips)
     val pushSources = RecordingSources(database, File(context.filesDir, "segments"), includeImports = true)
-    val audio = RecordingAudioPush(context, channels, { (start, ids) -> pushSources.loadSince(start, extraIds = ids) },
-        changes = RecordingSourceChanges(database), byIds = pushSources::loadIds,
-        daySource = { start, end -> pushSources.loadSince(start, end) })
+    val audio = RecordingAudioPush(context, channels, pushSources::loadIds, changes = RecordingSourceChanges(database))
     channels.audioPush = audio
     // 设置变化立即生效；录音、转写带来的数据变动很频繁，合并成最多每分钟一次。
     scope.launch(Dispatchers.IO) { channels.channels.debounce(1000).collect { audio.refresh() } }

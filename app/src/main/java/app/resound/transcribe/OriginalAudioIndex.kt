@@ -7,6 +7,7 @@ import app.resound.data.CaptureDatabase
 import app.resound.data.SegmentEntity
 import app.resound.data.bindArguments
 import app.resound.data.executeSql
+import app.resound.data.readSql
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -147,6 +148,30 @@ internal class OriginalAudioIndex(private val db: CaptureDatabase, private val p
             check(r.step()); AudioUsage(r.getLong(0),r.getLong(1),r.getLong(2).toInt(),r.getLong(3).toInt())
         }
     }
+    suspend fun expired(retention: Int, includeStarred: Boolean, now: Long, visit: suspend (List<SegmentEntity>) -> Unit) {
+        // 不跨保护核算持有 Room 写连接。按本机日期和编号翻页，允许同一时刻有多段。
+        snapshot { executeSql("CREATE INDEX IF NOT EXISTS audio_local_day ON audio_local(firstDay,id)") }
+        val (sql, args) = candidateQuery(retention, includeStarred, null, now, byDay = true)
+        var day = Long.MIN_VALUE
+        var last = Long.MIN_VALUE
+        while (true) {
+            val page = db.readSql(sql +
+                " AND a.firstDay>=? AND (a.firstDay>? OR a.id>?) ORDER BY a.firstDay,a.id LIMIT 256",
+                (args + listOf(day, day, last)).toTypedArray()) { c ->
+                buildList {
+                    while (c.step()) {
+                        day = c.getLong(1)
+                        last = c.getLong(0)
+                        add(last)
+                    }
+                }
+            }
+            if (page.isEmpty()) return
+            visit(dao.segmentsByIds(page).sortedBy { it.startAt })
+            if (page.size < 256) return
+        }
+    }
+
     suspend fun candidates(retention: Int?, includeStarred: Boolean, range: LongRange?, reading: Set<Long>, now: Long):
         Pair<List<SegmentEntity>,Int> = snapshot {
         val (sql,args) = candidateQuery(retention,includeStarred,range,now)
@@ -157,7 +182,7 @@ internal class OriginalAudioIndex(private val db: CaptureDatabase, private val p
         selected.chunked(500).flatMap { dao.segmentsByIds(it) } to (number("SELECT pending FROM audio_totals")+inUse).toInt()
     }
     companion object {
-        internal fun candidateQuery(retention: Int?, includeStarred: Boolean, range: LongRange?, now: Long): Pair<String,List<Any?>> {
+        internal fun candidateQuery(retention: Int?, includeStarred: Boolean, range: LongRange?, now: Long, byDay: Boolean = false): Pair<String,List<Any?>> {
             val where = mutableListOf("a.pending=0")
             val args = mutableListOf<Any?>()
             if (!includeStarred) where += "a.starred=0"
@@ -166,7 +191,9 @@ internal class OriginalAudioIndex(private val db: CaptureDatabase, private val p
                 args.add(now-retention*86_400_000L)
             }
             if (range!=null) { where += "s.startAt BETWEEN ? AND ?"; args.add(range.first);args.add(range.last) }
-            return "SELECT a.id FROM audio_local a JOIN segments s ON s.id=a.id WHERE ${where.joinToString(" AND ")}" to args
+            val select = if (byDay) "SELECT a.id,a.firstDay FROM audio_local a INDEXED BY audio_local_day"
+                else "SELECT a.id FROM audio_local a JOIN segments s ON s.id=a.id"
+            return "$select WHERE ${where.joinToString(" AND ")}" to args
         }
     }
 }

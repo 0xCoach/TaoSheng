@@ -18,27 +18,35 @@ import org.json.JSONObject
 internal class RecordingUploadState(private val file: File, scoped: Boolean = false) {
     private val index = PublicationStateFile(file,listOf("records","dailyHash","dirtyDays","daily","history","tombstones"))
     init { if(!scoped) index.all() }
-    fun loadAll() = index.all()
+    val queue by lazy { RecordingQueue(index) }
+    fun releasePage() = index.release("records", "dailyHash", "dirtyDays")
+    fun hasDirtyBefore(today: LocalDate) = index.use { db ->
+        db.rawQuery("SELECT 1 FROM receipt WHERE section='dirtyDays' AND k<? LIMIT 1", arrayOf(today.toString())).use { it.moveToFirst() }
+    }
     fun archive(old: String, new: String) = index.archive(old,new)
     fun hasArchive() = index.hasArchive()
     fun archived(ids: List<Long>) = index.archived(ids).values
     fun loadKeys(section: String,keys: Collection<String>) = index.keys(section,keys)
-    fun loadDates(days: Set<String>) = index.dates(days)
     fun loadIds(ids: List<Long>) = index.ids(ids)
     fun loadTombstones(ids: List<Long>) = index.keys("tombstones",ids.map(Long::toString))
     fun loadDeleteList() = index.deletionList()
     fun loadDeletePath(path: String) = index.deletionPath(path)
-    fun pendingDeleteRecords(): JSONObject { index.pendingDeletes();return records }
-    fun loadRows(rows: List<RecordingSource>) {
-        loadDates(rows.mapTo(mutableSetOf()) { it.day.toString() })
-        loadIds(rows.map { it.id })
+    fun pendingDeleteRecords(): JSONObject { index.pendingDeletes(); return records }
+    fun hasAutomaticDeletes(channel: Long? = null, destination: String? = null) = index.use { db ->
+        db.rawQuery("SELECT data FROM receipt WHERE section='records' AND manual=0", null).use scan@{ cursor ->
+            while (cursor.moveToNext()) {
+                if (channel == null) return@scan true
+                val row = JSONObject(cursor.getString(0))
+                if (row.getLong("channelId") == channel && row.optString("destination") == destination) return@scan true
+            }
+            false
+        }
     }
     fun verifiedIds(ids: Set<Long>) = index.verifiedIds(ids)
     fun recordedDay(id: Long): LocalDate? = records.optJSONObject(id.toString())?.let {
         val day = it.optString("day").ifBlank { it.optString("path").split('/').getOrNull(1).orEmpty() }
         day.takeIf(String::isNotEmpty)?.let(LocalDate::parse)
     }
-    fun outstandingDays() = index.dirty()
     val json = index.json
     val records: JSONObject = json.getJSONObject("records")
     fun save() = index.save()
@@ -66,7 +74,7 @@ internal class RecordingUploadState(private val file: File, scoped: Boolean = fa
     fun pending(row: RecordingSource, s: PushSubscription): Boolean {
         val r = records.optJSONObject(row.id.toString())
         return (!uploaded(row.id) && row.file.isFile) ||
-            (uploaded(row.id) && RecordingKeepRules.perSegment(s) && row.completed && r.optString("textHash") != sha256(row.text))
+            (uploaded(row.id) && RecordingKeepRules.perSegment(s) && row.completed && r?.optString("textHash") != sha256(row.text))
     }
     fun pendingIds(rows: List<RecordingSource>, s: PushSubscription, today: LocalDate): List<Long> =
         candidates(rows, s, today).filter { pending(it, s) }.map { it.id }
@@ -192,7 +200,7 @@ internal fun davLength(xml: String): Long? {
 }
 
 internal class RecordingUploader(private val state: RecordingUploadState, private val remote: RecordingRemote) {
-    suspend fun run(rows: List<RecordingSource>, s: PushSubscription, now: Long, allowed: () -> Boolean = { true }): Int {
+    suspend fun run(rows: List<RecordingSource>, s: PushSubscription, now: Long, includeDaily: Boolean = true, allowed: () -> Boolean = { true }): Int {
         val today = Instant.ofEpochMilli(now).atZone(ZoneId.systemDefault()).toLocalDate()
         var uploaded = 0
         try {
@@ -217,7 +225,7 @@ internal class RecordingUploader(private val state: RecordingUploadState, privat
                     record.put("textHash", sha256(row.text)); state.account(row.text.toByteArray().size.toLong(), now); state.save()
                 }
             }
-            if (RecordingKeepRules.daily(s)) {
+            if (includeDaily && RecordingKeepRules.daily(s)) {
                 val documents = RecordingDailyRules.documents(rows.filterNot { state.tombstones.has(it.id.toString()) }.map {
                     DailyRecording(it.keep(), state.records.optJSONObject(it.id.toString())?.optString("path")?.substringAfterLast('/') ?: "${it.stem}.${it.file.extension}", it.completed, it.dailyLines)
                 }, s, today.toString(), state.candidates(rows, s, today).mapTo(mutableSetOf()) { it.id }, state.successful(),
@@ -226,14 +234,7 @@ internal class RecordingUploader(private val state: RecordingUploadState, privat
                 for ((day, content) in documents) {
                     currentCoroutineContext().ensureActive()
                     if (!allowed()) break
-                    val hash = sha256(content)
-                    if (state.dailyHash.optString(day) != hash || state.dirtyDays.has(day)) {
-                        // 写前登记：服务器收到了但进程未记成功，也必须能在隐私删除时找到这一天。
-                        state.dirtyDays.put(day, true); state.save()
-                        remote.text(RecordingKeepRules.dailyPath(day), content)
-                        state.dailyHash.put(day, hash); state.dirtyDays.remove(day)
-                        state.account(content.toByteArray().size.toLong(), now); state.save()
-                    }
+                    writeDaily(day, content, now)
                 }
             }
             state.json.remove("error"); state.save()
@@ -241,6 +242,16 @@ internal class RecordingUploader(private val state: RecordingUploadState, privat
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             state.json.put("error", when (e) { is PushFailure -> e.message; is BackupFailure -> e.human; else -> "录音上传失败，请检查网络后重试" }); state.save(); throw e
+        }
+    }
+    suspend fun writeDaily(day: String, content: String, now: Long) {
+        val hash = sha256(content)
+        if (state.dailyHash.optString(day) != hash || state.dirtyDays.has(day)) {
+            // 写前登记：服务器收到了但进程未记成功，也必须能在隐私删除时找到这一天。
+            state.dirtyDays.put(day, true); state.save()
+            remote.text(RecordingKeepRules.dailyPath(day), content)
+            state.dailyHash.put(day, hash); state.dirtyDays.remove(day)
+            state.account(content.toByteArray().size.toLong(), now); state.save()
         }
     }
 }

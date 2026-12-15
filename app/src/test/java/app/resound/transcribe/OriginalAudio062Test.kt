@@ -47,6 +47,21 @@ class OriginalAudio062Test {
         MemoryEventEntity(id, now - age * day, now - age * day + 1000, "会议", "旧标题", "旧摘要", "[\"旧要点\"]", "[]",
             null, null, null, false, createdAt = now, model = "test", starred = starred))
 
+    @Test fun heldSummaryPagesExpiredSegmentsWithoutCountingSameDayTwice() = runBlocking {
+        val pages = mutableListOf<Int>()
+        repo = LocalOriginalAudio(db, context.getSharedPreferences("original062", 0), scope,
+            playback = PlaybackCaptureHold(scope, {}), now = { now },
+            protection = { ids -> pages += ids.size; ids }, keepChannels = { listOf("测试") })
+        db.push().transaction {
+            for (id in 1L..260L) segment(id, if (id == 260L) 12 else 11)
+        }
+        repo.refreshHeld()
+        assertEquals(listOf(256, 4), pages)
+        assertEquals(260, repo.heldSummary.value.segments)
+        assertEquals(2, repo.heldSummary.value.days)
+        assertEquals(2600L, repo.heldSummary.value.bytes)
+    }
+
     @Test fun card214HoldsExpiredAndReleasePreservesPendingAndManualPreviewCounts() = runBlocking {
         val held = segment(1, 11); val pending = segment(2, 11, "Pending")
         val fresh = segment(3, 1)

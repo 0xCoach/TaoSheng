@@ -72,7 +72,7 @@ class TranscribeRunner(
             cleanupImportedAudio(dao, timestamp)
         } finally { gate.unlock() }
     }
-    /** true 表示仍有暂时错误，交 WorkManager 退避重试；鉴权失败立即结束本轮。 */
+    /** true 表示仍有暂时错误，交 WorkManager 退避重试。 */
     suspend fun run(retryLocalFailures: Boolean = false): Boolean {
         val deferLocal = currentCoroutineContext()[DeferLocalAsr]
         // 进程内通知已被消费，遇到启动恢复或连接测试时等锁，避免错过这段录音。
@@ -281,11 +281,13 @@ class TranscribeRunner(
                     try { heavy.withLock { afterImport() } } catch (e: CancellationException) { throw e } catch (_: Exception) { }
                 }
                 if (error == AsrError.Auth) return RoundDecision.Stop
+                if (error == AsrError.Network) return RoundDecision.NetworkFailure
                 if (error in TranscribePolicy.ROUND_STOPPERS) return RoundDecision.Retry
                 return RoundDecision.Continue
             }
             var index = 0
             var waitsForNetwork = false
+            var retryAfterNetworkFailure = false
             while (true) {
                 currentCoroutineContext().ensureActive()
                 if (index == candidates.size) {
@@ -304,13 +306,22 @@ class TranscribeRunner(
                     val timing = SegmentTimings(segment.id, sourceOf(segment), segment.endAt - segment.startAt)
                     withContext(timing) { try { process(segment) } finally { recordTiming(timing.line()) } }
                 } }.awaitAll() }
-                if (RoundDecision.Stop in decisions) return false
-                if (RoundDecision.Retry in decisions) return true
-                waitsForNetwork = waitsForNetwork || RoundDecision.WaitNetwork in decisions
                 index += count
+                if (retryAfterNetworkFailure) continue
+                val networkFailed = RoundDecision.NetworkFailure in decisions
+                if (networkFailed && deferLocal == null) {
+                    // 本轮仍需重试。只完成快照中尚未处理的等待兜底段，停止发起云端请求。
+                    retryAfterNetworkFailure = true
+                    candidates = candidates.subList(index, candidates.size).filter { it.waitingForLocalFallback }
+                    index = 0
+                    continue
+                }
+                if (RoundDecision.Stop in decisions) return false
+                if (networkFailed || RoundDecision.Retry in decisions) return true
+                waitsForNetwork = waitsForNetwork || RoundDecision.WaitNetwork in decisions
                 if (index < candidates.size && deferLocal?.continueRound?.invoke(true) == false) break
             }
-            return waitsForNetwork || dao.earliestRetry() != null
+            return retryAfterNetworkFailure || waitsForNetwork || dao.earliestRetry() != null
         } finally {
             try {
                 try { sharedPcm?.clear() } finally { endBatch() }
@@ -329,7 +340,7 @@ class TranscribeRunner(
         return LocalFallback(source, failure)
     }
 
-    private enum class RoundDecision { Continue, Stop, Retry, WaitNetwork }
+    private enum class RoundDecision { Continue, Stop, Retry, NetworkFailure, WaitNetwork }
 
     private data class FallbackTranscript(val response: AsrResult, val logId: String?)
 

@@ -46,7 +46,7 @@ object PreferenceBackupPolicy {
     )
     val excluded = mapOf(
         "calendar-links" to "待办与手机日历日程的对应关系，日程编号只在本机日历有效，不备份；恢复备份时清空",
-        "official-device" to "官方服务的设备身份，与本机硬件密钥绑定，不备份；换机走恢复码",
+        "official-device" to "官方设备的正式、待确认及归档记录绑定本机密钥，均不备份",
         "official-strategy" to "官方签名策略、本机版本历史与待发匿名回报，不备份",
         "official-config" to "官方服务发现的签名缓存，启动时重新拉取，不备份",
         "official-settings" to "官方服务的处理方同意、点数兜底与官方转写开关，换机后需重新确认，不备份",
@@ -73,7 +73,7 @@ object PreferenceBackupPolicy {
         "imports" to "导入任务及本机路径队列",
         "local-asr-process" to "本机识别进程连接和诊断",
         "llm-diagnostics" to "模型调用诊断和最近异常",
-        "service-diagnostics" to "自带密钥服务商的近期失败结论（本机，换机无意义）",
+        "service-diagnostics" to "服务商近期失败结论与本机官方设备身份状态统计，不备份",
         "phone-reminders" to "手机提醒去重和发送状态",
         "pipeline-runs" to "自动转写/整理每轮执行记录（诊断）",
         "pipeline-schedule" to "流水线到期/重试状态，属于本机运行状态",

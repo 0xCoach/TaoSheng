@@ -68,6 +68,8 @@ internal fun supportFailureReason(error: Throwable): String = when (error) {
     is OfficialException -> when (error.error) {
         OfficialError.InsufficientCredits -> "额度不够了"
         OfficialError.DailyLimit -> "今天的用量到上限了"
+        OfficialError.IdentityLost -> "找不到本机的官方服务密钥，请用恢复码找回或重新开通"
+        OfficialError.IdentityUnavailable -> "暂时无法读取或保存本机官方服务身份，请稍后再试"
         OfficialError.WalletMoved -> "额度已经转到另一台手机上了"
         OfficialError.WalletFrozen -> "官方服务暂时无法处理这台手机的请求"
         OfficialError.ProcessorsChanged -> "数据处理方有变化，请重新确认"

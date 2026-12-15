@@ -261,6 +261,11 @@ enum class OfficialError(val wire: String, val needsUser: Boolean, val retryable
     OrderInvalid("ORDER_INVALID", true, false),
     UpdateRequired("CLIENT_TOO_OLD", true, false),
     Upstream("UPSTREAM_ERROR", false, true),
+    ChallengeInvalid("CHALLENGE_INVALID", false, true),
+    AssertionInvalid("ASSERTION_INVALID", false, true),
+    InvalidRequest("INVALID_REQUEST", false, true),
+    IdentityLost("", true, false),
+    IdentityUnavailable("", false, true),
     Network("", false, true),
     Unknown("", false, true);
 
@@ -314,6 +319,8 @@ interface OfficialService {
     /** 本机是否已在官方服务注册过；没注册过的不要为了显示余额去调签名接口（会触发注册） */
     val registered: Boolean get() = false
 
+    /** 仅在用户确认后调用。旧密钥仍缺失才归档重开，已恢复或已重开则复用。 */
+    suspend fun startNewIdentity()
     suspend fun refreshCatalog(): Catalog
     suspend fun refreshWallet(): Wallet
     suspend fun processors(): Processors

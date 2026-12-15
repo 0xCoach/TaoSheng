@@ -86,6 +86,18 @@ class OfficialClient(
     private fun walletResponse(json: JsonElement) = accept(parseWallet(json.jsonObject))
     private fun fields(vararg values: Pair<String, String>) = buildJsonObject { values.forEach { put(it.first, it.second) } }
 
+    override suspend fun startNewIdentity() = operation {
+        val config = resolveConfig()
+        if (config.minVersionCode > version) throw OfficialException(OfficialError.UpdateRequired)
+        requests.observe(OfficialOperation.Recovery) { trace ->
+            requests.device(config.api, trace) {
+                balance.value = null
+                lastPage.value = null
+            }
+        }
+        Unit
+    }
+
     override suspend fun refreshCatalog() = call("catalog", signed = false) { json, config ->
         val result = parseCatalog(json.jsonObject)
         result.copy(payments = result.payments.filterTo(mutableSetOf()) { it == PaymentKind.Redeem || config.switches["purchase"] == true },

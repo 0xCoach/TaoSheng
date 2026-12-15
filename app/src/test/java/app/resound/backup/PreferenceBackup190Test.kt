@@ -63,6 +63,26 @@ class PreferenceBackup190Test {
         assertEquals(BackupSettings.prefs.map { "$it.xml" }.toSet(), BackupArchive.safePrefs)
     }
 
+    @Test fun officialIdentityAndDiagnosticsStayOnThisDevice() {
+        val stores = listOf("official-device", "official-strategy", "service-diagnostics")
+        for (name in stores) {
+            assertTrue(name in PreferenceBackupPolicy.excluded)
+            assertFalse("$name.xml" in BackupArchive.safePrefs)
+            prefs(name).edit().putString("pendingChallenge", "local").putString("archive:old", "local").commit()
+        }
+        BackupSettings.capture(context, root)
+        val settings = File(root, "settings.json")
+        val json = JSONObject(settings.readText())
+        for (name in stores) {
+            assertFalse(json.has(name))
+            assertFalse(JSONObject(File(root, "secrets.json").readText()).has(name))
+            json.put(name, JSONObject("""{"pendingChallenge":{"type":"string","value":"foreign"}}"""))
+        }
+        settings.writeText(json.toString())
+        BackupSettings.apply(context, root)
+        for (name in stores) assertEquals("local", prefs(name).getString("pendingChallenge", null))
+    }
+
     @Test fun newlyIncludedChoicesAndBackupPassphraseRoundTrip() {
         prefs("quick_prefs").edit().putInt("pauseMinutes", 37).putString("topicKind", "Training").commit()
         prefs("device-ui").edit().putBoolean("lightOffWarned", true).commit()

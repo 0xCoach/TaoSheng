@@ -53,6 +53,8 @@ internal fun OfficialError.toLlmException(): LlmException {
     val detail = when (this) {
         OfficialError.InsufficientCredits -> "官方整理服务点数不足"
         OfficialError.DailyLimit -> "已达到官方整理服务每日用量上限"
+        OfficialError.IdentityLost -> "找不到本机的官方服务密钥，请用恢复码找回或重新开通"
+        OfficialError.IdentityUnavailable -> "暂时无法读取或保存本机官方服务身份，请稍后再试"
         OfficialError.WalletMoved -> "官方整理服务钱包已转移到其他设备"
         OfficialError.ProcessorsChanged -> "请确认官方整理服务的处理方名单"
         OfficialError.UpdateRequired -> "请更新涛声后再使用官方服务"

@@ -1,5 +1,7 @@
 package app.resound.official.strategy
 
+import app.resound.official.OfficialError
+import app.resound.official.OfficialException
 import app.resound.official.StrategyValues
 import app.resound.official.StrategyVersion
 import app.resound.official.StrategyResponse
@@ -125,7 +127,10 @@ internal class StrategyCache(
                     put("raw", reply.bytes.decodeToString())
                 }, meta, values)
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { continue }
+            catch (e: Exception) {
+                if (e is OfficialException && e.error == OfficialError.IdentityLost) throw e
+                continue
+            }
             publish(cache.copy(bodies = cache.bodies + (module to (listOf(body) + rows.filter { it.meta != meta }).take(2))))
         }
     }

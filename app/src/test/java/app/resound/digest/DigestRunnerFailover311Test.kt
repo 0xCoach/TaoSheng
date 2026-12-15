@@ -69,7 +69,7 @@ class DigestRunnerFailover311Test {
         DigestRunner(context, db.memory(), client, settings, { "合成" }, { true }, now = { 3_600_000 },
             request = { p, _, _, _ ->
                 val id = checkNotNull(state.getString("inflight", null))
-                assertEquals(id, currentCoroutineContext()[OfficialLlmRequest]?.requestId)
+                assertEquals(app.resound.official.OfficialFeature.Digest, currentCoroutineContext()[OfficialLlmRequest]?.feature)
                 val size = checkNotNull(state.getString("inflight-lines", null)).split(',').size
                 calls += p.model to id
                 reply(p.model, size)

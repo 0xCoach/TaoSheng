@@ -373,7 +373,7 @@ class DigestRunner(
                             }) {
                                 attempt.request {
                                     val thing = thingAttempt
-                                    kotlinx.coroutines.withContext(OfficialLlmRequest(OfficialFeature.Digest, batchId, attempt.deterministicDigest)) {
+                                    kotlinx.coroutines.withContext(OfficialLlmRequest(OfficialFeature.Digest, attempt.deterministicDigest)) {
                                         suspend fun persist(raw: LlmReply) {
                                             batch.received = true
                                             stage = "暂存回复"
@@ -404,7 +404,7 @@ class DigestRunner(
                             if (thinkingChars > 0) settings.batchBudget.observedThinking(p, settings.deepThinking.value)
                         }
                     }
-                    kotlinx.coroutines.withContext(LlmSplitsOnSlow + OfficialLlmRequest(OfficialFeature.Digest, batchId)) {
+                    kotlinx.coroutines.withContext(LlmSplitsOnSlow + OfficialLlmRequest(OfficialFeature.Digest)) {
                         settings.failover.chatPrepared("整理", preset, key, preferred, batch = batch, failedUsage = { usage ->
                             dao.addUsage(LocalDate.now().toString(), usage.promptTokens, usage.completionTokens, app.resound.usage.UsagePurpose.Digest, usage.cachedTokens)
                         }, prepare = { p ->
@@ -476,8 +476,8 @@ class DigestRunner(
             val (content, parsed) = digestAttempt?.parse(reply.content, { it.second.first.isEmpty() && it.second.second.isEmpty() }, ::parse) ?: parse()
             stage = "合并事件"
             val (events, items) = coalesceWithStrategy(parsed, settings, preset, key, dao, mergeTemplate, appName,
-                { cached == null && networkAllowed() }, requireEvidence, stored.strategy) { index, actual, secret, system, user ->
-                kotlinx.coroutines.withContext(OfficialLlmRequest(OfficialFeature.Digest, "$storedId-merge-$index")) {
+                { cached == null && networkAllowed() }, requireEvidence, stored.strategy) { _, actual, secret, system, user ->
+                kotlinx.coroutines.withContext(OfficialLlmRequest(OfficialFeature.Digest)) {
                     request(actual, secret, system, user)
                 }
             }

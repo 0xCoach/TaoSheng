@@ -1,5 +1,7 @@
 package app.resound.official.strategy
 
+import app.resound.official.OfficialError
+import app.resound.official.OfficialException
 import app.resound.official.StrategyResponse
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.*
@@ -56,6 +58,15 @@ class StrategyCacheTest {
         }.toString().encodeToByteArray()
         val signed = Signature.getInstance("Ed25519").run { initSign(keys.private); update(raw); sign() }
         manifest = StrategyResponse(200, raw, "\"$number\"", Base64.getEncoder().encodeToString(signed))
+    }
+
+    @Test fun lostIdentityStopsBackgroundRequestsWithoutSchedulingRetry() = runBlocking {
+        files["v1"] = body("v1")
+        publish(1, "v1")
+        val blocked = StrategyCache(signature::verify, { "install-test" }, { true }, { null }, {}, { path, _ ->
+            if (path.endsWith("/manifest")) manifest else throw OfficialException(OfficialError.IdentityLost)
+        })
+        assertTrue(syncRegistered({ blocked.refresh() }, { fail("缺钥后不再发请求") }))
     }
 
     @Test fun signedRawManifestAnd304ReuseVerifiedDiskCache() = runBlocking {

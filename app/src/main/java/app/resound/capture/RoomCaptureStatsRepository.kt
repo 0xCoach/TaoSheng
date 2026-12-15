@@ -45,6 +45,7 @@ class RoomCaptureStatsRepository(private val context: Context, private val dao: 
             (context.applicationContext as? app.resound.ResoundApp)?.let { app ->
                 out.appendLine(app.officialStrategies.diagnosticVersions())
             }
+            out.appendLine(app.resound.diagnostics.ServiceDiagnostics(context).identitySummary())
             out.appendLine(transcribeDiagnostics())
             out.appendLine("业务失败记录（当前进程最近 200 条，仅位置和类别）")
             out.appendLine(FailureNotes.dump())

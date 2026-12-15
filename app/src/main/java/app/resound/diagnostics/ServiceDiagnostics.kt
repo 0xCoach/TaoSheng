@@ -69,12 +69,29 @@ internal data class ServiceFailure(val kind: ServiceErrorKind, val status: Int? 
     }
 }
 
+internal enum class IdentityStatus(val label: String) {
+    Normal("正常"), Pending("待确认"), Missing("密钥不存在"), ReadFailed("密钥库读取失败"), Recovered("已找回")
+}
+
 /** 本机独立偏好。每个服务仅保留一条分类、时间和 HTTP 状态码。 */
 class ServiceDiagnostics internal constructor(private val prefs: SharedPreferences, private val now: () -> Long) {
     constructor(context: Context) : this(
         context.applicationContext.getSharedPreferences("service-diagnostics", Context.MODE_PRIVATE),
         System::currentTimeMillis,
     )
+
+    internal fun recordIdentity(status: IdentityStatus) {
+        runCatching {
+            val key = "identity-${status.name}"
+            prefs.edit().putLong(key, prefs.getLong(key, 0) + 1).putLong("$key-at", now()).apply()
+        }
+    }
+
+    internal fun identitySummary(): String = IdentityStatus.entries.mapNotNull { status ->
+        val key = "identity-${status.name}"
+        val count = prefs.getLong(key, 0)
+        if (count == 0L) null else "${status.label} ${count}次 最近${java.time.Instant.ofEpochMilli(prefs.getLong("$key-at", 0))}"
+    }.joinToString("；", prefix = "官方设备身份 ")
 
     fun latestConclusion(service: DiagnosticService): ServiceConclusion? = recent(service)?.first
 

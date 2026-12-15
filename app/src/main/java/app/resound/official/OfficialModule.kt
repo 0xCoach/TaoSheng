@@ -1,6 +1,8 @@
 package app.resound.official
 
 import android.content.Context
+import android.provider.Settings
+import app.resound.diagnostics.ServiceDiagnostics
 import app.resound.AppGraph
 import app.resound.BuildConfig
 import app.resound.ResoundApp
@@ -33,7 +35,11 @@ internal fun ResoundApp.installOfficialModule() {
     val settings = AndroidOfficialSettings(getSharedPreferences("official-settings", Context.MODE_PRIVATE))
     val diagnostics = LlmDiagnostics(this)
     // 发现文件允许托管站点重定向。带设备签名、恢复码的 API 请求固定发往已选地址。
-    val identity = AndroidOfficialIdentity(this)
+    val identity = AndroidOfficialIdentity(
+        getSharedPreferences("official-device", Context.MODE_PRIVATE), AndroidOfficialKeys(this),
+        { Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) },
+        ServiceDiagnostics(this)::recordIdentity,
+    )
     val apiHttp = defaultAndroidHttp.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).addInterceptor { chain ->
             val response = chain.proceed(chain.request())

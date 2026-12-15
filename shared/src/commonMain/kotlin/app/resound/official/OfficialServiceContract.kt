@@ -261,8 +261,16 @@ enum class OfficialError(val wire: String, val needsUser: Boolean, val retryable
     OrderInvalid("ORDER_INVALID", true, false),
     UpdateRequired("CLIENT_TOO_OLD", true, false),
     Upstream("UPSTREAM_ERROR", false, true),
+    ChallengeInvalid("CHALLENGE_INVALID", false, true),
+    AssertionInvalid("ASSERTION_INVALID", false, true),
+    InvalidRequest("INVALID_REQUEST", false, true),
+    IdentityLost("", true, false),
+    IdentityUnavailable("", false, true),
     Network("", false, true),
     Unknown("", false, true);
+
+    /** 本机身份用不了（缺钥或密钥库读不出），界面要给出找回入口 */
+    val identityProblem: Boolean get() = this == IdentityLost || this == IdentityUnavailable
 
     companion object {
         fun fromWire(code: String?): OfficialError = entries.firstOrNull { it.wire.isNotEmpty() && it.wire == code } ?: Unknown
@@ -313,7 +321,11 @@ interface OfficialService {
     val available: StateFlow<Boolean>
     /** 本机是否已在官方服务注册过；没注册过的不要为了显示余额去调签名接口（会触发注册） */
     val registered: Boolean get() = false
+    /** 本机身份的问题：IdentityLost、IdentityUnavailable，null 为正常或还没用过 */
+    val identityIssue: StateFlow<OfficialError?>
 
+    /** 仅在用户确认后调用。旧密钥仍缺失或不可用才归档重开，已恢复或已重开则复用。 */
+    suspend fun startNewIdentity()
     suspend fun refreshCatalog(): Catalog
     suspend fun refreshWallet(): Wallet
     suspend fun processors(): Processors

@@ -10,8 +10,9 @@ import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.*
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -20,15 +21,6 @@ fun officialSigningBytes(method: String, path: String, time: Long, nonce: String
                          sha256: (ByteArray) -> ByteArray): ByteArray =
     listOf(method.uppercase(), path, time.toString(), nonce, sha256(body).toHexString())
         .joinToString("\n").encodeToByteArray()
-
-interface OfficialIdentity {
-    fun registeredId(): String?
-    fun registration(challenge: String): JsonObject
-    fun remember(deviceId: String)
-    fun nonce(): String
-    fun sha256(bytes: ByteArray): ByteArray
-    fun sign(bytes: ByteArray): String
-}
 
 data class OfficialResponse(val status: Int, val body: String, val ref: String? = null)
 internal const val PROCESSORS_HEADER = "X-TaoEcho-Processors-Revision"
@@ -76,9 +68,15 @@ class OfficialRequests(
     private val onFailure: (OfficialOperation, Exception, String?) -> Unit = { _, _, _ -> },
 ) {
     /** 本机是否已注册过（只读本地，不发请求） */
-    val registered: Boolean get() = identity.registeredId() != null
+    val registered: Boolean get() = identity.registered
 
-    private val registrationLock = Mutex()
+    private class Flight(val startNew: Boolean) {
+        val result = CompletableDeferred<OfficialDevice>()
+    }
+    private val registration = MutableStateFlow<Flight?>(null)
+    private val issue = MutableStateFlow<OfficialError?>(null)
+    /** 最近一次取本机身份的结果：[OfficialError.IdentityLost]、[OfficialError.IdentityUnavailable] 或 null（正常） */
+    val identityIssue = issue.asStateFlow()
     private val offset = MutableStateFlow(0L)
 
     internal suspend fun <T> observe(operation: OfficialOperation, call: suspend (OfficialResponseTrace) -> T): T {
@@ -92,24 +90,48 @@ class OfficialRequests(
         }
     }
 
-    private suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?,
-                             trace: OfficialResponseTrace, using: OfficialTransport = transport): JsonElement {
+    private suspend fun exchange(url: String, headers: List<Pair<String, String>>, body: ByteArray?,
+                             trace: OfficialResponseTrace, using: OfficialTransport = transport): OfficialResponse {
         trace.received(null)
         val response = try { using.send(url, headers, body) }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { throw OfficialException(OfficialError.Network) }
         trace.received(response.ref)
+        return response
+    }
+
+    private suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?,
+                             trace: OfficialResponseTrace, using: OfficialTransport = transport): JsonElement {
+        val response = exchange(url, headers, body, trace, using)
         val json = Json.parseToJsonElement(response.body)
         if (json is JsonObject) trace.inspect(json)
         if (response.status !in 200..299 || (json is JsonObject && "error" in json)) throw parseError(json.jsonObject)
         return json
     }
 
-    private suspend fun device(api: String, trace: OfficialResponseTrace): String = registrationLock.withLock {
-        identity.registeredId()?.let { return it }
-        val challenge = send("$api/v1/challenges", emptyList(), "{}".encodeToByteArray(), trace).jsonObject.text("challenge")
-        val request = identity.registration(challenge).toString().encodeToByteArray()
-        send("$api/v1/devices/register", emptyList(), request, trace).jsonObject.text("deviceId").also(identity::remember)
+    // 等待者共享失败和成功。发起者被取消时，仍在运行的请求从磁盘记录接续。
+    internal suspend fun device(api: String, trace: OfficialResponseTrace, onArchived: (() -> Unit)? = null): OfficialDevice {
+        val mine = Flight(onArchived != null)
+        while (!registration.compareAndSet(null, mine)) {
+            val active = registration.value ?: continue
+            try {
+                return active.result.await()
+            } catch (e: CancellationException) {
+                currentCoroutineContext().ensureActive()
+            } catch (e: OfficialException) {
+                if (!mine.startNew || active.startNew || !e.error.identityProblem) throw e
+            }
+        }
+        val registrar = OfficialRegistrar({ path, body ->
+            exchange("$api/v1/$path", emptyList(), body.toString().encodeToByteArray(), trace)
+        }, trace, onArchived ?: {})
+        val result = runCatching { identity.resolve(registrar, mine.startNew) }
+        // 断网等其他失败说明不了密钥好坏，保留原来的判断。
+        val error = (result.exceptionOrNull() as? OfficialException)?.error
+        if (result.isSuccess || error?.identityProblem == true) issue.value = error
+        registration.value = null
+        result.fold(mine.result::complete, mine.result::completeExceptionally)
+        return result.getOrThrow()
     }
 
     internal suspend fun request(api: String, path: String, payload: JsonObject?, signed: Boolean,
@@ -202,8 +224,13 @@ class OfficialRequests(
             val nonce = identity.nonce()
             val bytes = officialSigningBytes(if (body == null) "GET" else "POST", rawPath, time, nonce,
                 body ?: byteArrayOf(), identity::sha256)
-            val headers = extra + listOf("X-TS-Device" to device, "X-TS-Time" to time.toString(),
-                "X-TS-Nonce" to nonce, "X-TS-Signature" to identity.sign(bytes))
+            // 密钥读得到却签不了名，同样要让界面给出找回入口
+            val signature = try { device.sign(bytes) } catch (e: OfficialException) {
+                if (e.error.identityProblem) issue.value = e.error
+                throw e
+            }
+            val headers = extra + listOf("X-TS-Device" to device.id, "X-TS-Time" to time.toString(),
+                "X-TS-Nonce" to nonce, "X-TS-Signature" to signature)
             return send(headers)
         }
         return try { attempt() } catch (e: OfficialException) {

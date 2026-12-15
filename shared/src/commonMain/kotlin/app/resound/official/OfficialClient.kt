@@ -22,6 +22,7 @@ class OfficialClient(
     private val online = MutableStateFlow(false)
     override val available = online.asStateFlow()
     override val registered: Boolean get() = requests.registered
+    override val identityIssue = requests.identityIssue
 
     /** null 表示服务发现尚未完成。成功发现后，缺省的用途可用。 */
     private val blockers = MutableStateFlow<Map<OfficialPurpose, OfficialError>?>(null)
@@ -85,6 +86,18 @@ class OfficialClient(
     }!!
     private fun walletResponse(json: JsonElement) = accept(parseWallet(json.jsonObject))
     private fun fields(vararg values: Pair<String, String>) = buildJsonObject { values.forEach { put(it.first, it.second) } }
+
+    override suspend fun startNewIdentity() = operation {
+        val config = resolveConfig()
+        if (config.minVersionCode > version) throw OfficialException(OfficialError.UpdateRequired)
+        requests.observe(OfficialOperation.Recovery) { trace ->
+            requests.device(config.api, trace) {
+                balance.value = null
+                lastPage.value = null
+            }
+        }
+        Unit
+    }
 
     override suspend fun refreshCatalog() = call("catalog", signed = false) { json, config ->
         val result = parseCatalog(json.jsonObject)

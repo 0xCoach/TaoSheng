@@ -23,7 +23,8 @@ enum class OfficialAsrFallbackReason {
     ConsentRequired, WalletMoved, UpdateRequired, AudioUnavailable, ServiceUnavailable
 }
 
-data class OfficialAsrFallback(val segmentId: Long?, val reason: OfficialAsrFallbackReason, val at: Long)
+data class OfficialAsrFallback(val segmentId: Long?, val reason: OfficialAsrFallbackReason, val at: Long,
+                               val identityError: OfficialError? = null)
 internal class OfficialAsrDeclined(val reason: OfficialAsrFallbackReason) : Exception()
 
 class OfficialAudioHttpTransport(private val client: suspend () -> HttpClient) : OfficialTransport {
@@ -75,6 +76,7 @@ class OfficialCloudAsr(
         networkAllowed: () -> Boolean, readAudio: suspend () -> ByteArray?,
         beforeUpload: suspend () -> Unit, local: suspend () -> AsrResult,
     ): AsrResult {
+        var identityError: OfficialError? = null
         val reason = try {
             gate.withLock {
                 fun checkAllowed() {
@@ -133,12 +135,16 @@ class OfficialCloudAsr(
                 OfficialError.WalletFrozen -> OfficialAsrFallbackReason.Paused
                 OfficialError.Network -> OfficialAsrFallbackReason.Network
                 OfficialError.ProcessorsChanged -> OfficialAsrFallbackReason.ConsentRequired
+                OfficialError.IdentityLost -> {
+                    identityError = e.error
+                    OfficialAsrFallbackReason.ServiceUnavailable
+                }
                 OfficialError.WalletMoved -> OfficialAsrFallbackReason.WalletMoved
                 OfficialError.UpdateRequired -> OfficialAsrFallbackReason.UpdateRequired
                 else -> OfficialAsrFallbackReason.ServiceUnavailable
             }
         }
-        fallback.value = OfficialAsrFallback(segmentId, reason, now())
+        fallback.value = OfficialAsrFallback(segmentId, reason, now(), identityError)
         return local()
     }
 }

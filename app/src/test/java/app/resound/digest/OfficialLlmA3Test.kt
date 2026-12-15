@@ -15,6 +15,8 @@ import app.resound.official.OfficialConfig
 import app.resound.official.OfficialDiscovery
 import app.resound.official.OfficialError
 import app.resound.official.OfficialFeature
+import app.resound.official.OfficialDevice
+import app.resound.official.OfficialRegistrar
 import app.resound.official.OfficialIdentity
 import app.resound.official.OfficialLlm
 import app.resound.official.OfficialRequests
@@ -40,11 +42,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.JsonObject
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -62,6 +64,7 @@ class OfficialLlmA3Test {
         val settings = AndroidOfficialSettings(context.getSharedPreferences("official-settings", 0))
         val requestsSeen = mutableListOf<String>()
         val processorHeaders = mutableListOf<String?>()
+        var lost = false
         var code: OfficialError? = null
         val seen = mutableListOf<String>()
         val base = "https://fixture.invalid"
@@ -87,12 +90,14 @@ class OfficialLlmA3Test {
             }
         }
         private val requests = OfficialRequests(transport, object : OfficialIdentity {
-            override fun registeredId() = "phone"
-            override fun registration(challenge: String): JsonObject = error("意外注册")
-            override fun remember(deviceId: String) = Unit
+            override val registered = true
+            override suspend fun resolve(registrar: OfficialRegistrar, startNew: Boolean): OfficialDevice {
+                if (lost) throw app.resound.official.OfficialException(OfficialError.IdentityLost)
+                return OfficialDevice("phone", ::sign)
+            }
             override fun nonce() = "nonce"
             override fun sha256(bytes: ByteArray) = byteArrayOf()
-            override fun sign(bytes: ByteArray) = "signature"
+            fun sign(bytes: ByteArray) = "signature"
         }, { 1000L }, { settings.consentedProcessorsRevision.value })
         private val config = OfficialConfig.direct(base).let { direct ->
             if (disable == null) direct else direct.copy(switches = direct.switches + (disable.wire to false))
@@ -334,6 +339,24 @@ class OfficialLlmA3Test {
         f.code = null
         assertEquals("服务端选模", f.run().actualModel)
         assertEquals(1, f.requestsSeen.count { it == "/v1/trial/claim" })
+    }
+
+    @Test fun lostIdentityStopsDigestAndAskUntilUserActs() = runBlocking {
+        val f = Fixture()
+        f.selectOfficial()
+        f.settings.consentProcessors("p1")
+        f.lost = true
+        val failure = runCatching { f.run() }.exceptionOrNull() as LlmException
+        assertEquals(LlmError.OfficialNeedsUser, failure.type)
+        assertEquals(OfficialError.IdentityLost, failure.officialError)
+        assertFalse(failure.type.retryable)
+        val (preset, key) = f.providers.credentials()
+        val ask = runCatching {
+            f.client.streamChat(preset, key, JSONArray(), JSONArray(), {}, { _, _ -> })
+        }.exceptionOrNull() as LlmException
+        assertEquals(LlmError.OfficialNeedsUser, ask.type)
+        assertEquals(OfficialError.IdentityLost, ask.officialError)
+        assertTrue(f.requestsSeen.isEmpty())
     }
 
     @Test fun processorsChangeRequiresUserAndBlocksUntilNewConsent() = runBlocking {

@@ -38,6 +38,25 @@ class OfficialClientTest {
         })
     }
 
+    @Test fun resumeTextAndDerSignatureWithAndWithoutPendingChallenge() {
+        val decoder = Base64.getDecoder()
+        val spki = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEetfIZq0nU4pwxd8zOCjGROAeM7tPyp0n5jWLOei+h3oIcDSFLuUgPvrDMvh0vNaxIuU9FumoueFWdyiS51ZykQ=="
+        val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(decoder.decode(spki)))
+        val signatures = mapOf(
+            "AQID" to "MEQCIEv1INy5GYdLuCiEad+voy9pyPhvzXZ2QvrZ+Zgq9aaLAiAG89hQgHD3w9+CCRRuY4yS5i7UumXhn2Xq1p8oi96HYg==",
+            null to "MEQCIEb30XRyrlqWGxqArLyrK5dh02giviVxQA6xJD6LMz8iAiBEDVYbbrflKsl9JJnn53xe2ujTdYrJiIFhlydQ4Klikw==",
+        )
+        signatures.forEach { (pending, signature) ->
+            val bytes = officialResumeBytes("BAUG", pending)
+            assertArrayEquals("app.resound:official:resume:v1\nBAUG\n${pending.orEmpty()}".encodeToByteArray(), bytes)
+            assertTrue(Signature.getInstance("SHA256withECDSA").run {
+                initVerify(key)
+                update(bytes)
+                verify(decoder.decode(signature))
+            })
+        }
+    }
+
     private val walletJson = """{"allowanceUnit":"millicredit","revision":3,"trialTokensRemaining":1250,
         "subscriptionTokensRemaining":0,"paidTokensRemaining":750,"processorsRevision":"p1","trialClaimed":true}"""
     private val receipt = """{"taoecho_credit_charge":{"requestId":"req1","chargedMillicredits":9,
@@ -71,16 +90,18 @@ class OfficialClientTest {
 
     private class Device(var id: String? = null) : OfficialIdentity {
         val keys = KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
-        override fun registeredId() = id
-        override fun remember(deviceId: String) { id = deviceId }
-        override fun registration(challenge: String) = buildJsonObject {
-            put("challenge", challenge)
-            put("publicKey", Base64.getEncoder().encodeToString(keys.public.encoded))
+        override val registered get() = id != null
+        override suspend fun resolve(registrar: OfficialRegistrar, startNew: Boolean): OfficialDevice {
+            val device = id ?: registrar.register(buildJsonObject {
+                put("challenge", registrar.challenge())
+                put("publicKey", Base64.getEncoder().encodeToString(keys.public.encoded))
+            }).also { id = it }
+            return OfficialDevice(device, ::sign)
         }
         var count = 0
         override fun nonce() = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(16).apply { this[0] = (++count).toByte() })
         override fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
-        override fun sign(bytes: ByteArray): String = Signature.getInstance("SHA256withECDSA").run {
+        fun sign(bytes: ByteArray): String = Signature.getInstance("SHA256withECDSA").run {
             initSign(keys.private)
             update(bytes)
             Base64.getEncoder().encodeToString(sign())

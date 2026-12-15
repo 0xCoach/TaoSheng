@@ -23,7 +23,10 @@ internal class AndroidStrategies(
 ) {
     private val prefs = app.getSharedPreferences("official-strategy", Context.MODE_PRIVATE)
     private val signature = StrategySignature(BuildConfig.STRATEGY_PUBLIC_KEY)
-    private val installId by lazy(identity::anonymousInstallId)
+    private val installId by lazy {
+        identity.anonymousInstallId() ?: prefs.getString("localInstallId", null)
+            ?: java.util.UUID.randomUUID().toString().also { save("localInstallId", it) }
+    }
     private fun save(key: String, value: String) = check(prefs.edit().putString(key, value).commit())
 
     private val cache by lazy {
@@ -72,20 +75,9 @@ internal class AndroidStrategies(
         }
         if (!hasIdentity) return true
         val hint = advertised.getAndSet(0)
-        val refreshed = attempt {
+        return syncRegistered({
             if (force || hint > cache.manifestVersion) cache.refresh()
-        }
-        val sent = attempt { outcomes.flush() }
-        return refreshed && sent
-    }
-
-    private suspend fun attempt(block: suspend () -> Unit): Boolean = try {
-        block()
-        true
-    } catch (e: CancellationException) { throw e }
-    catch (e: Exception) {
-        FailureNotes.record("official/strategy", e)
-        false
+        }, { outcomes.flush() })
     }
 
     fun diagnosticVersions(): String {
@@ -118,6 +110,21 @@ internal class AndroidStrategies(
             else -> StrategyValues(prompts)
         }
     }
+}
+
+internal suspend fun syncRegistered(refresh: suspend () -> Unit, flush: suspend () -> Unit): Boolean {
+    var complete = true
+    for (action in listOf(refresh, flush)) {
+        try { action() }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            // 缺钥时保留待发数据，不再触发后台重试。下一轮仍会重新检查密钥。
+            if (e is OfficialException && e.error == OfficialError.IdentityLost) return true
+            FailureNotes.record("official/strategy", e)
+            complete = false
+        }
+    }
+    return complete
 }
 
 class StrategyWork(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {

@@ -142,7 +142,8 @@ class OfficialClientTest {
         service(OfficialRequests(transport, device, { 1000L }, { "p1" }))
     private fun service(requests: OfficialRequests) = OfficialClient(direct, requests, Dispatchers.Unconfined, 10) { 420_001L }
 
-    private fun chat(client: OfficialClient, requests: OfficialRequests, experienceChannel: Boolean = false) =
+    private fun chat(client: OfficialClient, requests: OfficialRequests, experienceChannel: Boolean = false,
+                     newRequestId: () -> String = { "request-ask" }) =
         OfficialLlm(client, requests, object : OfficialSettings {
         override val allowCreditFallback = MutableStateFlow(false)
         override val cloudAsrEnabled = MutableStateFlow(false)
@@ -152,7 +153,28 @@ class OfficialClientTest {
         override fun setCloudAsrEnabled(on: Boolean) { cloudAsrEnabled.value = on }
         override fun setCloudAsrDailyCap(credits: Int?) { cloudAsrDailyCap.value = credits }
         override fun consentProcessors(revision: String) { consentedProcessorsRevision.value = revision }
-    }, Dispatchers.Unconfined, { 1000L }, experienceChannel) { "request-ask" }
+    }, Dispatchers.Unconfined, { 1000L }, experienceChannel, newRequestId = newRequestId)
+
+    /** 服务端拒绝处理过的编号：同一批内容重新请求时必须换编号，否则这批会一直卡住。 */
+    @Test fun sameDigestContentGetsFreshRequestIdEveryTime() = runBlocking {
+        val charged = mutableSetOf<String>()
+        val engine = MockEngine { request ->
+            if (request.url.fullPath == "/v1/trial/claim") return@MockEngine respond(walletJson.replace("\"revision\":3", "\"revision\":2"))
+            val id = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject.text("requestId")
+            if (!charged.add(id)) return@MockEngine respond("""{"error":{"code":"INVALID_REQUEST"}}""", HttpStatusCode.BadRequest)
+            respond("""{"choices":[{"message":{"content":"不是整理结果"}}]}""")
+        }
+        val http = networkClient(engine, NetworkTimeouts(1000, 1000, 1000))
+        val requests = OfficialRequests(OfficialHttpTransport { http }, Device("phone"), { 1000L }, { java.util.UUID.randomUUID().toString() })
+        var next = 0
+        val llm = chat(service(requests), requests) { "request-${next++}" }
+        try {
+            withContext(OfficialLlmRequest(OfficialFeature.Digest)) {
+                repeat(3) { assertEquals("不是整理结果", llm.json("整理", "同一批原话", null).content) }
+            }
+        } finally { http.close() }
+        assertEquals(3, charged.size)
+    }
 
     @Test fun experienceTrialIsUsedRightAwayWithoutConfirmation() = runBlocking {
         var processorCalls = 0
@@ -192,7 +214,7 @@ class OfficialClientTest {
         } finally { http.close() }
     }
 
-    @Test fun a3SignedDigestUsesBatchIdAndUpdatesWallet() = kotlinx.coroutines.runBlocking {
+    @Test fun a3SignedDigestKeepsIdAcrossClockRetryAndUpdatesWallet() = kotlinx.coroutines.runBlocking {
         val device = Device("phone")
         val paths = mutableListOf<String>()
         val nonces = mutableSetOf<String>()
@@ -221,7 +243,7 @@ class OfficialClientTest {
             assertTrue(requestBody.getValue("splitPurposes").jsonPrimitive.boolean)
             assertEquals(0, requestBody.getValue("temperature").jsonPrimitive.int)
             assertEquals(1, requestBody.getValue("top_k").jsonPrimitive.int)
-            assertEquals("batch-v2:abc", requestBody.text("requestId"))
+            assertEquals("request-ask", requestBody.text("requestId"))
             assertFalse("model" in requestBody)
             assertFalse(requestBody.getValue("stream").jsonPrimitive.boolean)
             assertEquals("中文原话", requestBody.rows("messages").last().text("content"))
@@ -232,7 +254,7 @@ class OfficialClientTest {
         val requests = OfficialRequests(OfficialHttpTransport { http }, device, { 1000L }, { "p1" })
         val client = service(requests)
         try {
-            val reply = withContext(OfficialLlmRequest(OfficialFeature.Digest, "batch-v2:abc", deterministic = true) +
+            val reply = withContext(OfficialLlmRequest(OfficialFeature.Digest, deterministic = true) +
                 OfficialStrategyTrace("digest", "7")) {
                 chat(client, requests).json("只输出 JSON", "中文原话", null)
             }

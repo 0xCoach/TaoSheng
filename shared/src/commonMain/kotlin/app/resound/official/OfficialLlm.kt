@@ -32,10 +32,12 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 
-/** 整理批次重试沿用已有在途凭据。问问的每次模型调用有独立编号。 */
+/**
+ * 一次官方请求的用途。请求编号每次发送都新取，不能由内容推算：服务端把处理过的编号当作重复请求拒绝，
+ * 收到的结果用不上、需要重新请求时，固定编号会让这批内容再也发不出去。是否重发由整理的本机凭据决定。
+ */
 class OfficialLlmRequest(
     val feature: OfficialPurpose,
-    val requestId: String? = null,
     val deterministic: Boolean = false,
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<OfficialLlmRequest>
@@ -82,14 +84,14 @@ class OfficialLlm(
             add(buildJsonObject { put("role", "system"); put("content", system) })
             add(buildJsonObject { put("role", "user"); put("content", user) })
         }
-        return complete(feature, context?.requestId, messages, stream = false, trace = trace) { _, source, inspect ->
+        return complete(feature, messages, stream = false, trace = trace) { _, source, inspect ->
             jsonReply(inspect(source.readOfficialText()), trace, progress)
         }
     }
 
     suspend fun stream(messages: String, onText: (String) -> Unit, onUsage: (Long, Long) -> Unit,
                        trace: NetworkTrace?, tools: String = "[]"): NetStreamReply =
-        complete(OfficialFeature.Ask, null, Json.parseToJsonElement(messages).jsonArray, stream = true, trace = trace,
+        complete(OfficialFeature.Ask, Json.parseToJsonElement(messages).jsonArray, stream = true, trace = trace,
             tools = Json.parseToJsonElement(tools).jsonArray) { type, source, inspect ->
             if (type?.substringBefore(';')?.trim()?.equals("application/json", ignoreCase = true) == true) {
                 val reply = jsonReply(inspect(source.readOfficialText()), trace)
@@ -138,7 +140,7 @@ class OfficialLlm(
     }
 
     private suspend fun <T> complete(
-        feature: OfficialPurpose, requestId: String?, messages: JsonArray, stream: Boolean, trace: NetworkTrace?,
+        feature: OfficialPurpose, messages: JsonArray, stream: Boolean, trace: NetworkTrace?,
         tools: JsonArray? = null,
         read: suspend (String?, ByteReadChannel, (String) -> JsonObject) -> T,
     ): T = withContext(dispatcher) {
@@ -177,7 +179,7 @@ class OfficialLlm(
                     put("top_k", 1)
                 }
                 if (usesExperience) put("experienceConsent", "v1")
-                put("requestId", requestId ?: newRequestId())
+                put("requestId", newRequestId())
                 put("messages", messages)
                 if (!tools.isNullOrEmpty()) put("tools", tools)
                 put("stream", stream)

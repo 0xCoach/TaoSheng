@@ -47,7 +47,7 @@ internal enum class PublicationCursor(prefix: String) {
 }
 
 /** 保存本通道的指纹与已发布模板；模板记录上次成功投递的内容。绝不存凭据。 */
-internal class PushSyncState(private val file: File, indexed: Boolean=false, partial: Boolean=false) {
+internal class PushSyncState(private val file: File, indexed: Boolean=false, partial: Boolean=false, folder: Boolean=false) {
     private val extraGroups = setOf("sleepPush", "topicPush", "thingPush", "topicPushPaths")
     private val groups = listOf("records", "recordDates", "files", "templates", "dayThreads", "nightWeeks", "timedDays") + extraGroups
     private val loadedExtraKeys = mutableMapOf<String, MutableSet<String>>()
@@ -74,7 +74,7 @@ internal class PushSyncState(private val file: File, indexed: Boolean=false, par
         }
         JSONObject()
     }
-    private val index=if(indexed) PublicationStateFile(file,groups,::readLegacy) else null
+    private val index=if(indexed) PublicationStateFile(file,groups,folder,::readLegacy) else null
     val json: JSONObject = index?.json ?: readLegacy(file)
     init {
         if (json.has("generatedCount")) {
@@ -119,6 +119,12 @@ internal class PushSyncState(private val file: File, indexed: Boolean=false, par
         return switched
     }
 
+    val folderIndex get() = index
+    fun releaseFolderPage() {
+        index?.release("timedDays", "templates", "files", "dayThreads", "nightWeeks", "sleepPush")
+        loadedExtraKeys.remove("sleepPush")
+        loadedExtraSections.remove("sleepPush")
+    }
     fun loadAll() { index?.all(excluding = extraGroups) }
     fun loadDays(dates: Set<LocalDate>) {
         val days=dates.map(LocalDate::toString)

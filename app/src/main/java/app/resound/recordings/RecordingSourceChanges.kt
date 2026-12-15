@@ -5,11 +5,12 @@ import androidx.room.immediateTransaction
 import androidx.room.useWriterConnection
 import app.resound.data.CaptureDatabase
 import app.resound.data.executeSql
+import app.resound.data.readSql
 import java.util.UUID
 
 /** 与文档的按日水位独立。只登记受影响段的编号，各消费者分开确认水位。 */
 internal class RecordingSourceChanges(private val database: CaptureDatabase) {
-    data class Window(val token: String, val ids: Set<Long>?)
+    data class Window(val token: String, val after: Long?, val through: Long)
 
     @Volatile private var verified = false
 
@@ -26,15 +27,87 @@ internal class RecordingSourceChanges(private val database: CaptureDatabase) {
             }
             val sealed = if (written) epoch else epoch - 1
             if (written) executeSql("UPDATE recording_source_clock SET epoch=epoch+1")
-            val ids = prior?.takeIf { it in 0..sealed }?.let {
-                usePrepared("SELECT id FROM recording_source_changes WHERE revision>?") { cursor ->
-                    cursor.bindLong(1, it)
-                    buildSet { while (cursor.step()) add(cursor.getLong(0)) }
-                }
-            }
-            Window(prefix + sealed, ids)
+            Window(prefix + sealed, prior?.takeIf { it in 0..sealed }, sealed)
         }.also { verified = true }
     }
+
+    /** 变更日志一段一行。封口之后的新写入会在下一次再读，不能在遍历中推进水位。 */
+    suspend fun changed(after: Long, through: Long, visit: suspend (Set<Long>) -> Unit) {
+        if (after == through) return
+        var revision = after
+        var last = Long.MAX_VALUE
+        while (true) {
+            val ids = database.readSql("""SELECT revision,id FROM recording_source_changes
+                WHERE (revision,id)>(?,?) AND revision<=? ORDER BY revision,id LIMIT $PAGE""",
+                arrayOf(revision,last,through)) { c ->
+                buildSet {
+                    while (c.step()) {
+                        revision = c.getLong(0)
+                        last = c.getLong(1)
+                        add(last)
+                    }
+                }
+            }
+            if (ids.isEmpty()) break
+            visit(ids)
+            if (ids.size < PAGE) break
+        }
+    }
+
+    suspend fun range(start: Long, end: Long, visit: suspend (Set<Long>) -> Unit) {
+        var at = start
+        var last = Long.MIN_VALUE
+        while (true) {
+            val ids = database.readSql("""SELECT startAt,id FROM segments
+                WHERE startAt BETWEEN ? AND ? AND (startAt>? OR id>?) ORDER BY startAt,id LIMIT $PAGE""",
+                arrayOf(at,end,at,last)) { c ->
+                buildSet {
+                    while (c.step()) {
+                        at = c.getLong(0)
+                        last = c.getLong(1)
+                        add(last)
+                    }
+                }
+            }
+            if (ids.isEmpty()) break
+            visit(ids)
+            if (ids.size < PAGE) break
+        }
+    }
+
+    /** 保留判定是本机派生数据。用来源版本核对有效性，变更或重建日志后旧结果自然失效。 */
+    suspend fun keep(ids: Set<Long>, zone: String, read: suspend (Set<Long>) -> List<KeepRecording>): List<KeepRecording> {
+        if (ids.isEmpty()) return emptyList()
+        val sealed = seal(null).through
+        val known = mutableSetOf<Long>()
+        val result = mutableListOf<KeepRecording>()
+        database.readSql("""SELECT k.id,k.day,k.media,k.speech,k.callAudio,k.imported FROM recording_keep_cache k
+            LEFT JOIN recording_source_changes c ON c.id=k.id
+            WHERE k.zone=? AND k.version>=COALESCE(c.revision,0) AND k.id IN (${ids.joinToString { "?" }})""",
+            (listOf<Any>(zone) + ids).toTypedArray()) { c ->
+            while (c.step()) {
+                val id = c.getLong(0)
+                known.add(id)
+                if (!c.isNull(1)) result += KeepRecording(id, c.getText(1), 0, Long.MAX_VALUE,
+                    c.getLong(2)!=0L, c.getLong(3)!=0L, c.getLong(4)!=0L, c.getLong(5)!=0L)
+            }
+        }
+        val missing = ids - known
+        if (missing.isNotEmpty()) {
+            val rows = read(missing).associateBy { it.id }
+            database.useWriterConnection { db -> db.immediateTransaction {
+                for (id in missing) {
+                    val row = rows[id]
+                    executeSql("INSERT OR REPLACE INTO recording_keep_cache VALUES(?,?,?,?,?,?,?,?)",
+                        arrayOf<Any?>(id, zone, sealed, row?.day, row?.media, row?.speech, row?.call, row?.imported))
+                }
+            } }
+            result.addAll(rows.values)
+        }
+        return result
+    }
+
+    companion object { const val PAGE = 256 }
 
     private data class Source(val table: String, val columns: List<String>, val keys: List<String> = listOf("id")) {
         fun segments(row: String): String = when (table) {
@@ -93,9 +166,14 @@ internal class RecordingSourceChanges(private val database: CaptureDatabase) {
         }
         executeSql("CREATE TABLE IF NOT EXISTS recording_source_clock(identity TEXT NOT NULL,epoch INTEGER NOT NULL)")
         executeSql("CREATE TABLE IF NOT EXISTS recording_source_changes(id INTEGER PRIMARY KEY,revision INTEGER NOT NULL)")
+        executeSql("""CREATE TABLE IF NOT EXISTS recording_keep_cache(id INTEGER PRIMARY KEY, zone TEXT, version INTEGER,
+            day TEXT, media INTEGER, speech INTEGER, callAudio INTEGER, imported INTEGER)""")
+        executeSql("""CREATE TRIGGER IF NOT EXISTS audio_keep_delete AFTER DELETE ON segments
+            BEGIN DELETE FROM recording_keep_cache WHERE id=OLD.id; END""")
         if (installed == definitions.keys && usePrepared("SELECT 1 FROM recording_source_clock") { it.step() })
             return@with
         for (trigger in installed) executeSql("DROP TRIGGER \"" + trigger.replace("\"", "\"\"") + "\"")
+        executeSql("DELETE FROM recording_keep_cache")
         executeSql("DELETE FROM recording_source_clock")
         executeSql("DELETE FROM recording_source_changes")
         executeSql("CREATE INDEX IF NOT EXISTS recording_source_revision ON recording_source_changes(revision)")

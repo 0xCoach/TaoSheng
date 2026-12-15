@@ -151,6 +151,25 @@ class IncrementalPush288Test {
         assertEquals(20, receiver.files.size)
     }
 
+    @Test fun folderResumesSplitPacketFromBeforePaging() = scenario(PushKind.MarkdownFolder, linesOnChange) {
+        val path = MemoryFolder.transcriptPath(today)
+        val packet = TimedPacket()
+        packet.json.put("started", clock).put("due", JSONObject())
+            .put("selected", org.json.JSONArray(listOf("Lines")))
+        packet.files.put(path, "已冻结的原话")
+        packet.deletePaths.put(path)
+        packet.days.put(today.toString(), JSONObject().put("Lines", JSONObject().put("body", "已冻结的原话")))
+        val stored = state()
+        stored.json.put("timedPending", packet.json)
+        stored.save()
+        due("batchAt")
+        buildRuntime().run(1, manual = false).getOrThrow()
+        assertEquals("已冻结的原话", receiver.files[path])
+        val complete = state()
+        assertFalse(complete.json.has("timedPending"))
+        assertEquals("已冻结的原话", complete.timedDays.getJSONObject(today.toString()).getJSONObject("Lines").getString("body"))
+    }
+
     @Test fun singleBatchSchedulesNewLinesAtTheChangeInterval() = scenario(PushKind.LocalFolder, linesOnChange) {
         val started = clock
         firstLinesPush(days = 19)

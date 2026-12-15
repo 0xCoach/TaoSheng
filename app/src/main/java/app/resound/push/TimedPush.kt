@@ -99,7 +99,7 @@ internal class TimedPush(
     private val folder = MemoryFolder(today, zone, history)
     private val isFolder = channel.kind in folderKinds
     private val baseline = state.timedDays
-    private val read = mutableMapOf<LocalDate, PushSnapshot>()
+    private val pages = state.folderIndex.takeIf { isFolder && resume }
     private val summaries = SubscriptionPlan.summaries
 
     suspend fun prepare(selection: TimedSelection, manual: Boolean, rebuild: Boolean): TimedPacket {
@@ -142,12 +142,21 @@ internal class TimedPush(
                 checkpoints.put(key, JSONObject().put("date", today).put("token", window.token).put("config", config))
         }
         packet.json.put("checkpoints", checkpoints)
-        state.loadDays(targets.keys)
-        if (s.sleep && channel.kind in folderKinds + setOf(PushKind.Notion, PushKind.Ima))
+        if (pages != null) {
+            pages.beginFolder()
+            packet.json.put("pagedFolder", true)
+        } else state.loadDays(targets.keys)
+        if (pages == null && s.sleep && channel.kind in folderKinds + setOf(PushKind.Notion, PushKind.Ima))
             state.extraRows("sleepPush", targets.keys.map(LocalDate::toString))
         val fileNames = mutableSetOf<String>()
         val included = linkedSetOf<PushContent>()
         for ((date, scopes) in targets) {
+            if (pages != null) {
+                state.releaseFolderPage()
+                state.loadDays(setOf(date))
+            }
+            // 同一天的几个订阅共用快照，进入下一天即释放。
+            var snapshot: PushSnapshot? = null
             val prior = baseline.optJSONObject(date.toString()) ?: JSONObject()
             val next = prior.copyJson()
             val selected = linkedSetOf<PushContent>()
@@ -163,7 +172,10 @@ internal class TimedPush(
                     next.put(content.name, JSONObject().put("final", true))
                     continue
                 }
-                val part = if (!finalize && lower != null && date < lower) null else readPart(date, content, finalize)
+                val part = if (!finalize && lower != null && date < lower) null else {
+                    val raw = snapshot ?: source(date, PushContent.Lines in scopes && s.lines != LinesMode.Off).also { snapshot = it }
+                    readPart(date, content, finalize, raw)
+                }
                 val current = part?.first
                 if (!PushTrace.current()?.skipped.isNullOrEmpty()) {
                     // 无法证明当天正文完整时保留已发片段，也不确认定稿。
@@ -186,7 +198,10 @@ internal class TimedPush(
             val force = rebuild || fullWebhook || repeatToday
             val changedHere = fresh.isNotEmpty() || force && selected.isNotEmpty()
             if (canonical(prior) != canonical(next)) packet.days.put(date.toString(), next)
-            if (!changedHere) continue
+            if (!changedHere) {
+                pages?.stageFolder(packet)
+                continue
+            }
             val sending = if (force || wholeDay || scopes.any { it.key in fresh && it.value }) selected else fresh
             val messages = packet.messages.length()
             val files = packet.files.length()
@@ -194,16 +209,19 @@ internal class TimedPush(
             if (isFolder) folderDay(packet, fileNames, date, next, sending)
             else messageDay(packet, date, prior, next, sending, fresh, scopes, imaSource)
             if (packet.messages.length() > messages || packet.files.length() > files || fileNames.size > paths) included += sending
+            pages?.stageFolder(packet)
         }
+        if (pages != null) state.releaseFolderPage()
         if (isFolder && fileNames.isNotEmpty()) {
             val rolling = PushContent.Records in included && s.layout == FolderLayout.ByCategory
             if (rolling) {
-                state.loadTimedDays()
+                if (pages == null) state.loadTimedDays()
                 categoryFiles(packet, fileNames)
             }
-            state.loadPaths(fileNames + "README.md")
+            if (pages == null) state.loadPaths(fileNames + "README.md")
             val readme = folder.catalog(PushSnapshot(), s).files.getValue("README.md")
             packet.files.put("README.md", readme)
+            pages?.stageFolder(packet)
         }
         fileNames.forEach(packet.deletePaths::put)
         included.forEach { packet.contents.put(it.name) }
@@ -212,8 +230,7 @@ internal class TimedPush(
     }
 
     /** 正文按内容生成一次。文件与 Notion 重用已发布的其他片段。 */
-    private suspend fun readPart(date: LocalDate, content: PushContent, finalize: Boolean): Pair<JSONObject, PushSnapshot>? {
-        val raw = read.getOrPut(date) { source(date, s.lines != LinesMode.Off) }
+    private suspend fun readPart(date: LocalDate, content: PushContent, finalize: Boolean, raw: PushSnapshot): Pair<JSONObject, PushSnapshot>? {
         val scope = s.forContent(setOf(content))
         val referenceDay = if (finalize) date else today
         val selected = raw.select(scope.copy(rangeDays = null), null, referenceDay, zone)
@@ -224,12 +241,16 @@ internal class TimedPush(
             reviews = selected.reviews.filter { it.startDate == date.toString() },
             lines = selected.lines.filter { history.documentDate(it.startAt) == date },
         )
-        val rows = RecordDelta.selectedRecords(local, scope, timeline).filterValues { row ->
+        val folderLines = isFolder && content == PushContent.Lines
+        val rows = if (folderLines) emptyMap() else RecordDelta.selectedRecords(local, scope, timeline).filterValues { row ->
             row.has("date") || row.has("startDate") || history.documentDate(row.optLong("start", row.optLong("at"))) == date
         }
         val data = if (content == PushContent.Records) local else local.copy(events = emptyList())
-        if (rows.isEmpty() && local.items.isEmpty()) return null
-        val out = JSONObject().put("records", JSONObject(rows)).put("count", rows.size)
+        val count = if (folderLines) local.lines.size else rows.size
+        if (count == 0 && local.items.isEmpty()) return null
+        // 文件夹只比较成品内容，逐句结构仅供消息增量与结构化输出使用。
+        val out = JSONObject().put("count", count)
+        if (!isFolder) out.put("records", JSONObject(rows))
         if (content == PushContent.WeeklyReview) {
             out.put("body", folder.weekly(local.reviews).getValue(MemoryFolder.weekPath(date)))
         } else {
@@ -296,28 +317,42 @@ internal class TimedPush(
     }
 
     private fun categoryFiles(packet: TimedPacket, paths: MutableSet<String>) {
-        val published = (baseline.entries().toMap() + packet.days.entries().toMap()).toSortedMap()
-        val categoryRows = published.values.flatMap { row ->
-            row.optJSONObject(PushContent.Records.name)?.optJSONArray("categories")?.objects().orEmpty()
-        }.groupBy { it.getString("path") }
+        // 分类按行合并，最近索引只保留 30 条标题和计数，不持有历史日正文。
+        data class IndexEntry(val events: Int, val stars: Int, val title: String?, val hasDaily: Boolean)
+        val recent = mutableMapOf<LocalDate, IndexEntry>()
+        val categoryRows = mutableMapOf<String, MutableList<JSONObject>>()
+        val keys = if (pages == null) baseline.keys().asSequence().toSet() + packet.days.keys().asSequence().toSet()
+            else pages.sectionKeys("timedDays") + pages.sectionKeys("timedPending/days")
+        for (key in keys.sorted()) {
+            val row = if (pages == null) packet.days.optJSONObject(key) ?: baseline.getJSONObject(key)
+                else (pages.folderPart("timedPending/days", key) ?: pages.folderPart("timedDays", key)) as JSONObject
+            val record = row.optJSONObject(PushContent.Records.name)
+            for (part in record?.optJSONArray("categories")?.objects().orEmpty())
+                categoryRows.getOrPut(part.getString("path"), ::mutableListOf).add(part)
+            val date = publicationDate(key) ?: continue
+            if (date in today.minusDays(29)..today) {
+                val sections = parts(row, listOf(PushContent.DailyReview, PushContent.Records, PushContent.SkillCards))
+                recent[date] = IndexEntry(record?.optInt("events") ?: 0, record?.optInt("stars") ?: 0,
+                    record?.optString("title"), sections.isNotEmpty() || state.sentSleep(channel, date) != null)
+            }
+        }
         val allPaths = folder.categoryPaths(s) + categoryRows.keys + state.categoryReceiptPaths()
         for (path in allPaths.sorted()) {
             paths += path
             if (path in folder.categoryPaths(s) || path in categoryRows) {
                 val rows = categoryRows[path].orEmpty().sortedWith(compareBy({ it.getLong("at") }, { it.getLong("id") }))
                 packet.files.put(path, folder.categoryDocument(path, rows.map { it.getString("body") }))
+                pages?.stageFolder(packet)
             }
         }
         val index = "recent-days-index.md"
         paths += index
         packet.files.put(index, MemoryFolder.card("索引", "最近30天", "每天一行", "最近 30 天", 30, (0L..29L).joinToString("\n") {
             val date = today.minusDays(it)
-            val row = published[date.toString()]
-            val record = row?.optJSONObject(PushContent.Records.name)
-            val daily = row?.let { daily(date, it) }
-            val title = record?.optString("title")?.substringAfter(" · ")?.takeIf(String::isNotBlank) ?: "暂无记录"
-            "- $date · ${record?.optInt("events") ?: 0} 件事 · $title · ${record?.optInt("stars") ?: 0} 个重点" +
-                if (daily != null) " · [[${MemoryFolder.dailyPath(date)}]]" else ""
+            val entry = recent[date]
+            val title = entry?.title?.substringAfter(" · ")?.takeIf(String::isNotBlank) ?: "暂无记录"
+            "- $date · ${entry?.events ?: 0} 件事 · $title · ${entry?.stars ?: 0} 个重点" +
+                if (entry?.hasDaily == true) " · [[${MemoryFolder.dailyPath(date)}]]" else ""
         }))
     }
 

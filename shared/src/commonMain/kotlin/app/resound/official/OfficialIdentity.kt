@@ -7,6 +7,7 @@ class OfficialDevice(val id: String, val sign: suspend (ByteArray) -> String)
 
 interface OfficialIdentity {
     val registered: Boolean
+    val recovery: RecoveryStore? get() = null
     suspend fun resolve(registrar: OfficialRegistrar, startNew: Boolean): OfficialDevice
     fun nonce(): String
     fun sha256(bytes: ByteArray): ByteArray

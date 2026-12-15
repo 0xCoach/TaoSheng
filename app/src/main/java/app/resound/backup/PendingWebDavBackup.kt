@@ -2,6 +2,7 @@ package app.resound.backup
 
 import org.json.JSONObject
 import java.io.File
+import java.util.zip.ZipFile
 
 /** 保留原样的恢复点和实际生成的对象，续传无需再次打包或加密。 */
 internal class PendingWebDavBackup(private val root: File, private val destination: String, private val passphrase: String? = null) {
@@ -35,7 +36,7 @@ internal class PendingWebDavBackup(private val root: File, private val destinati
         val verified = File(directory, "verified")
     }
 
-    fun load(work: File): Batch? {
+    fun load(work: File, recovery: () -> String?): Batch? {
         if (!ready.exists()) return null
         val info = JSONObject(File(ready, "batch").readText())
         val name = info.getString("name")
@@ -45,15 +46,18 @@ internal class PendingWebDavBackup(private val root: File, private val destinati
         check(BackupArchive.sha(point) == info.getString("pointHash"))
         val batch = Batch(name, point, ready)
         val manifest = HistoryVolumes.load(name, point)
-        when {
-            manifest.encrypted != (passphrase != null) -> { clear(); return null }
-            !manifest.encrypted -> return batch
-        }
-        val state = manifest.refs.single { it.logical == "resound-state.zip.enc" }
+        if (manifest.encrypted != (passphrase != null)) { clear(); return null }
+        val state = manifest.refs.single { it.logical == if (manifest.encrypted) "resound-state.zip.enc" else "resound-state.zip" }
+        val archive = checkNotNull(batch.objectFile(state.path))
         val probe = File(work, "pending-state")
         return try {
-            BackupEncryption.decrypt(checkNotNull(batch.objectFile(state.path)), probe, passphrase, null)
-            batch
+            if (manifest.encrypted) BackupEncryption.decrypt(archive, probe, passphrase, null)
+            // 续传会跳过整个采集阶段。码已变更时不得把旧状态当作本次备份提交。
+            val previousCode = ZipFile(if (manifest.encrypted) probe else archive).use { zip ->
+                val text = zip.getInputStream(zip.getEntry("secrets.json")).bufferedReader().use { it.readText() }
+                BackupSettings.recoveryCode(BackupSettings.secrets(text))
+            }
+            if (previousCode == recovery()) batch else { clear(); null }
         } catch (e: BackupFailure) {
             if (e.human != "口令不对") throw e
             clear()

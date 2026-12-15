@@ -323,6 +323,10 @@ interface OfficialService {
     val registered: Boolean get() = false
     /** 本机身份的问题：IdentityLost、IdentityUnavailable，null 为正常或还没用过 */
     val identityIssue: StateFlow<OfficialError?>
+    /** 本机记着的恢复码，以及从备份找到、等用户确认的恢复码。 */
+    val savedRecovery: StateFlow<SavedRecovery>
+    /** 用户选择不转回，忘掉找到的码。 */
+    suspend fun dismissFoundRecovery()
 
     /** 仅在用户确认后调用。旧密钥仍缺失或不可用才归档重开，已恢复或已重开则复用。 */
     suspend fun startNewIdentity()
@@ -345,7 +349,7 @@ interface OfficialService {
     suspend fun createOrder(productId: String, kind: PaymentKind): Order
     suspend fun orderState(orderId: String): Order
 
-    /** 生成恢复码（首次充值后）。返回明文，只在此刻可见，服务端只存哈希 */
+    /** 生成并返回新恢复码，服务端只存哈希 */
     suspend fun createRecoveryCode(): String
     /** 用恢复码把钱包迁到本机；成功后返回新的恢复码（旧码作废），界面要求用户重新保存 */
     suspend fun restore(code: String): Pair<Wallet, String>

@@ -88,7 +88,8 @@ class ProblemReportsTest {
         try {
             val key = "sk-" + "secret".repeat(10)
             val hex = "abcdef12".repeat(4)
-            val stats = RoomCaptureStatsRepository(context, database.capture(), app.resound.platform.SystemZone) { "步骤=12 $key $hex" }
+            val recovery = "01234-56789-ABCDE-FGHJK"
+            val stats = RoomCaptureStatsRepository(context, database.capture(), app.resound.platform.SystemZone) { "步骤=12 $key $hex 恢复码=$recovery" }
             val reports = LocalProblemReports(context, crashes, stats, updater, database.memory(), supportId = { "TS-7K3M-9QXA" })
             context.getSharedPreferences("onboarding", 0).edit()
                 .putLong("count_wizard_shown", 2)
@@ -124,6 +125,8 @@ class ProblemReportsTest {
             }
             assertTrue(text.contains("预览通道=true")); assertTrue(text.contains("步骤=12"))
             assertTrue(text.contains("step=84")); assertFalse(text.contains("step=0\n"))
+            assertTrue("恢复码=[恢复码已隐藏]" in text)
+            assertFalse(recovery in text)
             assertFalse(text.contains(key)); assertFalse(text.contains(hex)); assertFalse(text.contains("不要导出"))
             assertTrue(text.contains("整理与大模型诊断")); assertTrue(text.contains("最近大模型响应摘要"))
             assertTrue(text.contains("\n本机占用\n")); assertTrue(text.contains("databases / capture.db-wal"))

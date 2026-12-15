@@ -1,6 +1,7 @@
 package app.resound.digest
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -11,18 +12,21 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** 用系统安全区（Android Keystore）的 AES-GCM 密钥加密后存本地；任何地方都不回显明文。 */
-class SecretStore(context: Context, prefsName: String, private val alias: String) {
-    private val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+class SecretStore internal constructor(private val prefs: SharedPreferences, private val secret: () -> SecretKey) {
+    constructor(context: Context, prefsName: String, alias: String) :
+        this(context.getSharedPreferences(prefsName, Context.MODE_PRIVATE), { androidKey(alias) })
 
-    private fun secret(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-            init(
-                KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build(),
-            )
-        }.generateKey()
+    private companion object {
+        fun androidKey(alias: String): SecretKey {
+            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            (store.getKey(alias, null) as? SecretKey)?.let { return it }
+            return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+                init(
+                    KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build(),
+                )
+            }.generateKey()
+        }
     }
 
     @Synchronized
@@ -37,11 +41,16 @@ class SecretStore(context: Context, prefsName: String, private val alias: String
     }
 
     @Synchronized
-    fun write(name: String, value: String) {
+    internal fun encrypt(value: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, secret())
         val encrypted = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-        check(prefs.edit().putString(name, Base64.encodeToString(encrypted, Base64.NO_WRAP)).commit()) { "密钥保存失败，请重试" }
+        return Base64.encodeToString(encrypted, Base64.NO_WRAP)
+    }
+
+    @Synchronized
+    fun write(name: String, value: String) {
+        check(prefs.edit().putString(name, encrypt(value)).commit()) { "密钥保存失败，请重试" }
     }
 
     @Synchronized

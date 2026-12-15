@@ -1,6 +1,7 @@
 package app.resound.backup
 
 import android.content.Context
+import app.resound.official.recoveryStore
 import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -52,6 +53,7 @@ internal class RestoreJournal(private val context: Context) {
         val names = original.map { it.nameWithoutExtension }.toSet()
         (currentPrefs - names).forEach { check(context.getSharedPreferences(it, 0).edit().clear().commit()) }
         original.forEach { BackupRestore.restorePreferences(context, it, replace = true) }
+        context.recoveryStore().refresh()
     }
 
     fun clear() { check(root.deleteRecursively()) }

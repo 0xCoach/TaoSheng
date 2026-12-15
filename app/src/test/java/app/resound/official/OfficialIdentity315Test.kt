@@ -3,6 +3,7 @@ package app.resound.official
 import android.app.Application
 import android.content.SharedPreferences
 import app.resound.diagnostics.ServiceDiagnostics
+import app.resound.digest.SecretStore
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -15,6 +16,7 @@ import java.io.IOException
 import java.security.*
 import java.security.spec.X509EncodedKeySpec
 import java.util.Base64
+import javax.crypto.KeyGenerator
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE, application = Application::class)
@@ -145,7 +147,10 @@ class OfficialIdentity315Test {
         }
     }
 
-    private fun identity() = AndroidOfficialIdentity(prefs, keys, { id }, diagnostics::recordIdentity)
+    private val recoveryKey = KeyGenerator.getInstance("AES").generateKey()
+    private fun recoveryStore() = AndroidRecoveryStore(context,
+        SecretStore(context.getSharedPreferences("official-recovery", 0)) { recoveryKey })
+    private fun identity() = AndroidOfficialIdentity(prefs, keys, { id }, diagnostics::recordIdentity, recoveryStore())
     private fun client(): OfficialClient {
         val discovery = OfficialDiscovery(emptyList(), { error("禁止联网") }, { _, _ -> false }, { null }, {},
             OfficialConfig.direct("https://fixture.invalid"))
@@ -287,6 +292,19 @@ class OfficialIdentity315Test {
         service.refreshWallet()
         assertEquals(1, paths.count { it == "devices/register" })
         intact()
+    }
+
+    @Test fun lostIdentityTransfersItsCodeToConfirmationEvenAfterRestart() = runBlocking {
+        legacy()
+        val service = client()
+        val code = service.createRecoveryCode()
+        entries.clear()
+        failure(OfficialError.IdentityLost) { service.refreshWallet() }
+        assertEquals(SavedRecovery(code), service.savedRecovery.value)
+        devices.clear()
+        service.startNewIdentity()
+        assertEquals(SavedRecovery(found = code), service.savedRecovery.value)
+        assertEquals(service.savedRecovery.value, recoveryStore().saved.value)
     }
 
     @Test fun onlyExplicitMovedConflictPermitsReplacingLegacyKey() = runBlocking {

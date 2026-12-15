@@ -96,7 +96,11 @@ object PreferenceBackupPolicy {
         "topic-intro" to "专题说明卡片是否看过；换机后再看一次无妨",
         "update-times" to "更新检查和安装诊断",
     )
-    val backedUp: Set<String> get() = settings.keys + secretPrefs
+    // 独立加密容器，只备份选定的一份明文。沿用旧分类，旧版只认其中的 passphrase。
+    const val RECOVERY = "official-recovery"
+    const val RECOVERY_GROUP = "backup-encryption-secrets"
+    const val RECOVERY_KEY = "recoveryCode"
+    val backedUp: Set<String> get() = settings.keys + secretPrefs + RECOVERY
     val asrKeys = setOf("encryptedKey", "customEncryptedKey", "qwenEncryptedKey", "planEncryptedKey")
 
     /** 只解密生产代码使用的凭据键；容器内其他元数据不是密文，不能尝试 Base64 解码。 */

@@ -38,7 +38,7 @@ internal fun ResoundApp.installOfficialModule() {
     val identity = AndroidOfficialIdentity(
         getSharedPreferences("official-device", Context.MODE_PRIVATE), AndroidOfficialKeys(this),
         { Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) },
-        ServiceDiagnostics(this)::recordIdentity,
+        ServiceDiagnostics(this)::recordIdentity, recovery,
     )
     val apiHttp = defaultAndroidHttp.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).addInterceptor { chain ->

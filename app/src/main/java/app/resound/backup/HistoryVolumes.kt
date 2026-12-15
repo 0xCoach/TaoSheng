@@ -125,7 +125,7 @@ internal object HistoryVolumes {
         require(keep in setOf(1,3,7,30));work.mkdirs()
         val previous = list(store)
         val head = previous.firstOrNull()
-        val batch = pending?.load(work)
+        val batch = pending?.load(work) { BackupSettings.recoveryForBackup(context) }
         val committed = batch?.let { previous.firstOrNull { historyId(it.name) == historyId(batch.name) } }
         if (committed != null) {
             val point = load(store, committed.name, work)

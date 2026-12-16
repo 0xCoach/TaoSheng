@@ -18,8 +18,8 @@ class SampleAudioStore(private val dir: File?) {
 
     private fun storageBytes() = clips().sumOf(File::length)
 
-    private fun publishStorage() {
-        occupiedBytes.value = storageBytes()
+    private fun publishStorage(delta: Long? = null) {
+        occupiedBytes.value = if (delta == null) storageBytes() else (occupiedBytes.value + delta).coerceAtLeast(0L)
         invalidations.value += 1
     }
 
@@ -39,22 +39,26 @@ class SampleAudioStore(private val dir: File?) {
         val folder = destination.parentFile!!
         check(folder.isDirectory || folder.mkdirs())
         val staging = folder.resolve(destination.name + ".tmp")
+        val previous = destination.length() + staging.length()
         try {
             writeWav(staging, pcm)
             check(staging.renameTo(destination))
         } finally {
             staging.delete()
-            publishStorage()
+            publishStorage(destination.length() + staging.length() - previous)
         }
     }
 
     @Synchronized fun delete(name: String) {
         val savedClip = sampleFile(name)
         val transientClip = dir?.resolve(TempClipName)
-        for (entry in listOfNotNull(savedClip, transientClip)) {
-            if (entry.exists()) check(entry.delete())
+        val entries = listOfNotNull(savedClip, transientClip)
+        val previous = entries.sumOf(File::length)
+        try {
+            for (entry in entries) if (entry.exists()) check(entry.delete())
+        } finally {
+            publishStorage(entries.sumOf(File::length) - previous)
         }
-        publishStorage()
     }
 
     @Synchronized fun temp(pcm: ShortArray): File? {

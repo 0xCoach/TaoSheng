@@ -8,7 +8,7 @@ import app.resound.data.TranscriptLineEntity
 import java.io.*
 import java.security.MessageDigest
 
-/** 样本之外的可重建缓存；不增表。调用方在 gate 内读写，先落缓存再提交处理时间。 */
+/** 样本之外的可重建缓存；不增表。按文件同步读取，提交前由调用方核对快照。 */
 internal class VoiceprintFeatureCache(private val directory: File?) {
     data class Feature(val vector: FloatArray?, val durationMillis: Long)
     private val memory = mutableMapOf<String, Feature>() // 仅供内存数据库使用。
@@ -25,9 +25,11 @@ internal class VoiceprintFeatureCache(private val directory: File?) {
     }
 
     fun windowKey(segment: SegmentEntity, lines: List<TranscriptLineEntity>, window: WindowedVoiceprint.Window): String =
-        "w2-${key(segment, lines)}-${window.start}-${window.end}"
+        windowKey(key(segment, lines), window)
 
-    fun read(key: String): Feature? {
+    fun windowKey(key: String, window: WindowedVoiceprint.Window) = "w2-$key-${window.start}-${window.end}"
+
+    @Synchronized fun read(key: String): Feature? {
         if (directory == null) return memory[key]
         return try {
             DataInputStream(AtomicFile(File(directory, key)).openRead()).use { input ->
@@ -48,7 +50,7 @@ internal class VoiceprintFeatureCache(private val directory: File?) {
             null }
     }
 
-    fun write(key: String, feature: Feature) {
+    @Synchronized fun write(key: String, feature: Feature) {
         if (directory == null) { memory[key] = feature; return }
         FeatureChanges.change(directory, key) { writeFile(directory, key, feature) }
     }
@@ -66,7 +68,7 @@ internal class VoiceprintFeatureCache(private val directory: File?) {
         } catch (e: Exception) { file.failWrite(stream); throw e }
     }
 
-    fun remove(key: String) {
+    @Synchronized fun remove(key: String) {
         memory.remove(key)
         directory?.let { dir -> FeatureChanges.change(dir, key) {
             // AtomicFile 的正常文件与中断写入残留一起清掉。
@@ -82,7 +84,7 @@ internal class VoiceprintFeatureCache(private val directory: File?) {
         keys.filter { key -> SUFFIXES.any { File(dir, key + it).exists() } }.map { File(dir, it).path }
     }.orEmpty()
 
-    fun clear() {
+    @Synchronized fun clear() {
         memory.clear()
         directory?.let { dir -> FeatureChanges.change(dir, "clear") {
             dir.listFiles()?.forEach { check(it.delete() || !it.exists()) }

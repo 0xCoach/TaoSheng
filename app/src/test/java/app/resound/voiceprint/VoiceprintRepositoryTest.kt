@@ -538,4 +538,102 @@ class VoiceprintRepositoryTest {
         }
     }
 
+    @Test fun manualReferencesUseCachedGroupAndAreRevokedOnReassignmentClearAndReset() = runBlocking {
+        enroll()
+        val (s, lines) = segment(sign = -1, seconds = 5)
+        repository.run()
+        assertTrue(File(s.path).delete())
+        failDecode = true
+        val id = lines.first().id
+        suspend fun others() = db.voiceprint().recentOthers("manual", null, 12)
+        action { repository.markNotMe(id) }
+        assertEquals(s.id, others().single().segmentId)
+        action { repository.markMe(id) }
+        assertTrue(others().isEmpty())
+        assertTrue(db.voiceprint().exclusions(s.id).isEmpty())
+        action { repository.markNotMe(id) }
+        action { repository.clearIdentity(id) }
+        assertTrue(others().isEmpty())
+        action { repository.markNotMe(id) }
+        assertEquals(1, others().size)
+        action { repository.reset() }
+        assertTrue(others().isEmpty())
+    }
+
+    @Test fun automaticPicksLowestGroupWithoutNewInferenceOrRequeueAndRedoDoesNotTrain() = runBlocking {
+        enroll()
+        val (s, lines) = segment(seconds = 12)
+        db.transcribe().deleteLines(s.id)
+        db.transcribe().insertLines(listOf(lines.first(), lines.last().copy(speakerTag = "1")))
+        audio[s.path] = ShortArray(12 * 16000) { if (it < 6 * 16000) 190 else 100 }
+        computations = 0
+        repository = LocalVoiceprintRepository(db, scope, { audio.getValue(it.path) }, {
+            SpeakerEmbedding { computations++; scoredVector(it.first() / 1000f) }
+        }, {}, { clock })
+        assertFalse(repository.recognizeRedo(listOf(s.id)))
+        assertTrue(db.voiceprint().recentOthers("auto", null, 38).isEmpty())
+        assertFalse(repository.runSegment(s.id))
+        assertEquals(4, computations)
+        assertEquals("tag:1", db.voiceprint().recentOthers("auto", null, 38).single().groupKey)
+        assertTrue(db.voiceprint().pending().isEmpty())
+        assertTrue(db.voiceprint().people().isEmpty())
+        assertTrue(db.voiceprint().lines(s.id).all { it.speakerName == null && it.speakerPersonId == null })
+    }
+
+    @Test fun referenceCapsUseRecordingTimeAndSkipCurrentSegmentBeforeTakingManualLimit() = runBlocking {
+        val dao = db.voiceprint()
+        val (s, _) = segment()
+        repeat(41) { i ->
+            val id = i + 10L
+            db.capture().segment(s.copy(id = id, path = "fixture-$i"))
+            val row = VoiceprintOtherEntity(id, "tag:0", 1, "auto", i.toLong(), 100L-i, VoiceprintMath.encode(vector(1)))
+            dao.saveOther(row)
+            if (i < 13) dao.saveOther(row.copy(groupKey = "tag:1", source = "manual"))
+        }
+        dao.trimOthers(38)
+        assertEquals((50L downTo 13L).toList(), dao.recentOthers("auto", null, 50).map { it.segmentId })
+        assertEquals(13, dao.recentOthers("manual", null, 50).size)
+        assertEquals((21L downTo 10L).toList(), dao.recentOthers("manual", 22, 12).map { it.segmentId })
+        val state = withTimeout(5000) { repository.state.first { it.others == 50 } }
+        assertFalse(state.ready)
+    }
+
+    @Test fun progressCountsTrustedRecordingDatesAndReadyNamedTemplatesOnly() = runBlocking {
+        val dao = db.voiceprint()
+        val (s, lines) = segment(start = clock - 3 * 86_400_000L)
+        val row = VoiceprintSampleEntity(source = "enroll", sourceLineId = null, segmentId = null, groupKey = null,
+            vector = VoiceprintMath.encode(vector(0)), durationMillis = 10000, createdAt = clock)
+        repeat(2) { dao.saveSample(row) }
+        dao.saveSample(row.copy(source = "auto"))
+        dao.saveSample(row.copy(source = "line-review"))
+        val person = repository.addPerson("合成人物").getOrThrow()
+        repeat(3) { dao.saveSample(row.copy(personId = person)) }
+        val before = withTimeout(5000) { repository.state.first { it.others == 3 && it.samples == 2 } }
+        assertEquals(20, before.seconds)
+        assertFalse(before.ready)
+        dao.saveSample(row.copy(source = "line", segmentId = s.id, sourceLineId = lines.first().id, groupKey = "tag:0"))
+        val after = withTimeout(5000) { repository.state.first { it.ready } }
+        assertEquals(3, after.samples)
+        assertEquals(30, after.seconds)
+        assertEquals(2, after.days)
+    }
+
+    @Test fun privacyDeletionDuringManualInferenceCannotRestoreAnonymousSample() = runBlocking {
+        val (s, lines) = segment()
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        repository = LocalVoiceprintRepository(db, scope, { file ->
+            entered.complete(Unit); release.await(); audio.getValue(file.path)
+        }, { SpeakerEmbedding { vector(1) } }, { scheduled.trySend(Unit) }, { clock })
+        repository.markNotMe(lines.first().id)
+        try {
+            withTimeout(3000) {
+                entered.await()
+                repository.withPrivacyDeletion { db.privacy().deleteSegment(s.id) }
+            }
+        } finally { release.complete(Unit) }
+        withTimeout(3000) { scheduled.receive() }
+        assertTrue(db.voiceprint().recentOthers("manual", null, 12).isEmpty())
+    }
+
 }

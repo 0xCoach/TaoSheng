@@ -25,8 +25,9 @@ object TopicGenerationRules {
     }
 
     private fun marks(g: TopicGroup) = g.marks.map { app.resound.marks.MarkRules.create(it.at, app.resound.marks.MarkRange(), null, "Topic", it.at) }
-    /** 这些原话里有没有用户打点的区间。 */
-    fun marked(g: TopicGroup, lines: List<TranscriptLineData>) = app.resound.marks.MarkPrompt.context(marks(g), lines).isNotEmpty()
+    /** 落在用户标的重点里的原话；[stored] 是在别处（录音、回放）标的。 */
+    fun markedIds(g: TopicGroup, lines: List<TranscriptLineData>, stored: List<app.resound.marks.MarkRow>): Set<Long> = (marks(g) + stored).let { all ->
+        lines.filter { l -> all.any { app.resound.marks.MarkRules.overlaps(it.startAt, it.endAt, l.startAt, l.endAt) } }.mapTo(HashSet()) { it.id } }
     fun context(g: TopicGroup, lines: List<TranscriptLineData>, marks: List<app.resound.marks.MarkRow> = marks(g),
         databaseIds: Boolean = true): String {
         val metadata = JSONObject().put("kind", g.row.kind).put("name", g.row.name ?: JSONObject.NULL)

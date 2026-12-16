@@ -121,7 +121,7 @@ fun diaryCardsMarkdown(cards: List<SkillCard>, format: DiaryTextTime): String {
                 val value = card.values[field.key] ?: return@forEach
                 val text = when (field.type) {
                     FieldType.Text, FieldType.Paragraph -> value.text.orEmpty()
-                    FieldType.Bullets -> value.items.joinToString("\n") { "- $it" }
+                    FieldType.Bullets -> value.grouped({ "\n*$it*\n" }) { "- ${value.items[it]}" }.joinToString("\n").trim()
                     FieldType.Checklist -> value.items.mapIndexed { i, item -> "- [${if (value.checked.getOrNull(i) == true) "x" else " "}] $item" }.joinToString("\n")
                     FieldType.Quotes -> value.quotes.joinToString("\n") { q ->
                         ("${q.speaker} · ${time(q.at)}：${q.text}").lines().joinToString("\n") { "> $it" }

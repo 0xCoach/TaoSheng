@@ -59,7 +59,7 @@ internal class TopicFeature(val repository: RoomTopicRepository, val engine: Top
                 val reply = settings.failover.request(LlmUse.Topic, db.memory(), settings.digestRequest(llm))(preset, key, system, user)
                 withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Digest, reply.cachedTokens) }
                 reply
-            }, hotwords, marks = db.marks()::overlapping)
+            }, hotwords, marks = db.marks()::overlapping, userRules = { settings.userRules.value })
             val engine = TopicEngine(db, repository, generator, app.voiceprintRepository::isReady,
                 app.segmentFiles::pendingInRange, checkpoints = checkpoints, ready = { id -> app.scope.launch {
                     db.topics().get(id)?.row?.let { TopicNotifications.show(app, id, TopicReminder.Ready, TopicKind.valueOf(it.kind)) }

@@ -145,6 +145,10 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
     companion object {
         const val MAX_JSON_OUTPUT_TOKENS = 8192
         const val THINKING_JSON_OUTPUT_TOKENS = 32768
+        /** 有的服务商审核不通过时也回 200，只在结束原因里写明，正文是空的或一句婉拒：按拒收处理，重发同样内容没有用。 */
+        fun checkRefused(reason: String?, content: String, usage: NetReply?) {
+            if (reason == "content_filter" && !content.trimEnd().removeSuffix("```").trimEnd().endsWith("}")) throw httpError(400, usage, reason)
+        }
         fun httpError(status: Int, usage: NetReply? = null, raw: String = ""): NetLlmException {
             val diagnosis = serviceErrorKind(status, raw)
             if (status in setOf(400, 413, 422)) {

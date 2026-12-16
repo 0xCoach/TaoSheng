@@ -27,7 +27,7 @@ object SkillCardPush {
 
     fun lines(field: SkillField, value: FieldValue, moment: (Long) -> String, decimal: (Double) -> String): List<String> = when (field.type) {
         FieldType.Text, FieldType.Paragraph -> listOfNotNull(value.text?.trim()?.takeIf { it.isNotEmpty() })
-        FieldType.Bullets -> value.items.filter { it.isNotBlank() }.map { "· ${it.trim()}" }
+        FieldType.Bullets -> value.grouped({ "▍$it" }) { i -> value.items[i].trim().let { if (it.isEmpty()) "" else "· $it" } }.filter { it.isNotEmpty() }
         FieldType.Checklist -> value.items.mapIndexedNotNull { i, item ->
             item.takeIf { it.isNotBlank() }?.let { (if (value.checked.getOrNull(i) == true) "☑ " else "☐ ") + it.trim() }
         }

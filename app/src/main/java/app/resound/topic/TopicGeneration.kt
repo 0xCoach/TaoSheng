@@ -32,14 +32,12 @@ internal class TopicGenerator(
     now: () -> Long = System::currentTimeMillis,
     appName: String = "涛声",
     private val marks: (suspend (Long, Long) -> List<app.resound.marks.MarkRow>)? = null,
+    userRules: () -> String = { "" },
 ) {
-    val blocks = app.resound.topic.core.TopicBlockGenerator(template, { importTemplate(ImportKind.valueOf(it.name)) },
+    val blocks = app.resound.topic.core.TopicBlockGenerator(template, { importTemplate(ImportKind.valueOf(it.name)).first },
         { system, user -> request(system, user).content }, hotwords, now,
-        { kotlinx.datetime.TimeZone.of(ZoneId.systemDefault().id) }, appName)
-    suspend fun context(block: app.resound.topic.core.TopicBlock, lines: List<TranscriptLineEntity>): String {
-        val stored = marks?.invoke(block.startAt, block.endAt).orEmpty()
-        return app.resound.marks.MarkPrompt.context(stored, lines.map { it.snapshot() }, true)
-    }
+        { kotlinx.datetime.TimeZone.of(ZoneId.systemDefault().id) }, appName, userRules)
+    suspend fun marks(block: app.resound.topic.core.TopicBlock) = marks?.invoke(block.startAt, block.endAt).orEmpty()
     companion object {
         val SCRIPT_PROMPT get() = TopicGenerationRules.SCRIPT_PROMPT
         fun scriptSize(text: String) = TopicGenerationRules.scriptSize(text)
@@ -83,8 +81,8 @@ internal class TopicEngine(
                 if (g.row.status == "Done" && lines.none { it.eventId != g.row.eventId || it.digestedAt == null }) continue
                 val source = topicSource(g, lines)
                 val blocks = app.resound.topic.core.TopicBlocks.timeline(g.snapshot(), now())
-                val contexts = blocks.associate { it.index to generator.context(it, lines.filter { l -> it.contains(l.startAt) }) }
-                val inputKey = topicHash(source + generator.blocks.promptKey(g.snapshot()) + generator.blocks.words(g.snapshot()).toString() + contexts.toString())
+                val marks = blocks.associate { it.index to generator.marks(it) }
+                val inputKey = topicHash(source + generator.blocks.promptKey(g.snapshot()) + generator.blocks.words(g.snapshot()).toString() + marks.toString())
                 if (g.row.status == "Done" && checkpoint?.progress?.finished == true && checkpoint.source == inputKey) continue
                 // 已完成且输入没变的专题到此跳过；逐段认人状态、保留项等只在真要整理时才读（每段转写完都会触发一轮，旧做法每次把所有已完成专题逐段查一遍）。
                 val segments = dao.segments(g.row.id, now())
@@ -107,7 +105,7 @@ internal class TopicEngine(
                         val latestIgnored = (db.memory().ignoredForDigest(now() - 60L * 86_400_000) + latestRetained.filter { it.status in setOf("Done", "Ignored") }).distinctBy { it.id }
                         DigestPrompt.withTodoContext("", latestUnfinished, latestIgnored)
                     },
-                    { block, _ -> contexts.getValue(block.index) },
+                    { block -> marks.getValue(block.index) },
                     db.transcribe().unseparated(lines.map { it.segmentId }.distinct()).toSet(), onWork = {
                         if (!active && !announced) {
                             db.writeTransaction {

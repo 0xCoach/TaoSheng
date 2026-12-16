@@ -214,6 +214,14 @@ fun SkillCardBody(card: SkillCard, onQuote: ((CardQuote) -> Unit)? = null) {
     }
 }
 
+/** 专题事件详情里只放章节笔记，总述和重点那边已经有了；旧纪要没有章节就什么都不显示。 */
+@Composable
+internal fun TopicChapters(card: SkillCard, onQuote: ((CardQuote) -> Unit)?) {
+    val field = card.fields.firstOrNull { it.key == CHAPTERS } ?: return
+    card.values[field.key]?.takeIf { it.items.isNotEmpty() }?.let { FieldBlock(field, it, card.icon, onQuote, titled = false) }
+}
+private const val CHAPTERS = app.resound.topic.core.TopicNotesCard.CHAPTERS
+
 /**
  * 卡片里原话引用的点击：切到原话页，停在这句所在的录音段（和搜索结果一样）。
  * 原话已删或底层没装配时只切到那天。[before] 先于跳转执行，用来收起盖在上面的面板。
@@ -241,18 +249,25 @@ private fun FieldValue.isEmpty(type: FieldType) = when (type) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun FieldBlock(field: SkillField, v: FieldValue, icon: String, onQuote: ((CardQuote) -> Unit)?) {
+private fun FieldBlock(field: SkillField, v: FieldValue, icon: String, onQuote: ((CardQuote) -> Unit)?, titled: Boolean = true) {
     val c = Rs.colors
     val ink = skillInk(icon)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(field.label, style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = if (icon == "calendar_week") c.textSecondary else c.textTertiary)
+        if (titled) Text(field.label, style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = if (icon == "calendar_week") c.textSecondary else c.textTertiary)
         when (field.type) {
             FieldType.Text -> Text(v.text.orEmpty(), style = RsType.headline, color = c.text)
             FieldType.Paragraph -> Text(v.text.orEmpty(), style = RsType.body, color = c.text)
             FieldType.Bullets, FieldType.Checklist -> {
-                val item: @Composable (Int) -> Unit = { i -> ListItem(field.type, v.items[i], v.checked.getOrNull(i) == true, ink) }
-                // 专题纪要的长列表按时间分段，点段标题展开或收起；第一段默认展开。
-                v.sectioned()?.forEachIndexed { n, (label, idx) -> ListSection(label, idx.size, n == 0) { idx.forEach { item(it) } } }
+                val notes = field.key == CHAPTERS
+                val item: @Composable (Int) -> Unit = { i ->
+                    val source = v.refs.getOrNull(i)?.firstOrNull()
+                    ListItem(field.type, v.items[i], v.checked.getOrNull(i) == true, ink, headed = notes,
+                        onClick = if (source != null && onQuote != null) ({ onQuote(CardQuote(source, "", 0L, "")) }) else null)
+                }
+                if (notes && onQuote != null && v.refs.any { it.isNotEmpty() })
+                    Text("点章节展开，点任意一条可看原话", style = RsType.caption, color = c.textTertiary)
+                // 长列表分段显示，点标题展开或收起。章节笔记先全部收起，一屏看得到全貌；旧纪要按时间分段，第一段展开。
+                v.sectioned()?.forEachIndexed { n, (label, idx) -> ListSection(label, idx.size, n == 0 && !notes) { idx.forEach { item(it) } } }
                     ?: v.items.indices.forEach { item(it) }
             }
             FieldType.Tags -> FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -281,9 +296,11 @@ private fun FieldBlock(field: SkillField, v: FieldValue, icon: String, onQuote: 
 }
 
 @Composable
-private fun ListItem(type: FieldType, line: String, done: Boolean, ink: Color) {
+private fun ListItem(type: FieldType, line: String, done: Boolean, ink: Color, headed: Boolean = false, onClick: (() -> Unit)? = null) {
     val c = Rs.colors
-    Row {
+    // 章节笔记写成“小标题：内容”，小标题加粗方便扫读。
+    val head = if (headed) line.indexOf('：').takeIf { it in 1..HEAD_CHARS } else null
+    Row(if (onClick != null) Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).springClick(onClick) else Modifier) {
         if (type == FieldType.Checklist) {
             Box(Modifier.padding(top = 2.dp).size(16.dp).clip(RoundedCornerShape(5.dp)).background(if (done) ink else c.separator), contentAlignment = Alignment.Center) {
                 if (done) Text("✓", style = RsType.caption, color = Color.White)
@@ -291,9 +308,13 @@ private fun ListItem(type: FieldType, line: String, done: Boolean, ink: Color) {
             }
         } else Box(Modifier.padding(top = 8.dp).size(5.dp).clip(CircleShape).background(ink))
         Spacer(Modifier.width(10.dp))
-        Text(line, style = RsType.body, color = if (done) c.textTertiary else c.text)
+        Text(androidx.compose.ui.text.buildAnnotatedString {
+            append(line)
+            if (head != null) addStyle(androidx.compose.ui.text.SpanStyle(fontWeight = FontWeight.SemiBold), 0, head + 1)
+        }, style = RsType.body, color = if (done) c.textTertiary else c.text)
     }
 }
+private const val HEAD_CHARS = 14
 
 /** 一个时间段：标题行显示时段、条数和一句概括（“时段｜概括”），点一下展开或收起。 */
 @Composable
@@ -304,9 +325,10 @@ private fun ListSection(heading: String, count: Int, initiallyOpen: Boolean, con
     val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 90f else 0f, label = "sectionArrow")
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).springClick { open = !open }.padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.textSecondary)
+        Text(label, style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.textSecondary, modifier = Modifier.weight(1f, fill = false))
         Spacer(Modifier.width(8.dp))
-        Text("$count 条", style = RsType.caption, color = c.textTertiary, modifier = Modifier.weight(1f))
+        Text("$count 条", style = RsType.caption, color = c.textTertiary)
+        Spacer(Modifier.weight(0.01f))
         Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary,
             modifier = Modifier.graphicsLayer { rotationZ = turn })
     }

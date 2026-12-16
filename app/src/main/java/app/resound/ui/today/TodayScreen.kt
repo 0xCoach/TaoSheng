@@ -1121,14 +1121,28 @@ internal fun EventSheet(event: MemoryEvent, memory: MemoryRepository, onClose: (
             app.resound.ui.context.EventPlaceLine(shown, Modifier.padding(top = 14.dp))
             app.resound.ui.envsound.EventEnvDetail(shown, Modifier.padding(top = 14.dp))
 
+            // 专题合成的事：要点就是全场重点，下面接完整的章节笔记
+            val topic = if (!app.resound.AppGraph.isTopicsReady) null else {
+                val day = remember(event.id) { java.time.Instant.ofEpochMilli(event.startAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate() }
+                remember(day) { app.resound.AppGraph.topics.observeDay(day.toKotlinLocalDate()) }.collectAsStateWithLifecycle(initialValue = emptyList()).value
+                    .firstOrNull { it.eventId == event.id && it.status != app.resound.topic.TopicStatus.Cancelled }
+            }
+            val skills = remember { app.resound.ui.skills.skillRepo() }
+            val topicCard = topic?.cardId?.let { id -> remember(id) { skills.card(id) }.collectAsStateWithLifecycle(initialValue = null).value }
+            val chaptered = topicCard?.values?.get(app.resound.topic.core.TopicNotesCard.CHAPTERS)?.items?.isNotEmpty() == true
             if (shown.points.isNotEmpty()) {
-                SheetSection("要点")
+                SheetSection(if (chaptered) "重点" else "要点")
                 shown.points.forEach { p ->
                     Row(Modifier.padding(vertical = 3.dp)) {
                         Box(Modifier.padding(top = 8.dp, end = 10.dp).size(5.dp).clip(CircleShape).background(c.accent))
                         Text(p, style = RsType.body, color = c.text)
                     }
                 }
+            }
+
+            if (topicCard != null && chaptered) {
+                SheetSection("章节笔记")
+                app.resound.ui.skills.TopicChapters(topicCard, app.resound.ui.skills.quoteOpener(onClose))
             }
 
             val eventItems = liveEvent?.items.orEmpty()
@@ -1209,9 +1223,6 @@ internal fun EventSheet(event: MemoryEvent, memory: MemoryRepository, onClose: (
                 style = RsType.caption, color = c.critical, modifier = Modifier.padding(top = 6.dp))
             // 专题：这件事是专题合成的就能看纪要；否则可事后设为专题（可连带前后几件）
             if (app.resound.AppGraph.isTopicsReady) androidx.compose.foundation.text.selection.DisableSelection {
-                val day = remember(event.id) { java.time.Instant.ofEpochMilli(event.startAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate() }
-                val topic = remember(day) { app.resound.AppGraph.topics.observeDay(day.toKotlinLocalDate()) }.collectAsStateWithLifecycle(initialValue = emptyList()).value
-                    .firstOrNull { it.eventId == event.id && it.status != app.resound.topic.TopicStatus.Cancelled }
                 Spacer(Modifier.height(12.dp))
                 Text(if (topic != null) "${topic.kind.title}专题 · 查看纪要 ›" else "设为专题（可连带前后几件事合成一件）›",
                     style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent,

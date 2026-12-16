@@ -19,14 +19,14 @@ import kotlinx.serialization.json.Json
 class TopicStalledException : IllegalStateException("专题整理已 30 分钟没有进展，请重试失败块")
 data class TopicBlockRun(val waiting: Boolean, val results: List<TopicBlockResult> = emptyList(), val summary: TopicBlockSummary? = null) {
     val acceptedIds get() = results.flatMap { it.lineIds }.distinct()
-    val items get() = results.flatMap { it.items }.groupBy { listOf(it.category, it.content, it.dueText, it.who) }
+    val items get() = (summary?.takeIf { it.event != null }?.items ?: results.flatMap { it.items }).groupBy { listOf(it.category, it.content, it.dueText, it.who) }
         .values.map { group -> group.firstOrNull { !it.attributionUncertain } ?: group.first() }
     fun event(g: TopicGroup, now: () -> Long): app.resound.digest.core.MemoryEventData {
         val finalSummary = requireNotNull(summary)
+        finalSummary.event?.let { return TopicGenerationRules.synthesize(g, listOf(it), acceptedIds.size, acceptedIds.size, "", now) }
         val merged = TopicGenerationRules.synthesize(g, results.flatMap { it.events }, acceptedIds.size, acceptedIds.size, "", now)
         val missing = finalSummary.text.substringAfter("\n\n未整理时段：", "")
-        return merged.copy(summary = if (g.row.kind == "Normal") finalSummary.text else
-            merged.summary + if (missing.isBlank()) "" else "\n\n未整理时段：$missing")
+        return merged.copy(summary = merged.summary + if (missing.isBlank()) "" else "\n\n未整理时段：$missing")
     }
 }
 
@@ -36,7 +36,7 @@ data class TopicBlockRun(val waiting: Boolean, val results: List<TopicBlockResul
  */
 private class BlockCancelled(val original: CancellationException) : Exception(original.message)
 private class BlockWork(val block: TopicBlock, val speech: List<TranscriptLineData>, val previous: List<TranscriptLineData>,
-    val context: String, val fp: String, val cache: TopicBlockCache)
+    val marks: List<app.resound.marks.MarkRow>, val fp: String, val cache: TopicBlockCache)
 
 class TopicBlockProcessor(
     private val id: Long, private val store: TopicCheckpointStore, private val generator: TopicBlockGenerator,
@@ -86,7 +86,8 @@ class TopicBlockProcessor(
             waitingVoiceprint = voices, waitingNetwork = network, organizedUntil = until, blockNotes = notes,
             notes = notes.filter { it.text.isNotBlank() }.associate { "整理纪要:${it.index}" to it.text },
             completed = done, total = blocks.size, stalledReason = reason.takeIf { stalled },
-            title = TopicGenerationRules.eventTitle(blocks.flatMap { b -> state.blocks[b.index]?.result?.events.orEmpty() }),
+            title = TopicGenerationRules.eventTitle(blocks.flatMap { b -> state.blocks[b.index]?.result?.events.orEmpty() })
+                ?: blocks.firstNotNullOfOrNull { b -> state.blocks[b.index]?.result?.extract?.sections?.firstOrNull()?.title },
             phase = if (waiting) reason else state.progress.phase)))
     }
     private suspend fun <T : Any> bounded(block: suspend () -> T): T {
@@ -96,7 +97,7 @@ class TopicBlockProcessor(
     }
     suspend fun run(g: TopicGroup, lines: List<TranscriptLineData>, segments: List<TopicBlockSegment>,
         recording: (TopicBlock) -> Boolean, network: Boolean, todoContext: suspend () -> String,
-        extra: (TopicBlock, List<TranscriptLineData>) -> String = { _, _ -> "" }, unseparated: Set<Long> = emptySet(),
+        marks: (TopicBlock) -> List<app.resound.marks.MarkRow> = { emptyList() }, unseparated: Set<Long> = emptySet(),
         onWork: suspend () -> Unit = {}): TopicBlockRun {
         val ended = !TopicBlocks.active(g.row.status)
         val blocks = TopicBlocks.timeline(g, now())
@@ -111,15 +112,25 @@ class TopicBlockProcessor(
         val waits = linkedMapOf<Int, TopicBlockReadiness>()
         val work = mutableListOf<BlockWork>()
         var previous = emptyList<TranscriptLineData>()
+        val speeches = blocks.associate { b -> b.index to lines.filter { b.contains(it.startAt) } }
+        val fingerprints = blocks.mapIndexed { i, b -> val speech = speeches.getValue(b.index)
+            val before = if (i == 0) emptyList() else speeches.getValue(blocks[i - 1].index).takeLast(3)
+            b.index to TopicBlocks.fingerprint(g, b, speech, before, generator.promptKey(g), generator.words(g),
+                TopicGenerationRules.context(g, speech) + app.resound.marks.MarkPrompt.context(marks(b), speech, true), hash) }.toMap()
+        if (state.redo) {
+            // 用户点了重新整理：改过内容的只重做受影响的段，其余沿用；什么都没改说明是对结果不满意，整场重来。
+            val changed = blocks.any { b -> state.blocks[b.index].let { it == null || it.state != TopicBlockState.Done || it.fingerprint != fingerprints[b.index] } }
+            save(if (changed) state.copy(redo = false) else state.copy(redo = false, blocks = emptyMap(), summaryKey = "", summary = null, summaryEntries = emptyMap()))
+        }
         for (block in blocks) {
-            val speech = lines.filter { block.contains(it.startAt) }
-            val context = extra(block, speech)
-            val fp = TopicBlocks.fingerprint(g, block, speech, previous, generator.promptKey(g), generator.words(g), TopicGenerationRules.context(g, speech) + context, hash)
+            val speech = speeches.getValue(block.index)
+            val fp = fingerprints.getValue(block.index)
             val old = state.blocks[block.index]
             val cached = old?.takeIf { it.fingerprint == fp } ?: TopicBlockCache(fp, block.ranges,
                 state = if (state.skipWaiting && old?.state == TopicBlockState.Skipped) TopicBlockState.Skipped else TopicBlockState.Waiting,
                 error = old?.error?.takeIf { state.skipWaiting && old.state == TopicBlockState.Skipped },
-                voiceprintWaitAt = old?.voiceprintWaitAt)
+                // 原话只动了一处时，同一块里没受影响的请求仍直接用上次的回答，不重复请求。
+                voiceprintWaitAt = old?.voiceprintWaitAt, entries = old?.entries.orEmpty())
             save(state.copy(blocks = state.blocks + (block.index to cached)))
             var readiness = TopicBlocks.readiness(block, segments, recording(block), cached.voiceprintWaitAt, now())
             if (block.closed && !readiness.recording && readiness.transcribeIds.isEmpty() && readiness.voiceprint > 0 && cached.voiceprintWaitAt == null) {
@@ -138,7 +149,7 @@ class TopicBlockProcessor(
                     result = null, error = if (skipped) (if (!network) "等待网络连接" else readiness.reason) else null))))
                 previous = speech.takeLast(3); continue
             }
-            work += BlockWork(block, speech, previous, context, fp, cache)
+            work += BlockWork(block, speech, previous, marks(block), fp, cache)
             previous = speech.takeLast(3)
         }
         if (work.isNotEmpty()) {
@@ -152,7 +163,8 @@ class TopicBlockProcessor(
                     val frozen = w.cache.todoContext ?: todoContext()
                     update { st -> st.copy(blocks = st.blocks + (w.block.index to st.blocks.getValue(w.block.index).copy(todoContext = frozen))) }
                     val requests = session(w.block.index, w.fp); requests.begin()
-                    val result = bounded { generator.block(g, w.speech, w.previous, frozen, w.context, unseparated, requests) }
+                    val result = bounded { generator.block(g, w.speech, w.previous, frozen, w.marks, unseparated, requests) }
+                    requests.prune()
                     update { st -> st.copy(blocks = st.blocks + (w.block.index to st.blocks.getValue(w.block.index).copy(
                         state = TopicBlockState.Done, result = result, error = null)),
                         progress = st.progress.copy(lastProgressAt = now(), finished = false)) }
@@ -186,7 +198,7 @@ class TopicBlockProcessor(
             if (it.state == TopicBlockState.Skipped) "skipped:${it.ranges}:${it.error}" else
                 "${it.fingerprint}:${it.state}:${hash(Json.encodeToString(TopicBlockResult.serializer(), it.result ?: TopicBlockResult()))}:${it.error}"
         } })
-        if (state.summaryKey != summaryKey) save(state.copy(summaryKey = summaryKey, summary = null, summaryEntries = emptyMap(),
+        if (state.summaryKey != summaryKey) save(state.copy(summaryKey = summaryKey, summary = null,
             progress = state.progress.copy(finished = false)))
         val summary = state.summary?.let { Json.decodeFromString<TopicBlockSummary>(it) } ?: run {
             if (!network) return TopicBlockRun(true)
@@ -194,6 +206,7 @@ class TopicBlockProcessor(
             onWork()
             val requests = session(null, summaryKey); requests.begin()
             val generated = bounded { generator.summarize(g, results, missing, requests) }
+            requests.prune()
             save(state.copy(summary = Json.encodeToString(TopicBlockSummary.serializer(), generated),
                 progress = state.progress.copy(lastProgressAt = now(), phase = "汇总完成")))
             generated

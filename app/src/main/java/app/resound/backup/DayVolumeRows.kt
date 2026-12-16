@@ -35,7 +35,7 @@ internal object DayVolumeRows {
         "night_feedback" to "at", "night_dreams" to "at",
     )
     val global = setOf("import_fingerprints", "folder_observations", "device_transfers", "things", "thing_watch_state", "voiceprint_people", "voiceprint_samples",
-        "voiceprint_exclusions", "location_places", "screen_app_names", "screen_pull_state", "screen_coverage_gaps",
+        "voiceprint_exclusions", "voiceprint_others", "location_places", "screen_app_names", "screen_pull_state", "screen_coverage_gaps",
         "night_tags", "night_tag_links", "night_personal", "night_weeks", "night_notice")
     fun exported(table: String, column: String) = table != "segments" || column != "localAudio"
     fun inRowValues(table: String, column: String) = exported(table, column) &&

@@ -228,6 +228,11 @@ class DayVolumesTest {
             .getJSONObject("database").getJSONArray("entities")
         val entities = (0 until old.length()).map(old::getJSONObject).associateBy { it.getString("tableName") }
         for (table in DayVolumeRows.dated.keys + DayVolumeRows.global) {
+            // 只有 51 版状态卷允许写匿名参照。空库仍支持旧读取器。
+            if (table == "voiceprint_others") {
+                assertFalse(File(state.directory, "rows.jsonl").readText().contains(table))
+                continue
+            }
             val fields = entities.getValue(table).getJSONArray("fields")
             val expected = (0 until fields.length()).associate { i ->
                 val f = fields.getJSONObject(i)
@@ -238,6 +243,27 @@ class DayVolumesTest {
             }
             assertEquals(table,expected,current)
         }
+    }
+
+    @Test fun anonymousReferencesSurviveSnapshotAndIncrementalStateChanges() = runBlocking {
+        db.capture().segment(app.resound.data.SegmentEntity(1, now, now + 3000, "mic", "fixture", 1, "Done"))
+        sync()
+        val vector = app.resound.voiceprint.VoiceprintMath.encode(FloatArray(192) { 1f })
+        db.voiceprint().saveOther(app.resound.data.VoiceprintOtherEntity(1, "tag:0", 1, "manual", now, now, vector))
+        val snapshot = File(work(), "copy.db")
+        BackupArchive.snapshot(db, snapshot)
+        sync()
+        assertEquals(51, state().manifest.getInt("schema"))
+        for (file in listOf(snapshot, File(restore(), BackupArchive.DATABASE))) {
+            val room = CaptureDatabase.open(context, file.path)
+            try { assertArrayEquals(vector, room.voiceprint().recentOthers("manual", null, 12).single().vector) }
+            finally { room.close() }
+        }
+        db.voiceprint().clearOthers()
+        sync()
+        val room = CaptureDatabase.open(context, File(restore(), BackupArchive.DATABASE).path)
+        try { assertTrue(room.voiceprint().recentOthers("manual", null, 12).isEmpty()) }
+        finally { room.close() }
     }
 
     @Test fun stableRowsAndBeijingBoundary() {

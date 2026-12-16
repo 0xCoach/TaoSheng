@@ -13,6 +13,7 @@
   "asr_usage": "转写请求的运行计数。",
   "asr_attempts": "转写诊断与重试日志。",
   "llm_usage_v2": "请求运行计数。",
+  "voiceprint_others": "匿名声纹仅供本机计算识别门槛，不是人物或问问来源。",
   "voiceprint_samples": "本机识别使用的声纹特征。",
   "voiceprint_exclusions": "说话人识别的内部排除规则。",
   "digest_pending": "整理结果待提交的队列。",

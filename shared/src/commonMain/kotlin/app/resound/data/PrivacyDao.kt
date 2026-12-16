@@ -31,6 +31,8 @@ interface PrivacyDao {
     suspend fun deleteLines(id: Long): Int
     @Query("DELETE FROM voiceprint_samples WHERE segmentId = :id OR sourceLineId IN (SELECT id FROM transcript_lines WHERE segmentId = :id)")
     suspend fun deleteSamples(id: Long)
+    @Query("DELETE FROM voiceprint_others WHERE segmentId = :id")
+    suspend fun deleteOthers(id: Long)
     @Query("DELETE FROM voiceprint_exclusions WHERE segmentId = :id")
     suspend fun deleteExclusions(id: Long)
     @Query("DELETE FROM segments WHERE id = :id")

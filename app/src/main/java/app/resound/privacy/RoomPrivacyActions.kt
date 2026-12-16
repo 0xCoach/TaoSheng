@@ -153,6 +153,7 @@ class RoomPrivacyActions(
                     val target = if (explicitEvents.isEmpty()) source else source.filter { it.eventId in explicitEvents }
                     events += target.mapNotNull { it.eventId }
                     dao.deleteSamples(segment.id)
+                    dao.deleteOthers(segment.id)
                     dao.deleteExclusions(segment.id)
                     if (PrivacyRules.deleteWholeSegment(source.size, target.size)) {
                         if (!keepEvents) items += dao.deleteLineItems(segment.id)

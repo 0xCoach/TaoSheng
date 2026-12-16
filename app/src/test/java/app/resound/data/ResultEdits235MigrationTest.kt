@@ -36,6 +36,27 @@ class ResultEdits235MigrationTest {
         }
     }
 
+    @Test fun version50AddsEmptyAnonymousReferencesWithoutChangingExclusions() = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val name = "references295.db"
+        context.deleteDatabase(name)
+        try {
+            createOld(context, name, 50) { old ->
+                old.execSQL("INSERT INTO segments(id,startAt,endAt,sourceId,path,sizeBytes,status) VALUES(1,0,3000,'mic','fixture',1,'Done')")
+                old.execSQL("INSERT INTO voiceprint_exclusions VALUES(1,'tag:0',1)")
+            }
+            CaptureDatabase.open(context, name).use { db ->
+                assertEquals(CaptureDatabase.VERSION, db.testSql.version)
+                assertEquals(listOf("tag:0"), db.voiceprint().exclusions(1))
+                assertTrue(db.voiceprint().recentOthers("manual", null, 12).isEmpty())
+                val row = VoiceprintOtherEntity(1, "tag:0", 1, "manual", 0, 1, byteArrayOf(1))
+                db.voiceprint().saveOther(row)
+                db.voiceprint().saveOther(row.copy(createdAt = 2))
+                assertEquals(2L, db.voiceprint().recentOthers("manual", null, 12).single().createdAt)
+            }
+        } finally { context.deleteDatabase(name) }
+    }
+
     @Test fun version48ItemsDefaultToCertain() = runBlocking {
         val context: Context = RuntimeEnvironment.getApplication()
         val name = "attribution279.db"

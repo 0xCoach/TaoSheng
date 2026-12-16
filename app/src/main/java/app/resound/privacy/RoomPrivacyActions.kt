@@ -3,6 +3,7 @@ package app.resound.privacy
 import app.resound.diagnostics.FailureNotes
 
 import app.resound.data.PrivacyFileCleanup
+import app.resound.voiceprint.VoiceprintFeatureCache
 import app.resound.transcribe.SegmentDeleter
 
 import app.resound.data.writeTransaction
@@ -29,7 +30,7 @@ class RoomPrivacyActions(
     private val discardRecording: suspend () -> Unit = {},
     private val recentFiles: suspend (Long, Long, suspend () -> ForgetResult) -> ForgetResult = { _, _, block -> block() },
     private val voiceprintGuard: suspend (suspend () -> ForgetResult) -> ForgetResult = { block -> block() },
-    private val removeFeatures: (SegmentEntity, List<TranscriptLineEntity>) -> Unit = { _, _ -> },
+    private val featureFiles: (SegmentEntity, List<TranscriptLineEntity>) -> List<String> = { _, _ -> emptyList() },
     private val diagnostic: (String) -> Unit = { android.util.Log.w("Privacy", it); Unit },
     private val scheduleCleanup: () -> Unit = {},
     private val now: () -> Long = System::currentTimeMillis,
@@ -37,6 +38,8 @@ class RoomPrivacyActions(
     private val onErased: suspend () -> Unit = {},
     private val recordingPrivacy: suspend (List<Long>, suspend () -> ForgetResult) -> ForgetResult = { _, block -> block() },
     private val forgetPlaybackSources: (Long, Long) -> Unit = { _, _ -> },
+    /** 删事件时，记录提交后就返回，录音和特征文件交给它在后台清；空则当场清完。待清路径已随事务落盘。 */
+    private val cleanupLater: ((suspend () -> Unit) -> Unit)? = null,
 ) : PrivacyActions, SegmentDeleter {
     private val gate = Mutex()
     private val dao = db.privacy()
@@ -71,36 +74,43 @@ class RoomPrivacyActions(
         dao.recent(fromMillis, untilMillis).let { rows -> ForgetPreview(rows.size, rows.sumOf { (it.endAt - it.startAt).coerceAtLeast(0) }) }
     }
 
-    override suspend fun forgetEvent(eventId: Long): ForgetResult = withContext(Dispatchers.IO + NonCancellable) {
+    override suspend fun forgetEvent(eventId: Long): ForgetResult = forgetEvents(listOf(eventId))
+
+    /** 几件事一次提交，只排一次队；要么都删掉，要么都保留。正在删的事件等那一次的结果，不重复删。 */
+    suspend fun forgetEvents(eventIds: List<Long>): ForgetResult = withContext(Dispatchers.IO + NonCancellable) {
         val completion = CompletableDeferred<ForgetResult>()
-        val existing = synchronized(requests) {
-            val pending = requests[eventId]
-            if (pending == null) requests[eventId] = completion
-            pending
+        val (mine, existing) = synchronized(requests) {
+            val (busy, free) = eventIds.distinct().partition { it in requests }
+            free.forEach { requests[it] = completion }
+            free to busy.map { requests.getValue(it) }.distinct()
         }
-        if (existing != null) return@withContext existing.await()
+        if (mine.isEmpty()) return@withContext existing.map { it.await() }.fold(ForgetResult(0, 0, 0, 0), ::plus)
         var phase = EventDeletionPhase.Waiting
         var at = android.os.SystemClock.elapsedRealtime()
         fun record(next: EventDeletionPhase? = null) {
             val current = android.os.SystemClock.elapsedRealtime()
-            // 只记阶段与耗时，不记录事件 ID、路径或原话。
-            android.util.Log.i("PrivacyDelete", "phase=${phase.name} elapsed_ms=${current - at}")
-            if (next != null) { phase = next; at = current; progress.update { it + (eventId to next) } }
+            // 只记阶段、件数与耗时，不记录事件 ID、路径或原话。
+            android.util.Log.i("PrivacyDelete", "phase=${phase.name} events=${mine.size} elapsed_ms=${current - at}")
+            if (next != null) { phase = next; at = current; progress.update { it + mine.associateWith { next } } }
         }
-        progress.update { it + (eventId to phase) }
+        progress.update { it + mine.associateWith { phase } }
         try {
-            val result = gate.withLock { erase(eventId, onStage = { record(it) }) { dao.eventSegments(eventId) } }
+            val result = gate.withLock { erase(mine, later = cleanupLater, onStage = { record(it) }) {
+                mine.flatMap { dao.eventSegments(it) }.distinctBy { it.id }
+            } }
             completion.complete(result)
-            result
+            existing.map { it.await() }.fold(result, ::plus)
         } catch (e: Throwable) {
             completion.completeExceptionally(e)
             throw e
         } finally {
             record()
-            progress.update { it - eventId }
-            synchronized(requests) { requests.remove(eventId) }
+            progress.update { it - mine.toSet() }
+            synchronized(requests) { mine.forEach { if (requests[it] === completion) requests.remove(it) } }
         }
     }
+    private fun plus(a: ForgetResult, b: ForgetResult) =
+        ForgetResult(a.segments + b.segments, a.lines + b.lines, a.events + b.events, a.items + b.items)
 
     override suspend fun forgetSegment(segmentId: Long): ForgetResult = withContext(Dispatchers.IO + NonCancellable) {
         gate.withLock { erase { listOfNotNull(dao.segment(segmentId)) } }
@@ -112,34 +122,35 @@ class RoomPrivacyActions(
         }
     }
 
-    private suspend fun erase(explicitEvent: Long? = null, keepEvents: Boolean = false,
-                              screenRange: Pair<Long, Long>? = null,
+    private suspend fun erase(explicitEvents: List<Long> = emptyList(), keepEvents: Boolean = false,
+                              screenRange: Pair<Long, Long>? = null, later: ((suspend () -> Unit) -> Unit)? = null,
                               onStage: (EventDeletionPhase) -> Unit = {}, extraFiles: List<String> = emptyList(),
                               select: suspend () -> List<SegmentEntity>): ForgetResult {
         onStage(EventDeletionPhase.WaitingForAudio)
         return voiceprintGuard {
             onStage(EventDeletionPhase.WaitingForDatabase)
-            val files = mutableListOf<Pair<SegmentEntity, List<TranscriptLineEntity>>>()
             val nightSpeech = mutableListOf<Pair<Long, Long>>()
             val playbackRanges = mutableListOf<Pair<Long, Long>>()
             val selected = select()
+            // 没有录音段的事件没有段区间，屏幕记录按事件自己的区间清。
+            val withoutAudio = explicitEvents.filter { dao.eventSegments(it).isEmpty() }.toSet()
             val result = recordingPrivacy(selected.map { it.id }) { db.writeTransaction {
                 onStage(EventDeletionPhase.Records)
                 val segments = selected
-                val explicitRange = explicitEvent?.let { db.memory().event(it) }?.let { it.startAt to it.endAt }
+                val explicitRanges = explicitEvents.mapNotNull { id -> db.memory().event(id)?.let { id to (it.startAt to it.endAt) } }.toMap()
                 for (path in extraFiles.distinct()) dao.queueCleanup(PrivacyFileCleanup(path))
                 val events = mutableSetOf<Long>()
-                explicitEvent?.let(events::add)
+                events += explicitEvents
                 var lines = 0
                 var items = 0
                 var deletedEvents = 0
                 var deletedSegments = 0
                 for (segment in segments) {
                     val source = db.voiceprint().lines(segment.id)
-                    files += segment to source
                     if (PrivacyRules.cleanupFile(segment.path, segment.sourceId))
                         dao.queueCleanup(PrivacyFileCleanup(segment.path))
-                    val target = if (explicitEvent == null) source else source.filter { it.eventId == explicitEvent }
+                    for (path in featureFiles(segment, source)) dao.queueCleanup(PrivacyFileCleanup(path))
+                    val target = if (explicitEvents.isEmpty()) source else source.filter { it.eventId in explicitEvents }
                     events += target.mapNotNull { it.eventId }
                     dao.deleteSamples(segment.id)
                     dao.deleteExclusions(segment.id)
@@ -165,7 +176,7 @@ class RoomPrivacyActions(
                 // 按指定范围或逐段时间删除；不把不相邻录音之间的记录一起删除。
                 val ranges = screenRange?.let { listOf(it) }
                     ?: segments.map { it.startAt to it.endAt }.distinct()
-                for ((from, until) in (ranges + listOfNotNull(explicitRange)).distinct()) {
+                for ((from, until) in (ranges + explicitRanges.values).distinct()) {
                     // 夜里记录（睡眠时间、鼾声、咳嗽）不随时间线删除；只有“全部清除”才清夜里。
                     // 梦话的原话来自被删的录音，提交后按录音是否还在刷新（见下方 nightSpeech）。
                     if (from == Long.MIN_VALUE && until == Long.MAX_VALUE && app.resound.AppGraph.isNightReady)
@@ -175,7 +186,7 @@ class RoomPrivacyActions(
                     db.marks().deleteLegacyRange(from, until)
                 }
                 // 无录音事件没有段区间，屏幕清理与打点一样走明确事件区间；有多段时仍只清各段，不把段与段之间一并删掉。
-                val screenRanges = ranges.ifEmpty { listOfNotNull(explicitRange) }
+                val screenRanges = (ranges + explicitRanges.filterKeys { it in withoutAudio }.values).distinct()
                 playbackRanges += screenRanges
                 for ((from, until) in screenRanges) {
                     db.screenTime().deleteEvents(from, until)
@@ -207,13 +218,11 @@ class RoomPrivacyActions(
                 onErased()
             } finally {
                 onStage(EventDeletionPhase.Files)
-                if (files.isNotEmpty() || extraFiles.isNotEmpty()) runCatching { scheduleCleanup() }.onFailure {
+                if (selected.isNotEmpty() || extraFiles.isNotEmpty()) runCatching { scheduleCleanup() }.onFailure {
                     FailureNotes.record("privacy/RoomPrivacyActions.kt:147", it)
                 }
-                for ((segment, lines) in files) {
-                    cleanup("声纹缓存删除失败") { removeFeatures(segment, lines) }
-                }
-                if (!retryFileCleanup()) throw FileCleanupPending()
+                if (later != null) later { retryFileCleanup() }
+                else if (!retryFileCleanup()) throw FileCleanupPending()
             }
             result
         }
@@ -225,7 +234,7 @@ class RoomPrivacyActions(
         for (row in dao.pendingCleanup()) {
             try {
                 val file = File(row.path)
-                check(file.delete() || !file.exists())
+                if (!VoiceprintFeatureCache.removeQueued(file)) check(file.delete() || !file.exists())
                 dao.cleaned(row.path)
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
               catch (caught: Exception) {
@@ -234,20 +243,14 @@ class RoomPrivacyActions(
         }
         complete
     }
-
-    private fun cleanup(message: String, block: () -> Unit) {
-        try { block() } catch (caught: Exception) {
-            FailureNotes.record("privacy/RoomPrivacyActions.kt:171", caught)
-            diagnostic(message) } // 不记录路径、原话或异常原文。
-    }
 }
 
 class FileCleanupPending : IllegalStateException("记录已删除，但部分录音文件尚未清理，将自动重试。")
 
 enum class EventDeletionPhase(val label: String) {
     Waiting("等待前一项删除完成…"),
-    WaitingForAudio("等待音频任务释放…"),
-    WaitingForDatabase("等待数据处理…"),
+    WaitingForAudio("正在准备删除…"),
+    WaitingForDatabase("等待录音推送让开…"),
     Records("正在删除记录…"),
     Files("记录已删除，正在清理录音…"),
 }

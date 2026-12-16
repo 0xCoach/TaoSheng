@@ -113,19 +113,32 @@ class RoomPrivacyActionsTest {
         assertEquals(0, count("memory_events")); assertEquals(0, count("memory_items"))
         assertEquals(0, count("transcript_lines")); assertEquals(0, count("segments"))
     }
+    @Test fun batchCommitsOnceAndLeavesFilesToDurableBackgroundCleanup() = runBlocking {
+        for (id in 1L..4L) { event(id); segment(id, now - id); line(id, id, id); db.memory().insertItems(listOf(item(id, id, id))) }
+        event(5); segment(5, now - 5); line(5, 5, 5)
+        var guards = 0
+        var later: (suspend () -> Unit)? = null
+        val actions = RoomPrivacyActions(db, now = { now }, voiceprintGuard = { guards++; it() }, cleanupLater = { later = it })
+        assertEquals(ForgetResult(4, 4, 4, 4), actions.forgetEvents(listOf(1, 2, 3, 4)))
+        assertEquals(1, guards)
+        assertEquals(1, count("memory_events")); assertEquals(1, count("segments"))
+        // 记录已删，文件还在队列里；即使后台那次没跑成，重启后也能接着清。
+        assertTrue(File(directory, "1.ogg").exists()); assertEquals(4, db.privacy().pendingCleanup().size)
+        assertNotNull(later)
+        assertTrue(RoomPrivacyActions(db).retryFileCleanup())
+        assertEquals(listOf("5.ogg"), directory.list()!!.toList())
+        assertTrue(actions.eventProgress.value.isEmpty())
+    }
     @Test fun forgetEventRemovesAudioSamplesExclusionsAndFeaturesButKeepsEnrollment() = runBlocking {
         event(1); segment(1, 1); line(1, 1, 1)
         db.memory().insertItems(listOf(item(1, 1, 1)))
         db.voiceprint().saveSample(VoiceprintSampleEntity(source = "line", sourceLineId = 1, segmentId = 1, groupKey = "tag:0", vector = byteArrayOf(1), durationMillis = 1000, createdAt = now))
         db.voiceprint().saveSample(VoiceprintSampleEntity(source = "enroll", sourceLineId = null, segmentId = null, groupKey = null, vector = byteArrayOf(1), durationMillis = 1000, createdAt = now))
         db.voiceprint().exclude(VoiceprintExclusionEntity(1, "tag:0", now))
-        val cache = VoiceprintFeatureCache(File(directory, "features"))
+        val cache = VoiceprintFeatureCache(File(directory, "db${VoiceprintFeatureCache.DIRECTORY}"))
         val key = cache.key(db.transcribe().segment(1), db.voiceprint().lines(1))
         cache.write(key, VoiceprintFeatureCache.Feature(null, 1000))
-        val actions = RoomPrivacyActions(db, removeFeatures = { segment, lines ->
-            assertEquals(0, count("segments")) // 文件清理发生在事务提交之后。
-            cache.remove(cache.key(segment, lines))
-        })
+        val actions = RoomPrivacyActions(db, featureFiles = { segment, lines -> cache.files(listOf(cache.key(segment, lines))) })
         assertEquals(ForgetResult(1, 1, 1, 1), actions.forgetEvent(1))
         assertEquals(0, count("transcript_lines")); assertEquals(0, count("voiceprint_exclusions"))
         assertEquals("enroll", db.voiceprint().allSamples().single().source)

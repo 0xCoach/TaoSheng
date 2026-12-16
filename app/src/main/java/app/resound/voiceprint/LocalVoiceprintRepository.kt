@@ -49,7 +49,7 @@ class LocalVoiceprintRepository(
     private val cache by lazy {
         val path = db.filePath
         VoiceprintFeatureCache(path?.takeUnless { it.isBlank() || it == ":memory:" }
-            ?.let { File("$it.voiceprint-features") })
+            ?.let { File(it + VoiceprintFeatureCache.DIRECTORY) })
     }
     private val error = MutableStateFlow<String?>(null)
     override val state: StateFlow<VoiceprintState> = combine(dao.observeSamples(), db.observeVoiceprintCounts().distinctUntilChanged(), error) { samples, counts, lastError ->
@@ -561,7 +561,7 @@ class LocalVoiceprintRepository(
         }
     }
 
-    /** 保留整理取数/请求的互斥语义；后台推理本身不占此锁。 */
+    /** 只用于短暂的读写提交。删除要排这把锁，网络请求、音频计算一律放在锁外。 */
     suspend fun <T> withStableResults(block: suspend () -> T): T = gate.withLock { block() }
 
     /** 与快照/提交互斥；正在推理的旧轮次不能再落特征或样本。 */
@@ -570,13 +570,19 @@ class LocalVoiceprintRepository(
         block()
     }
 
-    internal fun removeFeatures(segment: SegmentEntity, lines: List<TranscriptLineEntity>) {
-        lines.groupBy(VoiceprintAudio::groupKey).values.forEach { group ->
-            cache.remove(cache.key(segment, group))
-            WindowedVoiceprint.windows(segment.startAt, segment.endAt, group).forEach {
-                cache.remove(cache.windowKey(segment, lines, it))
-            }
+    /** 这段录音已存下的特征文件；与删除同事务写进清理队列，进程中途退出也会继续清。 */
+    internal fun featureFiles(segment: SegmentEntity, lines: List<TranscriptLineEntity>): List<String> {
+        val keys = lines.groupBy(VoiceprintAudio::groupKey).values.flatMap { group ->
+            listOf(cache.key(segment, group)) + WindowedVoiceprint.windows(segment.startAt, segment.endAt, group)
+                .map { cache.windowKey(segment, lines, it) }
         }
+        return cache.files(keys.distinct())
+    }
+
+    /** 锁外读这些录音期间，自动清理会跳过它们；用户主动删除不受影响。 */
+    internal suspend fun <T> withAudioReading(ids: List<Long>, block: suspend () -> T): T {
+        gate.withLock { ids.forEach(::pin) }
+        try { return block() } finally { withContext(NonCancellable) { ids.forEach { unpin(it) } } }
     }
 
     internal var cleanupOriginalAudio: (suspend () -> Unit)? = null

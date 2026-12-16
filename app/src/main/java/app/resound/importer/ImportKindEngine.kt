@@ -16,6 +16,7 @@ internal class ImportKindEngine(
     private val prepareSpeakers: suspend (ImportRecordRow) -> String? = { null },
     private val audioIdle: suspend (suspend () -> Unit) -> Unit = { it() },
     private val afterReady: suspend () -> Unit = {},
+    private val stable: suspend (suspend () -> Unit) -> Unit = { it() },
 ) {
     private val gate = Mutex()
     private val dao = db.imports()
@@ -88,7 +89,7 @@ internal class ImportKindEngine(
     }
 
     suspend fun change(id: Long, kind: ImportKind) = gate.withLock {
-        audioIdle {
+        audioIdle { stable {
             db.writeTransaction {
                 val old = dao.get(id) ?: return@writeTransaction
                 val segments = dao.segments(id)
@@ -114,7 +115,7 @@ internal class ImportKindEngine(
                     status = if (missing) "Failed" else "Transcribing", summaryRequested = !missing,
                     error = if (missing) "原声已清理，无法按新类型重新分人；请重新导入录音" else null))
             }
-        }
+        } }
     }
 
     suspend fun regenerate(id: Long) = gate.withLock {

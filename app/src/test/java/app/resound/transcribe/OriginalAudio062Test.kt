@@ -75,6 +75,23 @@ class OriginalAudio062Test {
         assertEquals(1, repo.clear(true).unpushed); assertFalse(fresh.exists())
     }
 
+    @Test fun waitingForUploadCheckDoesNotHoldTheDeletionLockAndRechecksBeforeDeleting() = runBlocking {
+        val starredMeanwhile = segment(1, 11); val expired = segment(2, 12)
+        val lock = kotlinx.coroutines.sync.Mutex()
+        val asked = CompletableDeferred<Unit>(); val uploaded = CompletableDeferred<Unit>()
+        repo = LocalOriginalAudio(db, context.getSharedPreferences("original062", 0), scope,
+            guard = { block -> lock.lock(); try { block(emptySet()) } finally { lock.unlock() } },
+            playback = PlaybackCaptureHold(scope, {}), now = { now },
+            protection = { asked.complete(Unit); uploaded.await(); emptySet() }, keepChannels = { listOf("测试") })
+        val cleaning = async(Dispatchers.IO) { repo.cleanup() }
+        withTimeout(5000) { asked.await() }
+        assertTrue(lock.tryLock()); lock.unlock() // 用户这时删除不用等上传。
+        event(age = 11, starred = true)
+        uploaded.complete(Unit)
+        assertEquals(1, withTimeout(5000) { cleaning.await() }.segments)
+        assertTrue(starredMeanwhile.exists()); assertFalse(expired.exists())
+    }
+
     @Test fun usageTracksMovingAndDeletingStarsAndSameDayReferences() = runBlocking {
         segment(1,4); segment(2,4); segment(3,6)
         assertEquals(AudioUsage(30,0,2,0),repo.usage().first())

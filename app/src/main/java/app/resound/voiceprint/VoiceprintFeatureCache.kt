@@ -70,17 +70,33 @@ internal class VoiceprintFeatureCache(private val directory: File?) {
         memory.remove(key)
         directory?.let { dir -> FeatureChanges.change(dir, key) {
             // AtomicFile 的正常文件与中断写入残留一起清掉。
-            for (suffix in listOf("", ".bak", ".new")) {
+            for (suffix in SUFFIXES) {
                 val file = File(dir, key + suffix)
                 check(file.delete() || !file.exists())
             }
         } }
     }
 
+    /** 只列磁盘上存在的；中断写入的残留也算。 */
+    fun files(keys: List<String>): List<String> = directory?.let { dir ->
+        keys.filter { key -> SUFFIXES.any { File(dir, key + it).exists() } }.map { File(dir, it).path }
+    }.orEmpty()
+
     fun clear() {
         memory.clear()
         directory?.let { dir -> FeatureChanges.change(dir, "clear") {
             dir.listFiles()?.forEach { check(it.delete() || !it.exists()) }
         } }
+    }
+
+    companion object {
+        const val DIRECTORY = ".voiceprint-features"
+        private val SUFFIXES = listOf("", ".bak", ".new")
+        /** 清理队列里的特征文件要走 [remove]，让备份知道它已删除。不是特征文件返回 false。 */
+        fun removeQueued(file: File): Boolean {
+            val directory = file.parentFile?.takeIf { it.name.endsWith(DIRECTORY) } ?: return false
+            VoiceprintFeatureCache(directory).remove(file.name)
+            return true
+        }
     }
 }

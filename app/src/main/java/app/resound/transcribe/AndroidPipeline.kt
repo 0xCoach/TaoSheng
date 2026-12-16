@@ -58,9 +58,8 @@ internal class AndroidPipeline(
 
     override suspend fun organize(force: Boolean, manual: Boolean): DigestOutcome {
         PipelineProgress.stage(Stage.Digest)
-        val result = app.voiceprintRepository.withStableResults {
-            app.digestRunner.runOutcome(force, manual, foreground = mode == FOREGROUND_DIGEST, onIntervalDeferred = onIntervalDeferred)
-        }
+        // 不占声纹锁：等模型回复可能要几分钟，期间删除和纠正说话人都不能排队。写库前会核对原话是否还在。
+        val result = app.digestRunner.runOutcome(force, manual, foreground = mode == FOREGROUND_DIGEST, onIntervalDeferred = onIntervalDeferred)
         if (AppGraph.isLlmBalanceReady) {
             try { AppGraph.llmBalance.refresh() }
             catch (e: CancellationException) { throw e }

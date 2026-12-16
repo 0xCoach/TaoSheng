@@ -466,19 +466,23 @@ fun TodayScreen(
             deleteError = null
             deleteProgress = 0
             batchScope.launch {
-                // 逐件删除，与单条删除走同一条路径（有隐私接口时连录音和原话一起删）
+                // 与单条删除走同一条路径（连录音和原话一起删）；一次提交一组，不必每件都排一次队
                 val failed = mutableListOf<Long>()
                 var cleanupPending = false
-                ids.forEachIndexed { i, id ->
+                var done = 0
+                val privacy = if (app.resound.AppGraph.isPrivacyReady) app.resound.AppGraph.privacy else null
+                val batch = privacy as? app.resound.privacy.RoomPrivacyActions
+                for (group in ids.chunked(if (batch != null) 50 else 1)) {
                     try {
-                        check(app.resound.AppGraph.isPrivacyReady)
-                        app.resound.AppGraph.privacy.forgetEvent(id)
+                        if (batch != null) batch.forgetEvents(group)
+                        else checkNotNull(privacy).forgetEvent(group.single())
                     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                       catch (e: Exception) {
-                        failed += id
+                        failed += group
                         if (e is app.resound.privacy.FileCleanupPending) cleanupPending = true
                     }
-                    deleteProgress = i + 1
+                    done += group.size
+                    deleteProgress = done
                 }
                 deleteProgress = null
                 if (failed.isEmpty()) { batchDeleting = null; selection.exit() }

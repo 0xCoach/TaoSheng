@@ -318,6 +318,10 @@ class DigestRunner(
 
     private class BatchInterrupted(val result: DigestOutcome) : Exception()
 
+    /** 排队或切换服务期间原话被删：不再外发旧内容，剩下的原话下一轮重新成批。 */
+    private class SourceDeleted : Exception()
+    private suspend fun present(lines: List<TranscriptLineEntity>) = dao.refreshLines(lines.map { it.id }).size == lines.size
+
     private class ResizeBatch(val parts: List<List<TranscriptLineEntity>>, val actual: LlmPreset) : Exception()
 
     /** 整理一块；成功返回 null，否则返回错误类型 */
@@ -325,6 +329,8 @@ class DigestRunner(
         task: FeatureStrategy = FeatureStrategy(), preferred: LlmPreset? = null): LlmError? {
         failureDetail = null
         retryFailure = true
+        // 拆批后的后半批可能等了很久，开始前再核对一次。
+        if (!present(lines)) return null
         val batchId = identity(lines)
         var storedId = batchId
         var usedPreset = preset
@@ -359,6 +365,7 @@ class DigestRunner(
                 val received = try {
                     val adaptiveRequest: suspend (LlmPreset, String, String, String) -> LlmReply = { p, secret, a, b ->
                         val attempt = checkNotNull(digestAttempt)
+                        if (!present(lines)) throw SourceDeleted()
                         stage = "写请求凭据"
                         val ids = lines.joinToString(",") { it.id.toString() }
                         journal.start(batchId, ids, consent)
@@ -439,11 +446,13 @@ class DigestRunner(
                         it.diagnostics?.let { trace -> responseTraces[batchId] = trace } }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
+                    // 原话已全部删除：未决凭据没有可保护的内容，不再提示用户重试。
+                    if (e is SourceDeleted && dao.refreshLines(lines.map { it.id }).isEmpty()) { journal.clearActive(); throw e }
                     if (!batch.received) batch.unresolved?.let {
                         FailureNotes.record("digest/等待回复/${batchId.takeLast(12)}", it)
                         throw BatchInterrupted(DigestOutcome.NeedsUser(UNKNOWN))
                     }
-                    if (requested && (e is LlmException || e is LlmInputLimitException || e is ResizeBatch)) {
+                    if (requested && (e is LlmException || e is LlmInputLimitException || e is ResizeBatch || e is SourceDeleted)) {
                         val splitting = e is LlmException && e.type == LlmError.TooSlow && !batch.received
                         journal.clearActive(splitFirstLine = if (splitting) lines.first().id else null)
                     }
@@ -525,6 +534,8 @@ class DigestRunner(
             throw e
         } catch (e: BatchInterrupted) {
             throw e
+        } catch (_: SourceDeleted) {
+            null
         } catch (e: ResizeBatch) {
             for (part in e.parts) digest(part, preset, key, onEvents, task, e.actual)?.let { return it }
             null

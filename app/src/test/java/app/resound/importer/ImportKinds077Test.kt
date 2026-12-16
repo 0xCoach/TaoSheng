@@ -86,6 +86,28 @@ class ImportKinds077Test {
         assertFalse(StereoEvidence().apply { accept(ShortArray(64_000) { if (it % 2 == 0) 3000 else -1500 }, 2) }.distinct())
     }
 
+    @Test fun callAlignmentComputesOutsideLockAndKeepsChangesMadeMeanwhile() = runBlocking {
+        val row = record(ImportKind.Call); segment(row, 1); segment(row, 2)
+        val lock = kotlinx.coroutines.sync.Mutex()
+        var reads = 0
+        val speakers = ImportSpeakers(db, { _ ->
+            assertFalse(lock.isLocked)
+            // 计算期间整理写回了归属，用户又手动改了第二句。
+            if (reads++ == 0) {
+                val lines = db.imports().lines(row.id)
+                db.imports().line(lines[0].copy(digestedAt = 7))
+                db.imports().line(lines[1].copy(speakerManual = true, speakerName = "小王"))
+            }
+            ShortArray(32_000) { 1000 }
+        }, { app.resound.voiceprint.SpeakerEmbedding { FloatArray(192).also { it[0] = 1f } } },
+            commit = { block -> lock.lock(); try { block() } finally { lock.unlock() } })
+        assertNull(speakers.prepare(row))
+        assertEquals(2, reads)
+        val (first, second) = db.imports().lines(row.id)
+        assertEquals(7L, first.digestedAt); assertTrue(first.speakerTag!!.startsWith("call:"))
+        assertEquals("小王", second.speakerName); assertEquals("0", second.speakerTag)
+    }
+
     @Test fun trainingDisablesSpeakersAndCallPassesFixedTwoToAsr() = runBlocking {
         val files = (1..2).map { File.createTempFile("import077", ".ogg", context.cacheDir).apply { writeText("pcm") } }
         try {

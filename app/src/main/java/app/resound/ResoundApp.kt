@@ -227,7 +227,6 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             discardRecording = CaptureService::discardCurrent,
             recentFiles = { from, until, block -> segmentFiles.withRecentDeletion(from, until, block) },
             voiceprintGuard = { block -> voiceprintRepository.withPrivacyDeletion(block) },
-            removeFeatures = voiceprintRepository::removeFeatures,
             recordingPrivacy = { ids, block ->
                 checkNotNull((AppGraph.push as? app.resound.push.AndroidPushChannels)?.audioPush).withPrivacy(ids, block)
             },
@@ -236,6 +235,8 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
                 app.resound.push.DayThreadPushScheduler.afterDeletion(this)
             },
             scheduleCleanup = { PrivacyCleanupWorker.enqueue(this) },
+            featureFiles = voiceprintRepository::featureFiles,
+            cleanupLater = { block -> scope.launch(Dispatchers.IO) { block() } },
             archiveFiles = ::deleteFromDeviceArchives,
             forgetPlaybackSources = { from, until ->
                 AppGraph.playbackApps.forget(from, until)
@@ -323,9 +324,12 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
         )
         AppGraph.importKinds = app.resound.importer.AndroidImportKinds.create(this, database,
             AppGraph.importer as app.resound.importer.AndroidAudioImporter, scope, digestSettings, llm,
-            app.resound.importer.ImportSpeakers(database, pcmReader::readPcm, { CampPlusEmbedding(this) }),
-            idle = { block -> transcribeRunner.withIdleAudio { voiceprintRepository.withStableResults { block() } } },
-            transcribe = scheduler::runNow, ready = { scheduler.runNow(); voiceprintRepository.cleanupAudio() })
+            app.resound.importer.ImportSpeakers(database, pcmReader::readPcm, { CampPlusEmbedding(this) },
+                reading = { ids, block -> voiceprintRepository.withAudioReading(ids, block) },
+                commit = { block -> voiceprintRepository.withStableResults(block) }),
+            idle = transcribeRunner::withIdleAudio,
+            transcribe = scheduler::runNow, ready = { scheduler.runNow(); voiceprintRepository.cleanupAudio() },
+            stable = { block -> voiceprintRepository.withStableResults(block) })
         topics = app.resound.topic.TopicFeature.create(this, database, digestSettings, llm, hotwords::merged)
         AppGraph.topics = topics.repository
         val redoEngine = app.resound.redo.createRedoEngine(

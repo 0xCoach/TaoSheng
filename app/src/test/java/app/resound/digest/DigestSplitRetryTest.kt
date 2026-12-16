@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import app.resound.data.*
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
@@ -81,6 +82,36 @@ class DigestSplitRetryTest {
         val saved = db.memory().refreshLines(lines.map { it.id })
         assertTrue(saved.take(20).all { it.eventId == null })
         assertTrue(saved.drop(20).all { it.eventId == event.id })
+    }
+    @Test fun deletionDuringRequestCompletesAtOnceAndOldReplyCannotRestoreIt() = runBlocking {
+        val sent = kotlinx.coroutines.CompletableDeferred<Unit>(); val answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var calls = 0
+        val digest = runner { _, _, _, _ -> calls++; sent.complete(Unit); answer.await(); reply("旧结果") }
+        val work = async(kotlinx.coroutines.Dispatchers.IO) { digest.runOutcome() }
+        kotlinx.coroutines.withTimeout(5000) {
+            sent.await()
+            app.resound.privacy.RoomPrivacyActions(db).forgetSegment(1) // 模型还没回复，删除已经完成。
+        }
+        answer.complete(Unit)
+        assertEquals(app.resound.digest.core.DigestOutcome.Done, work.await())
+        assertEquals(1, calls)
+        assertTrue(db.redoData().events(0, 50_000).isEmpty()); assertTrue(db.memory().pendingDigests().isEmpty())
+        assertFalse(context.getSharedPreferences("digest-state", 0).contains("inflight"))
+    }
+
+    @Test fun laterHalfDeletedWhileFirstHalfWaitsIsNotSent() = runBlocking {
+        val calls = mutableListOf<List<Long>>()
+        val digest = runner { _, _, _, _ ->
+            val ids = context.getSharedPreferences("digest-state", 0).getString("inflight-lines", "")!!.split(',').map(String::toLong)
+            calls += ids
+            if (ids.size == 40) throw LlmException(LlmError.Truncated)
+            db.privacy().deleteLine(30)
+            reply("前一半")
+        }
+        digest.run()
+        assertEquals(listOf(40, 20), calls.map { it.size })
+        assertEquals("前一半", db.redoData().events(0, 50_000).single().title)
+        assertEquals(19, db.memory().undigestedCount()) // 没删的句子留给下一轮。
     }
     @Test fun adaptiveFailuresSplitWithoutFormatPenaltyAndPublishReceivedCounts() = runBlocking {
         val prefs = context.getSharedPreferences("digest-state", 0)

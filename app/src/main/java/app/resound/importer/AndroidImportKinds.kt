@@ -87,7 +87,8 @@ class AndroidImportKinds internal constructor(
         }
         internal fun create(context: Context, db: CaptureDatabase, importer: AndroidAudioImporter, scope: CoroutineScope,
             settings: AndroidDigestSettings, llm: LlmClient, speakers: ImportSpeakers,
-            idle: suspend (suspend () -> Unit) -> Unit, transcribe: () -> Unit, ready: suspend () -> Unit): AndroidImportKinds {
+            idle: suspend (suspend () -> Unit) -> Unit, transcribe: () -> Unit, ready: suspend () -> Unit,
+            stable: suspend (suspend () -> Unit) -> Unit): AndroidImportKinds {
             val summary = ImportSummary(template = { kind ->
                 val id = "import_${kind.name.lowercase()}"
                 SkillJson.parse(context.assets.open("skills/$id/skill.json").bufferedReader().use { it.readText() }, SkillOrigin.Builtin).skill to
@@ -100,7 +101,7 @@ class AndroidImportKinds internal constructor(
                 reply
             })
             return AndroidImportKinds(context, db, importer, scope,
-                ImportKindEngine(db, summary, speakers::prepare, idle, ready), transcribe)
+                ImportKindEngine(db, summary, speakers::prepare, idle, ready, stable), transcribe)
         }
     }
 }

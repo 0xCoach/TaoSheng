@@ -112,6 +112,17 @@ class DigestRunnerFailover311Test {
         assertEquals(1, calls.map { it.second }.distinct().size)
     }
 
+    @Test fun deletedLinesAreNotSentToBackup() = runBlocking {
+        seed()
+        val digest = runner { model, _ ->
+            if (model == "primary") runBlocking { db.privacy().deleteLine(1) }
+            LlmException(LlmError.TooSlow, silent = true)
+        }
+        assertEquals(DigestOutcome.Done, digest.runOutcome())
+        assertEquals(listOf("primary"), calls.map { it.first })
+        assertFalse(state.contains("inflight"))
+    }
+
     @Test fun malformedBackupBodyIsCountedAgainstTheModelThatReturnedIt() = runBlocking {
         seed()
         fun failures() = DigestHealthLog.summary(DigestHealthLog.rows(context).value)

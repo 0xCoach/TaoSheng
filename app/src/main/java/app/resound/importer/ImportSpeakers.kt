@@ -43,22 +43,46 @@ internal class ImportSpeakers(
     private val db: CaptureDatabase,
     private val readPcm: suspend (File) -> ShortArray,
     private val createEngine: () -> SpeakerEmbedding,
+    private val reading: suspend (List<Long>, suspend () -> String?) -> String? = { _, block -> block() },
+    private val commit: suspend (suspend () -> Unit) -> Unit = { it() },
 ) {
+    /** 计算在锁外进行，期间整理、纠正或删除都可能改过原话；只改仍然存在且未变的句子的分人字段。 */
+    private suspend fun save(record: ImportRecordRow, changed: Map<Long, (TranscriptLineEntity) -> TranscriptLineEntity>,
+                             original: List<TranscriptLineEntity>) = commit {
+        val dao = db.imports()
+        db.writeTransaction {
+            if (dao.get(record.id)?.revision != record.revision) return@writeTransaction
+            val before = original.associateBy { it.id }
+            for (line in dao.lines(record.id)) {
+                val old = before[line.id] ?: continue
+                if (line.speakerTag != old.speakerTag || line.speakerManual != old.speakerManual || line.startAt != old.startAt) continue
+                changed[line.id]?.let { dao.line(it(line)) }
+            }
+        }
+    }
+
     suspend fun prepare(record: ImportRecordRow): String? {
         val dao = db.imports()
         val lines = dao.lines(record.id)
         if (record.byChannel) {
-            db.writeTransaction { if (dao.get(record.id)?.revision == record.revision)
-                ImportSpeakerGroups.channelNames(lines).forEach { dao.line(it) } }
+            val named = ImportSpeakerGroups.channelNames(lines).associateBy { it.id }
+            save(record, named.mapValues { (_, value) -> { line -> line.copy(speakerTag = value.speakerTag, speakerName = value.speakerName,
+                speakerScore = value.speakerScore, speakerPersonId = value.speakerPersonId, speakerManual = value.speakerManual) } }, lines)
             return null
         }
         if (record.kind != ImportKind.Call.name || lines.isEmpty()) return null
         // 每段编号均从零重新开始，使用声纹对齐整份文件里的身份。
         val groups = lines.groupBy { it.segmentId to VoiceprintAudio.groupKey(it) }.values.toList()
+        val segments = dao.segments(record.id)
+        return reading(segments.map { it.id }) { align(record, lines, groups, segments) }
+    }
+
+    private suspend fun align(record: ImportRecordRow, lines: List<TranscriptLineEntity>, groups: List<List<TranscriptLineEntity>>,
+                              segments: List<SegmentEntity>): String? {
         var model: SpeakerEmbedding? = null
         return try {
             val vectors = mutableMapOf<Pair<Long, String>, FloatArray>()
-            for (segment in dao.segments(record.id)) {
+            for (segment in segments) {
                 val selected = groups.filter { it.first().segmentId == segment.id }
                 if (selected.isEmpty()) continue
                 val pcm = readPcm(File(segment.path))
@@ -78,11 +102,9 @@ internal class ImportSpeakers(
                 }
             }
             val assignment = ImportSpeakerGroups.two(groups.map { vectors.getValue(it.first().segmentId to VoiceprintAudio.groupKey(it.first())) })
-            db.writeTransaction {
-                if (dao.get(record.id)?.revision == record.revision) groups.forEachIndexed { index, group ->
-                    group.forEach { dao.line(it.copy(speakerTag = "call:${assignment[index]}")) }
-                }
-            }
+            save(record, groups.flatMapIndexed { index, group ->
+                group.map { line -> line.id to { current: TranscriptLineEntity -> current.copy(speakerTag = "call:${assignment[index]}") } }
+            }.toMap(), lines)
             null
         } catch (e: CancellationException) { throw e }
         catch (caught: Exception) {

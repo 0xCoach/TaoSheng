@@ -24,7 +24,10 @@ internal suspend fun SkillDao.editCardFields(id: Long, changes: Map<String, Fiel
     val updated = card.values + changes.mapValues { (key, value) ->
         when (fields.getValue(key).type) {
             FieldType.Text, FieldType.Paragraph -> FieldValue(text = value.text?.trim()?.takeIf { it.isNotEmpty() })
-            FieldType.Bullets, FieldType.Tags -> FieldValue(items = value.items.map(String::trim).filter(String::isNotEmpty))
+            FieldType.Bullets, FieldType.Tags -> value.items.indices.filter { value.items[it].isNotBlank() }.let { kept ->
+                FieldValue(items = kept.map { value.items[it].trim() }, sections = if (value.sections.size == value.items.size) kept.map { value.sections[it] } else emptyList(),
+                    refs = if (value.refs.size == value.items.size) kept.map { value.refs[it] } else emptyList())
+            }
             FieldType.Quotes -> FieldValue(quotes = value.quotes.mapNotNull { quote ->
                 quote.text.trim().takeIf(String::isNotEmpty)?.let { quote.copy(text = it) }
             })
@@ -33,10 +36,9 @@ internal suspend fun SkillDao.editCardFields(id: Long, changes: Map<String, Fiel
                 FieldValue(number = value.number, unit = value.unit?.trim()?.takeIf(String::isNotEmpty))
             }
             FieldType.Checklist -> {
-                val items = value.items.mapIndexedNotNull { i, item ->
-                    item.trim().takeIf(String::isNotEmpty)?.let { it to (value.checked.getOrNull(i) == true) }
-                }
-                FieldValue(items = items.map { it.first }, checked = items.map { it.second })
+                val kept = value.items.indices.filter { value.items[it].isNotBlank() }
+                FieldValue(items = kept.map { value.items[it].trim() }, checked = kept.map { value.checked.getOrNull(it) == true },
+                    refs = if (value.refs.size == value.items.size) kept.map { value.refs[it] } else emptyList())
             }
             FieldType.Rating -> {
                 require(value.rating == null || value.rating in 1..5) { "评分应为 1～5" }

@@ -63,14 +63,17 @@ class Topic135Test {
             .put("title", "模型专题标题").put("summary", "已确定下一步").put("scene", "工作").put("points", JSONArray().put("明确行动"))))
             .put("items", JSONArray().put(JSONObject().put("category", "待办").put("content", "提交报告").put("line", 1))).toString(), 10, 10)
     }
-    private fun cardReply() = LlmReply(JSONObject().put("cards", JSONArray().put(JSONObject().put("title", "纪要")
-        .put("summary", "摘要").put("values", JSONObject().put("topic", "主题").put("points", JSONArray().put("★ 重点：提交报告"))
-            .put("conclusion", "约定提交").put("actions", JSONArray().put("提交报告")))))
-        .put("todos", JSONArray()).toString(), 10, 10)
-    private fun generator(request: suspend (String, String) -> LlmReply = { system, user ->
-        if (system == app.resound.topic.core.TopicBlockGenerator.NORMAL_SUMMARY) LlmReply("{\"summary\":\"已确定下一步\"}", 1, 1)
-        else if (system.contains("必须恰好输出一张")) cardReply() else digestReply(user)
-    }) = TopicGenerator({ "输出 events、items JSON，事件含 from、to、title、summary。" }, ::template, request,
+    private fun isOutline(system: String) = system.contains("排目录")
+    /** 专题笔记的两种回答：一段原话的笔记，或整场目录。 */
+    private fun notesReply(system: String, user: String): LlmReply = LlmReply(if (isOutline(system)) {
+        val sections = Regex("(?m)^S([0-9]+) ").findAll(user).map { it.groupValues[1] }.toList()
+        JSONObject().put("chapters", JSONObject().put("1", "章节")).put("assign", JSONArray(sections.map { JSONObject().put("s", it).put("c", "章节") }))
+            .put("highlights", JSONObject().apply { (1..7).forEach { put("$it", JSONObject().put("text", "按期提交报告").put("n", JSONArray().put(1))) } })
+            .put("todos", JSONArray(sections.indices.map { JSONObject().put("a", it + 1).put("k", "承诺") })).put("title", "模型专题标题").put("summary", "已确定下一步").toString()
+    } else JSONObject().put("sections", JSONArray().put(JSONObject().put("title", "报告").put("notes", JSONArray().put(JSONObject()
+        .put("head", "提交").put("text", "周五提交" + user.hashCode()).put("lines", JSONArray().put(1)))))).put("decisions", JSONArray())
+        .put("actions", JSONArray().put(JSONObject().put("text", "提交报告").put("who", "我").put("due", "").put("lines", JSONArray().put(1)))).toString(), 10, 10)
+    private fun generator(request: suspend (String, String) -> LlmReply = ::notesReply) = TopicGenerator({ "输出 events、items JSON，事件含 from、to、title、summary。" }, ::template, request,
         hotwords = { listOf("涛声") }, now = { time })
     private fun engine(generator: TopicGenerator = generator(), ready: (Long) -> Unit = {}) = TopicEngine(db, repo, generator, now = { time }, ready = ready)
     private suspend fun ended(kind: TopicKind = TopicKind.Normal, name: String? = null): Long {
@@ -266,8 +269,7 @@ class Topic135Test {
         time = start + 200_000; repo.pause(); repo.mark(); time += 1000; repo.resume()
         time = start + 602_000; repo.end()
         val calls = mutableListOf<Pair<String, String>>()
-        val generator = generator { system, user -> calls += system to user; if (system == app.resound.topic.core.TopicBlockGenerator.NORMAL_SUMMARY) LlmReply("{\"summary\":\"已确定下一步\"}", 1, 1)
-        else if (system.contains("必须恰好输出一张")) cardReply() else digestReply(user) }
+        val generator = generator { system, user -> calls += system to user; notesReply(system, user) }
         var recording = true
         val checkpoints = MemoryTopicCheckpoints()
         val engine = TopicEngine(db, repo, generator, voiceprintReady = { true }, recordingPending = { _, _ -> recording }, now = { time }, checkpoints = checkpoints)
@@ -284,11 +286,13 @@ class Topic135Test {
         assertEquals("项目例会", event.title); assertEquals(topic.spans.minOf { it.startAt }, event.startAt)
         assertEquals(time, event.endAt)
         assertEquals(1, db.testSql.query("SELECT COUNT(*) FROM memory_events").use { it.moveToFirst(); it.getInt(0) })
-        assertTrue(calls.count { !it.first.contains("必须恰好输出一张") } >= 2)
-        val summaries = calls.filter { it.first.contains("必须恰好输出一张") }
-        assertTrue(summaries.all { it.second.contains("项目例会") })
-        assertTrue(summaries.any { it.second.contains("用户打点区间") && it.second.contains("★ 重点") })
-        assertFalse(summaries.last { it.second.contains("按时间合成以下分块结果") }.second.contains("[L"))
+        // 每句原话只读一遍，最后编一次目录；目录只看笔记，不再带原话。
+        assertEquals(1, calls.count { isOutline(it.first) }); assertTrue(isOutline(calls.last().first))
+        assertEquals(601, calls.dropLast(1).sumOf { Regex("(?m)^\\[[0-9]+\\] ").findAll(it.second).count() })
+        assertTrue(calls.last().second.contains("项目例会")); assertFalse(calls.last().second.contains("[602]"))
+        assertTrue(calls.any { it.second.contains("用户标的重点") }); assertTrue(event.pointsJson.contains("按期提交报告"))
+        assertTrue(event.summary.contains("已确定下一步"))
+        assertEquals(1, db.topics().eventItems(listOf(event.id)).size)
         assertEquals("import_meeting", db.skills().card(topic.row.cardId!!).first()!!.skillId)
         assertEquals(601, db.memory().eventLines(event.id).first().size)
     }
@@ -324,7 +328,7 @@ class Topic135Test {
         assertTrue(db.memory().event(newEvent)!!.starred)
         assertEquals(retained.map { it.copy(eventId = newEvent) }, db.topics().items(retained.map { it.id }))
         assertFalse(db.topics().eventItems(listOf(newEvent)).any { it.content == "机器待办" })
-        assertNull(topic.row.cardId)
+        assertEquals("topic_notes", db.skills().card(topic.row.cardId!!).first()!!.skillId)
     }
 
     @Test fun cutSplitsSpanReleasesOnlyCutSpeechAndCancelDeletesGeneratedArtifacts() = runBlocking {
@@ -375,8 +379,8 @@ class Topic135Test {
         val inputs = mutableListOf<Pair<String, String>>()
         val gen = generator { system, user ->
             inputs += system to user
-            if (fail && user.contains("第8段讨论") && system.contains("必须恰好输出一张")) throw LlmException(LlmError.Network)
-            if (system.contains("必须恰好输出一张")) cardReply() else digestReply(user)
+            if (fail && user.contains("第8段讨论") && !isOutline(system)) throw LlmException(LlmError.Network)
+            notesReply(system, user)
         }
         TopicEngine(db, repo, gen, now = { time }, checkpoints = checkpoints).run()
         assertEquals("Done", db.topics().get(id)!!.row.status)
@@ -398,7 +402,7 @@ class Topic135Test {
         val id = repo.start(TopicKind.Meeting, "会中整理", 60).topicId!!
         line(1, start + 1000)
         var calls = 0
-        val gen = generator { system, user -> calls++; if (system.contains("必须恰好输出一张")) cardReply() else digestReply(user) }
+        val gen = generator { system, user -> calls++; notesReply(system, user) }
         val engine = TopicEngine(db, repo, gen, now = { time }, checkpoints = checkpoints)
         time = start + 9 * 60_000
         engine.run()
@@ -406,14 +410,16 @@ class Topic135Test {
         assertNull(db.topics().get(id)!!.row.eventId)
         assertTrue(db.memory().unfinishedForDigest().isEmpty())
         assertEquals(1, checkpoints.read(id)!!.progress.blocksDone)
-        assertEquals(2, calls)
-        repo.pause(); engine.run(); assertEquals(2, calls)
+        assertEquals(1, calls)
+        repo.pause(); engine.run(); assertEquals(1, calls)
         repo.resume(); line(2, start + 10 * 60_000)
         time = start + 12 * 60_000; repo.end(); engine.run()
         assertEquals("Done", db.topics().get(id)!!.row.status)
-        assertEquals(5, calls)
-        repo.retryFailedBlocks(id); engine.run(); assertEquals(5, calls)
-        repo.regenerate(id); assertNull(checkpoints.read(id)); engine.run(); assertEquals(10, calls)
+        assertEquals(3, calls)
+        repo.retryFailedBlocks(id); engine.run(); assertEquals(3, calls)
+        // 改了后一块的一句再重新整理：前一块沿用；什么都没改再点一次则整场重来。
+        db.transcribe().editLineText(2, "改为周五", time); repo.regenerate(id); engine.run(); assertEquals(5, calls)
+        repo.regenerate(id); engine.run(); assertEquals(8, calls)
         repo.delete(id); assertNull(checkpoints.read(id))
     }
 
@@ -447,16 +453,16 @@ class Topic135Test {
         var changed = false; var calls = 0
         val gen = generator { system, user ->
             calls++
-            if (!changed && user.contains("按时间合成以下分块结果")) {
+            if (!changed && isOutline(system)) {
                 changed = true; db.transcribe().editLineText(2, "改为周五提交", time)
             }
-            if (system.contains("必须恰好输出一张")) cardReply() else digestReply(user)
+            notesReply(system, user)
         }
         val engine = TopicEngine(db, repo, gen, now = { time }, checkpoints = checkpoints)
         assertTrue(engine.run()); assertEquals("Ended", db.topics().get(id)!!.row.status)
-        assertEquals(5, calls)
+        assertEquals(3, calls)
         engine.run(); assertEquals("Done", db.topics().get(id)!!.row.status)
-        assertEquals(8, calls)
+        assertEquals(5, calls)
     }
 
     @Test fun finishedTopicIsNotRegeneratedWhenALineIsEdited1121() = runBlocking {
@@ -468,7 +474,7 @@ class Topic135Test {
         line(1, start + 1000); line(2, start + 2000)
         time = start + 5 * 60_000; repo.end()
         var calls = 0
-        val gen = generator { system, user -> calls++; if (system.contains("必须恰好输出一张")) cardReply() else digestReply(user) }
+        val gen = generator { system, user -> calls++; notesReply(system, user) }
         val engine = TopicEngine(db, repo, gen, now = { time }, checkpoints = checkpoints)
         engine.run()
         val done = db.topics().get(id)!!.row
@@ -515,36 +521,29 @@ class Topic135Test {
         assertEquals("Failed", db.topics().get(id)!!.row.status)
         assertEquals("全部时间块整理失败，请重试失败块", db.topics().get(id)!!.row.error)
         repo.regenerate(id)
-        engine(generator { _, user -> repo.cancel(id); digestReply(user) }).run()
+        engine(generator { system, user -> repo.cancel(id); notesReply(system, user) }).run()
         assertEquals("Cancelled", db.topics().get(id)!!.row.status)
         assertNull(db.topics().get(id)!!.row.eventId)
         val id2 = ended(); engine().run()
         assertEquals("Done", db.topics().get(id2)!!.row.status)
     }
 
-    @Test fun rejectedContentStaysIncompleteAndAllOriginalSpeechIsKept() = runBlocking {
+    @Test fun rejectedSentencesAreNotedWithoutLosingTheRestAndAllOriginalSpeechIsKept() = runBlocking {
         val start = time; val id = repo.start(TopicKind.Normal, null, 15).topicId!!
         repeat(16) { i -> line(i + 1L, start + i * 1000, if (i == 0) "拒收标记" else "正常原话") }
-        time += 20_000; repo.end(); var probes = 0
-        engine(generator { system, user -> when {
-            system == DigestRunner.PROBE_SYSTEM -> { probes++; LlmReply("{\"ok\":true}", 1, 1) }
-            user.contains("拒收标记") -> throw LlmException(LlmError.Server, 400)
-            else -> digestReply(user)
-        } }).run()
-        assertEquals(0, probes); val topic = db.topics().get(id)!!; assertEquals("Failed", topic.row.status)
-        assertNull(topic.row.eventId)
+        time += 20_000; repo.end()
+        engine(generator { system, user -> if (user.contains("拒收标记")) throw LlmException(LlmError.Server, 400) else notesReply(system, user) }).run()
+        val topic = db.topics().get(id)!!; assertEquals("Done", topic.row.status)
+        assertTrue(db.memory().event(topic.row.eventId!!)!!.summary.contains("有几句没整理"))
         assertEquals(16, db.topics().lines(id).size)
     }
 
-    @Test fun malformedResponseIsRepairedOnceBeforeTopicSummary() = runBlocking {
+    @Test fun malformedResponseIsAskedOnceMoreBeforeOutline() = runBlocking {
         val start = time; val id = repo.start(TopicKind.Normal, null, 15).topicId!!
         repeat(40) { i -> line(i + 1L, start + i * 1000) }; time += 42_000; repo.end()
         var calls = 0
-        engine(generator { system, user -> calls++
-            if (system == app.resound.topic.core.TopicBlockGenerator.NORMAL_SUMMARY) LlmReply("{\"summary\":\"已确定下一步\"}", 1, 1)
-            else if (calls == 1) LlmReply("好的，下面是整理结果", 1, 1) else digestReply(user)
-        }).run()
-        // 40 句合成一块：坏回答、一次修复、汇总，共 3 次。
+        engine(generator { system, user -> if (++calls == 1) LlmReply("好的，下面是整理结果", 1, 1) else notesReply(system, user) }).run()
+        // 40 句合成一块：坏回答、重问一次、编目录，共 3 次。
         assertEquals(3, calls); assertEquals("Done", db.topics().get(id)!!.row.status)
         assertEquals(40, db.memory().eventLines(db.topics().get(id)!!.row.eventId!!).first().size)
     }

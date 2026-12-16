@@ -295,9 +295,12 @@ class TopicRulesRepository(
         edit {
             val g = get(topicId)
             requireTopic(g.row.status in setOf("Ended", "Summarizing", "Done", "Failed"), "请先结束专题再重新生成")
-            // 主动重新生成始终清空全部块与汇总；补缺走独立入口。
-            checkpoints.remove(topicId)
-            dao.update(g.row.copy(status = "Ended", revision = g.row.revision + 1, error = null))
+            val revision = g.row.revision + 1
+            dao.update(g.row.copy(status = "Ended", revision = revision, error = null))
+            // 留着各块结果，整理时再看有没有改动：改过的重做、没改的沿用，全没改则整场重来。补缺走独立入口。
+            val old = checkpoints.read(topicId)?.takeIf { it.format == 3 }
+            if (old == null) checkpoints.remove(topicId) else checkpoints.write(topicId, old.copy(source = "", revision = revision, redo = true, skipWaiting = false,
+                generationStartedAt = null, endedAt = now(), progress = TopicProgress(lastProgressAt = now())))
         }
         onEnded(topicId)
     }

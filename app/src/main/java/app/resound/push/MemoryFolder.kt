@@ -64,7 +64,7 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
             appendLine("#### ${field.label}")
             when (field.type) {
                 FieldType.Text, FieldType.Paragraph -> appendLine(v.text.orEmpty())
-                FieldType.Bullets -> v.items.forEach { appendLine("- $it") }
+                FieldType.Bullets -> v.grouped({ "\n##### $it" }) { "- ${v.items[it]}" }.forEach { appendLine(it) }
                 FieldType.Checklist -> v.items.forEachIndexed { i, text -> appendLine("- [${if (v.checked.getOrNull(i) == true) "x" else " "}] $text") }
                 FieldType.Quotes -> v.quotes.forEach { q -> appendLine("> ${time(q.at)} · ${q.speaker ?: "某人"}：${q.text.replace("\n", "\n> ")}") }
                 FieldType.Number -> appendLine("${v.number ?: ""} ${v.unit.orEmpty()}")

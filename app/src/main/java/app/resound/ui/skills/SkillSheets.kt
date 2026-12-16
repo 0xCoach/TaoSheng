@@ -95,21 +95,32 @@ fun SkillCardSheet(card: SkillCard, repo: SkillRepository, onDismiss: () -> Unit
 
 /** 列表类字段在编辑框里一行一项 */
 internal fun fieldText(type: app.resound.skills.FieldType, v: app.resound.skills.FieldValue?): String = when (type) {
-    app.resound.skills.FieldType.Bullets, app.resound.skills.FieldType.Tags, app.resound.skills.FieldType.Checklist -> v?.items.orEmpty().joinToString("\n")
+    app.resound.skills.FieldType.Bullets, app.resound.skills.FieldType.Tags, app.resound.skills.FieldType.Checklist ->
+        if (v != null && chaptered(v)) v.items.indices.groupBy { v.sections[it] }.entries.joinToString("\n\n") { (title, rows) -> "# $title\n" + rows.joinToString("\n") { v.items[it] } }
+        else v?.items.orEmpty().joinToString("\n")
     app.resound.skills.FieldType.Number -> v?.number?.let { n -> if (n % 1.0 == 0.0) n.toLong().toString() else n.toString() }.orEmpty()
     app.resound.skills.FieldType.Rating -> v?.rating?.toString().orEmpty()
     else -> v?.text.orEmpty()
 }
 
-/** 编辑框文字变回字段值；清单按原来的顺序沿用勾选状态，新加的未勾选 */
+private fun chaptered(v: app.resound.skills.FieldValue) = v.items.isNotEmpty() && v.sections.size == v.items.size
+
+/** 编辑框文字变回字段值；分了章的列表以“# ”开头的行是章节名，没改过的条目仍能点回原话；清单按原来的顺序沿用勾选状态，新加的未勾选 */
 internal fun fieldValue(type: app.resound.skills.FieldType, text: String, old: app.resound.skills.FieldValue?): app.resound.skills.FieldValue {
     val base = old ?: app.resound.skills.FieldValue()
     val lines = text.lines().map { it.trim().removePrefix("•").removePrefix("-").trim() }.filter { it.isNotEmpty() }
     return when (type) {
-        app.resound.skills.FieldType.Bullets, app.resound.skills.FieldType.Tags -> base.copy(items = lines)
+        app.resound.skills.FieldType.Bullets, app.resound.skills.FieldType.Tags -> {
+            val refs = base.items.zip(base.refs).toMap()
+            val rows = mutableListOf<String>(); val titles = mutableListOf<String>()
+            var title = ""
+            for (line in lines) if (chaptered(base) && line.startsWith("#")) title = line.trimStart('#').trim() else { rows += line; titles += title }
+            base.copy(items = rows, sections = if (chaptered(base)) titles else emptyList(), refs = if (refs.isEmpty()) emptyList() else rows.map { refs[it].orEmpty() })
+        }
         app.resound.skills.FieldType.Checklist -> {
             val was = base.items.zip(base.checked + List(maxOf(0, base.items.size - base.checked.size)) { false }).toMap()
-            base.copy(items = lines, checked = lines.map { was[it] ?: false })
+            val refs = base.items.zip(base.refs).toMap()
+            base.copy(items = lines, checked = lines.map { was[it] ?: false }, refs = if (refs.isEmpty()) emptyList() else lines.map { refs[it].orEmpty() })
         }
         app.resound.skills.FieldType.Number -> base.copy(number = text.trim().toDoubleOrNull())
         app.resound.skills.FieldType.Rating -> base.copy(rating = text.trim().toIntOrNull()?.coerceIn(1, 5))
@@ -139,7 +150,8 @@ internal fun EditCardSheet(card: SkillCard, original: suspend () -> SkillCard?,
                     }
                 }
                 else -> MultilineInput(texts[f.key].orEmpty(), when (f.type) {
-                    app.resound.skills.FieldType.Bullets, app.resound.skills.FieldType.Tags, app.resound.skills.FieldType.Checklist -> "一行一项"
+                    app.resound.skills.FieldType.Bullets, app.resound.skills.FieldType.Tags, app.resound.skills.FieldType.Checklist ->
+                        if (card.values[f.key]?.let(::chaptered) == true) "一行一项，# 开头的行是章节名" else "一行一项"
                     app.resound.skills.FieldType.Number -> "填数字"
                     else -> "可留空"
                 }, single = f.type == app.resound.skills.FieldType.Text || f.type == app.resound.skills.FieldType.Number) { texts[f.key] = it }

@@ -66,7 +66,8 @@ object SkillJson {
     fun values(values: Map<String, FieldValue>) = JSONObject().apply {
         values.forEach { (key, v) -> put(key, JSONObject().put("text", v.text ?: JSONObject.NULL).put("items", JSONArray(v.items))
             .put("checked", JSONArray(v.checked)).put("number", v.number ?: JSONObject.NULL).put("unit", v.unit ?: JSONObject.NULL)
-            .put("rating", v.rating ?: JSONObject.NULL).apply { if (v.sections.isNotEmpty()) put("sections", JSONArray(v.sections)) }.put("quotes", JSONArray(v.quotes.map { q -> JSONObject()
+            .put("rating", v.rating ?: JSONObject.NULL).apply { if (v.sections.isNotEmpty()) put("sections", JSONArray(v.sections))
+                if (v.refs.any { it.isNotEmpty() }) put("refs", JSONArray(v.refs.map { JSONArray(it) })) }.put("quotes", JSONArray(v.quotes.map { q -> JSONObject()
                 .put("lineId", q.lineId ?: JSONObject.NULL).put("speaker", q.speaker).put("at", q.at).put("text", q.text) }))) }
     }
     fun values(j: JSONObject): Map<String, FieldValue> = j.keys().asSequence().associateWith { key ->
@@ -77,7 +78,8 @@ object SkillJson {
                 CardQuote(if (q.isNull("lineId")) null else q.getLong("lineId"), q.nullString("speaker").orEmpty(), q.getLong("at"), text) },
             if (v.isNull("number")) null else v.getDouble("number"), v.nullString("unit"),
             v.optJSONArray("checked").elements().map { it == true }, if (v.isNull("rating")) null else v.getInt("rating"),
-            v.optJSONArray("sections").elements().mapNotNull { it as? String })
+            v.optJSONArray("sections").elements().mapNotNull { it as? String },
+            v.optJSONArray("refs").elements().map { row -> (row as? JSONArray).elements().mapNotNull { (it as? Number)?.toLong() } })
     }
 }
 internal fun JSONArray?.elements(): List<Any> = if (this == null) emptyList() else (0 until length()).map { get(it) }

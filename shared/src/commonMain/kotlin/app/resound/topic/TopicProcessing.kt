@@ -16,6 +16,7 @@ import app.resound.topic.core.TopicBlockNote
     val blocks: Map<Int, TopicBlockCache> = emptyMap(),
     val summaryKey: String = "", val summary: String? = null,
     val summaryEntries: Map<String, String> = emptyMap(),
+    /** 用户点了“重新整理”，下一轮据此决定沿用哪些块。 */ val redo: Boolean = false,
     val skipWaiting: Boolean = false, val completedSegments: Set<Long> = emptySet(),
     val endedAt: Long? = null, val generationStartedAt: Long? = null)
 @Serializable data class TopicProgress(val phase: String = "", val completed: Int = 0, val total: Int = 0,

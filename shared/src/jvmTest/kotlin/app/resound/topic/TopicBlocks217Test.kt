@@ -27,13 +27,12 @@ class TopicBlocks217Test {
         val store = MemoryTopicCheckpoints()
         val calls = mutableListOf<Pair<String, String>>()
         var failure: (String, String) -> Boolean = { _, _ -> false }
-        var replySummary = "决定提交报告"
+        var replyText: (String) -> String = { "提交报告" }
         var beforeReply: suspend () -> Unit = {}
         val generator = TopicBlockGenerator({ "提取 events items" }, { error("普通专题无卡模板") }, { s, u ->
             calls += s to u; beforeReply()
             if (failure(s, u)) throw IllegalStateException("模拟短暂失败")
-            if (s == TopicBlockGenerator.NORMAL_SUMMARY) "{\"summary\":\"全文纪要\"}"
-            else """{"events":[{"from":1,"to":5,"title":"讨论","summary":"$replySummary","points":["提交报告"]}],"items":[]}"""
+            if (NotesReplies.isOutline(s)) NotesReplies.outline(u) else NotesReplies.extract(text = replyText(u))
         }, { emptyList() }, { time }, { TimeZone.UTC }, "涛声")
         fun processor() = TopicBlockProcessor(1, store, generator, { it },
             { TopicFailure(TopicFailureKind.Temporary, "模拟失败") }, {}, { time }, { (it / 60_000).toString() })
@@ -51,16 +50,16 @@ class TopicBlocks217Test {
         assertEquals(blocks, TopicBlocks.timeline(g, 99 * minute))
     }
     @Test fun cacheFreezesTodosMiddleEditOnlyRebuildsOneBlockTailEditRebuildsNext() = runBlocking {
-        val f = Fixture(); val g = group(); val lines = speech()
+        val f = Fixture(); val g = group(); val lines = speech(); f.replyText = { "笔记${it.hashCode()}" }
         f.run(g, lines); assertEquals(4, f.calls.size)
         f.todo = "在别处已勾掉"; f.run(g, lines); assertEquals(4, f.calls.size)
-        val middle = lines.map { if (it.id == 2L) it.copy(speakerName = "我") else it }
+        val middle = lines.map { if (it.id == 2L) it.copy(text = "改过") else it }
         f.run(g, middle); assertEquals(6, f.calls.size)
         assertEquals("在别处已勾掉", f.store.read(1)!!.blocks[0]!!.todoContext)
-        val tail = middle.map { if (it.id == 5L) it.copy(speakerName = "同事") else it }
+        val tail = middle.map { if (it.id == 5L) it.copy(text = "也改过") else it }
         f.run(g, tail); assertEquals(9, f.calls.size)
         assertEquals(3, f.store.read(1)!!.blocks.size)
-        assertTrue(f.calls.last { it.first != TopicBlockGenerator.NORMAL_SUMMARY }.second.contains("前情（仅供理解，不要提取"))
+        assertTrue(f.calls.last { !NotesReplies.isOutline(it.first) }.second.startsWith("前情："))
     }
     @Test fun readinessRequiresClosedBlockAndTranscriptionButVoiceWaitIsBounded() {
         val b = TopicBlocks.timeline(group(), 30 * minute).first()
@@ -82,7 +81,7 @@ class TopicBlocks217Test {
         f.run(group(end = 25 * minute), lines); assertEquals(4, f.calls.size)
     }
     @Test fun failedBlockDoesNotBlockSummaryAndRetryReusesSuccessfulRequests() = runBlocking {
-        val f = Fixture(); f.failure = { s, u -> s != TopicBlockGenerator.NORMAL_SUMMARY && u.contains("[1] 00:10") }
+        val f = Fixture(); f.failure = { s, u -> !NotesReplies.isOutline(s) && u.contains("[1] 00:10") }
         val result = f.run(group(), speech())
         assertEquals(1, f.store.read(1)!!.progress.blocksFailed)
         assertTrue(result.summary!!.text.contains("10–20 这段没整理"))
@@ -112,17 +111,22 @@ class TopicBlocks217Test {
         assertTrue(f.store.read(1)!!.progress.waitingNetwork); assertTrue(f.calls.isEmpty())
         f.run(group(), speech()); assertEquals(4, f.calls.size)
     }
-    @Test fun summaryUsesOneRequestOrSixWayFanInWithoutRawSpeech() = runBlocking {
-        val f = Fixture()
-        fun result(size: Int) = TopicBlockResult(events = listOf(app.resound.digest.core.DigestPrompt.ParsedEvent(
-            emptyList(), 0, 1, "其他", "主题", "摘".repeat(size), emptyList(), emptyList(), null, null, null, false)))
-        suspend fun summarize(results: List<TopicBlockResult>) {
-            val session = TopicProcessingSession(99, "source", MemoryTopicCheckpoints(), { it }, { TopicFailure(TopicFailureKind.Permanent, "失败") }, {})
-            session.begin(); f.generator.summarize(group(), results, "", session)
-        }
-        summarize(List(12) { result(100) }); assertEquals(1, f.calls.size)
-        f.calls.clear(); summarize(List(12) { i -> result(1100 + i) }); assertEquals(3, f.calls.size)
-        assertTrue(f.calls.all { it.first == TopicBlockGenerator.NORMAL_SUMMARY && !it.second.contains("块0 句") })
+    @Test fun wholeTopicIsArrangedInOneRequestFromNotesOnly() = runBlocking {
+        val f = Fixture(); val run = f.run(group(), speech())
+        assertEquals(4, f.calls.size)
+        val outline = f.calls.last()
+        assertTrue(NotesReplies.isOutline(outline.first)); assertFalse(outline.second.contains("块0 句"))
+        assertEquals("总述", run.summary!!.text); assertEquals("周会", run.event(group()) { 0 }.title)
+    }
+    /** 点“重新整理”：改过一句只重做那一块（和整场目录）；什么都没改说明对结果不满意，整场重来。 */
+    @Test fun regenerateRedoesOnlyChangedBlocksOrEverythingWhenNothingChanged() = runBlocking {
+        val f = Fixture(); val lines = speech(); f.run(group(), lines)
+        suspend fun redo() = f.store.write(1, f.store.read(1)!!.copy(redo = true))
+        f.replyText = { u -> if (u.contains("改过")) "改过的内容" else "提交报告" }
+        redo(); f.run(group(), lines.map { if (it.id == 7L) it.copy(text = "改过") else it })
+        assertEquals(6, f.calls.size); assertFalse(f.store.read(1)!!.redo)
+        redo(); f.run(group(), lines.map { if (it.id == 7L) it.copy(text = "改过") else it })
+        assertEquals(10, f.calls.size)
     }
     @Test fun cancellationKeepsValidatedRequestsAndOldCheckpointIsIgnored() = runBlocking {
         val f = Fixture()

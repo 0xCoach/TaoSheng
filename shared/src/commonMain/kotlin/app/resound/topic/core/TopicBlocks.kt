@@ -24,11 +24,10 @@ data class TopicBlock(val index: Int, val ranges: List<TopicBlockRange>, val clo
 @Serializable data class TopicBlockResult(
     val events: List<app.resound.digest.core.DigestPrompt.ParsedEvent> = emptyList(),
     val items: List<app.resound.digest.core.DigestPrompt.ParsedItem> = emptyList(),
-    val cards: List<app.resound.skills.core.SkillCardData> = emptyList(),
     val organized: List<String> = emptyList(), val verbatim: List<String> = emptyList(),
-    val lineIds: List<Long> = emptyList(),
+    val lineIds: List<Long> = emptyList(), val extract: TopicExtract? = null,
 ) {
-    val notes get() = (cards.map { it.summary } + organized + events.map { it.summary }).filter { it.isNotBlank() }.distinct().joinToString("\n")
+    val notes get() = extract?.notes ?: (organized + events.map { it.summary }).filter { it.isNotBlank() }.distinct().joinToString("\n")
 }
 data class TopicBlockSegment(val id: Long, val startAt: Long, val endAt: Long, val status: String, val voiceprintPending: Int = 0)
 data class TopicBlockReadiness(val transcribeIds: Set<Long>, val voiceprint: Int, val recording: Boolean, val ready: Boolean, val voiceprintIds: Set<Long> = emptySet()) {
@@ -45,7 +44,7 @@ object TopicBlocks {
     const val VOICEPRINT_WAIT = 5 * 60_000L
     const val STALL = 30 * 60_000L
     const val SUMMARY_CHARS = 12_000
-    const val PROMPT_VERSION = "topic-blocks-217-v1"
+    const val PROMPT_VERSION = "topic-notes-v1"
     val terminal = setOf("Done", "Empty", "SkippedEnv", "SkippedPlayback")
     fun active(status: String) = status in setOf("Running", "Paused")
     fun timeline(g: TopicGroup, now: Long): List<TopicBlock> {

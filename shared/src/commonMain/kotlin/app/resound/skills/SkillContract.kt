@@ -156,12 +156,17 @@ data class FieldValue(
     val rating: Int? = null,
     /** 列表每条所属的时间段（如“14:00–14:30”），与 items 一一对应；专题纪要按它分段折叠，其他卡片为空。 */
     val sections: List<String> = emptyList(),
+    /** 每条依据的原话（transcript_lines.id），与 items 一一对应；专题笔记用它点回原话，其他卡片为空。 */
+    val refs: List<List<Long>> = emptyList(),
 ) {
     /** 有两段以上、且与条目一一对应时才分段显示；条目被编辑过对不上就照常平铺。 */
     fun sectioned(): List<Pair<String, List<Int>>>? {
         if (sections.size != items.size || sections.distinct().size < 2) return null
         return items.indices.groupBy { sections[it] }.toList()
     }
+    /** 导出、推送、复制共用的逐行文字：分了章节就在每章前加一行标题。 */
+    fun grouped(heading: (String) -> String, line: (Int) -> String): List<String> =
+        sectioned()?.flatMap { (title, rows) -> listOf(heading(title)) + rows.map(line) } ?: items.indices.map(line)
 }
 
 data class CardQuote(

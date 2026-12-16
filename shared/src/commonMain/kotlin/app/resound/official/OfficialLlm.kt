@@ -135,6 +135,7 @@ class OfficialLlm(
         trace?.content(reply.content)
         progress?.update(message?.string("reasoning_content")?.length ?: 0, reply.content.length)
         if (reason == "length") throw NetLlmException(NetLlmError.Truncated, usage = reply, truncated = true)
+        app.resound.net.NetLlmClient.checkRefused(reason, reply.content, reply)
         if (content == null) throw NetLlmException(NetLlmError.Format, usage = reply)
         return reply
     }

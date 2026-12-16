@@ -82,6 +82,7 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
                                     }
                                     progress?.update(thinking, content.length); trace?.content(content)
                                     if (reason == "length") throw truncated(usage)
+                                    NetLlmClient.checkRefused(reason, content, usage)
                                     if (message == null || message.isNull("content")) throw NetLlmException(NetLlmError.Format, usage = usage)
                                     usage?.copy(content = content) ?: NetReply(content, 0, 0)
                                 }
@@ -245,6 +246,7 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
                 withTimeoutOrNull(SSE_TAIL_MS) { while (!done && readChunk()) { /* 读尾部事件 */ } }
             }
             if (finish == "length") throw truncated(tokens)
+            NetLlmClient.checkRefused(finish, text.toString(), tokens)
             if (!done && finish == null) throw NetLlmException(NetLlmError.Network, detail = "模型响应中断，稍后重试", usage = tokens)
             // 各家结束标记不统一（stop/eos/end_turn…），除截断外交给后面的 JSON 校验判断内容是否完整。
             return tokens?.copy(content = text.toString()) ?: NetReply(text.toString(), 0, 0)

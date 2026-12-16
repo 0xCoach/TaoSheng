@@ -59,11 +59,10 @@ class TopicTitle227Test {
         } }
         val store = MemoryTopicCheckpoints()
         val generator = TopicBlockGenerator({ "提取 events items" }, { error("普通专题无卡模板") }, { s, u ->
-            if (s == TopicBlockGenerator.NORMAL_SUMMARY) "{\"summary\":\"全文纪要\"}"
+            if (NotesReplies.isOutline(s)) NotesReplies.outline(u)
             // 第一块失败：暂定标题应取第一块“整理好的”，也就是第二块
-            else if (u.contains("块0 句0")) throw IllegalStateException("模拟失败")
-            else if (u.contains("块1 句0")) """{"events":[{"from":1,"to":2,"title":"  ","summary":"空标题","points":[]},{"from":3,"to":5,"title":"预算讨论","summary":"s","points":[]}],"items":[]}"""
-            else """{"events":[{"from":1,"to":5,"title":"排期","summary":"s","points":[]}],"items":[]}"""
+            else if (u.contains("[1] 00:00")) throw IllegalStateException("模拟失败")
+            else NotesReplies.extract(if (u.contains("[1] 00:10")) "预算讨论" else "排期")
         }, { emptyList() }, { 30 * minute }, { TimeZone.UTC }, "涛声")
         TopicBlockProcessor(1, store, generator, { it }, { TopicFailure(TopicFailureKind.Permanent, "模拟失败") }, {}, { 30 * minute },
             { (it / 60_000).toString() }).run(g, lines, emptyList(), { false }, true, { "" })

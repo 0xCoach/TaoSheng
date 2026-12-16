@@ -669,7 +669,7 @@ class VoiceprintRepositoryTest {
         repository.clearSampleAudio().getOrThrow()
         val wav = requireNotNull(repository.questionAudio(result.first().lineId))
         assertEquals(44L + 3000 * 32, wav.length())
-        assertNull(repository.questionAudio(group.last().id))
+        assertNotNull("答过的句子回头还能重听", repository.questionAudio(group.last().id))
         repository.withPrivacyDeletion { Unit }
         assertFalse(wav.exists())
     }
@@ -726,5 +726,44 @@ class VoiceprintRepositoryTest {
         assertEquals("合成改写", slow.questions().single().text)
         assertEquals(2, reads)
         assertTrue(db.voiceprint().lines(s.id).all { !it.speakerManual && it.speakerName == null })
+    }
+
+    /** 快速确认是连着点的：前一句还在取声音，后一句已经答完，两句都要留下 */
+    @Test fun rapidNotMeAnswersKeepEveryReference() = runBlocking {
+        val (first, a) = segment(seconds = 6)
+        val (second, b) = segment(start = 20_000, seconds = 6)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        repository = LocalVoiceprintRepository(db, scope, { file ->
+            if (file.path == first.path) { entered.complete(Unit); release.await() }
+            audio.getValue(file.path)
+        }, { SpeakerEmbedding { vector(1) } }, { scheduled.trySend(Unit) }, { clock }, sampleAudioStore = sampleStore)
+        repository.markNotMe(a.first().id)
+        try {
+            withTimeout(3000) { entered.await() }
+            action { repository.markNotMe(b.first().id) }
+        } finally { release.complete(Unit) }
+        withTimeout(3000) { scheduled.receive() }
+        assertEquals(setOf(first.id, second.id), db.voiceprint().recentOthers("manual", null, 12).map { it.segmentId }.toSet())
+    }
+
+    /** 上一句的回答在挑句子、取声音期间存进来，不能让下一句变成“没有了”或放不出来 */
+    @Test fun answeringDuringQuestionWorkDoesNotDropIt() = runBlocking {
+        val (asked, lines) = segment(start = clock - 20_000, seconds = 6)
+        val (_, earlier) = segment(start = clock - 60_000, seconds = 6)
+        var entered = CompletableDeferred<Unit>()
+        var release = CompletableDeferred<Unit>()
+        repository = LocalVoiceprintRepository(db, scope, { file ->
+            if (file.path == asked.path) { entered.complete(Unit); release.await() }
+            audio.getValue(file.path)
+        }, { SpeakerEmbedding { vector(0) } }, { scheduled.trySend(Unit) }, { clock }, sampleAudioStore = sampleStore)
+        val picking = async(Dispatchers.IO) { repository.questions() }
+        try { withTimeout(3000) { entered.await() }; action { repository.markMe(earlier.first().id) } } finally { release.complete(Unit) }
+        assertEquals(asked.id, db.voiceprint().line(picking.await().single().lineId)!!.segmentId)
+
+        entered = CompletableDeferred(); release = CompletableDeferred()
+        val playing = async(Dispatchers.IO) { repository.questionAudio(lines.first().id) }
+        try { withTimeout(3000) { entered.await() }; action { repository.markMe(earlier.last().id) } } finally { release.complete(Unit) }
+        assertNotNull(playing.await())
     }
 }

@@ -161,7 +161,7 @@ class LocalVoiceprintRepository(
 
     override suspend fun questions(limit: Int): List<VoiceprintQuestion> = withContext(Dispatchers.IO) {
         if (limit <= 0) return@withContext emptyList()
-        val expected = gate.withLock { revision }
+        actions.withLock { } // 上一轮刚点的回答先落库，免得又问同一句
         val rows = dao.observePersonSamples(0).first()
         val trusted = WindowedVoiceprint.trusted(rows.map { it.sample })
         val covered = trustedDates(rows, trusted)
@@ -184,16 +184,14 @@ class LocalVoiceprintRepository(
                 val lines = dao.lines(row.segmentId)
                 val line = lines.find { it.id == row.id && it.startAt == row.startAt && it.endAt == row.endAt } ?: continue
                 if (segment.path != row.path || !eligible(line)) continue
-                gate.withLock {
-                    if (expected != revision) return@withContext emptyList()
-                    pin(segment.id)
-                }
+                // 期间标注别的句子、后台识别都会改版本号，不影响这一句；版本只用来挡住重置后的旧缓存。
+                val expected = gate.withLock { pin(segment.id); revision }
                 try {
                     if (!File(row.path).isFile) continue
                     attempts++
                     val windows = WindowedVoiceprint.windows(segment.startAt, segment.endAt, listOf(line))
                     val result = extractor.extract(segment, lines, windows)
-                    if (!saveFeatures(segment, lines, expected, result.additions)) continue
+                    saveFeatures(segment, lines, expected, result.additions)
                     val templates = trusted.filter { it.segmentId != segment.id }.map { VoiceprintMath.decode(it.vector) }
                     choice.measured(line, result.observations, templates)?.let(measured::add)
                 } catch (e: CancellationException) { throw e }
@@ -210,7 +208,7 @@ class LocalVoiceprintRepository(
                 line.endAt == choice.row.endAt && File(choice.row.path).isFile && eligible(line)) selected += question
             if (selected.size == limit) break
         }
-        gate.withLock { if (revision == expected) selected else emptyList() }
+        selected
     }
 
     private suspend fun eligible(line: TranscriptLineEntity) =
@@ -218,11 +216,11 @@ class LocalVoiceprintRepository(
 
     override suspend fun questionAudio(lineId: Long): File? = withContext(Dispatchers.IO) {
         playback.withLock {
-            val expected = gate.withLock { revision }
             val line = dao.line(lineId) ?: return@withLock null
             val until = now()
-            if (line.startAt !in (until - VoiceQuestions.RANGE)..until || !eligible(line)) return@withLock null
+            if (line.startAt !in (until - VoiceQuestions.RANGE)..until || line.voiceInputJson != null) return@withLock null
             val segment = db.transcribe().findSegment(line.segmentId) ?: return@withLock null
+            if (segment.sourceId == "voice-input") return@withLock null
             val file = File(segment.path)
             withAudioReading(listOf(segment.id)) {
                 if (!file.isFile) return@withAudioReading null
@@ -232,13 +230,15 @@ class LocalVoiceprintRepository(
                     // 回放保留句内停顿，严格截在所选句的起止时间。
                     val from = ((line.startAt - segment.startAt) * 16).coerceIn(0, pcm.size.toLong()).toInt()
                     val to = ((line.endAt - segment.startAt) * 16).coerceIn(from.toLong(), pcm.size.toLong()).toInt()
-                    if (to <= from || !file.isFile || !eligible(line)) return@withAudioReading null
+                    if (to <= from || !file.isFile) return@withAudioReading null
                     val clip = pcm.copyOfRange(from, to)
                     sampleAudioStore.question(clip) { publish ->
                         gate.withLock {
                             ensureActive()
-                            if (expected != revision || !segment.sameAudio(db.transcribe().findSegment(segment.id)) ||
-                                !listOf(line).sameSpeech(listOfNotNull(dao.line(lineId)))) null
+                            // 只看录音和原话还在不在：上一句的回答正在存、回头重听答过的句子，都要能放。
+                            val now = dao.line(lineId)
+                            if (!segment.sameAudio(db.transcribe().findSegment(segment.id)) || now == null ||
+                                now.segmentId != line.segmentId || now.startAt != line.startAt || now.endAt != line.endAt || now.text != line.text) null
                             else publish()
                         }
                     }
@@ -351,7 +351,7 @@ class LocalVoiceprintRepository(
         }
     }
     private data class Group(
-        val segment: SegmentEntity, val key: String, val all: List<TranscriptLineEntity>, val revision: Long,
+        val segment: SegmentEntity, val key: String, val all: List<TranscriptLineEntity>,
     ) {
         val lines = all.filter { VoiceprintAudio.groupKey(it) == key }
     }
@@ -360,7 +360,7 @@ class LocalVoiceprintRepository(
         require(line.voiceInputJson == null) { "语音输入的身份固定为我，不参与声纹" }
         val segment = db.transcribe().segment(line.segmentId)
         require(segment.sourceId != "voice-input")
-        val group = Group(segment, VoiceprintAudio.groupKey(line), dao.lines(segment.id), revision)
+        val group = Group(segment, VoiceprintAudio.groupKey(line), dao.lines(segment.id))
         require(line in group.lines)
         return group
     }
@@ -437,8 +437,7 @@ class LocalVoiceprintRepository(
             val vector = feature?.vector
             val retained = retainedIds()
             gate.withLock {
-                // 转写若被替换，不能将旧向量写给新句子。
-                require(group.revision == revision)
+                // 转写若被替换，不能将旧向量写给新句子。只核对本段，别处的删除不影响这次标注。
                 db.writeTransaction {
                     require(current(group.segment, group.all))
                     dao.removeOther(group.segment.id, group.key)
@@ -490,7 +489,8 @@ class LocalVoiceprintRepository(
             invalidateRetained(retained)
             dao.lines(segment.id)
         }
-        val corrected = group.copy(all = correctedLines, revision = ++revision)
+        val corrected = group.copy(all = correctedLines)
+        revision++
         if (running != null) {
             running.correction = corrected
             return@withLock null
@@ -519,7 +519,7 @@ class LocalVoiceprintRepository(
         val line = group.lines.first { it.startAt < pick.observation.window.end && it.endAt > pick.observation.window.start }
         actions.withLock {
             gate.withLock {
-                if (revision != group.revision) return
+                // 连续点几句“不是我”时，后一句不能挤掉前一句：只核对本段原话、身份和排除记录。
                 val saved = db.writeTransaction {
                     if (!current(group.segment, group.all) || group.key !in dao.exclusions(group.segment.id))
                         return@writeTransaction false

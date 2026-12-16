@@ -217,6 +217,80 @@ class IncrementalPush288Test {
         assertTrue(newLine in receiver.files.getValue(path))
     }
 
+    private fun Fixture.save(subscription: PushSubscription) {
+        channel = channel.copy(subscription = subscription)
+        runtime.configure(channel, true)
+    }
+
+    /** #111：自动的首批之后改成“只手动推”，余下的等用户点了才写 */
+    @Test fun switchingToManualStopsTheAutomaticContinuation() = scenario(PushKind.LocalFolder, linesOnChange) {
+        val started = clock
+        firstLinesPush(days = 21)
+        clock += 10_000
+        save(linesOnChange.copy(linesTiming = PushTiming.Manual, fullCheckAt = null))
+        assertNull(runtime.nextPush(channel))
+
+        clock = started + 30_000
+        assertFalse(buildRuntime().scheduled(channel.id))
+        // 旧任务没取消掉、直接执行也一样不写
+        buildRuntime().run(channel.id, manual = false).getOrThrow()
+        assertEquals(20, receiver.files.size)
+
+        push(manual = true)
+        assertEquals(22, receiver.files.size)
+        assertNull(runtime.nextPush(channel))
+    }
+
+    /** 用户点过“现在推一次”的，后台接着写完 */
+    @Test fun manualPushStillFinishesInTheBackground() = scenario(PushKind.LocalFolder,
+        linesOnChange.copy(linesTiming = PushTiming.Manual, fullCheckAt = null)) {
+        repeat(21) { line(it + 1L, today.minusDays(it.toLong()), "历史原话 $it") }
+        runtime.configure(channel, true)
+        assertNull(runtime.nextPush(channel))
+        push(manual = true)
+        assertEquals(20, receiver.files.size)
+        runtime.configure(channel, true)
+        clock += 30_000
+        assertFalse(buildRuntime().scheduled(channel.id))
+        assertEquals(22, receiver.files.size)
+    }
+
+    /** 同一批里只把原话改成手动：事件照常自动推完，原话停下 */
+    @Test fun onlyTheManualContentLeavesTheBatch() = scenario(PushKind.LocalFolder, timed.copy(layout = FolderLayout.ByDay,
+        recordsTiming = PushTiming.OnChange(5), linesTiming = PushTiming.OnChange(5))) {
+        val started = clock
+        repeat(21) { event(it + 1L, today.minusDays(it.toLong())); line(it + 1L, today.minusDays(it.toLong()), "历史原话 $it") }
+        runtime.configure(channel, true)
+        assertFalse(runtime.scheduled(channel.id))
+        val lines = receiver.files.keys.filter { it.startsWith("transcripts/") }.toSet()
+        clock += 10_000
+        save(channel.subscription.copy(linesTiming = PushTiming.Manual))
+        assertEquals(setOf(PushContent.Records), runtime.nextPush(channel)!!.contents)
+        clock = started + 30_000
+        repeat(4) { if (runtime.nextPush(channel) != null) { assertFalse(runtime.scheduled(channel.id)); clock += 30_000 } }
+        assertEquals(lines, receiver.files.keys.filter { it.startsWith("transcripts/") }.toSet())
+        repeat(21) { assertTrue(MemoryFolder.dailyPath(today.minusDays(it.toLong())) in receiver.files) }
+    }
+
+    /** 邮件发到一半失败后改成手动：自动重试停下，下次手动只补没发过的日期 */
+    @Test fun manualPushAfterAStoppedMailBatchDoesNotRepeatSentDays() = scenario(PushKind.Email, timed.copy(
+        recordsTiming = PushTiming.OnChange(5), lines = LinesMode.Off)) {
+        val yesterday = today.minusDays(1)
+        event(1, yesterday)
+        event(2, today)
+        runtime.configure(channel, true)
+        receiver.failDate = today
+        assertTrue(runtime.scheduled(channel.id))
+        assertEquals(listOf("$yesterday"), receiver.sent.map { it.memory!!.getString("date") })
+        receiver.failDate = null
+        save(channel.subscription.copy(recordsTiming = PushTiming.Manual))
+        clock += 60_000
+        buildRuntime().run(channel.id, manual = false).getOrThrow()
+        assertEquals(1, receiver.sent.size)
+        push(manual = true)
+        assertEquals(listOf("$yesterday", "$today"), receiver.sent.map { it.memory!!.getString("date") })
+    }
+
     @Test fun yesterdayIsFinalAcrossRestartsAndNewDaysForEveryDocumentTransport() {
         for (kind in timedKinds) scenario(kind, timed.copy(
             recordsTiming = PushTiming.Yesterday(22 * 60), linesTiming = PushTiming.Yesterday(22 * 60),

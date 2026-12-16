@@ -221,7 +221,7 @@ internal class SubscriptionRuntime(
         prefs.edit().remove(messageBaselineKey(id)).commit()
         change(id) {
             it.remove("batchAt"); it.remove("summaryBatch"); it.remove("changeAt"); it.remove("lastPushAt")
-            it.remove("timedBatch"); it.remove(EXTRA_BATCH_AT); it.remove("extraBatchContents")
+            it.remove("timedBatch"); it.remove("batchManual"); it.remove(EXTRA_BATCH_AT); it.remove("extraBatchContents")
             it.remove("sleepFromDate"); it.remove("folderRetryAt")
             additionalDeadlines.forEach(it::remove)
             additionalRecords.forEach { content -> it.remove(SubscriptionPlan.lastKey(content)) }
@@ -249,9 +249,31 @@ internal class SubscriptionRuntime(
         else if (current > 0) put(key, SubscriptionPlan.onChangeAt(timing, started, current))
     }
 
+    /**
+     * 分批续传沿用首批选好的内容，其间设置可能改过。内容已关闭、或自动发起的一批里有内容改成“只手动推”时，
+     * 这一批不能照旧续传，要按当前设置重选（#111）。用户点“现在推一次”发起的照常推完。
+     */
+    private fun outdated(s: PushSubscription, contents: List<PushContent>, manual: Boolean): Boolean {
+        val enabled = SubscriptionRules.contents(s)
+        return contents.any { it !in enabled || !manual && SubscriptionRules.timing(s, it) == PushTiming.Manual }
+    }
+    /** 升级前留下的包没有 manual 标记，分不清由谁发起，按手动照常推完 */
+    private fun outdated(s: PushSubscription, pending: JSONObject) = !pending.optBoolean("completed") &&
+        outdated(s, pending.optJSONArray("selected")?.strings().orEmpty().map(PushContent::valueOf), pending.optBoolean("manual", true))
+
+    /** 自动发起的旧批次不再适用时连续传时间一起撤掉；仍要自动推的内容由 configure 重新排期 */
+    private fun JSONObject.dropOutdatedBatches(s: PushSubscription) {
+        fun stale(key: String) = optJSONArray(key)?.let { outdated(s, it.strings().map(PushContent::valueOf), manual = false) } == true
+        if (optBoolean("timedBatch") && !optBoolean("batchManual", true) && stale("batchContents"))
+            listOf("batchAt", "timedBatch", "batchContents", "batchManual").forEach(::remove)
+        if (has(EXTRA_BATCH_AT) && !optBoolean("extraRetryManual") && stale("extraBatchContents"))
+            listOf(EXTRA_BATCH_AT, "extraBatchContents", "extraRetryManual").forEach(::remove)
+    }
+
     fun configure(channel: PushChannel, fresh: Boolean) {
         if (fresh) queued.remove(channel.id)
         change(channel.id) { j ->
+            if (fresh) j.dropOutdatedBatches(channel.subscription)
             if (fresh) { j.remove("summaryBatch"); j.remove("summaryContents") }
             j.applyTimes(SubscriptionPlan.configure(channel.subscription, fresh, j.times(), NowMillis(now)) { zone().id })
             val at = now()
@@ -379,7 +401,7 @@ internal class SubscriptionRuntime(
             val indexed = publicationChanges != null && File(directory, "${channel.id}.receipts").exists()
             val state = PushSyncState(file, indexed, partial = indexed)
             val selection = TimedSelection.select(s, JSONObject(), at, zone, manual = true)
-            val pending = state.json.optJSONObject("timedPending")?.takeUnless { it.optBoolean("completed") }
+            val pending = state.json.optJSONObject("timedPending")?.takeUnless { it.optBoolean("completed") || outdated(s, it) }
             val packet = if (pending == null) prepareTimed(channel.copy(subscription = s), state, selection, at, zone,
                 manual = true, rebuild = false, resume = false) else TimedPacket(pending)
             state.loadPaths(packet.deletePaths.strings() + "README.md")
@@ -944,21 +966,41 @@ internal class SubscriptionRuntime(
             due = meta(id)
         }
         var pending = state.json.optJSONObject("timedPending")
+        // 手动发起的一批因内容关闭而重选时，其余内容仍算手动，接着推完
+        var byUser = manual
+        var rebuilding = rebuild
+        if (pending != null && outdated(s, pending)) {
+            byUser = manual || pending.optBoolean("manual", true)
+            rebuilding = rebuild || pending.optBoolean("rebuild")
+            // 消息发出去就收不回：已经发完的日期先记下，重选时不再发一遍。文件靠路径回执去重。
+            if (channel.kind !in folderKinds) {
+                val old = TimedPacket(pending)
+                for ((key, row) in old.days.entries().toList()) if (!old.messages.has(key)) state.timedDays.put(key, row)
+            }
+            state.json.remove("timedPending")
+            state.save()
+            change(id) { it.remove("batchAt"); it.remove("timedBatch"); it.remove("batchContents"); it.remove("batchManual") }
+            due = meta(id)
+            pending = null
+        }
         val resumed = pending != null
         if (pending == null) {
-            val selection = TimedSelection.select(s, due, started, localZone, manual)
+            val selection = TimedSelection.select(s, due, started, localZone, byUser)
             if (selection.contents.isEmpty()) {
-                change(id) { it.remove("batchAt"); it.remove("timedBatch"); it.remove("batchContents") }
+                change(id) { it.remove("batchAt"); it.remove("timedBatch"); it.remove("batchContents"); it.remove("batchManual") }
                 return (if (reminderCount > 0) "推了 $reminderCount 条提醒" else "没有待推送的内容") to false
             }
             if (!state.json.has("since")) state.since(s, day(started, localZone))
-            pending = prepareTimed(channel, state, selection, started, localZone, manual, rebuild, resume = true).json
-            pending.put("selected", JSONArray(selection.contents.keys.map { it.name }))
+            pending = prepareTimed(channel, state, selection, started, localZone, byUser, rebuilding, resume = true).json
+            pending.put("selected", JSONArray(selection.contents.keys.map { it.name })).put("manual", byUser)
             state.json.put("timedPending", pending)
             state.save()
         }
+        // 自动的一批由“现在推一次”接手后也算手动
+        if (manual) pending.put("manual", true)
         val packet = TimedPacket(pending)
         val at = pending.getLong("started")
+        change(id) { it.put("batchManual", pending.optBoolean("manual", true)) }
         if (!due.optBoolean("timedBatch")) change(id) {
             it.put("batchAt", started).put("timedBatch", true).put("batchContents", packet.contents)
         }
@@ -973,7 +1015,7 @@ internal class SubscriptionRuntime(
         val originalDue = pending.getJSONObject("due")
         val selected = pending.getJSONArray("selected").strings().map(PushContent::valueOf)
         change(id) { j ->
-            j.remove("batchAt"); j.remove("timedBatch"); j.remove("batchContents")
+            j.remove("batchAt"); j.remove("timedBatch"); j.remove("batchContents"); j.remove("batchManual")
             for (content in SubscriptionPlan.timedContents.intersect(selected.toSet())) {
                 val t = SubscriptionRules.timing(s, content) ?: continue
                 when (t) {

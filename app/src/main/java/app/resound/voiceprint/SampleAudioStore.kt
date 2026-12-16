@@ -71,6 +71,31 @@ class SampleAudioStore(private val dir: File?) {
         return clip
     }
 
+    /** 快速确认只回放仍存在的原话，不受历史样本回退开关影响。 */
+    internal suspend fun question(pcm: ShortArray, commit: suspend (() -> File) -> File?): File? {
+        val root = dir ?: return null
+        check(root.isDirectory || root.mkdirs())
+        val file = root.resolve(QuestionClip)
+        val staging = root.resolve("$QuestionClip.tmp")
+        try {
+            writeWav(staging, pcm)
+            return commit {
+                synchronized(this) {
+                    val previous = file.length()
+                    check(staging.renameTo(file))
+                    publishStorage(file.length() - previous)
+                    file
+                }
+            }
+        } finally { staging.delete() }
+    }
+
+    @Synchronized internal fun discardQuestion() {
+        val file = dir?.resolve(QuestionClip) ?: return
+        val previous = file.length()
+        if (file.delete()) publishStorage(-previous)
+    }
+
     /** 恢复或清空后，历史样本只允许播放后续录入时留下的副本。 */
     @Synchronized fun clear() {
         val root = dir ?: return
@@ -85,6 +110,7 @@ class SampleAudioStore(private val dir: File?) {
 
     companion object {
         private const val FallbackMarker = "no-fallback"
+        private const val QuestionClip = "question.tmp.wav"
         private const val TempClipName = "playback.tmp.wav"
         private val SampleName = Regex("local-[0-9]+")
 

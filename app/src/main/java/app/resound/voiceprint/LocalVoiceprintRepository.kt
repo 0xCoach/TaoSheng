@@ -156,6 +156,95 @@ class LocalVoiceprintRepository(
         }
     }
 
+    override suspend fun questions(limit: Int): List<VoiceprintQuestion> = withContext(Dispatchers.IO) {
+        if (limit <= 0) return@withContext emptyList()
+        val expected = gate.withLock { revision }
+        val rows = dao.observePersonSamples(0).first()
+        val trusted = WindowedVoiceprint.trusted(rows.map { it.sample })
+        val covered = trustedDates(rows, trusted)
+        val until = now()
+        val choices = dao.questionLines(until - VoiceQuestions.RANGE, until).map { row ->
+            ensureActive()
+            val date = day(row.startAt)
+            val prior = row.speakerScore?.takeIf { trusted.isNotEmpty() && row.speakerPersonId == null }
+            VoiceQuestions.Choice(row, date, trusted.isNotEmpty() && date !in covered, prior, row.endAt - row.startAt)
+        }
+        val measured = mutableListOf<VoiceQuestions.Choice>()
+        var attempts = 0
+        VoiceWindows(cache, readPcm, createEngine).use { extractor ->
+            for (choice in VoiceQuestions.ranked(choices)) {
+                ensureActive()
+                if (attempts == VoiceQuestions.BUDGET) break
+                val row = choice.row
+                if (!File(row.path).isFile) continue
+                val segment = db.transcribe().findSegment(row.segmentId) ?: continue
+                val lines = dao.lines(row.segmentId)
+                val line = lines.find { it.id == row.id && it.startAt == row.startAt && it.endAt == row.endAt } ?: continue
+                if (segment.path != row.path || !eligible(line)) continue
+                gate.withLock {
+                    if (expected != revision) return@withContext emptyList()
+                    pin(segment.id)
+                }
+                try {
+                    if (!File(row.path).isFile) continue
+                    attempts++
+                    val windows = WindowedVoiceprint.windows(segment.startAt, segment.endAt, listOf(line))
+                    val result = extractor.extract(segment, lines, windows)
+                    if (!saveFeatures(segment, lines, expected, result.additions)) continue
+                    val templates = trusted.filter { it.segmentId != segment.id }.map { VoiceprintMath.decode(it.vector) }
+                    choice.measured(line, result.observations, templates)?.let(measured::add)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { FailureNotes.record("voiceprint/快速确认", e) }
+                finally { unpin(segment.id) }
+            }
+        }
+        val selected = mutableListOf<VoiceprintQuestion>()
+        for (choice in VoiceQuestions.ranked(measured)) {
+            ensureActive()
+            val question = choice.question()
+            val line = dao.line(question.lineId) ?: continue
+            if (line.segmentId == choice.row.segmentId && line.text == question.text && line.startAt == question.at &&
+                line.endAt == choice.row.endAt && File(choice.row.path).isFile && eligible(line)) selected += question
+            if (selected.size == limit) break
+        }
+        gate.withLock { if (revision == expected) selected else emptyList() }
+    }
+
+    private suspend fun eligible(line: TranscriptLineEntity) =
+        dao.questionLines(line.startAt, line.startAt).any { it.id == line.id && it.segmentId == line.segmentId }
+
+    override suspend fun questionAudio(lineId: Long): File? = withContext(Dispatchers.IO) {
+        playback.withLock {
+            val expected = gate.withLock { revision }
+            val line = dao.line(lineId) ?: return@withLock null
+            val until = now()
+            if (line.startAt !in (until - VoiceQuestions.RANGE)..until || !eligible(line)) return@withLock null
+            val segment = db.transcribe().findSegment(line.segmentId) ?: return@withLock null
+            val file = File(segment.path)
+            withAudioReading(listOf(segment.id)) {
+                if (!file.isFile) return@withAudioReading null
+                try {
+                    val pcm = readPcm(file)
+                    ensureActive()
+                    // 回放保留句内停顿，严格截在所选句的起止时间。
+                    val from = ((line.startAt - segment.startAt) * 16).coerceIn(0, pcm.size.toLong()).toInt()
+                    val to = ((line.endAt - segment.startAt) * 16).coerceIn(from.toLong(), pcm.size.toLong()).toInt()
+                    if (to <= from || !file.isFile || !eligible(line)) return@withAudioReading null
+                    val clip = pcm.copyOfRange(from, to)
+                    sampleAudioStore.question(clip) { publish ->
+                        gate.withLock {
+                            ensureActive()
+                            if (expected != revision || !segment.sameAudio(db.transcribe().findSegment(segment.id)) ||
+                                !listOf(line).sameSpeech(listOfNotNull(dao.line(lineId)))) null
+                            else publish()
+                        }
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { FailureNotes.record("voiceprint/问题回放", e); null }
+            }
+        }
+    }
+
     override fun lines(personId: Long): Flow<List<PersonLine>> =
         dao.observePersonLines(personId).combine(dao.observePersonSamples(personId)) { recognized, samples ->
             val sampleGroups = buildSet {
@@ -429,6 +518,7 @@ class LocalVoiceprintRepository(
     override fun reset() = launchAudioAction {
         val retained = retainedIds()
         gate.withLock {
+            sampleAudioStore.discardQuestion()
             db.writeTransaction {
                 removeSampleClipsFor(0)
                 dao.clearSamples(); dao.clearOthers(); dao.clearExclusions(); dao.clearResults(); invalidateRetained(retained)
@@ -675,16 +765,22 @@ class LocalVoiceprintRepository(
     /** 与快照/提交互斥；正在推理的旧轮次不能再落特征或样本。 */
     internal suspend fun <T> withPrivacyDeletion(block: suspend () -> T): T = gate.withLock {
         revision++
+        sampleAudioStore.discardQuestion()
         block()
     }
 
     /** 这段录音已存下的特征文件；与删除同事务写进清理队列，进程中途退出也会继续清。 */
     internal fun featureFiles(segment: SegmentEntity, lines: List<TranscriptLineEntity>): List<String> {
-        val keys = lines.groupBy(VoiceprintAudio::groupKey).values.flatMap { group ->
-            listOf(cache.key(segment, group)) + WindowedVoiceprint.windows(segment.startAt, segment.endAt, group)
-                .map { cache.windowKey(segment, lines, it) }
+        val prefix = cache.key(segment, lines)
+        val groups = lines.groupBy(VoiceprintAudio::groupKey).values
+        val keys = buildSet {
+            groups.forEach { add(cache.key(segment, it)) }
+            // 快速确认使用单句边界，与整组的连续窗可能不同。
+            for (source in groups + lines.map { listOf(it) }) {
+                WindowedVoiceprint.windows(segment.startAt, segment.endAt, source).forEach { add(cache.windowKey(prefix, it)) }
+            }
         }
-        return cache.files(keys.distinct())
+        return cache.files(keys.toList())
     }
 
     /** 锁外读这些录音期间，自动清理会跳过它们；用户主动删除不受影响。 */

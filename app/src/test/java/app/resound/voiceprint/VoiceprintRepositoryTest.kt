@@ -636,4 +636,89 @@ class VoiceprintRepositoryTest {
         assertTrue(db.voiceprint().recentOthers("manual", null, 12).isEmpty())
     }
 
+    @Test fun questionsFilterEntireGroupsSpreadDatesAndPlayOnlyExactSentence() = runBlocking {
+        val (_, recent) = segment(start = clock - 40000, seconds = 6)
+        segment(start = clock - 60000, seconds = 5)
+        val (_, old) = segment(start = clock - 2 * 86_400_000, seconds = 4)
+        segment(start = clock - 31 * 86_400_000L, seconds = 10)
+        segment(start = clock - 90000, seconds = 3)
+        val (missing, _) = segment(start = clock - 110000, seconds = 8)
+        File(missing.path).delete()
+        val (playback, _) = segment(start = clock - 120000, seconds = 8)
+        db.transcribe().update(playback.copy(playbackMillis = 1))
+        val (manual, group) = segment(start = clock - 130000, seconds = 8)
+        db.voiceprint().identity(listOf(group.first().id), 0, "我", 1f, true)
+        val (blocked, _) = segment(start = clock - 140000, seconds = 8)
+        db.voiceprint().exclude(VoiceprintExclusionEntity(blocked.id, "tag:0", 1))
+        val (pending, original) = segment(start = clock - 150000, seconds = 8)
+        db.transcribe().deleteLines(pending.id)
+        db.transcribe().insertLines(original.map { it.copy(speakerTag = "uncertain:1") })
+        assertTrue(repository.questions(0).isEmpty())
+        val result = repository.questions(2)
+        assertEquals(listOf(recent.last().id, old.last().id), result.map { it.lineId })
+        assertTrue(result.all { db.voiceprint().line(it.lineId)?.text == it.text })
+        assertEquals(recent, db.voiceprint().lines(recent.first().segmentId))
+        assertFalse(db.voiceprint().lines(manual.id).last().speakerManual)
+        assertTrue(db.voiceprint().allSamples().isEmpty())
+        repository.clearSampleAudio().getOrThrow()
+        val wav = requireNotNull(repository.questionAudio(result.first().lineId))
+        assertEquals(44L + 3000 * 32, wav.length())
+        assertNull(repository.questionAudio(group.last().id))
+        repository.withPrivacyDeletion { Unit }
+        assertFalse(wav.exists())
+    }
+
+    @Test fun questionsComputeAtMostThirtySentencesReuseCacheAndPreferUncertainOwner() = runBlocking {
+        enroll()
+        val candidates = (1..32).map { i -> segment(start = clock - i * 10000L, seconds = 6) }
+        val target = candidates[4]
+        audio[target.first.path] = ShortArray(96000) { 480 }
+        computations = 0
+        repository = LocalVoiceprintRepository(db, scope, { audio.getValue(it.path) }, {
+            SpeakerEmbedding { computations++; scoredVector(it.first() / 1000f) }
+        }, {}, { clock })
+        val result = repository.questions(10)
+        assertEquals(10, result.size)
+        assertEquals(target.second.last().id, result.first().lineId)
+        assertEquals(30, computations)
+        assertEquals(result, repository.questions(10))
+        assertEquals(30, computations)
+        assertEquals(10, result.map { db.voiceprint().line(it.lineId)!!.segmentId }.distinct().size)
+    }
+
+    @Test fun cancellingQuestionDecodeReleasesPinWithoutWritingIdentityOrCache() = runBlocking {
+        val (s, lines) = segment(seconds = 6)
+        val started = CompletableDeferred<Unit>()
+        val slow = LocalVoiceprintRepository(db, scope, {
+            started.complete(Unit); awaitCancellation()
+        }, { error("取消后不能推理") }, {}, { clock })
+        val job = launch { slow.questions() }
+        withTimeout(3000) {
+            started.await()
+            slow.withAudioCleanup { assertTrue(s.id in it) }
+            job.cancelAndJoin()
+            slow.withAudioCleanup { assertTrue(it.isEmpty()) }
+        }
+        assertEquals(lines, db.voiceprint().lines(s.id))
+        assertNull(db.transcribe().segment(s.id).voiceprintProcessedAt)
+    }
+
+    @Test fun changedTranscriptDuringInferenceIsNotOfferedOrCached() = runBlocking {
+        val (s, lines) = segment(seconds = 6)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var reads = 0
+        val slow = LocalVoiceprintRepository(db, scope, {
+            reads++; entered.complete(Unit); release.await(); audio.getValue(it.path)
+        }, { SpeakerEmbedding { vector(1) } }, {}, { clock })
+        val job = async { slow.questions() }
+        try {
+            withTimeout(3000) { entered.await() }
+            db.transcribe().editLineText(lines.last().id, "合成改写", clock)
+        } finally { release.complete(Unit) }
+        assertTrue(job.await().isEmpty())
+        assertEquals("合成改写", slow.questions().single().text)
+        assertEquals(2, reads)
+        assertTrue(db.voiceprint().lines(s.id).all { !it.speakerManual && it.speakerName == null })
+    }
 }

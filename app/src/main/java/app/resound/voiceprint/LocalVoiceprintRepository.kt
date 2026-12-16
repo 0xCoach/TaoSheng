@@ -64,9 +64,12 @@ class LocalVoiceprintRepository(
     }.distinctUntilChanged()
 
     private fun day(at: Long) = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDate()
-    private fun trustedDates(rows: List<VoiceprintSampleRow>, trusted: List<VoiceprintSampleEntity>): Set<java.time.LocalDate> {
+    private suspend fun trustedDates(rows: List<VoiceprintSampleRow>, trusted: List<VoiceprintSampleEntity>): Set<java.time.LocalDate> {
         val starts = rows.associate { it.sample.id to it.lineStart }
-        return trusted.mapNotNull { if (it.source == "enroll") it.createdAt else starts[it.id] }
+        // 旧样本的来源句可能已被重转替换，仍以录音段时间为准，不拿标注日期补数。
+        val fallback = trusted.filter { starts[it.id] == null }.mapNotNull { it.segmentId }.distinct()
+            .chunked(500).flatMap { db.transcribe().segmentsByIds(it) }.associate { it.id to it.startAt }
+        return trusted.mapNotNull { if (it.source == "enroll") it.createdAt else starts[it.id] ?: fallback[it.segmentId] }
             .mapTo(hashSetOf(), ::day)
     }
 
@@ -285,15 +288,12 @@ class LocalVoiceprintRepository(
     override fun clearIdentity(lineId: Long) = launchAudioAction {
         val retained = retainedIds()
         gate.withLock {
-            val line = requireNotNull(dao.line(lineId))
-            require(line.voiceInputJson == null) { "语音输入的身份固定为我，不参与声纹" }
-            val key = VoiceprintAudio.groupKey(line)
-            val ids = dao.lines(line.segmentId).filter { VoiceprintAudio.groupKey(it) == key }.map { it.id }
             db.writeTransaction {
-                dropFile(line.segmentId, key)
-                dao.removeSample(line.segmentId, key)
-                dao.removeOther(line.segmentId, key)
-                dao.identity(ids, null, null, null, true)
+                val group = group(lineId)
+                dropFile(group.segment.id, group.key)
+                dao.removeSample(group.segment.id, group.key)
+                dao.removeOther(group.segment.id, group.key)
+                dao.identity(group.lines.map { it.id }, null, null, null, true)
                 invalidateRetained(retained)
             }
             revision++
@@ -338,9 +338,12 @@ class LocalVoiceprintRepository(
         ids.chunked(500).forEach { dao.invalidateSegments(it) }
     }
     private fun launchAudioAction(block: suspend () -> Unit) = launchAction { playback.withLock { block() } }
-    private fun launchAction(block: suspend () -> Unit) {
+    private fun launchAction(block: suspend () -> Unit) = launchScheduled {
+        actions.withLock { error.value = null; block() }
+    }
+    private fun launchScheduled(block: suspend () -> Unit) {
         scope.launch(Dispatchers.IO) {
-            try { actions.withLock { error.value = null; block() }; schedule() }
+            try { block(); schedule() }
             catch (e: CancellationException) { throw e }
             catch (caught: Exception) {
                 FailureNotes.record("voiceprint/LocalVoiceprintRepository.kt:177", caught)
@@ -464,30 +467,39 @@ class LocalVoiceprintRepository(
                                 var correction: Group? = null)
     private var active: InFlight? = null
 
-    override fun markNotMe(lineId: Long) = launchAudioAction {
-        val retained = retainedIds()
-        val group = gate.withLock {
-            val group = group(lineId)
-            val segment = group.segment
-            val running = active?.takeIf { segment.sameAudio(it.segment) && it.lines.sameSpeech(group.all) }
-            db.writeTransaction {
-                require(current(segment, group.all))
-                dropFile(segment.id, group.key)
-                dao.removeSample(segment.id, group.key)
-                if (group.key !in dao.exclusions(segment.id)) dao.removeOther(segment.id, group.key)
-                dao.exclude(VoiceprintExclusionEntity(segment.id, group.key, now()))
-                dao.identity(group.lines.map { it.id }, null, null, null, true)
-                invalidateRetained(retained)
-            }
-            revision++
-            val corrected = group.copy(all = dao.lines(segment.id), revision = revision)
-            if (running != null) {
-                running.correction = corrected
-                return@launchAudioAction
-            }
-            pin(segment.id)
-            corrected
+    override fun markNotMe(lineId: Long) = launchScheduled {
+        val group = actions.withLock {
+            error.value = null
+            val retained = retainedIds()
+            playback.withLock { excludeGroup(lineId, retained) }
+        } ?: return@launchScheduled
+        collectManual(group)
+    }
+
+    private suspend fun excludeGroup(lineId: Long, retained: List<Long>): Group? = gate.withLock {
+        val group = group(lineId)
+        val segment = group.segment
+        val running = active?.takeIf { segment.sameAudio(it.segment) && it.lines.sameSpeech(group.all) }
+        val correctedLines = db.writeTransaction {
+            require(current(segment, group.all))
+            dropFile(segment.id, group.key)
+            dao.removeSample(segment.id, group.key)
+            if (group.key !in dao.exclusions(segment.id)) dao.removeOther(segment.id, group.key)
+            dao.exclude(VoiceprintExclusionEntity(segment.id, group.key, now()))
+            dao.identity(group.lines.map { it.id }, null, null, null, true)
+            invalidateRetained(retained)
+            dao.lines(segment.id)
         }
+        val corrected = group.copy(all = correctedLines, revision = ++revision)
+        if (running != null) {
+            running.correction = corrected
+            return@withLock null
+        }
+        pin(segment.id)
+        corrected
+    }
+
+    private suspend fun collectManual(group: Group) {
         try {
             val segment = group.segment
             val windows = WindowedVoiceprint.windows(segment.startAt, segment.endAt, group.lines)
@@ -505,12 +517,16 @@ class LocalVoiceprintRepository(
     private suspend fun saveCorrection(group: Group, observations: List<WindowedVoiceprint.Observation>) {
         val pick = OtherReferences.pick(observations) ?: return
         val line = group.lines.first { it.startAt < pick.observation.window.end && it.endAt > pick.observation.window.start }
-        gate.withLock {
-            if (revision != group.revision) return
-            db.writeTransaction {
-                if (!current(group.segment, group.all) || group.key !in dao.exclusions(group.segment.id)) return@writeTransaction
-                dao.saveOther(pick.row(line, "manual", now()))
-                revision++
+        actions.withLock {
+            gate.withLock {
+                if (revision != group.revision) return
+                val saved = db.writeTransaction {
+                    if (!current(group.segment, group.all) || group.key !in dao.exclusions(group.segment.id))
+                        return@writeTransaction false
+                    dao.saveOther(pick.row(line, "manual", now()))
+                    true
+                }
+                if (saved) revision++
             }
         }
     }
@@ -572,8 +588,8 @@ class LocalVoiceprintRepository(
     data class SampleHealth(val sampleId: Long, val automatic: Boolean, val outlier: Boolean)
 
     /** 只返回样本状态，不返回声音/向量；供后续界面展示人工样本离群提示。 */
-    suspend fun sampleHealth(): List<SampleHealth> = gate.withLock {
-        dao.allSamples().groupBy { it.personId }.values.flatMap { samples ->
+    suspend fun sampleHealth(): List<SampleHealth> = withContext(Dispatchers.Default) {
+        gate.withLock { dao.allSamples() }.groupBy { it.personId }.values.flatMap { samples ->
             val manual = WindowedVoiceprint.trusted(samples)
             val center = if (manual.isEmpty()) null else representative(manual)
             samples.map { sample ->
@@ -793,8 +809,8 @@ class LocalVoiceprintRepository(
     internal suspend fun <T> withAudioCleanup(block: suspend (Set<Long>) -> T): T = gate.withLock { block(reading.keys.toSet()) }
 
     suspend fun cleanupAudio() {
-        gate.withLock {
-            cleanupImportedAudio(db.transcribe(), now(), reading = reading.keys)
+        cleanupImportedAudio(db.transcribe(), now()) { id, commit ->
+            gate.withLock { if (id !in reading) commit() }
         }
         cleanupOriginalAudio?.invoke()
     }

@@ -616,6 +616,9 @@ class VoiceprintRepositoryTest {
         assertEquals(3, after.samples)
         assertEquals(30, after.seconds)
         assertEquals(2, after.days)
+        db.transcribe().deleteLines(s.id)
+        val reopened = createRepository()
+        assertEquals(2, withTimeout(5000) { reopened.state.first { it.ready }.days })
     }
 
     @Test fun privacyDeletionDuringManualInferenceCannotRestoreAnonymousSample() = runBlocking {
@@ -629,6 +632,9 @@ class VoiceprintRepositoryTest {
         try {
             withTimeout(3000) {
                 entered.await()
+                assertEquals(listOf("tag:0"), db.voiceprint().exclusions(s.id))
+                action { repository.reset() }
+                assertTrue(db.voiceprint().exclusions(s.id).isEmpty())
                 repository.withPrivacyDeletion { db.privacy().deleteSegment(s.id) }
             }
         } finally { release.complete(Unit) }

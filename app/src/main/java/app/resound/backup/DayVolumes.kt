@@ -142,13 +142,13 @@ internal object DayVolumes {
         val target = old?.manifest?.optString("target")?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
         val token = UUID.randomUUID().toString()
         // 导入时间、提取项归属和事件策略使用行外元数据，旧读取器可忽略。
-        val version = if (CaptureDatabase.VERSION in 47..50) 46 else CaptureDatabase.VERSION
-        val compatible = old?.takeIf { it.encrypted == encrypted && it.manifest.getInt("schema") <= version }
+        val version = if (CaptureDatabase.VERSION in 47..51) 46 else CaptureDatabase.VERSION
+        val compatible = old?.takeIf { it.encrypted == encrypted && it.manifest.getInt("schema") <= CaptureDatabase.VERSION }
         val featureRoot = File(context.applicationInfo.dataDir, BackupArchive.FEATURES)
         val sealed = app.resound.voiceprint.FeatureChanges.drain(featureRoot) { names ->
             runBlocking { DayVolumeJournal.seal(database, names) }
         }
-        val (window, rows) = runBlocking {
+        val (window, rows, stateVersion) = runBlocking {
             database.useReaderConnection { connection ->
                 connection.deferredTransaction {
                     val changes = DayVolumeJournal.window(this, target, compatible?.manifest?.optString("checkpoint").orEmpty(), sealed)
@@ -156,9 +156,12 @@ internal object DayVolumes {
                         .map { it.getString("date") }
                     val window = changes.copy(dates = changes.dates?.plus(days),
                         featureNames = changes.featureNames.takeUnless { repair.any { path -> path.startsWith("features/") } })
-                    window to DayVolumeRows.write(File(work, "rows"), window.dates, window.stateChanged, checkActive) { sql, args, read ->
+                    // 日期卷仍兼容 46。状态卷含新表时，旧版不能插入，清单必须声明 51。
+                    val hasOthers = usePrepared("SELECT 1 FROM voiceprint_others LIMIT 1") { it.step() }
+                    val files = DayVolumeRows.write(File(work, "rows"), window.dates, window.stateChanged, checkActive) { sql, args, read ->
                         usePrepared(sql) { it.bindArguments(args); read(it) }
                     }
+                    Triple(window, files, if (hasOthers) CaptureDatabase.VERSION else version)
                 }
             }
         }
@@ -273,7 +276,7 @@ internal object DayVolumes {
             removedRecoveries +
             stateName(!encrypted) + if (at - startedAt >= WEEK)
                 store.legacy().filter { it.startsWith("resound-") && BackupNames.metadata(it) != null } else emptyList()).toSet() - liveRecoveries
-        val manifest = JSONObject().put("format", FORMAT).put("schema", version).put("at", at)
+        val manifest = JSONObject().put("format", FORMAT).put("schema", stateVersion).put("at", at)
             .put("target", target).put("checkpoint", token).put("startedAt", startedAt).put("encrypted", encrypted)
             .put("includesSecrets", true).put("uploadedPayloadBytes", uploaded).put("days", JSONArray(entries(days).sortedBy { it.getString("date") })).put("features", features)
             .put("pendingDeletes", JSONArray(cleanup.sorted()))

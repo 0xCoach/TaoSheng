@@ -39,27 +39,39 @@
   ],
   "version": {
     "oldLine": "user_version=33",
-    "newLine": "user_version=50",
+    "newLine": "user_version=51",
     "occurrences": 1
   },
   "identity": {
     "table": "room_master_table",
     "columns": "columns=[\"id\",\"identity_hash\"]",
     "oldRow": "[{\"integer\":42},{\"text\":\"c8e25a89cb4bb9cf5903037158d9d8d3\"}]",
-    "newRow": "[{\"integer\":42},{\"text\":\"db63d438842c41bd6c39a55cb1cd0438\"}]",
+    "newRow": "[{\"integer\":42},{\"text\":\"ec508fe43d9629c277c20ce4aee591f2\"}]",
     "occurrences": 1
   },
   "oldIdentityHash": "c8e25a89cb4bb9cf5903037158d9d8d3",
-  "newIdentityHash": "db63d438842c41bd6c39a55cb1cd0438",
+  "newIdentityHash": "ec508fe43d9629c277c20ce4aee591f2",
   "oldSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
     "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c8e25a89cb4bb9cf5903037158d9d8d3')"
   ],
   "newSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f824d0e6ee528b8c88cdb9e8138a60c6')"
+    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ec508fe43d9629c277c20ce4aee591f2')"
   ],
   "indices": [
+    {
+      "name": "index_voiceprint_others_source_recordedAt_segmentId_groupKey",
+      "table": "voiceprint_others",
+      "row": "[\"index\",\"index_voiceprint_others_source_recordedAt_segmentId_groupKey\",\"voiceprint_others\",\"CREATE INDEX `index_voiceprint_others_source_recordedAt_segmentId_groupKey` ON `voiceprint_others` (`source`, `recordedAt`, `segmentId`, `groupKey`)\"]",
+      "occurrences": 1
+    },
+    {
+      "name": "sqlite_autoindex_voiceprint_others_1",
+      "table": "voiceprint_others",
+      "row": "[\"index\",\"sqlite_autoindex_voiceprint_others_1\",\"voiceprint_others\",null]",
+      "occurrences": 1
+    },
     {
       "name": "index_segments_status_voiceprintProcessedAt",
       "table": "segments",
@@ -575,6 +587,18 @@
     }
   ],
   "tables": [
+    {
+      "name": "voiceprint_others",
+      "masterRows": [
+        "[\"table\",\"voiceprint_others\",\"voiceprint_others\",\"CREATE TABLE `voiceprint_others` (`segmentId` INTEGER NOT NULL, `groupKey` TEXT NOT NULL, `sourceLineId` INTEGER NOT NULL, `source` TEXT NOT NULL, `recordedAt` INTEGER NOT NULL, `createdAt` INTEGER NOT NULL, `vector` BLOB NOT NULL, PRIMARY KEY(`segmentId`, `groupKey`), FOREIGN KEY(`segmentId`) REFERENCES `segments`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )\"]"
+      ],
+      "block": [
+        "TABLE voiceprint_others",
+        "columns=[\"segmentId\",\"groupKey\",\"sourceLineId\",\"source\",\"recordedAt\",\"createdAt\",\"vector\"]",
+        ""
+      ],
+      "occurrences": 1
+    },
     {
       "name": "screen_app_names",
       "masterRows": [

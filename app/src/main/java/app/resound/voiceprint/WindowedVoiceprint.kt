@@ -38,7 +38,7 @@ internal object WindowedVoiceprint {
 
     /** 同一组只准备一次。所有候选共用已提取的窗向量，归一化只复用已有的模板余弦。 */
     fun prepare(observations: List<Observation>, candidates: List<SpeakerIdentity.Candidate>,
-                improveOwner: Boolean): List<ScoredWindow> {
+                improveOwner: Boolean, anonymous: List<FloatArray> = emptyList()): List<ScoredWindow> {
         val vectors = observations.mapNotNull { it.feature?.vector }
         val center = if (improveOwner && vectors.size >= 2) {
             // 相反方向的向量可能抵消，中心不可定义时保留有效窗。
@@ -47,7 +47,7 @@ internal object WindowedVoiceprint {
         return observations.mapNotNull { obs ->
             obs.feature?.vector?.let { vector ->
                 val clear = center == null || VoiceprintMath.cosine(vector, center) >= 0.60f
-                ScoredWindow(obs.window, SpeakerIdentity.match(vector, candidates, improveOwner), clear)
+                ScoredWindow(obs.window, SpeakerIdentity.match(vector, candidates, improveOwner, anonymous), clear)
             }
         }
     }

@@ -147,7 +147,9 @@ class RoomPrivacyActionsTest {
         // 同一录音分属两件事时，不顺带抹掉另一件事的文字。
         event(2); event(3); segment(2, 2); line(2, 2, 2); line(3, 2, 3)
         db.memory().insertItems(listOf(item(2, 2, 2), item(3, 3, 3)))
+        db.voiceprint().saveOther(VoiceprintOtherEntity(2, "tag:0", 3, "auto", 2, now, byteArrayOf(1)))
         assertEquals(ForgetResult(0, 1, 1, 1), privacy.forgetEvent(2))
+        assertEquals(0, count("voiceprint_others"))
         assertEquals(3L, db.voiceprint().lines(2).single().id)
         assertEquals(1, count("memory_events")); assertEquals(1, count("memory_items"))
         assertFalse(File(directory, "2.ogg").exists())

@@ -23,8 +23,62 @@ data class VoiceprintSampleRow(@Embedded val sample: VoiceprintSampleEntity, val
 
 data class VoiceprintSampleInput(val sampleId: Long, val sourceId: String?)
 
+/** 仅作为归一化参照，不分配人物编号。 */
+@Entity(tableName = "voiceprint_others", primaryKeys = ["segmentId", "groupKey"],
+    indices = [Index(value = ["source", "recordedAt", "segmentId", "groupKey"])],
+    foreignKeys = [ForeignKey(entity = SegmentEntity::class, parentColumns = ["id"],
+        childColumns = ["segmentId"], onDelete = ForeignKey.CASCADE)])
+data class VoiceprintOtherEntity(
+    val segmentId: Long, val groupKey: String, val sourceLineId: Long, val source: String,
+    val recordedAt: Long, val createdAt: Long, val vector: ByteArray,
+)
+
+data class QuestionLine(val id: Long, val segmentId: Long, val startAt: Long, val endAt: Long,
+    val path: String, val speakerScore: Float?, val speakerPersonId: Long?)
+
+private const val RECENT_OTHERS = """
+    SELECT * FROM voiceprint_others WHERE source=:source AND (:skip IS NULL OR segmentId != :skip)
+    ORDER BY recordedAt DESC, segmentId DESC, groupKey DESC LIMIT :limit
+"""
+
 @Dao
 abstract class VoiceprintDao {
+    @Query(RECENT_OTHERS)
+    abstract suspend fun recentOthers(source: String, skip: Long?, limit: Int): List<VoiceprintOtherEntity>
+    @Query(RECENT_OTHERS)
+    abstract fun observeOthers(source: String, skip: Long?, limit: Int): Flow<List<VoiceprintOtherEntity>>
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun saveOther(row: VoiceprintOtherEntity)
+    @Query("DELETE FROM voiceprint_others WHERE segmentId=:id AND groupKey=:key")
+    abstract suspend fun removeOther(id: Long, key: String)
+    @Query("DELETE FROM voiceprint_others WHERE segmentId=:id AND source='auto'")
+    abstract suspend fun removeAutomaticOther(id: Long)
+    @Query("""DELETE FROM voiceprint_others WHERE source='auto' AND rowid NOT IN
+        (SELECT rowid FROM voiceprint_others WHERE source='auto'
+        ORDER BY recordedAt DESC, segmentId DESC, groupKey DESC LIMIT :limit)""")
+    abstract suspend fun trimOthers(limit: Int)
+    @Query("DELETE FROM voiceprint_others")
+    abstract suspend fun clearOthers()
+
+    // 仅取排序字段，入选后再读原话。无编号的句子各自成组。
+    @Query("""SELECT l.id, l.segmentId, l.startAt, l.endAt, s.path, l.speakerScore, l.speakerPersonId
+        FROM transcript_lines l CROSS JOIN segments s ON s.id=l.segmentId
+        WHERE l.startAt BETWEEN :since AND :until AND l.endAt-l.startAt BETWEEN 2000 AND 12000
+        AND s.status='Done' AND s.sourceId!='voice-input' AND s.playbackMillis=0 AND s.playbackDigest=0
+        AND s.localAudio IN (0,1) AND s.redoPending=0 AND l.voiceInputJson IS NULL AND l.speakerManual=0
+        AND (l.speakerTag IS NULL OR l.speakerTag NOT LIKE 'uncertain:%') AND trim(l.text)!=''
+        AND NOT EXISTS (SELECT 1 FROM privacy_file_cleanup WHERE path=s.path)
+        AND NOT EXISTS (SELECT 1 FROM transcript_lines g WHERE g.segmentId=l.segmentId
+            AND g.speakerTag=l.speakerTag AND (g.speakerManual=1 OR g.voiceInputJson IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM voiceprint_samples v WHERE v.segmentId=l.segmentId
+            AND v.groupKey=COALESCE('tag:'||l.speakerTag,'line:'||l.id))
+        AND NOT EXISTS (SELECT 1 FROM voiceprint_others o WHERE o.segmentId=l.segmentId
+            AND o.groupKey=COALESCE('tag:'||l.speakerTag,'line:'||l.id))
+        AND NOT EXISTS (SELECT 1 FROM voiceprint_exclusions e WHERE e.segmentId=l.segmentId
+            AND e.groupKey=COALESCE('tag:'||l.speakerTag,'line:'||l.id))
+        ORDER BY l.startAt DESC, l.id DESC""")
+    abstract suspend fun questionLines(since: Long, until: Long): List<QuestionLine>
+
     @Query("SELECT * FROM voiceprint_people ORDER BY id") abstract fun observePeople(): Flow<List<VoiceprintPersonEntity>>
     @Query("SELECT * FROM voiceprint_people ORDER BY id") abstract suspend fun people(): List<VoiceprintPersonEntity>
     @Insert abstract suspend fun insertPerson(row: VoiceprintPersonEntity): Long

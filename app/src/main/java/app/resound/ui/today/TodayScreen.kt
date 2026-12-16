@@ -64,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.withFrameMillis
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.runtime.getValue
@@ -107,6 +108,7 @@ import app.resound.digest.hasTime
 import app.resound.digest.MemoryEvent
 import app.resound.digest.MemoryItem
 import app.resound.digest.MemoryRepository
+import app.resound.ui.context.label
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
 import app.resound.ui.transcript.SpeakerLines
@@ -990,25 +992,47 @@ internal fun TimelineLine(event: MemoryEvent, onLongPress: (() -> Unit)? = null,
             }
             Spacer(Modifier.height(2.dp))
             Text(event.summary, style = RsType.caption.copy(lineHeight = 18.sp), color = c.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            app.resound.ui.context.EventPlaceLine(event, Modifier.padding(top = 3.dp))
-            app.resound.ui.envsound.EventEnvLine(event, Modifier.padding(top = 3.dp))
-            EventInUseLine(event)
+            EventContextLine(app.resound.ui.context.rememberPlaceDuring(event.startAt, event.endAt)?.label(),
+                app.resound.ui.envsound.rememberEventEnv(event), rememberEventInUse(event), Modifier.padding(top = 3.dp))
         }
     }
 }
 
-/** 这件事发生时用得最久的 App：“● 当时在用 微信 6 分”。只在首页那一天的屏幕时间已读出、且没关这一项时显示。 */
+/** 这件事发生时用得最久的 App。只在首页那一天的屏幕时间已读出、且没关这一项时有值。 */
 @Composable
-private fun EventInUseLine(event: MemoryEvent) {
-    val day = app.resound.ui.screentime.LocalScreenDay.current ?: return
-    if (!app.resound.AppGraph.isScreenTimeReady) return
+private fun rememberEventInUse(event: MemoryEvent): Pair<String, Int>? {
+    val day = app.resound.ui.screentime.LocalScreenDay.current ?: return null
+    if (!app.resound.AppGraph.isScreenTimeReady) return null
     val on by app.resound.AppGraph.screenTimeSettings.eventInUse.collectAsStateWithLifecycle()
-    if (!on) return
-    val use = remember(day, event.startAt, event.endAt) { app.resound.screentime.ScreenTimeView.inUse(day.sessions, event.startAt, event.endAt) } ?: return
-    val c = Rs.colors
-    Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(6.dp).clip(androidx.compose.foundation.shape.CircleShape).background(phoneTint(c)))
-        Text("  当时在用 ${use.name} ${use.minutes} 分", style = RsType.caption, color = c.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    if (!on) return null
+    val use = remember(day, event.startAt, event.endAt) { app.resound.screentime.ScreenTimeView.inUse(day.sessions, event.startAt, event.endAt) } ?: return null
+    return use.name to use.minutes
+}
+
+/** 最多占这一行剩余宽度的几成；短的按实际宽度 */
+private fun Modifier.atMost(fraction: Float) = layout { measurable, constraints ->
+    val p = measurable.measure(constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth * fraction).toInt()))
+    layout(p.width, p.height) { p.place(0, 0) }
+}
+
+/** 在哪、听到什么、在用什么，合成一行小字：“📍 在家 · 脚步 · 微信 6 分”。有什么写什么。 */
+@Composable
+internal fun EventContextLine(place: String?, env: String?, app: Pair<String, Int>?, modifier: Modifier = Modifier) {
+    if (place == null && env == null && app == null) return
+    @Composable fun androidx.compose.foundation.layout.RowScope.part(text: String, width: Modifier = Modifier) =
+        Text(text, style = RsType.caption, color = Rs.colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = width.then(Modifier.alignByBaseline()))
+    Row(modifier) {
+        // 放不下时先缩短环境声，其次应用名；地点和时长尽量留全
+        if (place != null) part("📍 $place", Modifier.atMost(if (env == null && app == null) 1f else 0.42f))
+        if (env != null) {
+            if (place != null) part(" · ")
+            part(env, Modifier.weight(1f, fill = false))
+        }
+        if (app != null) {
+            if (place != null || env != null) part(" · ")
+            part(app.first, Modifier.atMost(if (env == null) 0.75f else 0.5f))
+            part(" ${app.second} 分")
+        }
     }
 }
 

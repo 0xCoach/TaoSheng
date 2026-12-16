@@ -86,16 +86,15 @@ private fun EventSounds.line(): String? {
 
 private fun eventDate(e: MemoryEvent) = Instant.ofEpochMilli(e.startAt).atZone(ZoneId.systemDefault()).toLocalDate()
 
-/** 时间线卡片上的一行小字：雨、键盘声 · 有敲门 */
+/** 时间线卡片上的环境声：雨、键盘声 · 有敲门；没有或关掉时为 null */
 @Composable
-fun EventEnvLine(event: MemoryEvent, modifier: Modifier = Modifier) {
-    if (!AppGraph.isEnvSoundReady) return
+internal fun rememberEventEnv(event: MemoryEvent): String? {
+    if (!AppGraph.isEnvSoundReady) return null
     val repo = AppGraph.envSound
     val s by repo.settings.collectAsStateWithLifecycle()
-    if (!s.enabled || !s.showInSummaries) return
+    if (!s.enabled || !s.showInSummaries) return null
     val map by EnvCache.eventSounds(repo, eventDate(event)).collectAsStateWithLifecycle()
-    val line = map[event.id]?.line() ?: return
-    Text(line, style = RsType.caption, color = Rs.colors.textTertiary, maxLines = 1, modifier = modifier)
+    return map[event.id]?.line()
 }
 
 /** 事件详情里的“环境”：全部标签和特别声音，有疑似影视时说一句 */

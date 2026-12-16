@@ -36,7 +36,7 @@ internal fun rememberPlaceDuring(start: Long, end: Long): PlaceAt? {
 
 internal fun PlaceAt.label() = if (home) "在家" else "在$name"
 
-/** 事件卡片上的一行：📍 在公司 */
+/** 事件详情里的一行：📍 在公司 */
 @Composable
 fun EventPlaceLine(event: MemoryEvent, modifier: Modifier = Modifier) {
     val place = rememberPlaceDuring(event.startAt, event.endAt) ?: return

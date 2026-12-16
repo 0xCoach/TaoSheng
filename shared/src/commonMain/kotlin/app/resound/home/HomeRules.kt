@@ -13,10 +13,10 @@ enum class HomeCapture { Active, Paused, InCall, MicTaken, Stopped, NoPermission
 
 /** 主卡状态行右侧放哪些按钮 */
 enum class HomeControls {
-    /** 「◉ 专题」+ 暂停键 */
-    TopicAndPause,
-    /** 「◉ 专题」+ 恢复键（实心，更醒目） */
-    TopicAndResume,
+    /** 只有暂停键；开始专题收在左边“正在聆听”点开的面板里 */
+    Pause,
+    /** 只有恢复键（实心，更醒目） */
+    Resume,
     /** 只有「开始聆听」 */
     StartListening,
     /** 只有「去开启」（缺权限） */
@@ -44,8 +44,8 @@ object HomeRules {
     fun controls(capture: HomeCapture, topicRunning: Boolean): HomeControls = when {
         topicRunning -> HomeControls.TopicRunning
         else -> when (capture) {
-            HomeCapture.Active, HomeCapture.MicTaken -> HomeControls.TopicAndPause
-            HomeCapture.Paused -> HomeControls.TopicAndResume
+            HomeCapture.Active, HomeCapture.MicTaken -> HomeControls.Pause
+            HomeCapture.Paused -> HomeControls.Resume
             HomeCapture.Stopped -> HomeControls.StartListening
             HomeCapture.NoPermission -> HomeControls.GrantPermission
             HomeCapture.InCall -> HomeControls.None

@@ -167,7 +167,14 @@ fun TopicSection(onDismiss: () -> Unit, initialKind: TopicKind = TopicKind.Meeti
     if (!AppGraph.isTopicsReady) return
     val current by AppGraph.topics.current.collectAsStateWithLifecycle()
     TopicIntro()
-    if (showLabel) Label("专题录音")
+    // 首页不再单放专题按钮，从聆听面板进来时在这里看以前的专题
+    if (showLabel) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Label("专题录音")
+        Spacer(Modifier.weight(1f))
+        Text("专题记录 ›", style = RsType.subhead, color = Rs.colors.textSecondary, modifier = Modifier.springClick {
+            onDismiss(); TopicUi.historyRequested = true; TopicUi.starting = initialKind
+        }.padding(start = 12.dp, top = 6.dp, bottom = 6.dp))
+    }
     current?.let { TopicRunningPanel(it); return }
     TopicStartPanel(initialKind, onStarted = onDismiss)
     Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -230,6 +237,8 @@ internal fun TopicStartPanel(initialKind: TopicKind = TopicKind.Meeting, onStart
         }
     }
     Spacer(Modifier.height(4.dp))
+    TopicPointsNote()
+    val usesPoints = topicUsesPoints()
     ActionButton(if (busy) "正在开始…" else "开始${if (kind == TopicKind.Call) "访谈" else kind.title}", ActionKind.Primary, enabled = !busy) {
             if (busy) return@ActionButton
             busy = true
@@ -247,7 +256,7 @@ internal fun TopicStartPanel(initialKind: TopicKind = TopicKind.Meeting, onStart
                     else -> "${chosen.title}专题已开始，往前多算了 2 分钟"
                 }
                 Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
-                if (r?.topicId != null) { if (AppGraph.isQuickPrefsReady) AppGraph.quickPrefs.setLastTopicKind(chosen); onStarted() }
+                if (r?.topicId != null) { if (AppGraph.isQuickPrefsReady) AppGraph.quickPrefs.setLastTopicKind(chosen); if (usesPoints) topicPointsNoted(app); onStarted() }
             })
     }
 
@@ -863,6 +872,8 @@ fun TopicCreateSheet(from: MemoryEvent?, onDismiss: () -> Unit) {
         TopicKindChoice(kind) { kind = it }
         NameInput(name, { name = it }, "名字（可不填）")
         val ok = p != null && p.error == null && !p.conflict && !busy
+        TopicPointsNote()
+        val usesPoints = topicUsesPoints()
         ActionButton(if (busy) "正在合成…" else "设为${kind.title}专题", ActionKind.Primary, enabled = ok) {
             busy = true
             scope.launch {
@@ -871,7 +882,7 @@ fun TopicCreateSheet(from: MemoryEvent?, onDismiss: () -> Unit) {
                     else AppGraph.topics.createFromRange(ms(rFrom), ms(rTo), kind, name.trim().ifEmpty { null })
                 }.getOrElse { Result.failure(it) }
                 busy = false
-                r.onSuccess { id -> Toast.makeText(context, "已设为专题，正在合成", Toast.LENGTH_SHORT).show(); onDismiss(); TopicUi.openTopic = id }
+                r.onSuccess { id -> if (usesPoints) topicPointsNoted(context); Toast.makeText(context, "已设为专题，正在合成", Toast.LENGTH_SHORT).show(); onDismiss(); TopicUi.openTopic = id }
                     .onFailure { Toast.makeText(context, (it as? app.resound.topic.TopicException)?.message ?: it.message ?: "没成功，请再试一次", Toast.LENGTH_SHORT).show() }
             }
         }

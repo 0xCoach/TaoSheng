@@ -17,8 +17,8 @@ class HomeRules148Test {
     }
 
     @Test fun controlsFollowState() {
-        assertEquals(HomeControls.TopicAndPause, HomeRules.controls(HomeCapture.Active, topicRunning = false))
-        assertEquals(HomeControls.TopicAndResume, HomeRules.controls(HomeCapture.Paused, topicRunning = false))
+        assertEquals(HomeControls.Pause, HomeRules.controls(HomeCapture.Active, topicRunning = false))
+        assertEquals(HomeControls.Resume, HomeRules.controls(HomeCapture.Paused, topicRunning = false))
         assertEquals(HomeControls.None, HomeRules.controls(HomeCapture.InCall, topicRunning = false))
         assertEquals(HomeControls.TopicRunning, HomeRules.controls(HomeCapture.Paused, topicRunning = true))
     }

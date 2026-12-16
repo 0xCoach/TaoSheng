@@ -66,7 +66,7 @@ class EnvSoundRepository177Test {
                 { error("此夹具不触发推理") }, { queued++ }, now = { at + 90_000_000L }, zoneProvider = ZoneProvider { "America/New_York" }, io = kotlinx.coroutines.Dispatchers.IO)
             val out = mutableListOf("initial=${r.settings.value}/${r.model.value}")
             r.downloadModel(); out += "disabledDownload=$downloads"
-            val settings = EnvSoundSettings(enabled = true, skip = SkipMode.On, media = MediaMode.MarkMedia, tags = true)
+            val settings = EnvSoundSettings(enabled = true, media = MediaMode.NoDigest, tags = true)
             r.update(settings)
             withTimeout(5000) { while (downloads != 1) delay(5) }
             out += "stored=${real.all.toSortedMap()}/commits=$commits/state=${r.settings.value}"

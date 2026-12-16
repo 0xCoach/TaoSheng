@@ -26,8 +26,8 @@ class EnvSoundSpeedTest {
         for (score in listOf(scores("Speech" to .9f, "Rain" to .4f), scores("Cough" to .1f), mapOf("Music" to 1f))) {
             val result = EnvSoundAnalysis({ shortArrayOf(1) }, { score }, { error("unnecessary identity check") }).analyze(File("unused"))
             assertFalse(result.second)
-            for (skip in SkipMode.entries) for (media in MediaMode.entries) {
-                val settings = EnvSoundSettings(enabled = true, skip = skip, media = media)
+            for (media in MediaMode.entries) {
+                val settings = EnvSoundSettings(enabled = true, media = media)
                 assertEquals(EnvSoundRules.decide(score, settings, true), EnvSoundRules.decide(score, settings, result.second))
             }
         }
@@ -39,8 +39,8 @@ class EnvSoundSpeedTest {
                 var calls = 0
                 val result = EnvSoundAnalysis({ shortArrayOf(1) }, { score }, { calls++; me }).analyze(File("unused"))
                 assertEquals(1, calls)
-                for (skip in SkipMode.entries) for (media in MediaMode.entries) {
-                    val settings = EnvSoundSettings(enabled = true, skip = skip, media = media)
+                for (media in MediaMode.entries) {
+                    val settings = EnvSoundSettings(enabled = true, media = media)
                     assertEquals(EnvSoundRules.decide(score, settings, me), EnvSoundRules.decide(result.first, settings, result.second))
                     if (me) assertFalse(EnvSoundRules.decide(result.first, settings, result.second).skip)
                 }

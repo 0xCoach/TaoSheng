@@ -66,7 +66,7 @@ internal fun PlaybackSkipCard() {
     Text("手机用扬声器放视频、音乐时，麦克风会录到这些声音。只有「不录音」会暂停麦克风，其余三档都会录下来",
         style = RsType.caption, color = c.textSecondary)
     Spacer(Modifier.height(12.dp))
-    ModeTable(prefs.mode) { settings.setDefault(it); userConfigured() }
+    StepTable(modeOrder, { modeTitle.getValue(it) }, ::steps, prefs.mode) { settings.setDefault(it); userConfigured() }
     Text(
         when (prefs.mode) {
             PlaybackMode.NoRecord -> "外放时麦克风暂停，停播两秒后接着录；外放期间身边有人说话也不会录下来"
@@ -77,20 +77,21 @@ internal fun PlaybackSkipCard() {
         style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 10.dp),
     )
 
-    // 列表：已设过例外的 + 最近两周外放过的（本版起录音服务记录的扬声器外放，加上旧的媒体会话记录）+ 本次刚添加的
+    // 列表：自己加的和设过的（都存着，全部列出）+ 最近两周外放过的（录音服务记录的扬声器外放，加上旧的媒体会话记录）
+    val context = androidx.compose.ui.platform.LocalContext.current
     val appsRepo = remember { app.resound.AppGraph.takeIf { it.isPlaybackAppsReady }?.playbackApps }
-    var added by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
-    val recent by produceState(emptyList<Pair<String, String>>(), prefs.apps.keys) {
+    val played by produceState(emptyList<Pair<String, String>>()) {
         val now = System.currentTimeMillis()
         val speaker = runCatching { appsRepo?.recentSpeakerApps() }.getOrNull().orEmpty().map { it.pkg to it.name }
-        val played = runCatching { app.resound.AppGraph.screenTimeReader?.sessions(now - 14 * 86_400_000L, now)?.devicePlayback }.getOrNull().orEmpty()
-        val byTime = played.groupBy { it.pkg }.map { (pkg, rows) -> Triple(pkg, rows.first().name, rows.sumOf { it.until - it.from }) }.sortedByDescending { it.third }
+        val sessions = runCatching { app.resound.AppGraph.screenTimeReader?.sessions(now - 14 * 86_400_000L, now)?.devicePlayback }.getOrNull().orEmpty()
+        val byTime = sessions.groupBy { it.pkg }.map { (pkg, rows) -> Triple(pkg, rows.first().name, rows.sumOf { it.until - it.from }) }.sortedByDescending { it.third }
         val names = (byTime.associate { it.first to it.second } + speaker.toMap())
-        val custom = prefs.apps.filterValues { it != PlaybackOverride.Default }.keys
-        value = (custom + speaker.map { it.first } + byTime.map { it.first }).distinct().take(12)
-            .map { it to (names[it] ?: it.substringAfterLast('.')) }
+        value = (speaker.map { it.first } + byTime.map { it.first }).distinct().take(12).map { it to (names[it] ?: it.substringAfterLast('.')) }
     }
-    val shown = (recent + added).distinctBy { it.first }
+    // 自己加的 App 可能从没外放过，名字向系统查
+    val labels = remember(prefs.apps.keys) { runCatching { app.resound.screentime.appLabels(context, prefs.apps.keys) }.getOrDefault(emptyMap()) }
+    val playedNames = played.toMap()
+    val shown = prefs.apps.keys.map { it to (labels[it] ?: playedNames[it] ?: it.substringAfterLast('.')) } + played.filter { it.first !in prefs.apps }
     var open by remember { mutableStateOf<String?>(null) }
     if (shown.isEmpty() && appsRepo == null) return
     Spacer(Modifier.height(18.dp))
@@ -115,12 +116,15 @@ internal fun PlaybackSkipCard() {
                             settings.setApp(pkg, r); userConfigured(); open = null
                         }
                     }
+                    // 最近外放过的会自动列出，移除了也还在，所以只给自己加的
+                    if (pkg in prefs.apps && pkg !in playedNames) Text("移除", style = RsType.subhead, color = c.textTertiary,
+                        modifier = Modifier.align(Alignment.CenterVertically).springClick { settings.removeApp(pkg); open = null }.padding(horizontal = 12.dp, vertical = 8.dp))
                 }
             }
         }
     }
-    if (appsRepo != null) AddAppRow(appsRepo, exclude = shown.map { it.first }.toSet()) { pkg, name ->
-        added = added + (pkg to name); open = pkg
+    if (appsRepo != null) AddAppRow(appsRepo, exclude = shown.map { it.first }.toSet()) { pkg, _ ->
+        settings.setApp(pkg, PlaybackOverride.Default); userConfigured(); open = pkg
     }
     Text("刷视频多的 App 可以单独设成「不录音」；「不算外放」用于某个 App 总被误当成在外放",
         style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 6.dp))
@@ -174,11 +178,11 @@ private fun AddAppRow(repo: app.resound.capture.PlaybackAppRepository, exclude: 
 }
 
 /**
- * 四档对比表，表本身就是选择器：每行一档，三列“录音 / 转写 / 整理”打勾；点一行选中。
+ * 分档对比表，表本身就是选择器（外放声音、环境声音共用）：每行一档，三列“录音 / 转写 / 整理”打勾；点一行选中。
  * 阶梯一眼可见：每往下一档多做一步。
  */
 @Composable
-private fun ModeTable(selected: PlaybackMode, onSelect: (PlaybackMode) -> Unit) {
+internal fun <T> StepTable(options: List<T>, title: (T) -> String, steps: (T) -> Int, selected: T, onSelect: (T) -> Unit) {
     val c = Rs.colors
     // 大字体时列宽和表头只放大到 1.3 倍，给左边档位名留出位置；表头用小字，不截断
     val fs = androidx.compose.ui.platform.LocalDensity.current.fontScale
@@ -193,7 +197,7 @@ private fun ModeTable(selected: PlaybackMode, onSelect: (PlaybackMode) -> Unit) 
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center, maxLines = 1)
             }
         }
-        modeOrder.forEach { m ->
+        options.forEach { m ->
             val on = m == selected
             val bg by androidx.compose.animation.animateColorAsState(if (on) c.accentSoft else androidx.compose.ui.graphics.Color.Transparent, label = "modeRow")
             val edge by androidx.compose.animation.animateColorAsState(if (on) c.accent else androidx.compose.ui.graphics.Color.Transparent, label = "modeEdge")
@@ -201,7 +205,7 @@ private fun ModeTable(selected: PlaybackMode, onSelect: (PlaybackMode) -> Unit) 
                 .border(1.5.dp, edge, RoundedCornerShape(12.dp)).springClick { onSelect(m) }
                 .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text(modeTitle.getValue(m), style = RsType.body.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal),
+                Text(title(m), style = RsType.body.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal),
                     color = if (on) c.text else c.textSecondary, modifier = Modifier.weight(1f), maxLines = 1)
                 repeat(3) { i ->
                     val done = i < steps(m)

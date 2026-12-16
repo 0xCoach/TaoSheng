@@ -931,7 +931,7 @@ private fun CollapsibleLines(seg: SegmentTranscript, shown: Int, onAction: (Play
             style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent,
             modifier = Modifier.clip(CircleShape).springClick { count = if (all) shown else count + 20 }.padding(horizontal = 4.dp, vertical = 4.dp))
         if (seg.playbackDigestReview == app.resound.transcribe.PlaybackDigestReview.AwaitingApproval) Row(verticalAlignment = Alignment.CenterVertically) {
-            Note("外放时录的，可能是节目声音，暂不整理成事件", modifier = Modifier.weight(1f))
+            Note(heldNote(seg), modifier = Modifier.weight(1f))
             Pill("参与整理", filled = false, onClick = { onAction(PlaybackTranscriptAction.IncludeInNextDigest) })
         }
     }

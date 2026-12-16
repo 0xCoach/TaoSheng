@@ -60,8 +60,7 @@ internal object SettingsIndex {
         }
         page("EnvSound", "环境声音", "环境音识别 背景声音 声音分类 环境识别") {
             item("开启环境音识别", "env-enabled", "环境模型 环境开关 声音模型")
-            item("纯音乐和环境音", "skip-noise", "音乐 噪音 不转写 鸟叫 跳过 只标记")
-            item("电视等其他设备的影视声", "tv-audio", "电视剧 电影 配乐 疑似影视外放 电脑 别人手机")
+            item("电视等其他设备的声音", "tv-audio", "电视剧 电影 疑似影视外放 电脑 别人手机 音乐")
             item("记下环境", "env-tags", "下雨 键盘 宠物 车流")
             item("记下特别声音", "special-sounds", "婴儿哭 敲门 狗叫 警笛")
             item("在卡片和回顾里显示", "env-summary", "显示环境 隐藏环境 回顾声音")
@@ -86,7 +85,7 @@ internal object SettingsIndex {
             item("个人判断", "night-personal", "是 不是 误报 学习")
             item("周报", "night-week", "每周 趋势 给医生")
         }
-        page("Devices", "外接设备", "录音卡 硬件 外设 蓝牙设备") {
+        page("Devices", "硬件设备", "外接设备 录音卡 外设 蓝牙设备") {
             item("扫描设备", "device-scan", "找设备 连接 配对 蓝牙扫描")
             item("设备说明卡", "device-cards", "驱动 插件 导入说明卡 支持设备")
             item("设备录音同步", "device-sync", "同步进度 导入设备录音 补传 离线录音")

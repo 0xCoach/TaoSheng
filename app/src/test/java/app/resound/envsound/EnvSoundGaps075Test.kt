@@ -9,7 +9,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class EnvSoundGaps075Test {
-    private val enabled = EnvSoundSettings(enabled = true, skip = SkipMode.On, media = MediaMode.SkipTranscribe)
+    private val enabled = EnvSoundSettings(enabled = true, media = MediaMode.SkipTranscribe)
     private fun scores(vararg pairs: Pair<String, Float>) =
         (EnvSoundRules.speech + EnvSoundRules.human + EnvSoundRules.tags.values.flatMap { it.second } +
             EnvSoundRules.sounds.values.flatMap { it.second }).associateWith { 0f } + pairs
@@ -86,7 +86,7 @@ class EnvSoundGaps075Test {
             extractGaps = { error("vad unavailable") })
         val result = analysis.analyze(File("unused")).first
         assertTrue(result.gapFailed)
-        assertEquals(SegmentVerdict.Skipped, EnvSoundRules.decide(result, enabled, false).verdict)
+        assertEquals(SegmentVerdict.Skippable, EnvSoundRules.decide(result, enabled, false).verdict)
         assertTrue(EnvSoundRules.decide(result, enabled, false).tags.isEmpty())
         assertNull(phases.last())
         try {

@@ -25,9 +25,10 @@ class PlaybackSettingsStore(
 
     override fun setApp(pkg: String, rule: PlaybackOverride) {
         require(pkg.isNotBlank())
-        val apps = current.value.apps
-        save(current.value.copy(apps = if (rule == PlaybackOverride.Default) apps - pkg else apps + (pkg to rule)))
+        save(current.value.copy(apps = current.value.apps + (pkg to rule)))
     }
+
+    override fun removeApp(pkg: String) = save(current.value.copy(apps = current.value.apps - pkg))
 
     private fun save(value: PlaybackPreferences) {
         persist(value)

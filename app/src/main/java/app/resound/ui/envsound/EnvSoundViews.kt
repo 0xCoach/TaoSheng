@@ -51,9 +51,10 @@ import app.resound.envsound.EventSounds
 import app.resound.envsound.MediaMode
 import app.resound.envsound.SegmentSound
 import app.resound.envsound.SegmentVerdict
-import app.resound.envsound.SkipMode
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
+import app.resound.ui.settings.settingsAnchor
+import app.resound.ui.transcript.StepTable
 import app.resound.ui.verify.RsCard
 import app.resound.ui.verify.RsSheet
 import app.resound.ui.verify.springClick
@@ -141,7 +142,7 @@ fun EnvFlaggedRow(date: LocalDate) {
     val media = list.count { it.verdict == SegmentVerdict.Media }
     val text = listOfNotNull(
         skipped.takeIf { it > 0 }?.let { "已跳过 $it 段" },
-        skippable.takeIf { it > 0 }?.let { "可跳过 $it 段" },
+        skippable.takeIf { it > 0 }?.let { "音乐或环境音 $it 段" },
         media.takeIf { it > 0 }?.let { "疑似影视 $it 段" },
     ).ifEmpty { listOf("环境音 ${list.size} 段") }.joinToString(" · ")
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.card).springClick { open = true }
@@ -183,7 +184,7 @@ private fun FlaggedSheet(repo: EnvSoundRepository, list: List<SegmentSound>, onD
         )
     }
     DisposableEffect(preview) { onDispose { preview.stop() } }
-    RsSheet("没有转写或被标记的录音", "判断错了可以找回；已跳过的录音至少保留 1 天", onDismiss = onDismiss) {
+    RsSheet("背景声录音", "判断错了可以纠正，没转写的可以找回", onDismiss = onDismiss) {
         list.sortedByDescending { it.startAt }.forEach { seg ->
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.fill).padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -196,7 +197,7 @@ private fun FlaggedSheet(repo: EnvSoundRepository, list: List<SegmentSound>, onD
                         seg.restored -> "已找回"
                         seg.reportedWrong -> "已标记判断错了"
                         seg.verdict == SegmentVerdict.Skipped -> "已跳过"
-                        seg.verdict == SegmentVerdict.Skippable -> "可跳过"
+                        seg.verdict == SegmentVerdict.Skippable -> "音乐或环境音"
                         else -> "疑似影视"
                     }, style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = if (seg.restored || seg.reportedWrong) c.good else c.textSecondary)
                 }
@@ -207,8 +208,7 @@ private fun FlaggedSheet(repo: EnvSoundRepository, list: List<SegmentSound>, onD
                     if (seg.audioAvailable) Pill(if (playing == seg.segmentId) "停止" else "试听", false) {
                         if (playing == seg.segmentId) preview.stop() else preview.play(seg.segmentId)
                     }
-                    val untranscribed = seg.verdict == SegmentVerdict.Skipped || seg.verdict == SegmentVerdict.Media
-                    if (untranscribed && !seg.restored) Pill("转写这段", true) {
+                    if (seg.untranscribed) Pill("转写这段", true) {
                         scope.launch {
                             val r = repo.restore(seg.segmentId)
                             android.widget.Toast.makeText(context, if (r.isSuccess) "已送去转写" else (r.exceptionOrNull()?.message ?: "这段录音已过保留期"), android.widget.Toast.LENGTH_SHORT).show()
@@ -257,7 +257,7 @@ fun EnvSoundPage(repo: EnvSoundRepository, bottomPadding: Dp) {
     fun set(v: EnvSoundSettings) = repo.update(v)
     Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding + 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("只分析已经录下的人声片段，在转写前判断一次；录音方式不变，旧录音不补算。全部在手机上完成，不上传。",
+        Text("没人说话时本来就不录。这里识别录音里的背景声；偶尔录到的歌声、音乐会标出来，不整理成事件。全部在手机上完成，不上传。",
             style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(horizontal = 4.dp))
         RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
             SwitchRow("识别环境声音", when (val m = model) {
@@ -278,37 +278,21 @@ fun EnvSoundPage(repo: EnvSoundRepository, bottomPadding: Dp) {
             }
         }
         if (s.enabled) {
-            RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
-                Text("纯音乐和环境音", style = RsType.body, color = c.text)
-                Text("没人说话、只有音乐或环境声的片段", style = RsType.caption, color = c.textSecondary)
+            RsCard(Modifier.settingsAnchor("tv-audio"), padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
+                Text("电视等其他设备的声音怎么处理", style = RsType.body, color = c.text)
+                Text("电视、电脑、别人手机放的节目。要先录下来才听得出，所以没有「不录音」", style = RsType.caption, color = c.textSecondary)
                 Spacer(Modifier.height(12.dp))
-                Segmented(SkipMode.entries.map { it.title }, SkipMode.entries.indexOf(s.skip)) { set(s.copy(skip = SkipMode.entries[it])) }
-                Spacer(Modifier.height(8.dp))
-                Text(when (s.skip) {
-                    SkipMode.Off -> "和其他声音一样转写"
-                    SkipMode.MarkOnly -> "照常转写，在原话页标出来，可以先看看判断得准不准"
-                    SkipMode.On -> "不转写，省转写时长和电量；在原话页可以找回"
-                }, style = RsType.caption, color = c.textSecondary)
-                stats?.takeIf { s.skip != SkipMode.Off && it.marked > 0 }?.let { st ->
-                    Spacer(Modifier.height(12.dp))
-                    Text(buildString {
-                        append("过去 ${st.days} 天标记 ${st.marked} 段，你找回 ${st.restored} 段")
-                        if (st.reportedWrong > 0) append("，判断错了 ${st.reportedWrong} 次")
-                        if (st.savedMinutes > 0) append("，约省 ${st.savedMinutes} 分钟转写")
-                    }, style = RsType.caption, color = c.textTertiary)
-                }
-            }
-            RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
-                Text("电视等其他设备的影视声", style = RsType.body, color = c.text)
-                Text("有人声、配乐很强、又没认出是你。靠听声音判断，可能认错；没有配乐的新闻、口播认不出来", style = RsType.caption, color = c.textSecondary)
-                Spacer(Modifier.height(12.dp))
-                Segmented(MediaMode.entries.map { it.title }, MediaMode.entries.indexOf(s.media)) { set(s.copy(media = MediaMode.entries[it])) }
-                Spacer(Modifier.height(8.dp))
+                StepTable(MediaMode.entries, MediaMode::title, { it.ordinal + 1 }, s.media) { set(s.copy(media = it)) }
                 Text(when (s.media) {
-                    MediaMode.Keep -> "和其他声音一样处理"
-                    MediaMode.MarkMedia -> "照常转写，在原话里标出“疑似影视”"
-                    MediaMode.SkipTranscribe -> "不转写；在原话页可以找回"
-                }, style = RsType.caption, color = c.textSecondary)
+                    MediaMode.SkipTranscribe -> "录音保留，可以回听，不转成文字；原话页里可以单段找回"
+                    MediaMode.NoDigest -> "转成原话，标成“疑似影视”；不进事件和回顾，单段可以手动参与整理"
+                    MediaMode.Keep -> "和其他声音一样处理，原话页里会标出“疑似影视”"
+                }, style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 10.dp))
+                Text("靠听声音判断，可能认错；没有配乐的新闻、口播认不出来", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 6.dp))
+                stats?.takeIf { it.marked > 0 }?.let { st ->
+                    Text("过去 ${st.days} 天标出 ${st.marked} 段影视声和音乐" + if (st.reportedWrong > 0) "，你纠正了 ${st.reportedWrong} 段" else "",
+                        style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 2.dp))
+                }
             }
         }
         // 手机自己外放的声音另有一页，判断更准；没开识别时也能跳过去
@@ -337,20 +321,6 @@ private fun SwitchRow(title: String, desc: String, on: Boolean, onChange: (Boole
         }
         Spacer(Modifier.width(12.dp))
         app.resound.ui.verify.RsToggle(on, onChange)
-    }
-}
-
-@Composable
-private fun Segmented(options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    val c = Rs.colors
-    Row(Modifier.clip(CircleShape).background(c.track).padding(3.dp)) {
-        options.forEachIndexed { i, label ->
-            val on = i == selected
-            val bg by animateColorAsState(if (on) c.trackThumb else c.trackThumb.copy(alpha = 0f), label = "seg")
-            Box(Modifier.clip(CircleShape).background(bg).springClick { onSelect(i) }.padding(horizontal = 16.dp, vertical = 7.dp)) {
-                Text(label, style = RsType.subhead, color = if (on) c.text else c.textSecondary)
-            }
-        }
     }
 }
 

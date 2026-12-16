@@ -36,7 +36,11 @@ internal fun SkippedPlaybackActions(seg: SegmentTranscript, onAction: (PlaybackT
     }
 }
 
-/** 已转写片段：外放时录的默认不参与整理，可手动放行。 */
+/** 为什么暂不整理：手机自己外放，或电视、音乐等背景声 */
+internal fun heldNote(seg: SegmentTranscript) = if (seg.phonePlayback) "外放时录的，可能是节目声音，暂不整理成事件"
+    else "像是电视、音乐等背景声，暂不整理成事件"
+
+/** 已转写片段：外放或背景声默认不参与整理，可手动放行。 */
 @Composable
 internal fun PlaybackHeldDone(seg: SegmentTranscript, onAction: (PlaybackTranscriptAction) -> Unit) {
     Column {
@@ -44,7 +48,7 @@ internal fun PlaybackHeldDone(seg: SegmentTranscript, onAction: (PlaybackTranscr
         if (seg.playbackDigestReview == PlaybackDigestReview.AwaitingApproval) {
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Note("外放时录的，可能是节目声音，暂不整理成事件", modifier = Modifier.weight(1f))
+                Note(heldNote(seg), modifier = Modifier.weight(1f))
                 Pill("参与整理", filled = false, onClick = { onAction(PlaybackTranscriptAction.IncludeInNextDigest) })
             }
         }
@@ -59,7 +63,7 @@ internal fun StatusChip(seg: SegmentTranscript) {
         TranscriptStatus.Running -> "转写中" to c.accent
         TranscriptStatus.Failed -> "没转成功" to c.critical
         TranscriptStatus.Empty -> "没有文字" to c.textTertiary
-        TranscriptStatus.Done -> if (seg.playbackDigestReview == PlaybackDigestReview.AwaitingApproval) "外放 · 不参与整理" to c.textTertiary
+        TranscriptStatus.Done -> if (seg.playbackDigestReview == PlaybackDigestReview.AwaitingApproval) (if (seg.phonePlayback) "外放 · 不参与整理" else "背景声 · 不参与整理") to c.textTertiary
             else if (seg.audioAvailable) return else "录音已删" to c.textTertiary
         TranscriptStatus.SkippedPlayback -> "外放时录的" to c.textTertiary
         TranscriptStatus.Abandoned -> "无法转写" to c.textTertiary

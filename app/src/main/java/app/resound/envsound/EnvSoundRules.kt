@@ -29,7 +29,7 @@ object EnvSoundRules {
     private val wholeNames = gapNames + speech + human
     internal val storedNames = wholeNames + listOf("Subway, metro, underground", "Rail transport")
 
-    data class Decision(val verdict: SegmentVerdict, val reason: String?, val tags: Set<EnvTag>, val sounds: Set<SpecialSound>, val skip: Boolean, val markMedia: Boolean)
+    data class Decision(val verdict: SegmentVerdict, val reason: String?, val tags: Set<EnvTag>, val sounds: Set<SpecialSound>, val skip: Boolean, val hold: Boolean)
     fun decide(evidence: EnvSoundEvidence, settings: EnvSoundSettings, me: Boolean): Decision =
         decide(evidence.whole, settings, me,
             evidence.gaps.takeIf { !evidence.gapFailed && evidence.usedGapSamples >= EnvSoundGaps.MIN_SAMPLES } ?: emptyMap())
@@ -41,13 +41,15 @@ object EnvSoundRules {
         val valid = wholeNames.all { scores[it]?.let { v -> v in 0f..1f } == true }
         val gapValid = gapNames.all { gapScores[it]?.let { v -> v in 0f..1f } == true }
         val media = settings.enabled && valid && !me && s >= mediaSpeech && music >= mediaMusic
-        val skip = settings.enabled && valid && !me && settings.skip != SkipMode.Off && s < speechLimit && h < humanLimit &&
+        val background = settings.enabled && valid && !me && s < speechLimit && h < humanLimit &&
             gapNames.any { (scores[it] ?: 0f) >= contentLimit }
-        val verdict = when { media -> SegmentVerdict.Media; skip && settings.skip == SkipMode.On -> SegmentVerdict.Skipped; skip -> SegmentVerdict.Skippable; else -> SegmentVerdict.Keep }
+        val verdict = when { media -> SegmentVerdict.Media; background -> SegmentVerdict.Skippable; else -> SegmentVerdict.Keep }
         val labels = labels(if (valid && gapValid) gapScores else emptyMap(), settings, media)
         return Decision(verdict, when(verdict) { SegmentVerdict.Media -> "疑似影视"; SegmentVerdict.Keep -> null; else -> if(music >= contentLimit) "音乐" else "环境音" },
             labels.tags, labels.sounds,
-            verdict == SegmentVerdict.Skipped || media && settings.media == MediaMode.SkipTranscribe, media && settings.media == MediaMode.MarkMedia)
+            media && settings.media == MediaMode.SkipTranscribe,
+            // 没人说话时录到的多是歌词：留下文字，但不进事件
+            verdict == SegmentVerdict.Skippable || media && settings.media == MediaMode.NoDigest)
     }
 
     internal data class Labels(val tags: Set<EnvTag>, val sounds: Set<SpecialSound>)

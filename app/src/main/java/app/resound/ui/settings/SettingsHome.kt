@@ -185,6 +185,11 @@ internal fun SettingsList(
                     Divider()
                     SRow(SettingsGlyph.Speaker, Tints.playback, SettingsPage.Playback.title, app.resound.ui.transcript.playbackSummary()) { onOpen(SettingsPage.Playback) }
                 }
+                // 卡 319：和外放声音挨着——一个管这台手机放的，一个管周围的
+                app.resound.ui.envsound.envSoundSummary()?.let { v ->
+                    Divider()
+                    SRow(SettingsGlyph.Wave, Tints.env, SettingsPage.EnvSound.title, v) { onOpen(SettingsPage.EnvSound) }
+                }
                 if (AppGraph.isDevicesReady) {
                     Divider()
                     SRow(SettingsGlyph.Device, Tints.devices, SettingsPage.Devices.title, app.resound.ui.verify.devicesSummary()) { onOpen(SettingsPage.Devices) }
@@ -244,14 +249,11 @@ internal fun SettingsList(
                 }
             }
         }
-        // ---------- 线索：听到的环境、手机、去过哪、睡得怎样，和“一天的线索”一一对应 ----------
+        // ---------- 线索：手机、去过哪、睡得怎样 ----------
         item {
             GroupSection("线索") {
                 var first = true
                 @Composable fun gap() { if (!first) Divider(); first = false }
-                app.resound.ui.envsound.envSoundSummary()?.let { v ->
-                    gap(); SRow(SettingsGlyph.Wave, Tints.env, SettingsPage.EnvSound.title, v) { onOpen(SettingsPage.EnvSound) }
-                }
                 val stOn = if (AppGraph.isScreenTimeReady) AppGraph.screenTimeSettings.enabled.collectAsStateWithLifecycle().value else false
                 gap(); SRow(SettingsGlyph.Clock, Tints.screenTime, SettingsPage.ScreenTime.title, if (stOn) "已开启" else "未开启") { onOpen(SettingsPage.ScreenTime) }
                 if (AppGraph.isLocationReady) {

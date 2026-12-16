@@ -121,6 +121,7 @@ class TranscriptStoreRepository(
                             TRANSCRIBE_ONLY -> PlaybackDigestReview.AwaitingApproval
                             else -> PlaybackDigestReview.NotRequired
                         },
+                        phonePlayback = segment.playbackMillis >= (segment.endAt - segment.startAt + 1) / 2,
                     ))
                 }
             }

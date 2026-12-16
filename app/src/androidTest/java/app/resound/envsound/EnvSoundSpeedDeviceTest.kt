@@ -49,7 +49,7 @@ class EnvSoundSpeedDeviceTest {
                 val started = SystemClock.elapsedRealtime()
                 val (scores, me) = analysis.analyze(audio)
                 val envMs = SystemClock.elapsedRealtime() - started
-                val decision = EnvSoundRules.decide(scores, EnvSoundSettings(enabled = true, skip = SkipMode.MarkOnly, media = MediaMode.MarkMedia), me)
+                val decision = EnvSoundRules.decide(scores, EnvSoundSettings(enabled = true, media = MediaMode.NoDigest), me)
                 if (old != null) assertEquals("segment $id", old.verdict, decision.verdict.name)
                 assertFalse(decision.skip)
                 val row = JSONObject().put("segmentId", id).put("audioMs", segment.endAt - segment.startAt)

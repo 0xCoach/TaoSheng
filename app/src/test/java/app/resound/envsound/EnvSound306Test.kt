@@ -66,7 +66,7 @@ class EnvSound306Test {
     }
 
     @Test fun speechThenMusicKeepsTheWhole29984msRecording() {
-        val settings = EnvSoundSettings(enabled = true, skip = SkipMode.MarkOnly, media = MediaMode.SkipTranscribe)
+        val settings = EnvSoundSettings(enabled = true, media = MediaMode.SkipTranscribe)
         val decision = EnvSoundRules.decide(model.infer(ShortArray(479744)), settings, me = false)
         assertEquals(listOf(479744), sizes)
         assertEquals(SegmentVerdict.Keep, decision.verdict)

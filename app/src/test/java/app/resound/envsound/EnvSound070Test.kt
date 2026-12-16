@@ -64,15 +64,38 @@ class EnvSound070Test {
     @Test fun meProtectsMediaAndSkipAndMediaSuppressesSpecialSounds() {
         val music=score("Music" to .95f,"Speech" to .7f,"Bark" to .5f)
         assertEquals(SegmentVerdict.Keep,EnvSoundRules.decide(music,enabled,true).verdict)
-        assertEquals(SegmentVerdict.Keep,EnvSoundRules.decide(scores,enabled.copy(skip=SkipMode.On),true).verdict)
+        assertEquals(SegmentVerdict.Keep,EnvSoundRules.decide(scores,enabled,true).verdict)
         val media=EnvSoundRules.decide(music,enabled,false)
         assertEquals(SegmentVerdict.Media,media.verdict);assertTrue(media.sounds.isEmpty())
-        assertTrue(EnvSoundRules.decide(music,enabled.copy(media=MediaMode.MarkMedia),false).markMedia)
+        assertTrue(EnvSoundRules.decide(music,enabled.copy(media=MediaMode.NoDigest),false).hold)
+        assertFalse(media.hold);assertTrue(EnvSoundRules.decide(scores,enabled,false).hold)
         assertTrue(EnvSoundRules.decide(music,enabled.copy(tags=false,specialSounds=false),false).tags.isEmpty())
     }
     @Test fun longAudioUsesThreeTenSecondWindows() {
         assertEquals(listOf(0 until 160000,240000 until 400000,480000 until 640000),EnvSoundRules.windows(640000))
         assertEquals(listOf(0 until 480000),EnvSoundRules.windows(480000))
+    }
+    private val tv get()=score("Music" to .95f,"Speech" to .8f)
+    private val music get()=score("Music" to .8f)
+    /** 暂不整理：只动普通录音；手机外放为主的归外放设置管，导入的不拦；点“判断错了”放行 */
+    @Test fun heldSegmentsStayOutOfDigestUntilCorrected() = runBlocking {
+        fun digest(id: Long)=runBlocking { db.transcribe().segment(id).playbackDigest }
+        scores=music;repo.update(enabled);segment(1);runner().run()
+        assertEquals(1,digest(1))
+        scores=tv;segment(2);runner().run();assertEquals(0,digest(2))
+        repo.update(enabled.copy(media=MediaMode.NoDigest));segment(3);runner().run();assertEquals(1,digest(3))
+        segment(4).let { db.transcribe().update(it.copy(playbackMillis=it.endAt-it.startAt,playbackDigest=2)) };runner().run();assertEquals(2,digest(4))
+        assertEquals(4,asr)
+        segment(5).let { db.transcribe().update(it.copy(sourceId="import")) }
+        assertFalse(repo.beforeTranscribe(db.transcribe().segment(5)));assertEquals("Media",db.envSound().get(5)!!.verdict);assertEquals(0,digest(5))
+        repo.update(enabled.copy(media=MediaMode.SkipTranscribe))
+        segment(6).let { db.transcribe().update(it.copy(playbackMillis=it.endAt-it.startAt,playbackDigest=2)) };runner().run();assertEquals(5,asr)
+        repo.reportWrong(3);withTimeout(3000) { while(digest(3)!=2) delay(10) }
+    }
+    @Test fun oldMarkOnlySettingBecomesKeep() {
+        val prefs=context.getSharedPreferences("env319",0);prefs.edit().putBoolean("enabled",true).putString("skip","On").putString("media","MarkMedia").commit()
+        val old=LocalEnvSoundRepository(db,prefs,scope,state,{}, { error("unused") },{},zoneProvider=app.resound.platform.SystemZone, now = app.resound.platform.SystemNow::now, io = kotlinx.coroutines.Dispatchers.IO)
+        assertEquals(MediaMode.Keep,old.settings.value.media);assertTrue(old.settings.value.enabled)
     }
     @Test fun markOnlyStillTranscribesAndDoesNotInferAgain() = runBlocking {
         repo.update(enabled);segment(1);runner().run()
@@ -80,7 +103,7 @@ class EnvSound070Test {
         repo.beforeTranscribe(db.transcribe().segment(1));assertEquals(1,calls)
     }
     @Test fun skipRestoresAndSavedMinutesDisappear() = runBlocking {
-        repo.update(enabled.copy(skip=SkipMode.On));segment(1);runner().run()
+        scores=tv;repo.update(enabled.copy(media=MediaMode.SkipTranscribe));segment(1);runner().run()
         assertEquals(0,asr);assertEquals("SkippedEnv",db.transcribe().segment(1).status)
         assertEquals(1,repo.stats(7).first().savedMinutes)
         assertTrue(repo.restore(1).isSuccess);runner().run()
@@ -96,13 +119,13 @@ class EnvSound070Test {
         runner().run();assertEquals(1,asr);assertEquals(stored,db.envSound().get(1)!!.scores)
     }
     @Test fun wrongSkipBecomesKeepAndExpiredRestoreFails() = runBlocking {
-        repo.update(enabled.copy(skip=SkipMode.On));segment(1);runner().run()
+        scores=tv;repo.update(enabled.copy(media=MediaMode.SkipTranscribe));segment(1);runner().run()
         repo.reportWrong(1)
         withTimeout(3000) { while(!db.envSound().get(1)!!.reportedWrong) delay(10) }
-        assertEquals("Keep",db.envSound().get(1)!!.verdict);runner().run();assertEquals(1,asr)
+        runner().run();assertEquals(1,asr)
         segment(2);runner().run();File(db.transcribe().segment(2).path).delete()
         assertEquals("这段录音已过保留期",repo.restore(2).exceptionOrNull()!!.message)
-        repo.update(enabled);segment(3);runner().run()
+        scores=music;repo.update(enabled);segment(3);runner().run()
         db.transcribe().update(db.transcribe().segment(3).copy(status="Quiet"))
         repo.reportWrong(3)
         withTimeout(3000) { while(db.transcribe().segment(3).status != "Pending") delay(10) }
@@ -129,7 +152,7 @@ class EnvSound070Test {
         withTimeout(5000) { repo.hourly(date.toKotlinLocalDate()).first { it.isEmpty() } }
     }
     @Test fun skippedAudioHasOneDayFloorAndClearKeepsDecision() = runBlocking {
-        repo.update(enabled.copy(skip=SkipMode.On));segment(1);runner().run()
+        scores=tv;repo.update(enabled.copy(media=MediaMode.SkipTranscribe));segment(1);runner().run()
         val prefs=context.getSharedPreferences("retention070",0);prefs.edit().putInt("originalRetentionDays",1).commit()
         val audio=LocalOriginalAudio(db,prefs,scope,playback=PlaybackCaptureHold(scope,{}),now={clock})
         clock+=86399999;audio.cleanup();assertTrue(File(db.transcribe().segment(1).path).exists())

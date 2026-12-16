@@ -21,7 +21,8 @@ class EnvSoundStoreRepository(
 ) : EnvSoundRepository {
     private val dao = db.envSound()
     override val settings = MutableStateFlow(EnvSoundSettings(readBoolean("enabled", false),
-        enumValue(readString("skip"), SkipMode.MarkOnly), enumValue(readString("media"), MediaMode.Keep),
+        // 旧版的“只标记”（MarkMedia）归到照常记录
+        enumValue(readString("media"), MediaMode.Keep),
         readBoolean("tags",true), readBoolean("specialSounds",true), readBoolean("showInSummaries",true)))
     override val model = modelState
     // 冷流：仅展示/导出订阅时监听失效；不保留整张环境音、事件表的快照。
@@ -107,6 +108,7 @@ class EnvSoundStoreRepository(
             db.writeTransaction {
                 val row = dao.get(segmentId) ?: return@writeTransaction
                 dao.wrong(segmentId)
+                dao.release(segmentId)
                 if((row.skipped || row.verdict == "Skippable") && isFile(FileRef(row.path))) {
                     if(dao.requeueCorrection(segmentId) > 0 && row.skipped) dao.restored(segmentId)
                 }

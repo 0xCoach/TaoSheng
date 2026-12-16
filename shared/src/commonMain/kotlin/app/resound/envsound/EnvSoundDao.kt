@@ -42,6 +42,10 @@ interface EnvSoundDao {
     suspend fun presentationEvents(start: Long, end: Long): List<MemoryEventEntity>
     @Query("SELECT * FROM memory_events WHERE deleted = 0 AND id = :id")
     suspend fun presentationEvent(id: Long): MemoryEventEntity?
+    /** 暂不整理：沿用外放的标记；手机自己外放为主的片段（不为 0）按外放设置走，不改 */
+    @Query("UPDATE segments SET playbackDigest = 1 WHERE id = :id AND playbackDigest = 0") suspend fun hold(id: Long): Int
+    /** 判断错了：放行因背景声暂不整理的片段；外放设置留下的不动 */
+    @Query("UPDATE segments SET playbackDigest = 2 WHERE id = :id AND playbackDigest = 1 AND playbackMillis < (endAt - startAt + 1) / 2") suspend fun release(id: Long): Int
     @Query("UPDATE env_sounds SET restored = 1 WHERE segmentId = :id") suspend fun restored(id: Long)
     @Query("UPDATE env_sounds SET reportedWrong = 1, reason = CASE WHEN verdict IN ('Skipped','Skippable') THEN NULL ELSE reason END, verdict = CASE WHEN verdict IN ('Skipped','Skippable') THEN 'Keep' ELSE verdict END WHERE segmentId = :id") suspend fun wrong(id: Long)
     @Query("UPDATE segments SET status = 'Pending', attempts = 0, completedAt = NULL, error = NULL, nextRetryAt = NULL, firstFailedAt = NULL WHERE id = :id AND status = 'SkippedEnv'") suspend fun requeue(id: Long): Int

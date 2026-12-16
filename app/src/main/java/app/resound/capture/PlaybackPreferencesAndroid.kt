@@ -21,7 +21,7 @@ fun playbackSettings(prefs: SharedPreferences, installedAt: Long): PlaybackSetti
     if (values[key] != mode.name || values[DEFAULT_MIGRATED] != true)
         check(prefs.edit().putString(key, mode.name).putBoolean(DEFAULT_MIGRATED, true).commit())
     val apps = values.entries.filter { it.key.startsWith(prefix) }.mapNotNull { (key, value) ->
-        PlaybackOverride.entries.find { it.name == value && it != PlaybackOverride.Default }
+        PlaybackOverride.entries.find { it.name == value }
             ?.let { key.removePrefix(prefix) to it }
     }.toMap()
     return PlaybackSettingsStore(PlaybackPreferences(mode, apps)) { next ->

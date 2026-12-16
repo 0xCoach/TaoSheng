@@ -9,7 +9,7 @@ import kotlinx.datetime.*
 import kotlin.time.Duration.Companion.hours
 
 fun EnvSoundRow.view(isFile: (FileRef) -> Boolean) = SegmentSound(segmentId, startAt, endAt, SegmentVerdict.valueOf(verdict), reason,
-    names(tags), names(sounds), restored, reportedWrong, isFile(FileRef(path)))
+    names(tags), names(sounds), restored, reportedWrong, isFile(FileRef(path)), untranscribed = skipped && !restored && !reportedWrong)
 fun mergeSounds(events: List<MemoryEventEntity>, rows: List<EnvSoundRow>): Map<Long, EventSounds> {
     val ordered = rows.sortedBy { it.startAt }
     val active = mutableListOf<EnvSoundRow>()

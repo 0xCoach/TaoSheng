@@ -55,6 +55,9 @@ class Related319Shots {
             "getModel" to MutableStateFlow<EnvModelState>(EnvModelState.Ready), "stats" to emptyFlow<Any>()))
         show { EnvSoundPage(env, 0.dp) }
         shoot("env")
+        compose.onNodeWithText("纯音乐和环境音").assertDoesNotExist()
+        compose.onNodeWithText("不录音").assertDoesNotExist()
+        listOf("不转写", "不整理", "照常记录").forEach { compose.onNodeWithText(it).assertExists() }
         compose.onNodeWithText("外放声音").performClick()
         assertEquals(SettingsPage.Playback, ShellNav.settingsPage.value?.page)
     }

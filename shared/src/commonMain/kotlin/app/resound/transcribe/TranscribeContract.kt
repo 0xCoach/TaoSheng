@@ -94,8 +94,10 @@ data class SegmentTranscript(
     val error: String? = null,
     /** 录音文件是否还在（按用户设置的原声保留天数删除） */
     val audioAvailable: Boolean,
-    /** 外放片段转写后，是否仍需用户确认才能参加整理。 */
+    /** 外放或背景声片段转写后，是否仍需用户确认才能参加整理。 */
     val playbackDigestReview: PlaybackDigestReview = PlaybackDigestReview.NotRequired,
+    /** 以这台手机自己外放为主；false 时暂不整理的原因是电视、音乐等背景声 */
+    val phonePlayback: Boolean = false,
 )
 
 data class TranscribeQueueState(

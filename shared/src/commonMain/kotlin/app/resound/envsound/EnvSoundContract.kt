@@ -10,16 +10,15 @@ import kotlinx.coroutines.flow.StateFlow
  * 改动这里的签名需要双方确认。只分析已录下的人声片段（录音逻辑不变），在转写前判断一次。
  */
 
-/** 纯音乐和环境音：照常记录 / 只标记（照常转写，只在原话页标出“可跳过”）/ 不转写；和“外放声音”用同一套词 */
-enum class SkipMode(val title: String) { Off("照常记录"), MarkOnly("只标记"), On("不转写") }
-
-/** 电视等其他设备的影视声（有人声 + 强配乐 + 没认出“我”）：照常记录 / 只标记 / 不转写 */
-enum class MediaMode(val title: String) { Keep("照常记录"), MarkMedia("只标记"), SkipTranscribe("不转写") }
+/**
+ * 电视等其他设备的影视声（有人声 + 强配乐 + 没认出“我”）怎么处理。和外放声音同一套说法，每往下一档多做一步；
+ * 没有“不录音”，因为要先录下来才听得出。标记不算一档，始终会标。
+ */
+enum class MediaMode(val title: String) { SkipTranscribe("不转写"), NoDigest("不整理"), Keep("照常记录") }
 
 data class EnvSoundSettings(
     /** 总开关；打开后才下载模型 */
     val enabled: Boolean = false,
-    val skip: SkipMode = SkipMode.MarkOnly,
     val media: MediaMode = MediaMode.Keep,
     /** 在事件里记下环境（标签） */
     val tags: Boolean = true,
@@ -42,11 +41,11 @@ enum class SpecialSound(val title: String) { BabyCry("婴儿哭声"), Knock("敲
 enum class SegmentVerdict {
     /** 正常（含人声），照常转写 */
     Keep,
-    /** 只标记模式下判为可跳过：仍转写，原话页标出 */
+    /** 没人说话、只有音乐或环境声（多是歌词触发了人声检测）：照常转写并标出，不参与整理 */
     Skippable,
-    /** 开模式下已跳过：未转写，可找回 */
+    /** 旧版“不转写”档跳过的：未转写，可找回 */
     Skipped,
-    /** 疑似影视外放（按 MediaMode 处理：照常 / 标记为媒体 / 不转写） */
+    /** 疑似影视外放（按 MediaMode 处理） */
     Media,
 }
 
@@ -65,6 +64,8 @@ data class SegmentSound(
     val reportedWrong: Boolean = false,
     /** 录音文件还在（保留期内）才能试听、找回 */
     val audioAvailable: Boolean,
+    /** 没有转写，点“转写这段”可以找回 */
+    val untranscribed: Boolean = false,
 )
 
 /** 一件事期间（按时间范围合并其录音段）出现的环境 */
@@ -76,7 +77,7 @@ data class HourSound(val hour: Int, val tag: EnvTag?, val sounds: Set<SpecialSou
 /** 节奏卡上的一段环境：from～to 点（含 to）都是这种环境，ms 是这几小时里的合计时长 */
 data class EnvSpan(val tag: EnvTag, val from: Int, val to: Int, val ms: Long)
 
-/** 只标记/开 模式的统计，如“过去 7 天标记 86 段，你找回 0 段，约省 42 分钟转写” */
+/** 标出的段数和纠正次数，给用户判断认得准不准 */
 data class EnvStats(val days: Int, val marked: Int, val restored: Int, val reportedWrong: Int, val savedMinutes: Int)
 
 sealed interface EnvModelState {

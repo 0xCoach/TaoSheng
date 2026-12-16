@@ -43,7 +43,7 @@ class LocalEnvSoundRepository(
         prefs::getBoolean, { prefs.getString(it, null) }, { settings, enabledAt ->
             val edit = prefs.edit()
             if (enabledAt != null) edit.putLong("enabledAt", enabledAt)
-            edit.putBoolean("enabled", settings.enabled).putString("skip", settings.skip.name).putString("media", settings.media.name)
+            edit.putBoolean("enabled", settings.enabled).putString("media", settings.media.name)
                 .putBoolean("tags", settings.tags).putBoolean("specialSounds", settings.specialSounds).putBoolean("showInSummaries", settings.showInSummaries).commit()
         })
     override val settings get() = store.settings
@@ -76,12 +76,16 @@ class LocalEnvSoundRepository(
             val latest = settings.value
             if(!latest.enabled || segment.startAt < prefs.getLong("enabledAt",Long.MAX_VALUE)) return false
             val decision = EnvSoundRules.decide(scores, latest, me)
+            // 以手机自己外放为主的片段归“外放声音”管，用户点过“仍然转写”的也在内，这里只标不拦
+            val skip = decision.skip && segment.playbackDigest == 0
+            // 导入的录音是用户主动交来整理的，只标不拦
+            val hold = decision.hold && segment.sourceId != "import"
             val elapsed = (now()-start).coerceAtLeast(0)
             val row = EnvSoundRow(segment.id,segment.startAt,segment.endAt,segment.path,decision.verdict.name,decision.reason,
-                decision.tags.encoded(),decision.sounds.encoded(),scores.json(),decision.skip,decision.markMedia,elapsedMs=elapsed)
-            db.writeTransaction { if(db.transcribe().findSegment(segment.id) != null) dao.insert(row) }
+                decision.tags.encoded(),decision.sounds.encoded(),scores.json(),skip,markMedia=false,elapsedMs=elapsed)
+            db.writeTransaction { if(db.transcribe().findSegment(segment.id) != null) { dao.insert(row); if(hold) dao.hold(segment.id) } }
             log("环境音 ${elapsed}ms ${decision.verdict.name}")
-            return decision.skip
+            return skip
         } catch(e: CancellationException) { throw e }
         catch(caught: Exception) {
             FailureNotes.record("envsound/LocalEnvSoundRepository.kt:81", caught)

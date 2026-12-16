@@ -42,6 +42,7 @@ class OfficialDigestTiming237Test {
     private var elapsed = 10_000L
     private var deferred = 0
     private var beforeReply: suspend () -> Unit = {}
+    private var reply: (String) -> String = { """{"events":[],"items":[]}""" }
     private var respond: (LlmPreset, String, String) -> Unit = { _, _, _ -> }
 
     @Before fun setup() {
@@ -62,7 +63,7 @@ class OfficialDigestTiming237Test {
             requested += preset.id
             beforeReply()
             respond(preset, system, user)
-            LlmReply("""{"events":[],"items":[]}""", 0, 0)
+            LlmReply(reply(user), 0, 0)
         },
     )
 
@@ -159,33 +160,64 @@ class OfficialDigestTiming237Test {
         } finally { AppGraph.strategyProvider = old }
     }
 
-    @Test fun shortIntervalWaitsOnlyOnceAcrossRestartAndIncludesNewLines() = runBlocking {
-        // 两句跨度过了一分钟，实际说话仍不足一分钟。
-        line(1, 0, 8_000); line(2, 66_000, 72_000)
+    private val requestSizes = mutableListOf<Int>()
+    private fun countLines() {
+        reply = { user ->
+            val n = Regex("原话\\d+").findAll(user).count()
+            requestSizes += n
+            """{"events":[{"from":1,"to":$n,"scene":"其他","title":"标题","summary":"摘要"}],"items":[]}"""
+        }
+    }
+
+    @Test fun fewLinesAreHeldForUpToAnHourAcrossRestarts() = runBlocking {
+        countLines()
+        val spoken = now
+        line(1, spoken - 8_000, spoken); line(2, spoken + 30_000, spoken + 40_000)
+        now = spoken + 30 * 60_000
         assertEquals(DigestOutcome.NothingToDo, interval(runner()))
         assertEquals(1, deferred)
         assertTrue(requested.isEmpty())
-        now += 1_800_000
-        line(3, 3_000_000, 3_005_000)
+        // 半小时后又说了几句，和前面攒着的合成一次
+        line(3, now, now + 5_000)
+        now = spoken + 60 * 60_000
         assertEquals(DigestOutcome.Done, interval(runner()))
         assertEquals(1, deferred)
-        assertEquals(listOf(OfficialLlmProvider.ID), requested)
+        assertEquals(listOf(3), requestSizes)
         assertTrue(db.memory().undigestedLines().isEmpty())
     }
 
-    @Test fun exactlyOneMinuteRunsAtFirstInterval() = runBlocking {
-        line(1, 0, 25_000); line(2, 30_000, 65_000)
+    @Test fun enoughLinesRunAtFirstInterval() = runBlocking {
+        countLines()
+        for (id in 1L..50L) line(id, now - 60_000 + id * 1_000, now - 60_000 + id * 1_000 + 500)
+        now += 15 * 60_000
         assertEquals(DigestOutcome.Done, interval(runner()))
         assertEquals(listOf(OfficialLlmProvider.ID), requested)
         assertEquals(0, deferred)
     }
 
-    @Test fun customModelKeepsIntervalBehaviorAndDoesNotTriggerOnOpen() = runBlocking {
+    @Test fun shortConversationsShareOneRequestButDaysAndLongOnesStaySeparate() = runBlocking {
+        countLines()
+        val text = "字".repeat(470)
+        suspend fun talk(ids: LongRange, start: Long, pad: String) = ids.forEachIndexed { i, id ->
+            db.capture().segment(SegmentEntity(id, base + start + i * 1_000, base + start + i * 1_000 + 500, "mic", "/fixture-$id", 0, "Done"))
+            db.transcribe().insertLines(listOf(TranscriptLineEntity(id, id, base + start + i * 1_000, base + start + i * 1_000 + 500, "原话$id$pad", null)))
+        }
+        val hour = 3_600_000L
+        talk(1L..3L, 8 * hour, "，")
+        talk(4L..6L, 9 * hour, "，")
+        talk(7L..26L, 10 * hour, text) // 一万字的长对话，单独一批
+        talk(27L..28L, 11 * hour, "，")
+        talk(29L..30L, 32 * hour, "，") // 第二天
+        now = 40 * hour
+        assertEquals(DigestOutcome.Done, interval(runner()))
+        assertEquals(listOf(6, 20, 2, 2), requestSizes)
+    }
+
+    @Test fun customModelKeepsIntervalBehavior() = runBlocking {
         settings.saveCustomAll("http://localhost:8000/v1", "fixture", "")
         settings.setPreset("custom")
         line(1, 0, 1_000)
         val runner = runner()
-        assertFalse(runner.shouldOrganizeOnForeground())
         assertEquals(DigestOutcome.Done, interval(runner))
         assertEquals(listOf("custom"), requested)
         assertEquals(0, deferred)
@@ -199,48 +231,20 @@ class OfficialDigestTiming237Test {
     }
 
     @Test fun manualRunCanPickUpDeferredLinesImmediately() = runBlocking {
-        line(1, 0, 1_000)
+        line(1, now - 15 * 60_000, now - 14 * 60_000)
         val runner = runner()
         assertEquals(DigestOutcome.NothingToDo, interval(runner))
         assertEquals(DigestOutcome.Done, runner.runOutcome(force = true, manual = true))
         assertEquals(listOf(OfficialLlmProvider.ID), requested)
     }
 
-    @Test fun foregroundRunsRecentSpeechAndDeduplicatesFromRequestStart() = runBlocking {
-        val runner = runner()
-        assertFalse(runner.shouldOrganizeOnForeground())
-        line(1, now - 1_000, now)
-        assertTrue(runner.shouldOrganizeOnForeground())
-
-        val started = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        beforeReply = { started.complete(Unit); release.await() }
-        val first = async { runner.runOutcome(foreground = true) }
-        withTimeout(5_000) { started.await() }
-        assertFalse(runner.shouldOrganizeOnForeground())
-        assertEquals(DigestOutcome.NothingToDo, runner.runOutcome(foreground = true))
-        release.complete(Unit)
-        assertEquals(DigestOutcome.Done, first.await())
-
-        now += 2_000
-        line(2, now - 1_000, now)
-        elapsed += 119_999
-        assertFalse(runner.shouldOrganizeOnForeground())
-        assertEquals(DigestOutcome.NothingToDo, runner.runOutcome(foreground = true))
-        elapsed++
-        assertTrue(runner.shouldOrganizeOnForeground())
-        assertEquals(DigestOutcome.Done, runner.runOutcome(foreground = true))
-        assertEquals(listOf(OfficialLlmProvider.ID, OfficialLlmProvider.ID), requested)
-    }
-
-    @Test fun foregroundKeepsUncertainRequestProtectedUntilUserActs() = runBlocking {
-        line(1, now - 1_000, now)
+    @Test fun uncertainRequestStaysProtectedUntilUserActs() = runBlocking {
+        line(1, 0, 1_000)
         val prefs = context.getSharedPreferences("digest-state", 0)
         prefs.edit().putString("inflight", "batch-v2:fixture").putString("inflight-lines", "1").commit()
         val runner = runner()
 
-        assertTrue(runner.shouldOrganizeOnForeground())
-        assertTrue(runner.runOutcome(foreground = true) is DigestOutcome.NeedsUser)
+        assertTrue(interval(runner) is DigestOutcome.NeedsUser)
         assertTrue(prefs.all.keys.any { it.startsWith("held/") })
         assertTrue(requested.isEmpty())
         assertEquals(DigestOutcome.Done, runner.runOutcome(force = true, manual = true))

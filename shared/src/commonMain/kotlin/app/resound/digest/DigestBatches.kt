@@ -43,6 +43,31 @@ object DigestBatches {
             return if (start(chunk[cut]) - start(chunk[cut - 1]) >= 5_000) chunk.subList(cut, chunk.size).toList() else emptyList()
         }
 
+        /** 零碎对话合成一次请求的上限（含每句开销）。再大就更容易超时、被截断，所以只合小段，长对话照旧单独一批 */
+        const val MERGE_MAX_CHARS = 6_000
+        /** 新原话不到这么多（含每句开销）先攒着，最多攒 [HOLD_MAX_MS] */
+        const val HOLD_MIN_CHARS = 1_500
+        const val HOLD_MAX_MS = 60 * 60_000L
+
+        fun <T> size(lines: List<T>, text: (T) -> String): Int = lines.sumOf { text(it).length + LINE_OVERHEAD_CHARS }
+
+        /** 攒多些再整理：字数少、最早一句说完还不到一小时。只看原话本身，重启、删改都不会让它一直等下去。 */
+        fun <T> tooFew(lines: List<T>, now: Long, end: (T) -> Long, text: (T) -> String): Boolean =
+            lines.isNotEmpty() && size(lines, text) < HOLD_MIN_CHARS && now - lines.minOf(end) < HOLD_MAX_MS
+
+        /** 同一天里相邻的小段合成一批；一段对话不会因此被拆开。[day] 不同不合，原话时间只显示时分秒。 */
+        fun <T, D> mergeSmall(sessions: List<List<T>>, maxLines: Int, maxChars: Int, day: (T) -> D, text: (T) -> String): List<List<T>> {
+            val out = mutableListOf<List<T>>()
+            for (session in sessions) {
+                if (session.isEmpty()) continue
+                val last = out.lastOrNull()
+                if (last != null && day(last.first()) == day(session.last()) && last.size + session.size <= maxLines &&
+                    size(last, text) + size(session, text) <= minOf(maxChars, MERGE_MAX_CHARS)) out[out.lastIndex] = last + session
+                else out += session
+            }
+            return out
+        }
+
         /** 按时间间隔分段 */
         fun <T> sessions(lines: List<T>, gapMillis: Long, start: (T) -> Long, end: (T) -> Long): List<List<T>> {
             val out = mutableListOf<MutableList<T>>()

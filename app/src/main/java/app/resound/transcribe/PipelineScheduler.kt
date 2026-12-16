@@ -31,10 +31,10 @@ internal class PipelineScheduler(private val app: ResoundApp) {
         PipelineDue.Mode.IntervalDigest, (AppGraph.digestSettings as AndroidDigestSettings).intervalMinutes.value,
         store.history(PipelineDue.Mode.IntervalDigest)))
 
-    fun trigger(source: String, foreground: Boolean = false) = app.scope.launch {
+    /** 打开 App、亮屏、接电、心跳都只补做已经到点的，不另外触发整理，避免每次打开都花一次点数 */
+    fun trigger(source: String) = app.scope.launch {
         try {
-            val mode = if (foreground && app.digestRunner.shouldOrganizeOnForeground()) FOREGROUND_DIGEST else PipelineModes.AUTO
-            offer(source, mode, inProcess = true)
+            offer(source, PipelineModes.AUTO, inProcess = true)
         }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) {
@@ -110,7 +110,7 @@ internal class PipelineScheduler(private val app: ResoundApp) {
                         app.pipelineDiagnostics.record(round)
                         var intervalDeferred = false
                         val onIntervalDeferred: (() -> Unit)? = if (due?.mode == PipelineDue.Mode.IntervalDigest) {
-                            { intervalDeferred = true; round.note("新原话不足一分钟，留到下一轮") }
+                            { intervalDeferred = true; round.note("新原话较少，攒多些再整理") }
                         } else null
                         val result = AndroidPipeline(app, round.mode, onIntervalDeferred).run(manual,
                             timing = { name, millis -> round.stages[name] = millis },

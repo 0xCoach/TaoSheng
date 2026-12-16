@@ -109,7 +109,7 @@ fun DigestTimingCard(settings: AndroidDigestSettings, timing: DigestTiming? = if
         Text("对话超过 ${label(maxWait)} 还没结束，就在前面找个停顿切开，先整理前半截。",
             style = RsType.caption, color = c.textTertiary)
         Spacer(Modifier.height(10.dp))
-        Text("想马上看结果，在“今天”页点“现在整理”。每日回顾、每周回顾生成前会先整理一次。",
+        Text("想马上看结果，在“今天”页点“现在整理”。用官方服务按间隔整理时，新内容很少会先攒着，大约攒到 1 小时再整理，更省点数。每日回顾、每周回顾生成前会先整理一次。",
             style = RsType.caption, color = c.textTertiary)
 
         Box(Modifier.padding(vertical = 16.dp).fillMaxWidth().height(0.5.dp).background(c.separator))

@@ -16,7 +16,6 @@ import app.resound.scheduling.PipelineResult
 import app.resound.scheduling.PipelineStages
 import kotlinx.coroutines.CancellationException
 
-internal const val FOREGROUND_DIGEST = "foreground-digest"
 
 /** 安卓阶段适配；顺序、force/manual 和重试汇总都由 shared 决定。 */
 internal class AndroidPipeline(
@@ -26,11 +25,6 @@ internal class AndroidPipeline(
 ) : PipelineStages {
     suspend fun run(manual: Boolean, timing: (String, Long) -> Unit,
                     skipped: (String) -> Unit): PipelineResult {
-        if (mode == FOREGROUND_DIGEST) {
-            val start = SystemClock.elapsedRealtime()
-            return try { PipelineResult(digest = organize(force = true, manual = false)) }
-            finally { timing("整理", SystemClock.elapsedRealtime() - start) }
-        }
         val pending = app.database.transcribe().pendingMillis()
         val skip = if (mode == PipelineModes.DIGEST) {
             val settings = AppGraph.transcribeSettings
@@ -59,7 +53,7 @@ internal class AndroidPipeline(
     override suspend fun organize(force: Boolean, manual: Boolean): DigestOutcome {
         PipelineProgress.stage(Stage.Digest)
         // 不占声纹锁：等模型回复可能要几分钟，期间删除和纠正说话人都不能排队。写库前会核对原话是否还在。
-        val result = app.digestRunner.runOutcome(force, manual, foreground = mode == FOREGROUND_DIGEST, onIntervalDeferred = onIntervalDeferred)
+        val result = app.digestRunner.runOutcome(force, manual, onIntervalDeferred = onIntervalDeferred)
         if (AppGraph.isLlmBalanceReady) {
             try { AppGraph.llmBalance.refresh() }
             catch (e: CancellationException) { throw e }

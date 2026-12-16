@@ -81,7 +81,8 @@ fun PersonDialog(repo: VoiceprintRepository, person: VoiceprintPerson, onDismiss
         }
         LearnBar(person)
         Text(
-            if (person.ready) "拿不准时会显示“可能是${person.name}？”，等你确认。"
+            if (me) voiceProgress(voiceState)
+            else if (person.ready) "拿不准时会显示“可能是${person.name}？”，等你确认。"
             else "至少需要 3 段、累计 30 秒说话。在原话里长按指定为${person.name}，就会自动补上。",
             style = RsType.caption, color = c.textTertiary,
         )
@@ -171,7 +172,7 @@ fun PersonDialog(repo: VoiceprintRepository, person: VoiceprintPerson, onDismiss
 @Composable
 private fun LearnBar(person: VoiceprintPerson) {
     val c = Rs.colors
-    val f = minOf(person.samples / 3f, person.seconds / 30f).coerceIn(0f, 1f)
+    val f = minOf(person.samples / NEED_SAMPLES.toFloat(), person.seconds / NEED_SECONDS.toFloat()).coerceIn(0f, 1f)
     Box(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape).background(c.fill)) {
         Box(Modifier.fillMaxWidth(f).height(6.dp).clip(CircleShape).background(if (f >= 1f) c.good else c.accent))
     }

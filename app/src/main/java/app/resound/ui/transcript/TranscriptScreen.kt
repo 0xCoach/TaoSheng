@@ -1146,8 +1146,8 @@ fun SpeakerLines(lines: List<TranscriptLine>, playlist: List<TranscriptLine> = l
                             assignFor = selected.id; menuFor = null
                         })
                         DropdownMenuItem(text = { Text("这是我", style = RsType.body, color = c.text) }, onClick = {
-                            voiceprint.markMe(selected.id); menuFor = null
-                            Toast.makeText(context, "已记下，正在学习你的声音", Toast.LENGTH_SHORT).show()
+                            menuFor = null
+                            editScope.launch { Toast.makeText(context, app.resound.ui.voiceprint.progressAfterMark(voiceprint, selected.id), Toast.LENGTH_SHORT).show() }
                         })
                         DropdownMenuItem(text = { Text("不是我", style = RsType.body, color = c.text) }, onClick = {
                             voiceprint.markNotMe(selected.id); menuFor = null

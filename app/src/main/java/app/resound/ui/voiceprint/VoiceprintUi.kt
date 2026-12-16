@@ -53,6 +53,8 @@ fun VoiceprintCard(repo: VoiceprintRepository) {
         androidx.compose.runtime.key(person.id) { PersonDialog(repo, person) { selected = null } }
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        MyVoiceCard(repo)
+        Spacer(Modifier.height(6.dp))
         Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("人物 · ${people.size}", style = RsType.section, color = c.textSecondary, modifier = Modifier.weight(1f))
             Pill("添加人物", filled = false) { adding = true }
@@ -63,8 +65,8 @@ fun VoiceprintCard(repo: VoiceprintRepository) {
                 if (i != people.lastIndex) Box(Modifier.padding(start = 68.dp).fillMaxWidth().height(0.5.dp).background(c.separator))
             }
         }
-        // 认出“我”要拿身边人的声音作对照：别人的样本越多，越能分清哪句是你说的。
-        Text("在原话里长按一句，选“这是谁”，就能指定人物并学习声音。身边常说话的人标得越多，越容易认出哪句是你说的。", style = RsType.caption, color = c.textTertiary,
+        // 认出“我”要拿别人的声音作对照；点“不是我”就会留下不具名的对照，不用给每个人起名。
+        Text("在原话里长按一句，选“这是谁”，就能指定人物。只想认准自己的话，点“这是我”“不是我”就够，不用给别人起名。", style = RsType.caption, color = c.textTertiary,
             modifier = Modifier.padding(horizontal = 4.dp))
         Spacer(Modifier.height(10.dp))
         SpeakerSegmentationSettings()

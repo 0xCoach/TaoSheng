@@ -105,7 +105,7 @@ fun InputSection(inputs: InputDevices) {
             if (status.using.kind == InputKind.BluetoothCall && auto == null)
                 Text("蓝牙耳机走的是通话通道：音质一般，开着时听歌也会变成通话音质。", style = RsType.caption, color = c.textTertiary)
             if (status.using.kind != InputKind.Phone)
-                Text("换了麦克风，头几天“认出我”可能不准，在原话里多标几句“这是我”就好。", style = RsType.caption, color = c.textTertiary)
+                Text("换了麦克风，头几天“认出我”可能不准，去“声纹与人物”里听几句录音，确认是不是你就好。", style = RsType.caption, color = c.textTertiary)
         }
         // 卡 193：蓝牙麦录音要占通话通道，放视频音乐会没声；连过蓝牙麦才显示这两项
         if (external.any { isBluetooth(it.kind) }) {

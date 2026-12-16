@@ -1059,7 +1059,7 @@ fun SpeakerLines(lines: List<TranscriptLine>, playlist: List<TranscriptLine> = l
             val first = group.first()
             val labeled = multi || first.speakerTag != null || first.speakerName != null || first.maybeMe()
             Box {
-                // 长按一段话：纠正“这是我 / 不是我”，声纹会记住
+                // 长按一段话：纠正“是我说的 / 不是我说的 / 是谁说的”，声纹会记住
                 Row(
                     Modifier.fillMaxWidth().combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -1142,16 +1142,17 @@ fun SpeakerLines(lines: List<TranscriptLine>, playlist: List<TranscriptLine> = l
                         })
                         // 语音输入的句子本来就是你说的，不用纠正说话人
                         if (voiceprint != null && selected.voiceInput == null) {
-                        DropdownMenuItem(text = { Text("这是谁 / 输入名字", style = RsType.body, color = c.text) }, onClick = {
-                            assignFor = selected.id; menuFor = null
-                        })
-                        DropdownMenuItem(text = { Text("这是我", style = RsType.body, color = c.text) }, onClick = {
+                        DropdownMenuItem(text = { Text("是我说的", style = RsType.body, color = c.text) }, onClick = {
                             menuFor = null
                             editScope.launch { Toast.makeText(context, app.resound.ui.voiceprint.progressAfterMark(voiceprint, selected.id), Toast.LENGTH_SHORT).show() }
                         })
-                        DropdownMenuItem(text = { Text("不是我", style = RsType.body, color = c.text) }, onClick = {
+                        // 已经写着别人的名字时，“不是我”没有意义
+                        if (selected.speakerName == null || selected.speakerName == "我") DropdownMenuItem(text = { Text("不是我说的", style = RsType.body, color = c.text) }, onClick = {
                             voiceprint.markNotMe(selected.id); menuFor = null
                             Toast.makeText(context, "已记下，这段不再标成你", Toast.LENGTH_SHORT).show()
+                        })
+                        DropdownMenuItem(text = { Text("是谁说的…", style = RsType.body, color = c.text) }, onClick = {
+                            assignFor = selected.id; menuFor = null
                         })
                         }
                     }

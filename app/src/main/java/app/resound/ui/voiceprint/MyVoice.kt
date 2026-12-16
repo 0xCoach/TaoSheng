@@ -36,11 +36,11 @@ private const val DOUBLE_TAP_MILLIS = 400L
 
 /** 学到什么程度了：一句大白话，标注后的提示和声纹页共用 */
 internal fun voiceProgress(s: VoiceprintState): String = when {
-    s.ready && s.days >= ENOUGH_DAYS -> "样本已够，不用再标"
-    s.ready -> "已能认出你；换个时间、地点再标几句会更稳"
-    s.samples == 0 -> "标几句你说的话，累计 $NEED_SECONDS 秒就能认出你"
-    s.seconds >= NEED_SECONDS -> "声音够长了，再标 ${(NEED_SAMPLES - s.samples).coerceAtLeast(1)} 句就能认出你"
-    else -> "已收 ${s.seconds} / $NEED_SECONDS 秒，再标几句不同时候说的话"
+    s.ready && s.days >= ENOUGH_DAYS -> "已经很稳，不用再确认了"
+    s.ready -> "已能认出你。换个日子再确认几句，会更准"
+    s.samples == 0 -> "确认几句你说的话，满 $NEED_SECONDS 秒就能认出你"
+    s.seconds >= NEED_SECONDS -> "再确认 ${(NEED_SAMPLES - s.samples).coerceAtLeast(1)} 句你说的话，就能认出你"
+    else -> "你的声音已有 ${s.seconds} 秒，满 $NEED_SECONDS 秒就能认出你"
 }
 
 internal fun voiceFraction(s: VoiceprintState): Float =
@@ -54,24 +54,28 @@ internal suspend fun progressAfterMark(repo: VoiceprintRepository, lineId: Long)
     return "已记下。" + voiceProgress(now ?: repo.state.value)
 }
 
-/** 声纹页最上面：认“我”认到什么程度，以及“听几句”快速确认 */
+/** 声纹页最上面：“我”只在这里出现一次。点上半部分看详情（朗读、样本、清空），点按钮去确认 */
 @Composable
-internal fun MyVoiceCard(repo: VoiceprintRepository) {
+internal fun MyVoiceCard(repo: VoiceprintRepository, me: VoiceprintPerson, onOpen: () -> Unit) {
     val c = Rs.colors
     val state by repo.state.collectAsStateWithLifecycle()
     var asking by remember { mutableStateOf(false) }
     if (asking) QuestionSheet(repo) { asking = false }
-    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("认出我", style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.text, modifier = Modifier.weight(1f))
-            Pill("听几句", filled = !state.ready) { asking = true }
+    RsCard(padding = PaddingValues(horizontal = 16.dp, vertical = 16.dp)) {
+        Row(Modifier.fillMaxWidth().springClick(onOpen), verticalAlignment = Alignment.CenterVertically) {
+            Avatar(me, 40.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("我的声音", style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.text)
+                Spacer(Modifier.height(2.dp))
+                Text(voiceProgress(state), style = RsType.caption, color = if (state.ready) c.good else c.textSecondary)
+            }
+            Text("›", style = RsType.title, color = c.textTertiary)
         }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(12.dp))
         VoiceBar(state)
-        Spacer(Modifier.height(8.dp))
-        Text(voiceProgress(state), style = RsType.subhead, color = if (state.ready) c.good else c.textSecondary)
-        Text("点“听几句”，涛声挑几句录音放给你听，你只要回答是不是你。", style = RsType.caption, color = c.textTertiary,
-            modifier = Modifier.padding(top = 4.dp))
+        Spacer(Modifier.height(14.dp))
+        ActionButton("听录音，确认是不是我", if (state.ready) ActionKind.Secondary else ActionKind.Primary) { asking = true }
     }
 }
 
@@ -95,24 +99,27 @@ internal fun QuestionSheet(repo: VoiceprintRepository, onDismiss: () -> Unit) {
     var failed by remember { mutableStateOf(false) }
     var index by remember { mutableIntStateOf(0) }
     var note by remember { mutableStateOf<String?>(null) }
+    var heard by remember { mutableStateOf<Long?>(null) }
+    // 每答一句都给回音：答“不是我”时进度不动，不说一声会以为没点上
+    var saved by remember { mutableStateOf<String?>(null) }
     val current = questions?.getOrNull(index)
     // 连点两下时，第二下不能算成对下一句的回答（那句还没听）
     val shownAt = remember(current?.lineId) { android.os.SystemClock.uptimeMillis() }
-    fun answer(save: () -> Unit) {
+    fun answer(done: String?, save: () -> Unit) {
         if (android.os.SystemClock.uptimeMillis() - shownAt < DOUBLE_TAP_MILLIS) return
-        save(); index++
+        save(); saved = done; index++
     }
 
     suspend fun play(q: VoiceprintQuestion) {
         note = null
         try {
             val file = repo.questionAudio(q.lineId)
-            if (file == null) note = "这句录音已经不在了，跳过就好" else SamplePlayer.play(playKey(q), file)
+            if (file == null) note = "这句录音已经不在了，跳过就好" else { SamplePlayer.play(playKey(q), file); heard = q.lineId }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { note = "没能播放，点一下再试" }
     }
     LaunchedEffect(round) {
-        questions = null; failed = false; index = 0
+        questions = null; failed = false; index = 0; saved = null
         try { questions = repo.questions() }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { failed = true }
@@ -128,43 +135,47 @@ internal fun QuestionSheet(repo: VoiceprintRepository, onDismiss: () -> Unit) {
         onDispose { lifecycle.removeObserver(observer); SamplePlayer.stop() }
     }
 
-    RsSheet("听一句，是不是你", onDismiss = onDismiss) {
+    RsSheet("这句是你说的吗？", "电视、外放里的声音也算“不是我”。", onDismiss = onDismiss) {
         VoiceBar(state)
         Text(voiceProgress(state), style = RsType.subhead, color = if (state.ready) c.good else c.textSecondary)
         val list = questions
         when {
             failed -> {
-                Text("没挑出来，请稍后再试。", style = RsType.body, color = c.textSecondary)
+                Text("没找成，请再试一次。", style = RsType.body, color = c.textSecondary)
                 ActionButton("再试一次", ActionKind.Secondary) { round++ }
             }
-            list == null -> Text("正在挑几句，可能要等几秒…", style = RsType.body, color = c.textSecondary,
+            list == null -> Text("正在找几句录音，可能要等几秒…", style = RsType.body, color = c.textSecondary,
                 modifier = Modifier.padding(vertical = 28.dp))
             list.isEmpty() -> {
-                Text("现在没有合适的句子。录音还在、说得够长的话才能拿来问，过一天再来看看。", style = RsType.body, color = c.textSecondary)
+                Text("暂时没有能确认的录音。多录一会儿，明天再来看看。", style = RsType.body, color = c.textSecondary)
                 ActionButton("知道了", ActionKind.Primary) { onDismiss() }
             }
             current == null -> {
-                Text("这几句听完了，谢谢。新的判断会在后台更新。", style = RsType.body, color = c.text)
+                Text("都听完了。之前的录音会自动重新认一遍。", style = RsType.body, color = c.text)
                 ActionButton("完成", ActionKind.Primary) { onDismiss() }
                 if (!state.ready || state.days < ENOUGH_DAYS) ActionButton("再听几句", ActionKind.Secondary) { round++ }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { Back { index = list.lastIndex } }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) { Back { index = list.lastIndex; saved = "可以重新回答这一句" } }
             }
             else -> {
                 AnimatedContent(current, transitionSpec = {
                     (fadeIn(tween(180)) + slideInHorizontally(tween(220)) { it / 8 }) togetherWith fadeOut(tween(120))
                 }, contentKey = { it.lineId }, label = "question") { q ->
-                    QuestionCard(q, list.indexOf(q) + 1, list.size) {
+                    QuestionCard(q, list.indexOf(q) + 1, list.size, heard == q.lineId) {
                         if (SamplePlayer.playingKey == playKey(q)) SamplePlayer.stop() else scope.launch { play(q) }
                     }
                 }
                 note?.let { Text(it, style = RsType.caption, color = c.critical) }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ActionButton("不是我", ActionKind.Secondary, Modifier.weight(1f)) { answer { repo.markNotMe(current.lineId) } }
-                    ActionButton("是我", ActionKind.Primary, Modifier.weight(1f)) { answer { repo.markMe(current.lineId) } }
+                    ActionButton("不是我", ActionKind.Secondary, Modifier.weight(1f)) { answer("上一句已记下：不是你") { repo.markNotMe(current.lineId) } }
+                    // 两个答案同样轻重：“是我”更显眼会诱导误点，把别人的声音学成我
+                    ActionButton("是我", ActionKind.Secondary, Modifier.weight(1f)) { answer("上一句已记下：是你") { repo.markMe(current.lineId) } }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    if (index > 0) Back { index-- }
-                    Link("听不清，跳过") { answer {} }
+                    Link("听不清，或不止一个人 · 跳过") { answer(null) {} }
+                }
+                if (index > 0) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(saved ?: "上一句已跳过", style = RsType.caption, color = c.textTertiary, modifier = Modifier.weight(1f))
+                    Back { index--; saved = "可以重新回答这一句" }
                 }
             }
         }
@@ -175,7 +186,7 @@ private fun playKey(q: VoiceprintQuestion) = "question-${q.lineId}"
 private val askedAt = java.time.format.DateTimeFormatter.ofPattern("M月d日 HH:mm", java.util.Locale.CHINA)
 
 @Composable
-private fun QuestionCard(q: VoiceprintQuestion, number: Int, total: Int, onPlay: () -> Unit) {
+private fun QuestionCard(q: VoiceprintQuestion, number: Int, total: Int, heard: Boolean, onPlay: () -> Unit) {
     val c = Rs.colors
     val playing = SamplePlayer.playingKey == playKey(q)
     RsCard(color = c.fill, padding = PaddingValues(16.dp)) {
@@ -188,12 +199,12 @@ private fun QuestionCard(q: VoiceprintQuestion, number: Int, total: Int, onPlay:
             Box(Modifier.fillMaxWidth(if (playing) SamplePlayer.progress else 0f).height(4.dp).clip(CircleShape).background(c.accent))
         }
         Spacer(Modifier.height(12.dp))
-        Pill(if (playing) "停止" else "再听一遍", filled = false, onClick = onPlay)
+        Pill(if (playing) "停止" else if (heard) "再听一遍" else "播放", filled = false, onClick = onPlay)
     }
 }
 
 @Composable
-private fun Back(onClick: () -> Unit) = Link("点错了，回上一句", onClick)
+private fun Back(onClick: () -> Unit) = Link("改上一句", onClick)
 
 @Composable
 private fun Link(text: String, onClick: () -> Unit) = Text(text, style = RsType.subhead, color = Rs.colors.textSecondary, textAlign = TextAlign.Center,

@@ -33,11 +33,11 @@ class MyVoice295Shots {
 
     @Test fun progressWords() {
         fun s(samples: Int, seconds: Int, ready: Boolean, days: Int) = voiceProgress(VoiceprintState(samples, seconds, ready, 0, 0, null, days))
-        Assert.assertEquals("标几句你说的话，累计 30 秒就能认出你", s(0, 0, false, 0))
-        Assert.assertEquals("已收 12 / 30 秒，再标几句不同时候说的话", s(5, 12, false, 1))
-        Assert.assertEquals("声音够长了，再标 1 句就能认出你", s(2, 33, false, 1))
-        Assert.assertEquals("已能认出你；换个时间、地点再标几句会更稳", s(11, 31, true, 2))
-        Assert.assertEquals("样本已够，不用再标", s(11, 31, true, 3))
+        Assert.assertEquals("确认几句你说的话，满 30 秒就能认出你", s(0, 0, false, 0))
+        Assert.assertEquals("你的声音已有 12 秒，满 30 秒就能认出你", s(5, 12, false, 1))
+        Assert.assertEquals("再确认 1 句你说的话，就能认出你", s(2, 33, false, 1))
+        Assert.assertEquals("已能认出你。换个日子再确认几句，会更准", s(11, 31, true, 2))
+        Assert.assertEquals("已经很稳，不用再确认了", s(11, 31, true, 3))
     }
 
     @Test @Config(qualifiers = "w393dp-h852dp-xhdpi") fun normal() = shoot("normal")
@@ -49,10 +49,12 @@ class MyVoice295Shots {
         val repo = Fake()
         if (!androidx.work.WorkManager.isInitialized()) androidx.work.WorkManager.initialize(compose.activity, androidx.work.Configuration.Builder().build())
         var sheet by mutableStateOf(false)
+        var who by mutableStateOf(false)
         compose.setContent {
             ResoundTheme(if (size == "dark") ThemeMode.Dark else ThemeMode.Light) {
                 Box(Modifier.fillMaxSize().background(Rs.colors.background).verticalScroll(rememberScrollState()).padding(20.dp)) { VoiceprintCard(repo) }
                 if (sheet) QuestionSheet(repo) { sheet = false }
+                if (who) AssignPersonDialog(repo, 1) { who = false }
             }
         }
         compose.waitForIdle()
@@ -65,10 +67,16 @@ class MyVoice295Shots {
         compose.onNodeWithText("不是我").performClick() // 紧跟着的第二下不算
         compose.waitForIdle()
         Assert.assertEquals(listOf("我 1"), repo.answers)
-        tap("不是我"); tap("点错了，回上一句"); tap("是我"); tap("听不清，跳过")
+        tap("不是我"); compose.onNodeWithText("上一句已记下：不是你").assertExists()
+        capture(File(dir, "$size-second.png"))
+        tap("改上一句"); tap("是我"); tap("听不清，或不止一个人 · 跳过")
         compose.onNodeWithText("完成").assertIsDisplayed()
         Assert.assertEquals(listOf("我 1", "别人 2", "我 2"), repo.answers)
         capture(File(dir, "$size-done.png"))
+        compose.runOnIdle { sheet = false; who = true }
+        compose.waitForIdle(); capture(File(dir, "$size-who.png"))
+        compose.onAllNodesWithText("示例甲").onLast().performClick(); compose.waitForIdle()
+        Assert.assertEquals("示例甲", repo.named) // 点名字就保存，不用再按一次
     }
 
     private fun tap(text: String) {
@@ -78,6 +86,7 @@ class MyVoice295Shots {
 
     private class Fake : VoiceprintRepository {
         val answers = mutableListOf<String>()
+        var named: String? = null
         override val people = MutableStateFlow(listOf(VoiceprintPerson(0, "我", 5, 12, false), VoiceprintPerson(1, "示例甲", 4, 40, true)))
         override val state = MutableStateFlow(VoiceprintState(5, 12, false, 0, 0, null, 1, 2))
         override val sampleAudioBytes = MutableStateFlow(0L)
@@ -90,7 +99,7 @@ class MyVoice295Shots {
         override suspend fun addPerson(name: String) = Result.success(1L)
         override fun renamePerson(id: Long, name: String) = Unit
         override fun deletePerson(id: Long) = Unit
-        override suspend fun nameAndAssign(lineId: Long, name: String) = Result.success(Unit)
+        override suspend fun nameAndAssign(lineId: Long, name: String): Result<Unit> { named = name; return Result.success(Unit) }
         override fun assignPerson(lineId: Long, personId: Long) = Unit
         override fun clearIdentity(lineId: Long) = Unit
         override suspend fun enrollPerson(personId: Long, pcm: ShortArray) = Result.success(Unit)

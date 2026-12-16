@@ -152,7 +152,7 @@ private fun LineSection(repo: VoiceprintRepository, person: VoiceprintPerson, li
     SectionHeader("${who}说的话", lines?.size, more = (lines?.size ?: 0) >= 100)
     when {
         lines == null -> Unit
-        lines.isEmpty() -> Hint("还没有。在原话里长按一句，选“这是谁”就会出现在这里。")
+        lines.isEmpty() -> Hint("还没有。在原话里长按一句，选“是谁说的”就会出现在这里。")
         else -> Column(Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             (if (expanded) lines else lines.take(FOLDED)).forEach { line ->
                 key(line.lineId) {

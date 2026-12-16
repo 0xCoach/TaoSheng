@@ -219,7 +219,7 @@ fun SpeakerSegmentationSettings() {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("本地多人分段", style = RsType.body, color = c.text)
+                    Text("区分不同说话人", style = RsType.body, color = c.text)
                     Spacer(Modifier.width(6.dp))
                     Text("试用", style = RsType.caption, color = c.accent,
                         modifier = Modifier.clip(CircleShape).background(c.accentSoft).padding(horizontal = 7.dp, vertical = 1.dp))
@@ -252,7 +252,7 @@ fun SpeakerSegmentationSettings() {
 @Composable
 private fun Switch(on: Boolean, onChange: (Boolean) -> Unit) = app.resound.ui.verify.RsToggle(on, onChange)
 
-/** 原话长按“这是谁”：选已有的人，或输入新名字 */
+/** 原话长按“是谁说的”：点已有的名字直接保存，或输入新名字 */
 @Composable
 fun AssignPersonDialog(repo: VoiceprintRepository, lineId: Long, onDismiss: () -> Unit) {
     val people by repo.people.collectAsStateWithLifecycle()
@@ -261,14 +261,22 @@ fun AssignPersonDialog(repo: VoiceprintRepository, lineId: Long, onDismiss: () -
     var name by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    RsSheet("这是谁说的？", "选一个人，或输入新名字。会从还在的录音里学习这个人的声音。", onDismiss = { if (!saving) onDismiss() }) {
+    fun save(who: String) {
+        if (saving) return
+        saving = true; error = null
+        scope.launch {
+            try { repo.nameAndAssign(lineId, who.trim()).fold({ onDismiss() }, { error = "没保存成功，再试一次" }) }
+            finally { saving = false }
+        }
+    }
+    RsSheet("这句是谁说的？", "同一小段录音里，这个人说的其他话会一起改。", onDismiss = { if (!saving) onDismiss() }) {
         if (people.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 people.forEach { person ->
                     val on = name.trim() == person.name
                     val bg by animateColorAsState(if (on) personColor(person) else c.fill, label = "who")
                     Row(
-                        Modifier.clip(CircleShape).background(bg).springClick { if (!saving) name = person.name }.padding(start = 4.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
+                        Modifier.clip(CircleShape).background(bg).springClick { name = person.name; save(person.name) }.padding(start = 4.dp, end = 14.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Avatar(person, 28.dp)
@@ -278,15 +286,9 @@ fun AssignPersonDialog(repo: VoiceprintRepository, lineId: Long, onDismiss: () -
                 }
             }
         }
-        SheetInput(name, "或输入新名字") { if (!saving) name = it.take(30) }
+        SheetInput(name, if (people.isEmpty()) "输入名字" else "没有的话，输入新名字") { if (!saving) name = it.take(30) }
         error?.let { Text(it, style = RsType.caption, color = c.critical) }
-        ActionButton(if (saving) "正在保存…" else "就是${name.trim().ifEmpty { "他/她" }}", ActionKind.Primary, enabled = name.isNotBlank() && !saving) {
-            saving = true; error = null
-            scope.launch {
-                try { repo.nameAndAssign(lineId, name.trim()).fold({ onDismiss() }, { error = "没保存成功，再试一次" }) }
-                finally { saving = false }
-            }
-        }
-        ActionButton("不确定，先标成未知", ActionKind.Secondary) { if (!saving) { repo.clearIdentity(lineId); onDismiss() } }
+        ActionButton(if (saving) "正在保存…" else "保存", ActionKind.Primary, enabled = name.isNotBlank() && !saving) { save(name) }
+        ActionButton("不知道是谁", ActionKind.Secondary) { if (!saving) { repo.clearIdentity(lineId); onDismiss() } }
     }
 }

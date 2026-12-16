@@ -251,7 +251,7 @@ fun TodayScreen(
     var deleteError by remember { mutableStateOf<String?>(null) }
     var deleteProgress by remember { mutableStateOf<Int?>(null) }
 
-    // 屏幕时间：首页显示时读这一天的数据，录音卡、节奏图和事件“当时在用”共用一份
+    // 屏幕时间：首页显示时读这一天的数据，录音卡、节奏图和事件上在用的 App 共用一份
     val screenHome = app.resound.AppGraph.isScreenTimeReady && app.resound.AppGraph.screenTimeSettings.showOnHome.collectAsStateWithLifecycle().value
     val screenDay = app.resound.ui.screentime.rememberScreenDay(date, active = screenHome)
     var screenOpen by remember { mutableStateOf(false) }

@@ -194,13 +194,14 @@ fun ProvidersCard(providers: LlmProviders) {
                     Text(when {
                         !failoverOn -> "已关闭：只用当前模型"
                         backups.isEmpty() -> "再添加一个服务商并填好密钥，就能当备用"
-                        else -> "当前模型断网、出错、余额不足或密钥失效时，按顺序换用备用模型。这时内容会发给备用服务商。" +
-                            if (official != null && !creditFallback) "官方整理服务要在“官方服务”里打开兜底才会当备用。" else ""
+                        else -> "当前模型断网、出错、余额不足或密钥失效时，按顺序换用备用模型。这时内容会发给备用服务商。"
                     }, style = RsType.caption, color = c.textSecondary)
                 }
                 Spacer(Modifier.width(12.dp))
                 FailoverToggle(failoverOn) { failover.setEnabled(it) }
             }
+            if (failoverOn && backups.isNotEmpty() && official != null && !creditFallback)
+                RelatedSetting("官方整理服务要打开兜底才会当备用", SettingsPage.Credits)
             if (failoverOn) lastSwitch?.let { s ->
                 val time = java.time.Instant.ofEpochMilli(s.at).atZone(java.time.ZoneId.systemDefault())
                     .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))

@@ -592,8 +592,9 @@ private fun SettingsCard(settings: TranscribeSettings, onSaved: () -> Unit) {
         Text(when {
             realtime == true && local -> "录完一段就转。电量低于 20% 或手机发热时先攒着，每 30 分钟补转一次。"
             realtime == true -> "录完一段就上传转写，更及时，也更耗电和流量。电量低或手机发热时改为每 30 分钟一次。"
-            else -> "每 $interval 分钟把攒下的录音转写一次。整理成事件另在「整理模型」里设置。"
+            else -> "每 $interval 分钟把攒下的录音转写一次。"
         }, style = RsType.caption, color = c.textTertiary)
+        app.resound.ui.settings.RelatedSetting("多久整理成事件，另外设置", app.resound.ui.settings.SettingsPage.Model, "digest-timing")
         if (!local) {
             Divider()
             Row(verticalAlignment = Alignment.CenterVertically) {

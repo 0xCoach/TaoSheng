@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -44,16 +45,14 @@ import app.resound.ui.verify.formatBytes
 import app.resound.ui.verify.springClick
 import kotlinx.coroutines.launch
 
-/** 状态卡里的一行：保留几天 · 重点是否长期保留 · 占用；点开在面板里改 */
+/** 状态卡里的一行：保留几天 · 占用；重点保留、另存一份点开在面板里看 */
 @Composable
 internal fun OriginalAudioRow(audio: OriginalAudio, first: Boolean = false) {
     val days by audio.retentionDays.collectAsStateWithLifecycle()
-    val keepStarred by audio.keepStarred.collectAsStateWithLifecycle()
     val usage by audio.usage().collectAsStateWithLifecycle(initialValue = null)
     var open by remember { mutableStateOf(false) }
-    val keep by audio.keepStatus.collectAsStateWithLifecycle()
-    SettingLine("原声", first = first, value = "保留 $days 天" + (if (keep.protecting) " · 长期保留中" else "") + (if (keepStarred) " · 重点长期保留" else "") + (usage?.takeIf { it.bytes > 0 }?.let { " · 占用 ${formatBytes(it.bytes)}" } ?: "")) { open = true }
-    if (open) RsSheet("原声", usage?.let(::usageLine), onDismiss = { open = false }) { OriginalAudioSettings(audio) }
+    SettingLine("原声", first = first, value = "保留 $days 天" + (usage?.takeIf { it.bytes > 0 }?.let { " · 占用 ${formatBytes(it.bytes)}" } ?: "")) { open = true }
+    if (open) RsSheet("原声", usage?.let(::usageLine), onDismiss = { open = false }) { OriginalAudioSettings(audio) { open = false } }
 }
 
 /** 一行设置：左边固定宽的灰色小标签，右边内容，最后 ›；上方一条细分隔线 */
@@ -74,7 +73,7 @@ internal fun SettingLine(label: String, value: String, first: Boolean = false, o
 
 /** 原声面板里的内容：保留几天、重点一直保留、清除 */
 @Composable
-private fun OriginalAudioSettings(audio: OriginalAudio) {
+internal fun OriginalAudioSettings(audio: OriginalAudio, onLeave: () -> Unit) {
     val c = Rs.colors
     val scope = rememberCoroutineScope()
     val days by audio.retentionDays.collectAsStateWithLifecycle()
@@ -122,7 +121,7 @@ private fun OriginalAudioSettings(audio: OriginalAudio) {
         Spacer(Modifier.width(12.dp))
         Toggle(keepStarred) { audio.setKeepStarred(it) }
     }
-    KeepSection(audio)
+    KeepSection(audio, onLeave)
     ActionButton("清除原声", ActionKind.Danger) { clearing = true }
     shorten?.let { (d, trim) ->
         RsSheet("改成保留 $d 天？", if (trim.bytes > 0) "超过 $d 天的原声会删掉，约 ${formatBytes(trim.bytes)}" else "目前没有超过 $d 天的原声", onDismiss = { shorten = null }) {
@@ -205,30 +204,37 @@ internal fun AddHotwordSheet(text: String, onDismiss: () -> Unit) {
     }
 }
 
-/** 卡 214：长期保留（推录音）的状态；没推上去的到期录音被扣着时，可以“不等了，直接删” */
+/** 卡 214：录音另存一份（推录音）。整行点开推送通道；没存成功的到期录音被扣着时，可以“不等了，直接删” */
 @Composable
-private fun KeepSection(audio: OriginalAudio) {
+private fun KeepSection(audio: OriginalAudio, onLeave: () -> Unit) {
     val c = Rs.colors
     val scope = rememberCoroutineScope()
     val keep by audio.keepStatus.collectAsStateWithLifecycle()
     val held by audio.heldSummary.collectAsStateWithLifecycle()
-    if (!keep.protecting && held.segments == 0) {
-        Text("想长期留着录音：在“推送通道”里加一个网盘或手机文件夹通道，打开推录音。", style = RsType.caption, color = c.textTertiary)
-        return
-    }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.fill).padding(14.dp)) {
-        Text("长期保留", style = RsType.body, color = c.text)
-        Text(if (keep.protecting) "推到 ${keep.channels.joinToString("、")}；没推上去的录音到期也不删" else "推录音已关，录音按天数正常删除",
-            style = RsType.caption, color = c.textSecondary)
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().springClick { onLeave(); app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Push) }.padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("录音另存一份", style = RsType.body, color = c.text)
+                Text(if (keep.protecting) "没存成功的，到期也先不删" else "存到网盘或手机文件夹，到期删了也还有",
+                    style = RsType.caption, color = c.textSecondary)
+            }
+            Text(when {
+                !keep.protecting -> "未开启"
+                keep.channels.size > 1 -> "${keep.channels.size} 个通道"
+                else -> keep.channels.firstOrNull() ?: "已开启"
+            }, style = RsType.subhead, color = c.textSecondary, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 12.dp).widthIn(max = 130.dp))
+            Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary, modifier = Modifier.padding(start = 8.dp))
+        }
         if (held.segments > 0) {
             Spacer(Modifier.height(8.dp))
-            Text("有 ${held.segments} 段（${held.days} 天）还没推上去，先留在手机里，占 ${formatBytes(held.bytes)}" +
+            Text("有 ${held.segments} 段（${held.days} 天）还没存成功，先留在手机里，占 ${formatBytes(held.bytes)}" +
                 (held.oldestDay?.let { "，最早 $it" } ?: ""), style = RsType.subhead, color = if (held.remind) c.warning else c.text)
             var armed by remember { mutableStateOf(false) }
             var busy by remember { mutableStateOf(false) }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                app.resound.ui.verify.Pill("去看看", filled = false) { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Push) }
                 app.resound.ui.verify.Pill(if (busy) "正在删除…" else if (armed) "删了找不回来，再点一次" else "不等了，直接删", filled = armed) {
                     if (busy) return@Pill
                     if (!armed) { armed = true; scope.launch { kotlinx.coroutines.delay(3_000); armed = false }; return@Pill }

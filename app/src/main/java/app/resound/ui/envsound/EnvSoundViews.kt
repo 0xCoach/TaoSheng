@@ -309,14 +309,13 @@ fun EnvSoundPage(repo: EnvSoundRepository, bottomPadding: Dp) {
                     MediaMode.MarkMedia -> "照常转写，在原话里标出“疑似影视”"
                     MediaMode.SkipTranscribe -> "不转写；在原话页可以找回"
                 }, style = RsType.caption, color = c.textSecondary)
-                Text(androidx.compose.ui.text.buildAnnotatedString {
-                        append("这台手机自己放的声音，在")
-                        withStyle(androidx.compose.ui.text.SpanStyle(color = c.accent)) { append("「外放声音」") }
-                        append("里设置，判断更准")
-                    },
-                    style = RsType.caption, color = c.textTertiary,
-                    modifier = Modifier.padding(top = 4.dp).springClick { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Playback) })
             }
+        }
+        // 手机自己外放的声音另有一页，判断更准；没开识别时也能跳过去
+        app.resound.ui.verify.LinkRow(app.resound.ui.settings.SettingsPage.Playback.title, "这台手机放的声音") {
+            app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Playback)
+        }
+        if (s.enabled) {
             RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
                 SwitchRow("记下环境", "雨、键盘声、宠物、流水、家电、脚步、闹钟、音乐、附近有车流", s.tags) { set(s.copy(tags = it)) }
                 Spacer(Modifier.height(16.dp))

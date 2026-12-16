@@ -68,9 +68,10 @@ fun DigestTimingCard(settings: AndroidDigestSettings, timing: DigestTiming? = if
     RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
         Text("什么时候整理", style = RsType.body, color = c.text)
         Spacer(Modifier.height(4.dp))
-        Text("把转写好的原话整理成一件件事。转写在「语音转写」里单独设置。", style = RsType.caption, color = c.textSecondary)
+        Text("把转写好的原话整理成一件件事。", style = RsType.caption, color = c.textSecondary)
+        RelatedSetting("多久转写一次，另外设置", SettingsPage.Transcript, "asr-interval")
 
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(8.dp))
         val mode = timing?.mode?.collectAsStateWithLifecycle()?.value ?: DigestMode.Interval
         if (timing != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -123,6 +124,9 @@ fun DigestTimingCard(settings: AndroidDigestSettings, timing: DigestTiming? = if
             Spacer(Modifier.width(12.dp))
             app.resound.ui.skills.Toggle(thinking, settings::setDeepThinking)
         }
+        Spacer(Modifier.height(6.dp))
+        Text("这个开关支持 DeepSeek、火山方舟、阿里云百炼的千问 Flash 和 Plus、硅基流动；其他服务按它自己的默认。",
+            style = RsType.caption, color = c.textTertiary)
 
         // 卡 130：把当时在哪、周围什么声音一起交给大模型，场景和地点判断更准
         Box(Modifier.padding(vertical = 16.dp).fillMaxWidth().height(0.5.dp).background(c.separator))
@@ -130,16 +134,12 @@ fun DigestTimingCard(settings: AndroidDigestSettings, timing: DigestTiming? = if
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("整理时参考地点和环境音", style = RsType.subhead, color = c.text)
-                Spacer(Modifier.height(4.dp))
-                Text("「附带情境」只管地点和环境；App 与播放信息由屏幕时间页底部的开关管。",
-                    style = RsType.caption, color = c.textTertiary)
             }
             Spacer(Modifier.width(12.dp))
             app.resound.ui.skills.Toggle(situation, settings::setIncludeSituation)
         }
-        Spacer(Modifier.height(6.dp))
-        Text("支持 DeepSeek、火山方舟、阿里云百炼的千问 Flash 和 Plus、硅基流动；其他服务按它自己的默认。",
-            style = RsType.caption, color = c.textTertiary)
+        Spacer(Modifier.height(4.dp))
+        RelatedSettings("地点、环境音、在用的 App 分别在这里开关", listOf(SettingsPage.Location, SettingsPage.EnvSound, SettingsPage.ScreenTime))
     }
 }
 

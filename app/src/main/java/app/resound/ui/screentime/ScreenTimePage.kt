@@ -91,15 +91,15 @@ fun ScreenTimePage(settings: ScreenTimeSettings, bottom: Dp) {
             RsCard {
                 SwitchRow("首页显示屏幕用时", "录音卡里显示今天用了多久，节奏图下加一条手机使用条", showOnHome) { on -> save("home") { settings.setShowOnHome(on) } }
                 Divider()
-                SwitchRow("事件上显示“当时在用”", "某件事发生时用了某个 App 较久，就在事件下面标一行", eventInUse) { on -> save("event") { settings.setEventInUse(on) } }
+                SwitchRow("事件上显示在用的 App", "某件事发生时用了某个 App 较久，就标在事件下面的小字里", eventInUse) { on -> save("event") { settings.setEventInUse(on) } }
                 Divider()
-                Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().springClick { ShellNav.openSettings(SettingsPage.Push) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("每日推送", style = RsType.body, color = c.text)
                         Spacer(Modifier.height(2.dp))
-                        Text("在推送通道里订阅“每日屏幕时间”", style = RsType.caption, color = c.textSecondary)
+                        Text("选一个通道，打开“每日屏幕时间”", style = RsType.caption, color = c.textSecondary)
                     }
-                    Text("去设置 ›", style = RsType.subhead, color = c.accent, modifier = Modifier.springClick { ShellNav.openSettings(SettingsPage.Push) })
+                    Text("${SettingsPage.Push.title} ›", style = RsType.subhead, color = c.accent)
                 }
             }
         }
@@ -156,7 +156,7 @@ private fun IncludeAppPlaybackCard() {
     var appSaveError by remember { mutableStateOf(false) }
     RsCard {
         SwitchRow("整理时带上在用的 App",
-            "整理、问问时把当时在用的 App 发给你设置的大模型，分场景更准；关掉就不发。节目名在「外放声音」里单独设置", includeApp) { on ->
+            "整理、问问时把当时在用的 App 发给你设置的大模型，分场景更准；关掉就不发", includeApp) { on ->
             appSaveError = false
             try {
                 AppGraph.digestSettings.setIncludeAppPlayback(on)
@@ -166,5 +166,6 @@ private fun IncludeAppPlaybackCard() {
             }
         }
         if (appSaveError) Text("保存失败，请重试", style = RsType.subhead, color = c.warning)
+        app.resound.ui.settings.RelatedSetting("播放的节目名，另外设置", SettingsPage.Playback)
     }
 }

@@ -477,6 +477,7 @@ fun PlaybackHintNotice(topGap: Dp = 0.dp) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Pill("知道了", filled = false) { hints.dismiss() }
                     Pill("不再显示", filled = false) { hints.turnOff() }
+                    Pill("更多设置", filled = false) { hints.dismiss(); ShellNav.openSettings(SettingsPage.Playback) }
                 }
             }
         }
@@ -490,8 +491,8 @@ internal fun playbackHintTitle(reason: app.resound.transcribe.PlaybackHintReason
 }
 
 internal fun playbackHintBody(reason: app.resound.transcribe.PlaybackHintReason): String =
-    if (reason == app.resound.transcribe.PlaybackHintReason.Heavy) "刷视频多的 App 可以单独设成不录，省电也省转写。在「外放声音」里随时可改。"
-    else "这样放着音乐、视频时你说的话也不会漏。节目内容会归为灰色的“媒体”，不会进待办；不想录可以关，在「外放声音」里随时可改。"
+    if (reason == app.resound.transcribe.PlaybackHintReason.Heavy) "刷视频多的 App 可以单独设成不录，省电也省转写。"
+    else "这样放着音乐、视频时你说的话也不会漏。节目内容会归为灰色的“媒体”，不会进待办；不想录可以关。"
 
 /** 升级后“整理前先思考”被打开，提示一次为什么开、费用多少、在哪关 */
 @Composable

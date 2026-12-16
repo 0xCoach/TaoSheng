@@ -20,7 +20,14 @@ data class VoiceprintState(
     val processedSegments: Int,
     val pendingSegments: Int,
     val lastError: String?,
+    /** “我”的可信样本来自几个不同的日期；日子越分散，换了环境越认得准 */
+    val days: Int = 0,
+    /** 用来对照的别人的声音条数（不具名的加上已命名人物的）；满 5 条后判断更准 */
+    val others: Int = 0,
 )
+
+/** “听一句，是不是你”：挑出来请用户确认的一句。回答用 [VoiceprintRepository.markMe] / [VoiceprintRepository.markNotMe]。 */
+data class VoiceprintQuestion(val lineId: Long, val text: String, val at: Long, val millis: Long)
 
 data class VoiceprintPerson(val id: Long, val name: String, val samples: Int, val seconds: Int, val ready: Boolean)
 
@@ -74,8 +81,14 @@ interface VoiceprintRepository {
     /** 用户确认“这句是我说的”：把这句（连同同一段录音里同一编号的其他句子）的声音加为“我”的样本，并重新比对 */
     fun markMe(lineId: Long)
 
-    /** 用户纠正“这句不是我”：清掉这句（及同组）的“我”，以后不再自动标成我 */
+    /** 用户纠正“这句不是我”：清掉这句（及同组）的“我”，以后不再自动标成我；声音清楚时留作不具名的对照 */
     fun markNotMe(lineId: Long)
+
+    /** 挑最值得确认的几句；可能要算几秒，可取消，不改任何身份。没有合适的返回空列表 */
+    suspend fun questions(limit: Int = 10): List<VoiceprintQuestion> = emptyList()
+
+    /** 这一句的可播放 wav；录音已清理返回 null */
+    suspend fun questionAudio(lineId: Long): java.io.File? = null
 
     /** 删除全部“我”的样本和已有的认人结果 */
     fun reset()

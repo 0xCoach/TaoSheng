@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.resound.AppGraph
@@ -25,6 +26,7 @@ import app.resound.ui.settings.GlyphIcon
 import app.resound.ui.settings.SettingsGlyph
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
+import app.resound.ui.theme.scaledDp
 import app.resound.ui.verify.RsSheet
 import app.resound.ui.verify.springClick
 import kotlinx.coroutines.CancellationException
@@ -112,15 +114,13 @@ private fun UsageRow(usage: LedgerUsage, dayTotal: Long, open: Boolean, onToggle
     val c = Rs.colors
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().springClick(onToggle).semantics { stateDescription = if (open) "已展开" else "已收起" }
-            .padding(vertical = 9.dp), horizontalArrangement = Arrangement.spacedBy(GAP), verticalAlignment = Alignment.CenterVertically) {
+            .padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(GAP), verticalAlignment = Alignment.CenterVertically) {
             SmallIcon(usage.category.glyph, c.accent, c.accentSoft)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(usage.label(), style = RsType.body, color = c.text, modifier = Modifier.weight(1f).padding(end = 16.dp))
-                    Text(shortPoints(-usage.charge.deltaMillicredits), style = RsType.body.copy(fontFeatureSettings = "tnum"), color = c.text)
-                }
-                ShareBar(-usage.charge.deltaMillicredits, dayTotal)
-            }
+            // 三列宽度固定，条从同一处起，上下才好比；名字长了换行
+            Text(usage.label(), style = RsType.body, color = c.text, modifier = Modifier.weight(0.58f))
+            ShareBar(-usage.charge.deltaMillicredits, dayTotal, Modifier.weight(0.42f))
+            Text(shortPoints(-usage.charge.deltaMillicredits), style = RsType.body.copy(fontFeatureSettings = "tnum"), color = c.text,
+                textAlign = TextAlign.End, modifier = Modifier.widthIn(min = scaledDp(38.dp)))
         }
         AnimatedVisibility(open) {
             Column(Modifier.fillMaxWidth().padding(start = ICON + GAP, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -140,10 +140,10 @@ private fun SmallIcon(glyph: SettingsGlyph, tint: Color, background: Color) =
 
 /** 占当天的比例。只用一种颜色：长短说明多少，图标和名字说明是什么。 */
 @Composable
-private fun ShareBar(used: Long, total: Long) {
+private fun ShareBar(used: Long, total: Long, modifier: Modifier) {
     val c = Rs.colors
     val share = if (total > 0) (used.toFloat() / total).coerceIn(0f, 1f) else 0f
-    Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(c.track)) {
+    Box(modifier.height(4.dp).clip(CircleShape).background(c.track)) {
         Box(Modifier.fillMaxHeight().widthIn(min = 4.dp).fillMaxWidth(share).clip(CircleShape).background(c.accent))
     }
 }
@@ -212,5 +212,5 @@ internal fun dayLabel(day: LocalDate, today: LocalDate): Pair<String, String?> {
         else -> date to "周" + "一二三四五六日"[day.dayOfWeek.value - 1] }
 }
 
-/** 给用户看的点数一律一位小数，上下对齐；扣了但不到 0.1 的如实说，不写成 0 */
-internal fun shortPoints(milli: Long) = if (milli in 1..99) "不到 0.1" else java.math.BigDecimal.valueOf(milli, 3).setScale(1, java.math.RoundingMode.HALF_UP).toPlainString()
+/** 给用户看的点数一律一位小数，上下对齐；扣了但不到 0.1 的写“<0.1”，不写成 0 */
+internal fun shortPoints(milli: Long) = if (milli in 1..99) "<0.1" else java.math.BigDecimal.valueOf(milli, 3).setScale(1, java.math.RoundingMode.HALF_UP).toPlainString()

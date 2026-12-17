@@ -44,7 +44,7 @@ class LedgerSheetTest {
             listOf(LedgerCredit("8", at, LedgerKind.Redeem, "兑换码", amount(CreditSource.Pack to 350_000L)))))
 
     @Test fun numbersAndDays() {
-        assertEquals(listOf("0.0", "不到 0.1", "0.1", "5.2", "100.0"), listOf(0L, 99L, 100L, 5217L, 100_000L).map(::shortPoints))
+        assertEquals(listOf("0.0", "<0.1", "0.1", "5.2", "100.0"), listOf(0L, 99L, 100L, 5217L, 100_000L).map(::shortPoints))
         val today = LocalDate.of(2026, 12, 17)
         assertEquals(listOf("今天" to "12 月 17 日", "昨天" to "12 月 16 日", "12 月 14 日" to "周一", "2025 年 12 月 31 日" to "周三"),
             listOf(today, today.minusDays(1), today.minusDays(3), LocalDate.of(2025, 12, 31)).map { dayLabel(it, today) })
@@ -52,7 +52,7 @@ class LedgerSheetTest {
 
     @Test fun feedbackHasNoLocalNames() {
         val text = ledgerFeedback("TS-ABCD-1234", "2026-12-17", custom)
-        assertTrue(text.startsWith("涛声支持编号 TS-ABCD-1234\n日期 2026-12-17\n功能 技能 · 自定义技能\n点数 不到 0.1\n最近一次 "))
+        assertTrue(text.startsWith("涛声支持编号 TS-ABCD-1234\n日期 2026-12-17\n功能 技能 · 自定义技能\n点数 <0.1\n最近一次 "))
         assertFalse(custom.title in text)
         assertTrue("未完成 1 次，最近 " in ledgerFeedback(null, "2026-12-17", digest))
     }
@@ -68,7 +68,7 @@ class LedgerSheetTest {
             }
         } }
         compose.onNodeWithText("共 12.7 点").assertExists()
-        compose.onNodeWithText("不到 0.1").assertExists()
+        compose.onNodeWithText("<0.1").assertExists()
         compose.onNodeWithText("+350.0").assertExists()
         compose.onNodeWithText("转写").performClick()
         compose.onNodeWithText("录音时自动转写", substring = true).assertExists()

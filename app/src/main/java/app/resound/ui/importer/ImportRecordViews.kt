@@ -43,6 +43,9 @@ import app.resound.ui.verify.RsCard
 import app.resound.ui.verify.RsSheet
 import app.resound.ui.verify.formatClock
 import app.resound.ui.verify.springClick
+import app.resound.importer.changeStart
+import app.resound.importer.eventIds
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private fun kindIcon(k: ImportKind) = when (k) { ImportKind.Meeting -> "meeting"; ImportKind.Training -> "bulb"; ImportKind.Call -> "chat"; ImportKind.Normal -> "mic" }
@@ -53,6 +56,13 @@ private fun statusText(r: ImportRecord): String? = when (r.status) {
     ImportRecordStatus.Failed -> "没完成"
     ImportRecordStatus.Done -> null
 }
+
+/** 卡 324：事件 id → 它属于哪次导入（按原话来源，不按时间） */
+internal fun importEventOwners(records: List<Long>): kotlinx.coroutines.flow.Flow<Map<Long, Long>> =
+    if (records.isEmpty()) kotlinx.coroutines.flow.flowOf(emptyMap())
+    else kotlinx.coroutines.flow.combine(records.map { id -> AppGraph.importKinds.eventIds(id).map { ids -> ids.map { it to id } } }) { parts ->
+        parts.flatMap { it }.toMap()
+    }
 
 private fun length(ms: Long): String {
     val m = (ms / 60_000).coerceAtLeast(1)
@@ -97,7 +107,7 @@ internal fun ImportLine(r: ImportRecord, events: List<MemoryEvent>, onOpen: () -
             }
             Spacer(Modifier.height(3.dp))
             val st = statusText(r)
-            Text(listOfNotNull(r.fileName.substringBeforeLast('.'), length(r.endAt - r.startAt), st ?: if (events.isNotEmpty()) "${events.size} 件事" else null)
+            Text(listOfNotNull(if (r.startEstimated) "时间为估算" else null, r.fileName.substringBeforeLast('.'), length(r.endAt - r.startAt), st ?: if (events.isNotEmpty()) "${events.size} 件事" else null)
                 .joinToString(" · "), style = RsType.caption, color = if (r.status == ImportRecordStatus.Failed) c.critical else c.textTertiary,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -125,7 +135,8 @@ fun ImportRecordSheet(id: Long, onOpenEvent: (MemoryEvent) -> Unit, onDismiss: (
     val onOpenCard: (SkillCard) -> Unit = { openedCard = it }
     openedCard?.let { card -> app.resound.ui.skills.SkillCardSheet(card, skills) { openedCard = null } }
     val card = cards.firstOrNull { it.id == r.cardId }
-    val mine = events.filter { it.startAt >= r.startAt && it.startAt < r.endAt }.sortedBy { it.startAt }
+    val owned by remember(id) { kinds.eventIds(id) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val mine = events.filter { it.id in owned }.sortedBy { it.startAt }
     val lines = segments.filter { it.segmentId in r.segmentIds }.sortedBy { r.segmentIds.indexOf(it.segmentId) }.flatMap { it.lines }
     var changing by remember { mutableStateOf<ImportKind?>(null) }
     var exporting by remember(id) { mutableStateOf(false) }
@@ -136,6 +147,7 @@ fun ImportRecordSheet(id: Long, onOpenEvent: (MemoryEvent) -> Unit, onDismiss: (
         val playingHere = (app.resound.ui.transcript.LinePlayer.source as? app.resound.ui.transcript.PlaySource.Import)?.recordId == r.id
         if (playingHere) app.resound.ui.transcript.InlinePlayer()
         statusText(r)?.let { Text(it + (r.error?.let { e -> "：$e" } ?: ""), style = RsType.subhead, color = if (r.status == ImportRecordStatus.Failed) c.critical else c.textSecondary) }
+        StartTimeRow(r)
         // 纪要
         if (r.kind != ImportKind.Normal) RsCard(color = c.fill, padding = PaddingValues(16.dp)) {
             if (card != null) Row(Modifier.fillMaxWidth().springClick { onOpenCard(card) }, verticalAlignment = Alignment.CenterVertically) {
@@ -196,6 +208,39 @@ fun ImportRecordSheet(id: Long, onOpenEvent: (MemoryEvent) -> Unit, onDismiss: (
             val fromFolder by remember(r.id) { AppGraph.folderRecordings.byImport(r.id) }.collectAsStateWithLifecycle(initialValue = null)
             Text(if (fromFolder != null) "原话、整理出的事和待办、纪要会删除，涛声里存的录音副本也删掉。手机里的原录音不动，这条会回到“未转写”，想要可以再转。"
                 else "涛声里存的录音、原话、整理出的事和待办、纪要会一起删除，无法恢复；你分享进来的原文件不受影响。", style = RsType.caption, color = c.textTertiary)
+        }
+    }
+}
+
+/** 卡 324：录音开始时间，点“修改”改；时间是估出来的就说清楚依据不足。改完原话、事件一起挪过去 */
+@Composable
+internal fun StartTimeRow(r: ImportRecord) {
+    val c = Rs.colors
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var editing by remember(r.id) { mutableStateOf(false) }
+    var saving by remember(r.id) { mutableStateOf(false) }
+    var problem by remember(r.id) { mutableStateOf<String?>(null) }
+    val busy = r.status == ImportRecordStatus.Transcribing || r.status == ImportRecordStatus.Summarizing
+    RsCard(color = c.fill, padding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("录于 ${startLabel(r.startAt)}", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.text)
+                if (r.startEstimated) Text("文件里没有录制时间，这是按保存时间估的", style = RsType.caption, color = c.warning)
+            }
+            Text(when { saving -> "正在保存…"; editing -> "收起"; else -> "修改" }, style = RsType.subhead.copy(fontWeight = FontWeight.Medium),
+                color = if (busy || saving) c.textTertiary else c.accent,
+                modifier = Modifier.clip(CircleShape).springClick { if (!busy && !saving) { editing = !editing; problem = null } }.padding(horizontal = 8.dp, vertical = 4.dp))
+        }
+        if (busy) Text("处理完再改时间", style = RsType.caption, color = c.textTertiary)
+        problem?.let { Text(it, style = RsType.caption, color = c.critical, modifier = Modifier.padding(top = 4.dp)) }
+        if (editing && !busy) StartEditor(r.startAt) { at ->
+            if (saving) return@StartEditor
+            saving = true
+            scope.launch {
+                val result = AppGraph.importKinds.changeStart(r.id, at)
+                saving = false
+                result.onSuccess { editing = false }.onFailure { problem = it.message ?: "没改成，请再试一次" }
+            }
         }
     }
 }

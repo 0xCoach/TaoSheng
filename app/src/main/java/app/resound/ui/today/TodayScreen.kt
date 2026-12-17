@@ -195,7 +195,13 @@ fun TodayScreen(
     // 导入的录音在时间线上只占一张卡：这段时间整理出的事和它的纪要收进卡里（只在“全部”时合并）
     val records = if (app.resound.AppGraph.isImportKindsReady) remember(date) { app.resound.AppGraph.importKinds.records(date.toKotlinLocalDate()) }.collectAsStateWithLifecycle(initialValue = emptyList()).value else emptyList()
     val folded = if (filter == TimelineFilter.All) records else emptyList()
-    val inImport: (MemoryEvent) -> app.resound.importer.ImportRecord? = { e -> folded.firstOrNull { e.startAt >= it.startAt && e.startAt < it.endAt } }
+    // 卡 324：按原话来源归到导入，不按时间；手机同时录到的事照常单独显示。归属还没读出来的一瞬间先按时间放，免得闪
+    val foldedIds = folded.map { it.id }
+    val importOf by remember(foldedIds) { app.resound.ui.importer.importEventOwners(foldedIds) }.collectAsStateWithLifecycle(initialValue = null)
+    val inImport: (MemoryEvent) -> app.resound.importer.ImportRecord? = { e ->
+        val owners = importOf
+        if (owners == null) folded.firstOrNull { e.startAt >= it.startAt && e.startAt < it.endAt } else owners[e.id]?.let { id -> folded.firstOrNull { it.id == id } }
+    }
     val dayTopics = if (app.resound.AppGraph.isTopicsReady) remember(date) { app.resound.AppGraph.topics.observeDay(date.toKotlinLocalDate()) }
         .collectAsStateWithLifecycle(initialValue = emptyList()).value else emptyList()
     val pendingTopics = if (filter == TimelineFilter.All) dayTopics.filter {

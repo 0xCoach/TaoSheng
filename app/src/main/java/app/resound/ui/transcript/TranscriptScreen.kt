@@ -129,6 +129,16 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.util.Locale
 
+/** 卡 324：同一次导入的各段排在一起（放在它第一次出现的位置），不和手机录的、别的文件交叉；其余顺序不变 */
+internal fun importsTogether(day: List<SegmentTranscript>): List<SegmentTranscript> {
+    val groups = day.filter { it.importRecordId != null }.groupBy { it.importRecordId }
+    val placed = mutableSetOf<Long>()
+    return day.flatMap { seg ->
+        val id = seg.importRecordId ?: return@flatMap listOf(seg)
+        if (placed.add(id)) groups.getValue(id) else emptyList()
+    }
+}
+
 /** 原话页：转写队列状态、转写设置、按天查看每段录音转出来的文字。 */
 @Composable
 fun TranscriptScreen(
@@ -140,7 +150,7 @@ fun TranscriptScreen(
     var dayOffset by remember { mutableIntStateOf(0) }
     val date = remember(dayOffset) { LocalDate.now().minusDays(dayOffset.toLong()) }
     // 话都已记在语音输入那条里的录音段不显示
-    val segments by remember(date) { repo.day(date.toKotlinLocalDate()).map { day -> day.filterNot { it.status == TranscriptStatus.Done && it.lines.isEmpty() } } }
+    val segments by remember(date) { repo.day(date.toKotlinLocalDate()).map { day -> importsTogether(day.filterNot { it.status == TranscriptStatus.Done && it.lines.isEmpty() }) } }
         .collectAsStateWithLifecycle(initialValue = null)
     val hasKey by settings.ready.collectAsStateWithLifecycle()
     val realtime = (settings as? AndroidTranscribeSettings)?.realtime?.collectAsStateWithLifecycle()?.value == true
@@ -844,6 +854,12 @@ internal fun SegmentCard(seg: SegmentTranscript, modifier: Modifier, realtime: B
             StatusChip(seg)
             // 长按才有的操作放一个看得见的入口：播放、复制、多选，并提示长按一句话还能做什么
             if (selected == null) SegmentMenu(seg, place, actions)
+        }
+        // 卡 324：导入的录音标明来自哪个文件，点了看这次导入
+        seg.importRecordId?.let { id ->
+            Text("导入 · ${seg.importName.orEmpty().substringBeforeLast('.')}", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.accent,
+                maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp).springClick { if (selected == null) PlayerNav.openImport = id })
         }
         Spacer(Modifier.height(10.dp))
         AnimatedContent(seg.status, transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(150)) }, label = "segBody") { status ->

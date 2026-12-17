@@ -134,30 +134,10 @@ private fun ImportSheet(importer: AudioImporter, pending: List<PendingImport>) {
     ) {
         pending.forEach { p ->
             val start = starts[p.id] ?: 0L
-            RsCard(color = c.fill, padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(p.info.displayName, style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("时长 ${duration(p.info.durationMillis)}", style = RsType.caption, color = c.textTertiary)
-                    }
-                    Text("不要", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textSecondary,
-                        modifier = Modifier.clip(CircleShape).background(c.card).springClick { importer.discard(p.id); starts.remove(p.id) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp))
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("开始于", style = RsType.caption, color = c.textTertiary)
-                    Spacer(Modifier.width(8.dp))
-                    Text(when_(start), style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.accent,
-                        modifier = Modifier.clip(CircleShape).background(c.accentSoft).springClick { editing = if (editing == p.id) null else p.id }
-                            .padding(horizontal = 12.dp, vertical = 6.dp))
-                    if (p.info.suggestedStartAt == null) {
-                        Spacer(Modifier.width(8.dp))
-                        Text("文件里没有录制时间，请确认", style = RsType.caption, color = c.warning, maxLines = 1)
-                    }
-                }
-                AnimatedVisibility(editing == p.id) { StartEditor(start) { starts[p.id] = it } }
-            }
+            PendingImportCard(p, start, editing == p.id, onEdit = { editing = if (editing == p.id) null else p.id },
+                onStart = { at, done -> starts[p.id] = at; if (done) editing = null },
+                onDiscard = { importer.discard(p.id); starts.remove(p.id) },
+                onOpenOld = { old -> importer.discard(p.id); starts.remove(p.id); app.resound.ui.transcript.PlayerNav.openImport = old })
         }
         // 卡 071：这次用哪种方式转写（只对这次导入生效，不改设置）
         val chooser = if (app.resound.AppGraph.isRedoReady) app.resound.AppGraph.redo.asr else null
@@ -171,7 +151,10 @@ private fun ImportSheet(importer: AudioImporter, pending: List<PendingImport>) {
         val kinds = if (app.resound.AppGraph.isImportKindsReady) app.resound.AppGraph.importKinds else null
         var kind by remember { mutableStateOf<app.resound.importer.ImportKind?>(null) }
         var reason by remember { mutableStateOf<app.resound.importer.KindReason?>(null) }
-        var merge by remember { mutableStateOf(true) }
+        // 时间是估的就不替用户决定合不合：可能合错、排错先后
+        val unsure = pending.any { it.info.startEstimated && starts[it.id] == it.info.suggestedStartAt }
+        var mergeChoice by remember { mutableStateOf<Boolean?>(null) }
+        val merge = mergeChoice ?: !unsure
         androidx.compose.runtime.LaunchedEffect(pending.map { it.id }) {
             if (kinds != null && kind == null && pending.isNotEmpty()) {
                 // 任一文件有通话线索就按通话预选，否则按第一个文件的建议
@@ -191,9 +174,9 @@ private fun ImportSheet(importer: AudioImporter, pending: List<PendingImport>) {
                 if (groups < pending.size) Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(if (groups == 1) "这 ${pending.size} 个文件将合成一条" else "将合成 $groups 条", style = RsType.body, color = c.text)
-                        Text("前后相差 5 分钟内的接起来，一份纪要；关掉则每个文件各一条", style = RsType.caption, color = c.textTertiary)
+                        Text(if (unsure) "有文件的时间是估的，先核对开始时间再决定要不要合" else "前后相差 5 分钟内的接起来，一份纪要；关掉则每个文件各一条", style = RsType.caption, color = c.textTertiary)
                     }
-                    app.resound.ui.skills.Toggle(merge) { merge = it }
+                    app.resound.ui.skills.Toggle(merge) { mergeChoice = it }
                 }
             }
         }
@@ -206,6 +189,43 @@ private fun ImportSheet(importer: AudioImporter, pending: List<PendingImport>) {
                 else kinds.startBatch(pending.map { it.id }, pending.map { starts[it.id] ?: System.currentTimeMillis() }, asr, k, merge)
             } else pending.forEach { p -> importer.start(p.id, starts[p.id] ?: System.currentTimeMillis(), asr) }
         }
+    }
+}
+
+/** 一个待导入的文件：名字、时长、开始时间；时间是估的、或已经导入过就提醒 */
+@Composable
+internal fun PendingImportCard(p: PendingImport, start: Long, editing: Boolean, onEdit: () -> Unit, onStart: (Long, Boolean) -> Unit,
+                               onDiscard: () -> Unit, onOpenOld: (Long) -> Unit) {
+    val c = Rs.colors
+    RsCard(color = c.fill, padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(p.info.displayName, style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("时长 ${duration(p.info.durationMillis)}", style = RsType.caption, color = c.textTertiary)
+            }
+            Text("不要", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textSecondary,
+                modifier = Modifier.clip(CircleShape).background(c.card).springClick(onDiscard)
+                    .padding(horizontal = 12.dp, vertical = 6.dp))
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("开始于", style = RsType.caption, color = c.textTertiary)
+            Spacer(Modifier.width(8.dp))
+            Text(when_(start), style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.accent,
+                modifier = Modifier.clip(CircleShape).background(c.accentSoft).springClick(onEdit)
+                    .padding(horizontal = 12.dp, vertical = 6.dp))
+        }
+        // 改过时间的不再提醒
+        if (p.info.startEstimated && start == p.info.suggestedStartAt)
+            Text("文件里没有录制时间，这是估的，请确认", style = RsType.caption, color = c.warning, modifier = Modifier.padding(top = 6.dp))
+        if (p.alreadyImported) Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("这个文件导入过了，再导会多出一份", style = RsType.caption, color = c.warning, modifier = Modifier.weight(1f))
+            p.existingRecordId?.let { old ->
+                Text("看原来的", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.accent,
+                    modifier = Modifier.clip(CircleShape).springClick { onOpenOld(old) }.padding(horizontal = 8.dp, vertical = 4.dp))
+            }
+        }
+        AnimatedVisibility(editing) { StartEditor(start, onDay = { onStart(it, false) }) { onStart(it, true) } }
     }
 }
 
@@ -239,32 +259,44 @@ private fun mergeGroups(files: List<Pair<Long, Long>>): Int {
     return groups
 }
 
-/** 改开始时间：日期（今天/昨天/前天/大前天）+ 时分滚轮（24 小时制） */
-@OptIn(ExperimentalMaterial3Api::class)
+/** 改开始时间：日期（今天/昨天/前天/其他日期）+ 时分滚轮（24 小时制） */
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun StartEditor(start: Long, onChange: (Long) -> Unit) {
+internal fun StartEditor(start: Long, /** 点日期就生效（导入确认页）；为空则等点“用这个时间” */ onDay: ((Long) -> Unit)? = null, onChange: (Long) -> Unit) {
     val c = Rs.colors
     val zone = ZoneId.systemDefault()
     val at = Instant.ofEpochMilli(start).atZone(zone)
     val today = LocalDate.now()
     var time by remember { mutableStateOf(LocalTime.of(at.hour, at.minute)) }
     var day by remember { mutableStateOf(at.toLocalDate()) }
-    fun emit() = onChange(day.atTime(time).atZone(zone).toInstant().toEpochMilli())
+    fun picked() = day.atTime(time).atZone(zone).toInstant().toEpochMilli()
+    fun choose(d: LocalDate) { day = d; onDay?.invoke(picked()) }
+    val context = LocalContext.current
     Column(Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            (0L..3L).forEach { back ->
+        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            (0L..2L).forEach { back ->
                 val d = today.minusDays(back)
                 val on = d == day
                 val bg by animateColorAsState(if (on) c.selected else c.card, spring(stiffness = Spring.StiffnessMediumLow), label = "importDay")
-                Text(listOf("今天", "昨天", "前天", d.format(DateTimeFormatter.ofPattern("M月d日")))[back.toInt()],
+                Text(listOf("今天", "昨天", "前天")[back.toInt()],
                     style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = if (on) c.onSelected else c.textSecondary,
-                    modifier = Modifier.clip(CircleShape).background(bg).springClick { day = d; emit() }.padding(horizontal = 12.dp, vertical = 7.dp))
+                    modifier = Modifier.clip(CircleShape).background(bg).springClick { choose(d) }.padding(horizontal = 12.dp, vertical = 7.dp))
             }
+            // 更早的用系统日期选择器
+            val older = day.isBefore(today.minusDays(2))
+            Text(if (older) day.format(DateTimeFormatter.ofPattern("yyyy年M月d日")) else "其他日期", style = RsType.caption.copy(fontWeight = FontWeight.Medium),
+                color = if (older) c.onSelected else c.textSecondary,
+                modifier = Modifier.clip(CircleShape).background(if (older) c.selected else c.card).springClick {
+                    android.app.DatePickerDialog(context, { _, y, m, d -> choose(LocalDate.of(y, m + 1, d)) }, day.year, day.monthValue - 1, day.dayOfMonth)
+                        .apply { datePicker.maxDate = System.currentTimeMillis() }.show()
+                }.padding(horizontal = 12.dp, vertical = 7.dp))
         }
         app.resound.ui.verify.WheelTimePicker(at.hour, at.minute, { h, m -> time = LocalTime.of(h, m) })
-        Pill("用这个时间", filled = true) { emit() }
+        Pill("用这个时间", filled = true) { onChange(picked()) }
     }
 }
+
+internal fun startLabel(at: Long): String = when_(at)
 
 private fun when_(at: Long): String {
     val t = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())

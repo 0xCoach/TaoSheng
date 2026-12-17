@@ -130,4 +130,18 @@ class ExpandedSearchDb194Test {
         assertEquals(listOf(SearchSource.ThingRecord), hits.map { it.source })
         assertEquals(3L, hits.single().id)
     }
+
+    // 卡 333：没输入词时，选了时间段就列出段内记录；全部时间仍不列
+    @Test fun blankQueryListsRecordsOnlyWithinAChosenRange() = runBlocking {
+        put("segments", 1)
+        put("transcript_lines", 1, "segmentId" to 1L, "text" to "二〇二三年的会", "startAt" to 1_000L)
+        put("transcript_lines", 2, "segmentId" to 1L, "text" to "今年的会", "startAt" to 9_000L)
+        put("memory_events", 3, "startAt" to 1_500L, "title" to "老会议", "pointsJson" to "[]", "deleted" to 0)
+        val inRange = search("", start = 500L, end = 2_000L).categories
+        assertEquals(listOf(1L), inRange.getValue(SearchKind.Line).hits.map { it.id })
+        assertEquals(listOf(3L), inRange.getValue(SearchKind.Event).hits.map { it.id })
+        assertEquals("二〇二三年的会", inRange.getValue(SearchKind.Line).hits.single().text)
+        assertTrue(search("").categories.values.all { it.hits.isEmpty() })
+        assertTrue(search("  ", start = 10_000L, end = 20_000L).categories.values.all { it.hits.isEmpty() })
+    }
 }

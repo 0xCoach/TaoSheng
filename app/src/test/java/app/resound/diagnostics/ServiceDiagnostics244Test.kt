@@ -116,7 +116,7 @@ class ServiceDiagnostics244Test {
             val preset = LlmPreset(id, "测试", url, "model")
             try { client.chatJson(preset, secret, "", "正常请求"); fail("预期鉴权失败") }
             catch (_: app.resound.digest.LlmException) { }
-            assertEquals(ServiceFailure(ServiceErrorKind.Auth).conclusion, providers.latestConclusion(id))
+            assertEquals(ServiceFailure(ServiceErrorKind.Auth, 401).conclusion, providers.latestConclusion(id))
             server.takeRequestOrFail()
             val traceCount = traces.rows().size
 
@@ -134,7 +134,7 @@ class ServiceDiagnostics244Test {
         }
     }
 
-    @Test fun customCloudProbesUseSilenceAndKeepTheRealErrorType() = runBlocking {
+    @Test fun customCloudProbesUseVoiceSampleAndKeepTheRealErrorType() = runBlocking {
         MockWebServer().use { server ->
             val settings = AndroidTranscribeSettings(context)
             val provider = ConfiguredAsrProvider(context, settings, hotwords = { error("探针读取了用户热词") })
@@ -144,7 +144,7 @@ class ServiceDiagnostics244Test {
             settings.saveCustom(url, "model", CustomEndpointMode.Full)
             server.enqueue(MockResponse().setResponseCode(404).setBody(
                 """{"error":{"code":"model_not_found","message":"$secret $privateAddress"}}"""))
-            assertSafe(settings.test(), ServiceErrorKind.Model)
+            assertSafe(settings.test(), ServiceErrorKind.Model, 404)
             assertNotNull(settings.latestConclusion(TranscribeSource.Custom))
             server.takeRequestOrFail()
 
@@ -153,7 +153,9 @@ class ServiceDiagnostics244Test {
             val bytes = server.takeRequestOrFail().body.readByteArray()
             val riff = bytes.decodeToString().indexOf("RIFF")
             assertTrue(riff >= 0)
-            assertEquals(0, bytes.copyOfRange(riff + 44, riff + 44 + 32_000).count { it != 0.toByte() })
+            // 卡 332（#113）：发的是内置人声样本，不再是全零静音
+            val sample = java.io.File("src/main/assets/asr-test.wav").readBytes()
+            assertTrue(bytes.copyOfRange(riff, riff + sample.size).contentEquals(sample))
             assertNull(settings.latestConclusion(TranscribeSource.Custom))
 
             settings.setCustomApi(CustomAsrApi.Qwen)
@@ -164,7 +166,7 @@ class ServiceDiagnostics244Test {
             val qwen = JSONObject(server.takeRequestOrFail().body.readUtf8())
             val audio = qwen.getJSONObject("input").getJSONArray("messages").getJSONObject(0)
                 .getJSONArray("content").getJSONObject(0).getJSONObject("input_audio").getString("data")
-            assertEquals(32_044, java.util.Base64.getDecoder().decode(audio.substringAfter(',')).size)
+            assertEquals(java.io.File("src/main/assets/asr-test.wav").length().toInt(), java.util.Base64.getDecoder().decode(audio.substringAfter(',')).size)
         }
     }
 
@@ -178,7 +180,7 @@ class ServiceDiagnostics244Test {
             assertEquals("/api/v3/plan/sauc/test", request.path)
             assertEquals(secret, request.getHeader("X-Api-Key"))
             server.enqueue(MockResponse().setResponseCode(403).setBody("$secret $privateAddress"))
-            assertSafe(connectionResult { provider.testConnection(secret, false) }, ServiceErrorKind.Auth)
+            assertSafe(connectionResult { provider.testConnection(secret, false) }, ServiceErrorKind.Auth, 403)
         }
     }
 }

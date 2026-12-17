@@ -20,6 +20,8 @@ import app.resound.data.PendingDigest
 import app.resound.data.SegmentPlayback
 import app.resound.official.OfficialFeature
 import app.resound.official.OfficialLlmRequest
+import app.resound.official.BillingTask
+import app.resound.official.OfficialError
 import app.resound.official.strategy.FeatureAttempt
 import app.resound.official.strategy.FeatureStrategy
 import kotlinx.coroutines.CancellationException
@@ -109,7 +111,7 @@ class DigestRunner(
             val preset = settings.preset
             consent = if (manual) currentCoroutineContext()[DigestRetryConsent]?.id ?: java.util.UUID.randomUUID().toString() else null
             val restoring = journal.restore()
-            val (held, retries, recent) = journal.holds(consent)
+            val (held, retries, recent) = journal.holds(consent, release = official(preset))
             val undigested = dao.undigestedLines()
             val activeIds = undigested.mapTo(hashSetOf()) { it.id }
             val staleSplits = prefs.all.filter { (key, first) -> key.startsWith("split-batch-v2:") && (first as? Long)?.let { kotlin.math.abs(it) } !in activeIds }
@@ -124,7 +126,8 @@ class DigestRunner(
             val available = undigested.filter { it.segmentId in origins && it.id !in held && it.id !in restoring }
             val remaining = available.associateBy { it.id }.toMutableMap()
             chunks.flatten().forEach { remaining.remove(it.id) }
-            retries.forEach { ids ->
+            // 发出过的批次先按原样续做，句子和任务编号都不变。
+            (journal.tasks().values + retries).forEach { ids ->
                 // 只拆已获本轮授权的重试，未决请求仍由原凭据保护。
                 chunks.addAll(ids.mapNotNull(remaining::remove).groupBy(::source).values)
             }
@@ -324,12 +327,13 @@ class DigestRunner(
 
     /** 整理一块；成功返回 null，否则返回错误类型 */
     private suspend fun digest(lines: List<TranscriptLineEntity>, preset: LlmPreset, key: String, onEvents: () -> Unit,
-        task: FeatureStrategy = FeatureStrategy(), preferred: LlmPreset? = null): LlmError? {
+        task: FeatureStrategy = FeatureStrategy(), preferred: LlmPreset? = null, taskId: String? = null): LlmError? {
         failureDetail = null
         retryFailure = true
         // 拆批后的后半批可能等了很久，开始前再核对一次。
         if (!present(lines)) return null
         val batchId = identity(lines)
+        val billingTask = taskId ?: journal.taskOf(lines.map { it.id })
         var storedId = batchId
         var usedPreset = preset
         var requested = false
@@ -343,7 +347,7 @@ class DigestRunner(
             if (cached == null && prefs.contains("split-$batchId")) {
                 val minLines = if (prefs.getLong("split-$batchId", 0) < 0) 2 else MIN_SPLIT_LINES
                 splitForRetry(lines, minLines)?.let { (left, right) ->
-                    return digest(left, preset, key, onEvents) ?: digest(right, preset, key, onEvents)
+                    return digestParts(listOf(left, right), billingTask, preset, key, onEvents)
                 }
             }
             val indexed = lines
@@ -370,7 +374,7 @@ class DigestRunner(
                         if (!present(lines)) throw SourceDeleted()
                         stage = "写请求凭据"
                         val ids = lines.joinToString(",") { it.id.toString() }
-                        journal.start(batchId, ids, consent)
+                        journal.start(batchId, ids, consent, billingTask, p.id == OfficialLlmProvider.ID)
                         stage = "等待回复"
                         usedPreset = p; requested = true
                         var thinkingChars = 0
@@ -382,7 +386,7 @@ class DigestRunner(
                             }) {
                                 attempt.request {
                                     val thing = thingAttempt
-                                    kotlinx.coroutines.withContext(OfficialLlmRequest(OfficialFeature.Digest, attempt.deterministicDigest)) {
+                                    kotlinx.coroutines.withContext(OfficialLlmRequest(OfficialFeature.Digest, attempt.deterministicDigest) + BillingTask(billingTask)) {
                                         suspend fun persist(raw: LlmReply) {
                                             batch.received = true
                                             stage = "暂存回复"
@@ -402,7 +406,7 @@ class DigestRunner(
                             settings.slowStreak.result(p, false)
                             reply
                         } catch (e: LlmException) {
-                            batch.failed(e)
+                            batch.failed(e, p.id == OfficialLlmProvider.ID)
                             settings.batchBudget.failed(p, e.type == LlmError.TooSlow)
                             val hint = settings.slowStreak.result(p, e.type == LlmError.TooSlow)
                             // 只换展示文案，保留 silent 等分类字段，失败切换照原错误判断。
@@ -453,7 +457,9 @@ class DigestRunner(
                     if (e is SourceDeleted && dao.refreshLines(lines.map { it.id }).isEmpty()) { journal.clearActive(); throw e }
                     if (!batch.received) batch.unresolved?.let {
                         FailureNotes.record("digest/等待回复/${batchId.takeLast(12)}", it)
-                        throw BatchInterrupted(DigestOutcome.NeedsUser(UNKNOWN))
+                        if (batch.needsConsent) throw BatchInterrupted(DigestOutcome.NeedsUser(UNKNOWN))
+                        journal.clearActive()
+                        throw BatchInterrupted(DigestOutcome.Retryable(it.detail))
                     }
                     if (requested && (e is LlmException || e is LlmInputLimitException || e is ResizeBatch || e is SourceDeleted)) {
                         val splitting = e is LlmException && e.type == LlmError.TooSlow && !batch.received
@@ -529,6 +535,7 @@ class DigestRunner(
             if (thingExtraction != null && !refreshing) thingExtraction.commit(thingBatch, content, events, save) else save()
             actualModels.remove(storedId)
             prefs.edit().remove("local-$batchId").remove("local-$storedId").apply()
+            journal.finishTask(billingTask)
             if (!refreshing && events.isNotEmpty()) onEvents()
             runCatching { app.resound.search.EmbeddingScheduler.enqueue(appContext) }
             clearFailures(lines.first().id)
@@ -541,8 +548,7 @@ class DigestRunner(
         } catch (_: SourceDeleted) {
             null
         } catch (e: ResizeBatch) {
-            for (part in e.parts) digest(part, preset, key, onEvents, task, e.actual)?.let { return it }
-            null
+            digestParts(e.parts, billingTask, preset, key, onEvents, task, e.actual)
         } catch (e: LlmInputLimitException) {
             throw e
         } catch (e: LlmException) {
@@ -557,6 +563,8 @@ class DigestRunner(
                 DigestHealthLog.record(appContext, actualModels[storedId] ?: usedPreset.model, app.resound.digest.core.DigestHealth.formatFailure())
             }
             failureDetail = e.detail
+            // 这一批还在处理或重试太密：只让它等下一轮，后面的批次照常整理。
+            if (e.officialError == OfficialError.Concurrency) throw BatchInterrupted(DigestOutcome.Retryable(e.detail))
             if (e.type == LlmError.Format) settings.batchBudget.failed(usedPreset, shrink = false)
             if (e.type in setOf(LlmError.Format, LlmError.TooSlow, LlmError.Truncated)) {
                 dao.removePendingDigest(storedId)
@@ -566,7 +574,7 @@ class DigestRunner(
                     if (truncated || e.type == LlmError.Format) check(prefs.edit()
                         .putLong("split-$batchId", if (truncated) -lines.first().id else lines.first().id).commit())
                     // 同一轮按时间处理两半，各自沿用原来的 identity、缓存及在途标记；大批不累计失败。
-                    return digest(first, preset, key, onEvents) ?: digest(second, preset, key, onEvents)
+                    return digestParts(listOf(first, second), billingTask, preset, key, onEvents)
                 }
             }
             if (e.rejected) {
@@ -583,7 +591,7 @@ class DigestRunner(
                 dao.removePendingDigest(storedId)
                 actualModels.remove(storedId)
                 splitForRetry(lines, MIN_REJECT_SPLIT_LINES)?.let { (first, second) ->
-                    return digest(first, preset, key, onEvents) ?: digest(second, preset, key, onEvents)
+                    return digestParts(listOf(first, second), billingTask, preset, key, onEvents)
                 }
                 dao.markDigested(lines.map { it.id }, now())
                 diagnostics.abandoned(lines.size, now())
@@ -591,7 +599,8 @@ class DigestRunner(
                 failureDetail = null
                 return null
             }
-            if (e.type == LlmError.Format && failed(lines.first().id) >= MAX_FORMAT_FAILURES) {
+            val cutOff = usedPreset.id == OfficialLlmProvider.ID && (e.truncated || e.type == LlmError.Truncated)
+            if ((e.type == LlmError.Format || cutOff) && failed(lines.first().id) >= MAX_FORMAT_FAILURES) {
                 // 这段连续几次都整理不出来：放弃，原话仍在“原话”页
                 dao.markDigested(lines.map { it.id }, now())
                 diagnostics.abandoned(lines.size, now())
@@ -600,9 +609,21 @@ class DigestRunner(
             } else e.type
         } catch (e: Exception) {
             FailureNotes.record("digest/$stage/${batchId.takeLast(12)}", e)
+            if (stage == "等待回复" && usedPreset.id == OfficialLlmProvider.ID) {
+                journal.clearActive()
+                throw BatchInterrupted(DigestOutcome.Retryable(LlmError.OfficialTemporary.human))
+            }
             if (stage == "等待回复") throw BatchInterrupted(DigestOutcome.NeedsUser(UNKNOWN))
             return localFailure(storedId, lines)
         }
+    }
+
+    /** 拆开的几份按时间顺序处理，各自接着原任务编号，一份没成就停在那里，下轮从那份继续。 */
+    private suspend fun digestParts(parts: List<List<TranscriptLineEntity>>, taskId: String, preset: LlmPreset, key: String,
+        onEvents: () -> Unit, task: FeatureStrategy = FeatureStrategy(), preferred: LlmPreset? = null): LlmError? {
+        val ids = journal.splitTask(taskId, parts.map { part -> part.map { it.id } })
+        for ((part, id) in parts.zip(ids)) digest(part, preset, key, onEvents, task, preferred, id)?.let { return it }
+        return null
     }
 
     /**

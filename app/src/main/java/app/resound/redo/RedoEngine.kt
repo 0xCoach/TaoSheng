@@ -13,6 +13,7 @@ import app.resound.data.*
 import app.resound.digest.*
 import app.resound.transcribe.*
 import app.resound.skills.SkillCardRow
+import app.resound.official.BillingTask
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -300,22 +301,23 @@ internal class RedoEngine(
         }
         val lines = batches.flatten()
         require(lines.isNotEmpty() || sessions.isNotEmpty()) { "这些时间段没有可整理的原话" }
-        suspend fun digestWithRetry(batch: List<TranscriptLineEntity>): List<RedoDigest> {
+        // 用户每点一次重新整理是一个新任务；任务中断后自动接着跑、拆批重试都沿用这次的编号。
+        suspend fun digestWithRetry(batch: List<TranscriptLineEntity>, task: String): List<RedoDigest> {
             checkpoint(); currentCoroutineContext().ensureActive()
             return try {
-                listOf(withContext(LlmSplitsOnSlow) { digest(batch, request.llmPresetId) })
+                listOf(withContext(LlmSplitsOnSlow + BillingTask(task)) { digest(batch, request.llmPresetId) })
             } catch (e: LlmException) {
                 if (e.type != LlmError.Format) throw e
                 val (first, second) = splitForRetry(batch) ?: throw e
                 // 保持两半的时间顺序，供后面的事件与条目 ID 按原偏移量拼接。
-                digestWithRetry(first) + digestWithRetry(second)
+                digestWithRetry(first, BillingTask.part(task, 0)) + digestWithRetry(second, BillingTask.part(task, 1))
             }
         }
         // 一天的内容会分成很多批，每批更新一次进度，免得停在 70% 像卡住
         val parts = batches.flatMapIndexed { index, batch ->
             checkpoint()
             if (batches.size > 1) progress("重新整理 ${index + 1}/${batches.size}", .7f + .25f * index / batches.size)
-            digestWithRetry(batch)
+            digestWithRetry(batch, billingTask(id, batch.first().id))
         }
         var events = parts.flatMap { it.events }
         val oldOrigins = sources(s.events)
@@ -343,6 +345,9 @@ internal class RedoEngine(
         )
         for (file in files) generator?.checkpoints?.remove(file)
     }
+
+    private fun billingTask(job: String, firstLine: Long) =
+        java.util.UUID.nameUUIDFromBytes("redo:$job:$firstLine".encodeToByteArray()).toString()
 
     private data class FileRedo(val record: ImportRecordRow, val lines: List<TranscriptLineEntity>, val output: TopicOutput?)
 
@@ -380,7 +385,7 @@ internal class RedoEngine(
             "${affected.getValue("memory_items")} OR id IN (${originalItems.sqlIds()})")
 
         progress("合并中", .3f)
-        val merged = merge(events, lines, request.llmPresetId).events.singleOrNull()
+        val merged = withContext(BillingTask(billingTask(id, 0))) { merge(events, lines, request.llmPresetId) }.events.singleOrNull()
         requireNotNull(merged) { "模型没能合成一条，请再试一次" }
         checkpoint()
         currentCoroutineContext().ensureActive()

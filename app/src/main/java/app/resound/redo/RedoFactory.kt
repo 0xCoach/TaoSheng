@@ -11,6 +11,7 @@ import app.resound.digest.*
 import app.resound.transcribe.*
 import app.resound.digest.snapshot
 import app.resound.official.strategy.FeatureAttempt
+import app.resound.official.BillingTask
 import app.resound.official.strategy.FeatureStrategy
 import app.resound.skills.*
 import app.resound.usage.UsagePurpose
@@ -70,7 +71,7 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
         val events = mutableListOf<DigestPrompt.ParsedEvent>()
         val items = mutableListOf<DigestPrompt.ParsedItem>()
         val models = mutableListOf<String>()
-        suspend fun generate(batch: List<TranscriptLineEntity>, preferred: LlmPreset? = null) {
+        suspend fun generate(batch: List<TranscriptLineEntity>, billingTask: String, preferred: LlmPreset? = null) {
             var requireEvidence = false
             var hiddenSpeakers = emptySet<Long>()
             lateinit var attempt: FeatureAttempt
@@ -103,16 +104,16 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
                     contextPrompt.system(DigestPrompt.system(prompt, today, context.appName)) to input
                 }) { actual, secret, system, input -> attempt.request {
                     withContext(app.resound.official.OfficialLlmRequest(app.resound.official.OfficialFeature.Digest,
-                        deterministic = attempt.deterministicDigest)) { request(actual, secret, system, input) }
+                        deterministic = attempt.deterministicDigest) + BillingTask(billingTask)) { request(actual, secret, system, input) }
                 } }
             } catch (e: LlmException) {
                 if (!e.truncated && e.type != LlmError.Truncated) throw e
                 val (left, right) = splitForRetry(batch, 2) ?: throw e
-                generate(left, preferred)
-                generate(right, preferred)
+                generate(left, BillingTask.part(billingTask, 0), preferred)
+                generate(right, BillingTask.part(billingTask, 1), preferred)
                 return
             } catch (e: ResizeRedo) {
-                for (part in e.batches) generate(part, e.actual)
+                for ((i, part) in e.batches.withIndex()) generate(part, BillingTask.part(billingTask, i), e.actual)
                 return
             }
             withContext(NonCancellable) {
@@ -129,7 +130,7 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
             events += merged
             models += merged.map { reply.actualModel ?: preset.model }
         }
-        generate(lines)
+        generate(lines, currentCoroutineContext()[BillingTask]?.id ?: BillingTask.newId())
         val at = System.currentTimeMillis()
         RedoDigest(events.mapIndexed { eventIndex, e -> MemoryEventEntity(startAt = e.startAt, endAt = e.endAt,
             scene = if (items.none { it.eventIndex == eventIndex && it.category in setOf("待办", "约定") } && db.envSound().media(e.startAt, e.endAt)) "媒体" else e.scene, title = e.title, summary = e.summary,

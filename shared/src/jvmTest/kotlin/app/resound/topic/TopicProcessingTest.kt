@@ -1,6 +1,8 @@
 package app.resound.topic
 
+import app.resound.official.BillingTask
 import app.resound.topic.core.*
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -49,5 +51,25 @@ class TopicProcessingTest {
         s.begin()
         try { s.request("s", "u", { _, _ -> calls++; throw Bad() }, {}); fail() } catch (_: Bad) { }
         assertEquals(1, calls)
+    }
+    @Test fun retriesKeepTaskAndSplitPartsInheritIt() = runBlocking {
+        val store = MemoryTopicCheckpoints(); val sent = mutableListOf<Pair<Int, String>>(); var offline = true
+        suspend fun round() {
+            val s = session(store); s.begin()
+            s.splitRead((1..8).toList(), 0) { part ->
+                s.request("system", part.toString(), { _, _ ->
+                    sent += part.size to checkNotNull(currentCoroutineContext()[BillingTask]?.id)
+                    if (part.size == 8) "坏" else if (part.first() == 5 && offline) error("断网") else "{}"
+                }, { if (it == "坏") throw Bad() })
+            }
+            s.prune()
+        }
+        try { round(); fail() } catch (_: IllegalStateException) { }
+        offline = false
+        round()
+        val root = sent.first().second
+        // 整块重试一次、前半一次、后半断网两次，重启后只补后半，编号不变
+        assertEquals(listOf(8 to root, 8 to root, 4 to "$root.0", 4 to "$root.1", 4 to "$root.1", 4 to "$root.1"), sent)
+        assertFalse(store.read(1)!!.entries.keys.any { it.startsWith("task:") })
     }
 }

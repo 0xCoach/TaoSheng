@@ -4,6 +4,7 @@ import app.resound.data.MemoryDao
 import app.resound.diagnostics.FailureNotes
 import app.resound.digest.core.DigestCoalesce
 import app.resound.digest.core.DigestPrompt as CorePrompt
+import app.resound.official.BillingTask
 import app.resound.official.strategy.FeatureAttempt
 import app.resound.official.strategy.FeatureStrategy
 import app.resound.usage.UsagePurpose
@@ -44,7 +45,7 @@ internal suspend fun coalesceWithStrategy(
                 if (parts.size == 1 || calls >= limits.calls || prompt.isBlank()) throw MechanicalMerge()
                 MergePrompt.system(prompt, LocalDate.now(), appName) to DigestCoalesce.mergeInput(parts, TimeZone.currentSystemDefault())
             }) { actual, secret, system, input ->
-                attempt.request { request(index, actual, secret, system, input) }
+                attempt.request { withContext(BillingTask(null)) { request(index, actual, secret, system, input) } }
             }
         } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
         val rewritten = reply?.let {

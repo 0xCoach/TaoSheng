@@ -292,7 +292,7 @@ class OfficialLlmA3Test {
 
     @Test fun officialWirePurposeForEveryCallSite() = runBlocking {
         val expected = mapOf("合并事件" to "digest", "回顾" to "review", "夜里周报" to "review", "技能" to "skill",
-            "重做技能" to "skill", "导入纪要" to "skill", "技能生成" to "draft", "专题整理" to "topic",
+            "重做技能" to "skill", "导入纪要" to "topic", "技能生成" to "draft", "专题整理" to "topic",
             "手动待办" to "todo", "寻物" to "things", "问答推荐" to "ask")
         val f = Fixture()
         f.selectOfficial()

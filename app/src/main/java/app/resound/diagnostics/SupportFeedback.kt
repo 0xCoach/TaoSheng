@@ -38,10 +38,10 @@ internal enum class SupportFeature(val title: String) {
     companion object {
         fun llm(purpose: String) = when (purpose) {
             "整理", "整理（缓存解析）", "重新整理", "合并事件" -> Digest
-            "专题整理" -> Topic
+            "专题整理", "导入纪要" -> Topic
             "手动待办" -> Todo
             "回顾", "夜里周报" -> Review
-            "技能", "导入纪要", "重做技能" -> Skill
+            "技能", "重做技能" -> Skill
             "技能生成" -> Draft
             "寻物" -> Things
             "问问", "问答", "问答推荐" -> Ask

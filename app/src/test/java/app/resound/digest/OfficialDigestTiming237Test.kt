@@ -253,16 +253,15 @@ class OfficialDigestTiming237Test {
         assertEquals(listOf(OfficialLlmProvider.ID), requested)
     }
 
-    @Test fun uncertainRequestStaysProtectedUntilUserActs() = runBlocking {
+    @Test fun officialRequestWithoutResultResumesByItself() = runBlocking {
         line(1, 0, 1_000)
         val prefs = context.getSharedPreferences("digest-state", 0)
+        // 旧版扣住、等用户点“重试整理”的批次，升级后走官方服务时也自动放行
         prefs.edit().putString("inflight", "batch-v2:fixture").putString("inflight-lines", "1").commit()
-        val runner = runner()
 
-        assertTrue(interval(runner) is DigestOutcome.NeedsUser)
-        assertTrue(prefs.all.keys.any { it.startsWith("held/") })
-        assertTrue(requested.isEmpty())
-        assertEquals(DigestOutcome.Done, runner.runOutcome(force = true, manual = true))
-        assertFalse(prefs.contains("inflight"))
+        assertEquals(DigestOutcome.Done, interval(runner()))
+        assertEquals(1, requested.size)
+        assertEquals(0, db.memory().undigestedCount())
+        assertFalse(prefs.all.keys.any { it.startsWith("task/") || it.startsWith("inflight") })
     }
 }

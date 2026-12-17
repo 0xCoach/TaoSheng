@@ -158,9 +158,11 @@ class OfficialClientTest {
     /** 服务端拒绝处理过的编号：同一批内容重新请求时必须换编号，否则这批会一直卡住。 */
     @Test fun sameDigestContentGetsFreshRequestIdEveryTime() = runBlocking {
         val charged = mutableSetOf<String>()
+        val tasks = mutableListOf<String?>()
         val engine = MockEngine { request ->
             if (request.url.fullPath == "/v1/trial/claim") return@MockEngine respond(walletJson.replace("\"revision\":3", "\"revision\":2"))
             val id = Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject.text("requestId")
+            tasks += Json.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject["taskId"]?.jsonPrimitive?.content
             if (!charged.add(id)) return@MockEngine respond("""{"error":{"code":"INVALID_REQUEST"}}""", HttpStatusCode.BadRequest)
             respond("""{"choices":[{"message":{"content":"不是整理结果"}}]}""")
         }
@@ -170,10 +172,15 @@ class OfficialClientTest {
         val llm = chat(service(requests), requests) { "request-${next++}" }
         try {
             withContext(OfficialLlmRequest(OfficialFeature.Digest)) {
-                repeat(3) { assertEquals("不是整理结果", llm.json("整理", "同一批原话", null).content) }
+                withContext(BillingTask("task-1")) {
+                    repeat(2) { assertEquals("不是整理结果", llm.json("整理", "同一批原话", null).content) }
+                    // 合并等附带请求不算这份工作
+                    withContext(BillingTask(null)) { llm.json("整理", "同一批原话", null) }
+                }
             }
         } finally { http.close() }
         assertEquals(3, charged.size)
+        assertEquals(listOf("task-1", "task-1", null), tasks)
     }
 
     @Test fun experienceTrialIsUsedRightAwayWithoutConfirmation() = runBlocking {

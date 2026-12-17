@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import app.resound.data.MemoryDao
 import app.resound.data.PendingDigest
 import app.resound.diagnostics.FailureNotes
+import app.resound.official.BillingTask
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
@@ -20,8 +21,12 @@ internal class DigestJournal(private val prefs: SharedPreferences, private val d
         FailureNotes.record("digest/$stage/${batch.takeLast(12).filter { it in "0123456789abcdef" }}", error)
     }
 
-    fun start(batch: String, lines: String, consent: String?) {
+    /** [official]：发给官方服务的请求带 [task]，重发不会多扣点，结果不明时可以自动重试。 */
+    fun start(batch: String, lines: String, consent: String?, task: String, official: Boolean) {
+        // 同一批先发给过用户自己的服务，再换官方也不解除保护。
+        val safe = official && (prefs.getString("inflight", null) != batch || prefs.getBoolean(OFFICIAL, false))
         check(prefs.edit().putString("inflight", batch).putString("inflight-lines", lines)
+            .putString(TASK + task, lines).putBoolean(OFFICIAL, safe)
             .putLong("inflight-at", now()).putString("inflight-consent", consent).commit())
     }
 
@@ -32,22 +37,53 @@ internal class DigestJournal(private val prefs: SharedPreferences, private val d
             val batch = checkNotNull(prefs.getString("inflight", null))
             editor.putLong("split-$batch", splitFirstLine)
         }
-        check(editor.remove("inflight").remove("inflight-lines").remove("inflight-consent").remove("inflight-at").commit())
+        check(editor.remove("inflight").remove(OFFICIAL).remove("inflight-lines").remove("inflight-consent").remove("inflight-at").commit())
     }
 
     /** 同一次 commit 把旧全局凭据转成按批保护。重启不会漏掉或覆盖上一批。 */
     fun parkActive() {
         val batch = prefs.getString("inflight", null) ?: return
+        if (prefs.getBoolean(OFFICIAL, false)) return clearActive()
+        // 旧版没记发给了谁，不加标记。
+        val own = if (prefs.contains(OFFICIAL)) OWN else ""
         val consent = prefs.getString("inflight-consent", "").orEmpty()
         val lines = prefs.getString("inflight-lines", "").orEmpty()
         val started = prefs.getLong("inflight-at", now())
-        check(prefs.edit().putString("held/$batch/$started/$consent", lines)
-            .remove("inflight").remove("inflight-lines").remove("inflight-consent").remove("inflight-at").commit())
+        check(prefs.edit().putString("held/$batch/$started/$consent$own", lines)
+            .remove("inflight").remove(OFFICIAL).remove("inflight-lines").remove("inflight-consent").remove("inflight-at").commit())
     }
+
+    /** 发出过、还没整理完的每一批：下次仍按原来的句子、原来的任务编号发，断网、重启都不会变成另一批。 */
+    suspend fun tasks(): Map<String, List<Long>> {
+        val tasks = mutableMapOf<String, List<Long>>()
+        for ((key, value) in prefs.all) {
+            if (!key.startsWith(TASK)) continue
+            val ids = (value as String).split(',').mapNotNull(String::toLongOrNull)
+            val left = dao.refreshLines(ids).filter { it.digestedAt == null }.map { it.id }
+            if (left.isEmpty()) finishTask(key.removePrefix(TASK)) else tasks[key.removePrefix(TASK)] = left
+        }
+        return tasks.toList().sortedBy { it.second.first() }.toMap()
+    }
+
+    fun taskOf(lines: List<Long>): String = prefs.all.entries.firstOrNull { (key, value) ->
+        key.startsWith(TASK) && (value as String).split(',').mapNotNull(String::toLongOrNull).containsAll(lines)
+    }?.key?.removePrefix(TASK) ?: BillingTask.newId()
+
+    /** 拆批后各份接着原任务编号，一次提交换掉，重启后直接从拆好的几份继续。 */
+    fun splitTask(task: String, parts: List<List<Long>>): List<String> {
+        val ids = parts.indices.map { BillingTask.part(task, it) }
+        val editor = prefs.edit().remove(TASK + task)
+        ids.zip(parts).forEach { (id, lines) -> editor.putString(TASK + id, lines.joinToString(",")) }
+        check(editor.commit())
+        return ids
+    }
+
+    fun finishTask(task: String) = prefs.edit().remove(TASK + task).apply()
 
     data class Holds(val protected: Set<Long>, val retries: List<List<Long>>, val recent: Set<Long>)
 
-    suspend fun holds(consent: String?): Holds {
+    /** [release]：接下来走官方服务，旧版扣住的批次自动放行；发给过用户自己服务的仍等用户同意。 */
+    suspend fun holds(consent: String?, release: Boolean = false): Holds {
         parkActive()
         val protected = mutableSetOf<Long>()
         val retries = mutableListOf<List<Long>>()
@@ -59,7 +95,7 @@ internal class DigestJournal(private val prefs: SharedPreferences, private val d
             val remaining = dao.refreshLines(ids).filter { it.digestedAt == null }
             if (remaining.isEmpty() || dao.pendingDigest(batch) != null) {
                 check(prefs.edit().remove(key).commit())
-            } else if (consent == null || owner == consent) {
+            } else if ((!release || key.endsWith(OWN)) && (consent == null || owner == consent)) {
                 remaining.mapTo(protected) { it.id }
                 if (now() - started.toLong() in 0 until ACTIVE_WINDOW_MS) remaining.mapTo(recent) { it.id }
             } else retries += remaining.map { it.id }
@@ -115,6 +151,9 @@ internal class DigestJournal(private val prefs: SharedPreferences, private val d
         return blocked
     }
     private companion object {
+        const val TASK = "task/"
+        const val OFFICIAL = "inflight-official"
+        const val OWN = "/own"
         const val ACTIVE_WINDOW_MS = 24 * 60 * 60_000L
     }
 }

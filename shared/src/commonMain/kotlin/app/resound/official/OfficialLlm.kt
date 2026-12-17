@@ -181,6 +181,7 @@ class OfficialLlm(
                 }
                 if (usesExperience) put("experienceConsent", "v1")
                 put("requestId", newRequestId())
+                if (!stream) coroutineContext[BillingTask]?.id?.let { put("taskId", it) }
                 put("messages", messages)
                 if (!tools.isNullOrEmpty()) put("tools", tools)
                 put("stream", stream)

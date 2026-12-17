@@ -147,8 +147,8 @@ class AndroidImportKinds internal constructor(
                 userRules = { settings.userRules.value }, marks = db.marks()::overlapping, request = { system, user ->
                 val (preset, key) = settings.skillCredentials(presetId)
                 if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset, LlmUse.ImportMinutes.official)) throw LlmException(LlmError.Auth)
-                val reply = settings.failover.request(LlmUse.ImportMinutes, db.memory(), llm::chatJson)(preset, key, system, user)
-                withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Skill, reply.cachedTokens) }
+                val reply = settings.failover.request(LlmUse.ImportMinutes, db.memory(), settings.digestRequest(llm))(preset, key, system, user)
+                withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, LlmUse.ImportMinutes.usage, reply.cachedTokens) }
                 reply
             })
         }

@@ -32,7 +32,7 @@ internal enum class LlmUse(val label: String, val usage: UsagePurpose, val offic
     NightWeek("夜里周报", UsagePurpose.Review, OfficialFeature.DigestPurpose.Review),
     Skill("技能", UsagePurpose.Skill, OfficialFeature.DigestPurpose.Skill),
     RedoSkill("重做技能", UsagePurpose.Skill, OfficialFeature.DigestPurpose.Skill),
-    ImportMinutes("导入纪要", UsagePurpose.Skill, OfficialFeature.DigestPurpose.Skill),
+    ImportMinutes("导入纪要", UsagePurpose.Digest, OfficialFeature.DigestPurpose.Topic),
     Draft("技能生成", UsagePurpose.Draft, OfficialFeature.DigestPurpose.Draft),
     Topic("专题整理", UsagePurpose.Digest, OfficialFeature.DigestPurpose.Topic),
     Todo("手动待办", UsagePurpose.Digest, OfficialFeature.DigestPurpose.Todo),
@@ -91,6 +91,9 @@ class LlmFailover(
         private val remaining = mutableSetOf<String>()
         var unresolved: LlmException? = null
             private set
+        /** 结果不明的请求里有用户自己的密钥：重发可能重复付费，要用户同意。 */
+        var needsConsent = false
+            private set
         var received = false
 
         fun order(candidates: List<FailoverCandidate>): List<FailoverCandidate> {
@@ -102,16 +105,19 @@ class LlmFailover(
 
         fun attempting(id: String) { remaining.remove(id) }
 
-        fun failed(error: LlmException) {
-            if (received || unresolved != null) return
+        fun failed(error: LlmException, official: Boolean) {
+            if (received) return
             val hold = when {
                 error.networkFailure || error.gatewayTimeout -> true
+                official -> false
                 error.truncated || error.type == LlmError.Truncated -> size < 2
                 // 有输出且能切小，才交还给整理拆批。没有可用备用时保留原批等用户确认。
                 error.type == LlmError.TooSlow -> error.silent || size < MIN_SPLIT_LINES || !hasAlternative()
                 else -> false
             }
-            if (hold) unresolved = error
+            if (!hold) return
+            if (!official) needsConsent = true
+            if (unresolved == null) unresolved = error
         }
 
         private fun hasAlternative() = enabled.value && remaining.any {

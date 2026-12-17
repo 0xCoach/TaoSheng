@@ -44,6 +44,9 @@ interface ReviewRepository {
     /** 卡 058：这天的回顾窗口（上一日截止时刻，当日截止时刻]里有没有能写进回顾的内容；与生成时的判断完全一致。界面据此决定显示“生成回顾” */
     fun hasMaterial(date: LocalDate): Flow<Boolean>
 
+    /** 这天的回顾窗口里还有多少句原话没整理。没内容可写时，用来区分“真没事”和“还没整理” */
+    fun waitingLines(date: LocalDate): Flow<Int> = kotlinx.coroutines.flow.flowOf(0)
+
     /** 卡 058：这天回顾覆盖的时间段，给用户看，如“10月28日 22:00 – 10月29日 22:00” */
     fun windowText(date: LocalDate): String
 

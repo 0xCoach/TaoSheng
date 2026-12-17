@@ -207,6 +207,11 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             voiceprintRepository::recognizesMeBeforeTranscribe, scheduler::runNow, sharedPcm, AppGraph.platform.zone, AppGraph.platform.now::now, AppGraph.platform.dispatchers.io)
         AppGraph.envSound = envSound
         AppGraph.night = app.resound.night.AndroidNight.create(this, database, scope, envSound)
+        // 午休、夜里记录开始或结束时刷新常驻通知，不等别的操作碰巧刷新
+        scope.launch {
+            AppGraph.night.live.map(app.resound.capture.CaptureNotificationPolicy::sleepKind).distinctUntilChanged().drop(1)
+                .collect { app.resound.capture.CaptureService.refreshOngoing() }
+        }
         val footprint = LocationRepository.create(this, database, scope)
         AppGraph.location = footprint
         val situation = LocalSituationLookup.create(database, footprint, scope, core.platform.zone, core.platform.dispatchers.io)
@@ -387,7 +392,8 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             dailyMemory = pushChannels::dispatchDailyMemory,
             beforeReview = { app.resound.review.ReviewPreparation.run(this) },
             work = androidx.work.WorkManager.getInstance(this), hasBackup = { digestSettings.canUseWithoutKey(it) || digestSettings.failover.hasBackup(it, LlmUse.Review.official) }, now = AppGraph.platform.now::now, zone = { java.time.ZoneId.of(AppGraph.platform.zone.zoneId()) }, io = AppGraph.platform.dispatchers.io,
-            settings = digestSettings, modelRequest = llm::chatJson)
+            settings = digestSettings, modelRequest = llm::chatJson,
+            digestProblem = { if (!digestSettings.hasKey.value) "还没设置整理模型" else AppGraph.memory.state.value.lastError })
         val skillFiles = app.resound.skills.SkillFiles(this)
         val skillPhoneScheduler = app.resound.skills.SkillPhoneNotificationScheduler(this)
         val skillLocalNotifier = app.resound.push.LocalNotifier(this)

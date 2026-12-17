@@ -35,6 +35,7 @@ class ManualReview058Test {
     private var key = "test"
     private var modelId = "test"
     private var calls = 0
+    private var problem: String? = null
     private var prepare: suspend () -> Boolean = { true }
     private var reply: suspend () -> LlmReply = {
         LlmReply("""{"brief":"完成方案","sections":[{"title":"一句话","lines":[{"text":"完成方案","eventId":1}]},{"title":"发生了什么","lines":[{"text":"讨论方案","eventId":1}]}]}""", 1, 1)
@@ -46,7 +47,7 @@ class ManualReview058Test {
             override suspend fun send(title: String, body: String, deepLink: String?, topic: PushTopic?) {
                 error("手动不得推送")
             }
-        }, {}, now = { at + 22 * 3600000 }, zone = { zone }, beforeReview = { prepare() }, work = work, io = kotlinx.coroutines.Dispatchers.IO)
+        }, {}, now = { at + 22 * 3600000 }, zone = { zone }, beforeReview = { prepare() }, work = work, io = kotlinx.coroutines.Dispatchers.IO, digestProblem = { problem })
 
     @Before fun setup() {
         db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).allowMainThreadQueries().build()
@@ -73,6 +74,20 @@ class ManualReview058Test {
         assertEquals(date.toKotlinLocalDate(), repo().state.value.lastErrorDate)
         r.run(date, true)
         assertEnded(r, null)
+        assertEquals(0, calls)
+    }
+
+    @Test fun undigestedLinesExplainWhyNothingCanBeWritten() = runBlocking {
+        // 回顾窗口内两句没整理、窗口外一句：只数窗口内的，并说出整理卡在哪
+        listOf(at + 1000, at + 2000, at + 23 * 3600000).forEachIndexed { i, start ->
+            db.capture().segment(SegmentEntity(id = i + 1L, startAt = start, endAt = start + 500, sourceId = "mic", path = "$i.ogg", sizeBytes = 1, status = "Done"))
+            db.transcribe().insertLines(listOf(TranscriptLineEntity(segmentId = i + 1L, startAt = start, endAt = start + 500, text = "测试", speakerTag = null)))
+        }
+        problem = "额度不够了"
+        val r = repo()
+        assertEquals(2, r.waitingLines(date.toKotlinLocalDate()).first())
+        r.run(date, false)
+        assertEnded(r, "还有 2 句原话没整理好，写不了回顾：额度不够了")
         assertEquals(0, calls)
     }
 

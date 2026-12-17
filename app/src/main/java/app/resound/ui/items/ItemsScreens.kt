@@ -568,10 +568,11 @@ fun MemoryScreen(
     var dayFilter by remember(date) { mutableStateOf<app.resound.ui.today.TimelineFilter>(app.resound.ui.today.TimelineFilter.All) }
     // 卡 058：这天回顾的进度、原因和窗口；“生成回顾”是否出现与后端判断一致
     val hasMaterial by remember(date, reviews) { reviews?.hasMaterial(date.toKotlinLocalDate()) ?: flowOf(false) }.collectAsStateWithLifecycle(initialValue = true)
+    val reviewWaiting by remember(date, reviews) { reviews?.waitingLines(date.toKotlinLocalDate()) ?: flowOf(0) }.collectAsStateWithLifecycle(initialValue = 0)
     val reviewWindow = remember(date, reviews, reviewState?.dailyAtMinutes) { reviews?.windowText(date.toKotlinLocalDate()).orEmpty() }
     val reviewInfo = reviews?.let {
         val note = reviewState?.lastError?.takeIf { reviewState.lastErrorDate == date.toKotlinLocalDate() }
-        app.resound.ui.items.ReviewInfo(reviewState?.stage, note, soft = note?.startsWith("已用现有内容生成") == true, hasMaterial = hasMaterial, window = reviewWindow)
+        app.resound.ui.items.ReviewInfo(reviewState?.stage, note, soft = note?.startsWith("已用现有内容生成") == true, hasMaterial = hasMaterial, window = reviewWindow, waiting = reviewWaiting)
     }
 
     // 从通知点进来：切到按天、那一天，回顾出来后打开

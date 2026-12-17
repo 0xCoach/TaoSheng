@@ -1,5 +1,8 @@
 package app.resound.capture
 
+import app.resound.night.NightLive
+import app.resound.night.NightState
+import app.resound.night.SleepWindowKind
 import app.resound.quick.QuickText
 import app.resound.topic.TopicKind
 
@@ -14,7 +17,16 @@ object CaptureNotificationPolicy {
         // 通知按钮位置窄，统一用两三个字的短词，避免被截断
         toggle = if (quietName != null || paused) "恢复" else "暂停",
     )
-    fun night(notice: CaptureNotice, active: Boolean): CaptureNotice = if (active && notice.target == CaptureNoticeTarget.App) notice.copy(text = "夜里记录中") else notice
+    /** [kind] 为 null 表示这会儿没在记录睡眠 */
+    fun sleep(notice: CaptureNotice, kind: SleepWindowKind?): CaptureNotice =
+        if (kind == null || notice.target != CaptureNoticeTarget.App) notice else notice.copy(text = when (kind) {
+            SleepWindowKind.Night -> "夜里记录中"
+            SleepWindowKind.Nap -> "午休记录中"
+            SleepWindowKind.Custom -> "睡眠记录中"
+        })
+    /** 通知上该写哪种睡眠记录；记录一结束就为 null，通知要跟着刷新 */
+    fun sleepKind(live: NightLive): SleepWindowKind? =
+        if (live.state == NightState.Active || live.state == NightState.Provisional) live.window?.kind ?: SleepWindowKind.Night else null
     fun clock(daysAway: Long, hourMinute: String, full: String) = when (daysAway) { 0L -> hourMinute; 1L -> "明天 $hourMinute"; else -> full }
     fun startTopic(kind: TopicKind) = QuickText.startTopic(kind)
     const val ADD_TODO = "加待办"

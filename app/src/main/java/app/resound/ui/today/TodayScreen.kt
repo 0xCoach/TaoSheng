@@ -222,6 +222,9 @@ fun TodayScreen(
     val groups = entries.groupBy { partOfDay(it.at) }.toList()
     // 卡 297（#99）：时间线的另一种看法“原话”——同一天转写好的原话按时段排，不用等整理；换一天、重进首页都回到“事件”
     var rawMode by remember(date) { mutableStateOf(false) }
+    // 只数看的这一天，不把别的日子没整理的算进来；今天已有事件时用不上，不查，省得录音中首页跟着重画
+    val waitingCount = if (dayOffset == 0 && list.isNotEmpty()) 0 else remember(date) { memory.waitingLines(date.toKotlinLocalDate()).map { it.size } }
+        .collectAsStateWithLifecycle(initialValue = 0).value
     val rawLineCount = remember(segments) { segments.sumOf { if (it.status == app.resound.transcribe.TranscriptStatus.Done) it.lines.size else 0 } }
     // 只在看“原话”时才排列表、查整理状态：看“事件”时不多花一点电，录音中原话不断更新也不会让首页跟着重画
     val rawList = if (rawMode) remember(segments, newestFirst) { rawItems(segments, newestFirst) } else emptyList()
@@ -334,7 +337,7 @@ fun TodayScreen(
         }
         item {
             OverviewCard(capture, memory, transcripts, hasKey, speechMillis = day?.speechMillis, eventCount = events?.size, pendingCount = pendingCount,
-                pastDate = if (dayOffset == 0) null else date,
+                pastDate = if (dayOffset == 0) null else date, waitingLines = waitingCount,
                 onPending = { rhythmScope.launch { listState.animateScrollToItem(pendingIndex()) } },
                 onPaused = { pausedNote = it to System.nanoTime() },
                 screenMinutes = screenDay?.totalMinutes, onScreen = { screenOpen = true })
@@ -402,7 +405,7 @@ fun TodayScreen(
                 groups.firstOrNull()?.let { (part, evs) -> TimelineGroup(part, evs, onOpenCard = { openedCard = it }, onOpenImport = { openedImport = it.id },
                     onStar = { memory.setStarred(it.id, !it.starred) }, onDelete = { deleteNow(it) }, selection = selection, order = order) { opened = it } }
                 if (events != null && list.isEmpty() && pendingTopics.isEmpty())
-                    EmptyTimeline(memory, onShowRaw = if (rawLineCount > 0) { { switchTimeline(true) } } else null)
+                    EmptyTimeline(waitingCount, onShowRaw = if (rawLineCount > 0) { { switchTimeline(true) } } else null)
                 }
             }
         }

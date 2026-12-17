@@ -6,27 +6,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.padding
 import app.resound.ui.verify.springClick
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.resound.digest.MemoryRepository
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
 import app.resound.ui.verify.RsCard
 
 
 @Composable
-internal fun EmptyTimeline(memory: MemoryRepository, onShowRaw: (() -> Unit)? = null) {
+internal fun EmptyTimeline(waiting: Int, onShowRaw: (() -> Unit)? = null) {
     val c = Rs.colors
-    val digest by memory.state.collectAsStateWithLifecycle()
     RsCard(padding = PaddingValues(vertical = 32.dp, horizontal = 20.dp)) {
         Text(
-            if (digest.pendingLines > 0) "有 ${digest.pendingLines} 句原话等着整理" else "这一天还没有整理出事件",
+            if (waiting > 0) "这一天有 $waiting 句原话等着整理" else "这一天还没有整理出事件",
             style = RsType.subhead,
             color = c.textSecondary,
             modifier = Modifier.fillMaxWidth(),

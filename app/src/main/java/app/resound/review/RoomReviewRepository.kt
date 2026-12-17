@@ -29,6 +29,7 @@ class RoomReviewRepository(
     io: CoroutineDispatcher,
     settings: AndroidDigestSettings? = null,
     modelRequest: suspend (LlmPreset, String, String, String) -> LlmReply = chat,
+    digestProblem: () -> String? = { null },
 ) : ReviewRepository {
     private var generation: ManualReviewGeneration? = null
     private val store = ReviewStoreRepository(dao, memory,
@@ -43,6 +44,7 @@ class RoomReviewRepository(
         EnvSoundPresentation::decorate,
         { prefs.edit().putInt("dailyAtMinutes", it).apply() }, { prefs.edit().putBoolean("pushEnabled", it).apply() },
         { message, date -> prefs.edit().putString("lastError", message).putString("lastErrorDate", date).apply() },
+        digestProblem = digestProblem,
         modelReview = settings?.let { configured ->
             { preset, key, date, material, timezone, minutes ->
                 val task = FeatureStrategy()
@@ -70,6 +72,7 @@ class RoomReviewRepository(
     fun generateNow(date: LocalDate) = store.generateNow(date.toKotlinLocalDate())
     override fun hasMaterial(date: kotlinx.datetime.LocalDate) = store.hasMaterial(date)
     fun hasMaterial(date: LocalDate) = store.hasMaterial(date.toKotlinLocalDate())
+    override fun waitingLines(date: kotlinx.datetime.LocalDate) = store.waitingLines(date)
     override fun windowText(date: kotlinx.datetime.LocalDate) = store.windowText(date)
     fun windowText(date: LocalDate) = store.windowText(date.toKotlinLocalDate())
     override fun setDailyAt(minutes: Int) = store.setDailyAt(minutes)

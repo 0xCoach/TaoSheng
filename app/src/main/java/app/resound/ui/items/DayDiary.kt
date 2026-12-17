@@ -432,6 +432,8 @@ internal data class ReviewInfo(
     val hasMaterial: Boolean,
     /** 如“10月28日 22:00 – 10月29日 22:00” */
     val window: String,
+    /** 这段时间里还没整理的原话句数 */
+    val waiting: Int = 0,
 )
 
 /** 这天有事件但还没有回顾：给一个生成按钮 */
@@ -439,7 +441,7 @@ internal data class ReviewInfo(
 private fun MakeReview(date: LocalDate, generating: Boolean, info: ReviewInfo?, onGenerate: () -> Unit) {
     val c = Rs.colors
     // 窗口里没内容（例如这天的事都在截止时刻之后）：不给按钮，直接说明这天的回顾管哪段时间
-    val empty = info != null && !info.hasMaterial
+    val empty = info != null && !info.hasMaterial && info.waiting == 0
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp), color = c.accentSoft) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -447,6 +449,7 @@ private fun MakeReview(date: LocalDate, generating: Boolean, info: ReviewInfo?, 
                 Text(
                     when {
                         empty -> "这天的回顾覆盖 ${info!!.window}，这段时间里没有可写的事"
+                        info != null && !info.hasMaterial -> "还有 ${info.waiting} 句原话没整理，点“生成回顾”会先整理再写"
                         date == LocalDate.now() -> "每晚会自动生成，也可以现在先生成一版"
                         else -> "可以现在补生成"
                     },

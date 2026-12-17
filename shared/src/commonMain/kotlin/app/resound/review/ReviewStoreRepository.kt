@@ -41,6 +41,8 @@ class ReviewStoreRepository(
     private val saveDailyAt: (Int) -> Unit, private val savePush: (Boolean) -> Unit,
     private val saveError: (String?, String?) -> Unit,
     private val modelReview: (suspend (LlmPreset, String, LocalDate, PromptInput, TimeZone, Int) -> ReviewReply)? = null,
+    /** 整理这会儿卡在哪（没设置模型、额度不够等）；没问题为 null */
+    private val digestProblem: () -> String? = { null },
 ) : ReviewRepository {
     private val gate = Mutex()
     private val mutable = MutableStateFlow(ReviewState(false, initial.lastError?.let { if (it.startsWith("生成失败：")) REVIEW_FAILURE else it },
@@ -70,6 +72,22 @@ class ReviewStoreRepository(
             dao.materialChanges(androidx.room.RoomRawQuery("SELECT 1"))) { minutes, _ ->
             material(date, minutes, TimeZone.of(zone.zoneId())).second != null
         }.distinctUntilChanged().flowOn(io)
+
+    private fun waiting(date: LocalDate, minutes: Int): Flow<Int> {
+        val timezone = TimeZone.of(zone.zoneId())
+        return memory.observeUndigestedIds(ReviewClock.cutoff(date.minus(1, DateTimeUnit.DAY), minutes, timezone).toEpochMilliseconds(),
+            ReviewClock.cutoff(date, minutes, timezone).toEpochMilliseconds()).map { it.size }
+    }
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun waitingLines(date: LocalDate): Flow<Int> = state.map { it.dailyAtMinutes }.distinctUntilChanged()
+        .flatMapLatest { waiting(date, it) }.distinctUntilChanged().flowOn(io)
+
+    /** 没内容可写时说清楚：有原话没整理就说没整理和原因，真没有才说没有 */
+    private suspend fun emptyReason(date: LocalDate, minutes: Int): String {
+        val waiting = waiting(date, minutes).first()
+        return if (waiting == 0) "${windowText(date)} 没有可写进回顾的事"
+        else "还有 $waiting 句原话没整理好，写不了回顾" + (digestProblem()?.let { "：$it" } ?: "，请稍后再试")
+    }
 
     override fun windowText(date: LocalDate): String {
         val minutes = state.value.dailyAtMinutes
@@ -111,7 +129,7 @@ class ReviewStoreRepository(
             val minutes = state.value.dailyAtMinutes
             val (end, source) = material(date, minutes, timezone)
             if (source == null) {
-                error(if (scheduled) null else "${windowText(date)} 没有可写进回顾的事", date)
+                error(if (scheduled) null else emptyReason(date, minutes), date)
                 return@withLock false
             }
             var row = if (scheduled) dao.daily(date.toString()).first()?.takeIf { it.generatedAt >= end } else null

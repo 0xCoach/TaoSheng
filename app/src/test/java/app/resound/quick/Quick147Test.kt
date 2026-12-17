@@ -33,6 +33,15 @@ class Quick147Test {
         assertEquals("恢复", app.resound.capture.CaptureNotificationPolicy.ongoing("涛声", true, null, "", null, 60).toggle)
     }
 
+    @Test fun sleepNoticeNamesTheKindAndEndsWithTheRecord() {
+        val p = app.resound.capture.CaptureNotificationPolicy
+        fun text(state: app.resound.night.NightState, kind: app.resound.night.SleepWindowKind) = p.sleep(p.ongoing("涛声", false, null, "", null, 60),
+            p.sleepKind(app.resound.night.NightLive(state, null, null, window = app.resound.night.SleepWindow("a", kind, "", true, false, 0, 60)))).text
+        assertEquals("午休记录中", text(app.resound.night.NightState.Active, app.resound.night.SleepWindowKind.Nap))
+        assertEquals("夜里记录中", text(app.resound.night.NightState.Provisional, app.resound.night.SleepWindowKind.Night))
+        assertEquals("后台运行中", text(app.resound.night.NightState.Waiting, app.resound.night.SleepWindowKind.Nap))
+    }
+
     @Test fun runningTopicTakesPriorityOverListeningPause() {
         assertEquals(listOf(QuickEntry(QuickAction.AddTodo, "加待办"), QuickEntry(QuickAction.MarkTopic, "记一下"), QuickEntry(QuickAction.Pause, "暂停专题"),
             QuickEntry(QuickAction.EndTopic, "结束专题")), policy.entries(ListenState.Listening, TopicState.Running, 30, TopicKind.Meeting))

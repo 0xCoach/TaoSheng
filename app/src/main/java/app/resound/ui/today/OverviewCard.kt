@@ -125,6 +125,8 @@ internal fun OverviewCard(
     /** 今天（或那一天）屏幕用时，分钟；没开屏幕时间或首页不显示时为 null */
     screenMinutes: Int? = null,
     onScreen: () -> Unit = {},
+    /** 看的这一天还没整理的原话句数 */
+    waitingLines: Int = 0,
 ) {
     val c = Rs.colors
     val ink = cardInk()
@@ -148,6 +150,7 @@ internal fun OverviewCard(
     Column(Modifier.fillMaxWidth().then(background).padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 12.dp).animateContentSize()) {
         if (pastDate != null) {
             PastDayCard(pastDate, speechMillis, eventCount, ink, screenMinutes, onScreen)
+            if (waitingLines > 0) PastDigestRow(memory, hasKey, waitingLines, ink)
             return@Column
         }
         LiveCard(capture, memory, transcripts, hasKey, speechMillis, eventCount, pendingCount, ink, onPending, onPaused, screenMinutes, onScreen)
@@ -162,6 +165,29 @@ private fun PastDayCard(date: LocalDate, speechMillis: Long?, eventCount: Int?, 
     Spacer(Modifier.height(6.dp))
     StatRow(speechMillis, screenMinutes, eventCount, ink, onScreen)
     Spacer(Modifier.height(4.dp))
+}
+
+/** 前几天还有原话没整理时才出现：说明差多少、卡在哪，并能直接开始，不用先切回今天 */
+@Composable
+private fun PastDigestRow(memory: MemoryRepository, hasKey: Boolean, waiting: Int, ink: CardInk) {
+    val digest by memory.state.collectAsStateWithLifecycle()
+    val pipeline by app.resound.PipelineProgress.state.collectAsStateWithLifecycle()
+    val busy = digest.running || pipeline.stage != null
+    val retry = digest.lastError != null && !digest.running
+    Spacer(Modifier.height(6.dp))
+    Box(Modifier.fillMaxWidth().height(0.5.dp).background(ink.divider))
+    Spacer(Modifier.height(8.dp))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text("还有 $waiting 句原话没整理" + (digest.lastError?.takeIf { retry && hasKey }?.let { " · $it" } ?: ""),
+            style = RsType.caption, color = ink.soft, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Spacer(Modifier.width(8.dp))
+        Text(when { !hasKey -> "设置模型"; retry -> "重试整理"; busy -> "整理中…"; else -> "现在整理" },
+            style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = ink.primaryText, maxLines = 1,
+            modifier = Modifier.clip(CircleShape).background(ink.primary).springClick {
+                if (!hasKey) app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Model)
+                else if (!busy || retry) memory.runNow()
+            }.padding(horizontal = 12.dp, vertical = 5.dp))
+    }
 }
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)

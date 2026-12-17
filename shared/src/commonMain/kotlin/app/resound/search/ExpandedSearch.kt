@@ -151,7 +151,9 @@ internal class ExpandedSearch(private val db: RoomDatabase) {
             val offset = request.offsets[kind] ?: 0
             val needed = maxOf(101, offset + request.pageSize + 1)
             val hits = mutableListOf<ExpandedSearchHit>()
-            if (words.isNotEmpty()) for (source in SearchSource.entries.filter { it.kind == kind }) {
+            // 卡 333：没输入词但选了时间段时，按时间倒序列出这段时间的记录
+            val browse = words.isEmpty() && (request.startAt != null || request.endAt != null)
+            if (words.isNotEmpty() || browse) for (source in SearchSource.entries.filter { it.kind == kind }) {
                 var before: Pair<Long, Long>? = null
                 var found = 0
                 while (found < needed) {

@@ -126,6 +126,7 @@ private fun ImportSheet(importer: AudioImporter, pending: List<PendingImport>) {
     val starts = remember { mutableStateMapOf<String, Long>() }
     pending.forEach { p -> if (p.id !in starts) starts[p.id] = p.info.suggestedStartAt ?: (System.currentTimeMillis() - p.info.durationMillis) }
     var editing by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
 
     RsSheet(
         if (pending.size == 1) "导入这段录音？" else "导入 ${pending.size} 段录音？",
@@ -183,6 +184,9 @@ private fun ImportSheet(importer: AudioImporter, pending: List<PendingImport>) {
         Spacer(Modifier.height(4.dp))
         ActionButton(if (pending.size == 1) "开始导入" else "全部开始导入", ActionKind.Primary, enabled = kinds == null || kind != null) {
             asr?.let { chooser?.remember(it) }
+            // 卡 333：不在今天的，告诉用户放到了哪天，免得在今天的时间线里找不到
+            ImportDayLabels.placed(pending.map { starts[it.id] ?: System.currentTimeMillis() }, LocalDate.now(), ZoneId.systemDefault())
+                ?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() }
             val k = kind
             if (kinds != null && k != null) {
                 if (pending.size == 1) kinds.start(pending[0].id, starts[pending[0].id] ?: System.currentTimeMillis(), asr, k)
@@ -298,12 +302,7 @@ internal fun StartEditor(start: Long, /** 点日期就生效（导入确认页�
 
 internal fun startLabel(at: Long): String = when_(at)
 
-private fun when_(at: Long): String {
-    val t = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
-    val days = java.time.temporal.ChronoUnit.DAYS.between(t.toLocalDate(), LocalDate.now())
-    val d = when (days) { 0L -> "今天"; 1L -> "昨天"; 2L -> "前天"; else -> t.format(DateTimeFormatter.ofPattern("M月d日")) }
-    return "$d ${t.format(DateTimeFormatter.ofPattern("HH:mm"))}"
-}
+private fun when_(at: Long): String = ImportDayLabels.start(at, LocalDate.now(), ZoneId.systemDefault())
 
 private fun duration(ms: Long): String {
     val s = ms / 1000

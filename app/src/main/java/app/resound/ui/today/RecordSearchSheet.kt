@@ -156,7 +156,8 @@ fun RecordSearchSheet(search: RecordSearch, initialKind: SearchKind? = null, onD
 
     LaunchedEffect(query, kind, range) {
         failed = false; next = null; loadingMore = false
-        if (query.isBlank()) { hits = emptyList(); overview = emptyMap(); counts = emptyMap(); return@LaunchedEffect }
+        // 卡 333：只选了时间段也查，列出这段时间的记录
+        if (query.isBlank() && range == SearchRange.All) { hits = emptyList(); overview = emptyMap(); counts = emptyMap(); return@LaunchedEffect }
         delay(250) // 打字停一下再查，避免每个字都查一次
         hits = null
         val (from, to) = range.bounds(zone)
@@ -211,7 +212,7 @@ fun RecordSearchSheet(search: RecordSearch, initialKind: SearchKind? = null, onD
         is SearchDetail.ThingPending -> app.resound.ui.things.ThingConfirmSheet(d.record, app.resound.ui.things.thingRepo()) { detail = null }
         null -> RsSheet("搜索记录", onDismiss = onDismiss, fixedHeight = true, scrollState = scroll) {
             SheetInput(query, "搜原话、事件、待办、记忆，空格分开多个词") { query = it }
-            KindCapsules(kind, counts.takeIf { query.isNotBlank() }) { kind = it }
+            KindCapsules(kind, counts.takeIf { query.isNotBlank() || range != SearchRange.All }) { kind = it }
             RangeCapsules(range) { picked ->
                 if (picked !is SearchRange.Custom) range = picked
                 else pickRange(context, (range as? SearchRange.Custom)) { range = it }
@@ -232,12 +233,13 @@ fun RecordSearchSheet(search: RecordSearch, initialKind: SearchKind? = null, onD
                 }
             }
             when {
-                query.isBlank() && recent.isNotEmpty() && history != null -> RecentSearches(recent, { query = it },
+                query.isBlank() && range == SearchRange.All && recent.isNotEmpty() && history != null -> RecentSearches(recent, { query = it },
                     { q -> scope.launch { history.remove(q) } }, { scope.launch { history.clear() } })
-                query.isBlank() -> Hint("例如：合同、老王 周五、报销。所有日期都会搜到")
+                query.isBlank() && range == SearchRange.All -> Hint("例如：合同、老王 周五、报销。所有日期都会搜到")
                 failed -> Hint("搜索没有完成，请稍后再试")
                 list == null -> Hint("正在查…")
-                list.isEmpty() -> if (calls.isEmpty()) Hint("没有找到“${query.trim()}”" + if (range != SearchRange.All) "，可以把时间放宽到“全部”" else "")
+                list.isEmpty() -> if (calls.isEmpty()) Hint(if (query.isBlank()) "这段时间没有记录，可以换个时间段"
+                    else "没有找到“${query.trim()}”" + if (range != SearchRange.All) "，可以把时间放宽到“全部”" else "")
                 kind == null -> KIND_LABELS.mapNotNull { it.first }.forEach { k ->
                     val rows = overview[k].orEmpty()
                     if (rows.isEmpty()) return@forEach
@@ -311,10 +313,9 @@ internal fun KindCapsules(selected: SearchKind?, counts: Map<SearchKind, Int>?, 
 @Composable
 internal fun RangeCapsules(selected: SearchRange, onSelect: (SearchRange) -> Unit) {
     val custom = selected as? SearchRange.Custom
-    val fmt = DateTimeFormatter.ofPattern("M/d")
     val options = listOf<Pair<SearchRange, String>>(SearchRange.All to "全部时间", SearchRange.Recent(7) to "最近 7 天",
         SearchRange.Recent(30) to "最近 30 天",
-        (custom ?: SearchRange.Custom(LocalDate.now(), LocalDate.now())) to (custom?.let { "${it.from.format(fmt)}–${it.to.format(fmt)}" } ?: "自选日期"))
+        (custom ?: SearchRange.Custom(LocalDate.now(), LocalDate.now())) to (custom?.let { app.resound.ui.importer.ImportDayLabels.range(it.from, it.to, LocalDate.now()) } ?: "自选日期"))
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         options.forEach { (r, label) ->
             val on = if (r is SearchRange.Custom) custom != null else r == selected

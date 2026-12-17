@@ -45,7 +45,7 @@ class AndroidPushChannels internal constructor(
             override fun write(ref: String, value: String) = store.write(ref, value)
             override fun remove(ref: String) = store.remove(ref)
         }, PushTransport(
-            imaNotebookPrefs = context.getSharedPreferences("push", Context.MODE_PRIVATE),
+            localPrefs = context.getSharedPreferences("push", Context.MODE_PRIVATE),
             localFolder = { LocalFolderStorage(context, it.getValue("treeUri")) },
             nutstore = { url, account ->
                 if (url.host == app.resound.backup.NutstoreRequests.HOST) app.resound.backup.NutstoreRequests.shared(context).account(account) else null
@@ -398,6 +398,7 @@ class AndroidPushChannels internal constructor(
             cancelSubscription(id)
             subscriptions.forget(id)
             transport.forgetImaNotebook(id)
+            transport.forgetProgress(id)
             rows.find { it.getLong("id") == id }?.let(::removeSecrets)
             outbox.all.filterValues { value -> runCatching { JSONObject(value as String).getLong("channelId") == id }.onFailure {
                 FailureNotes.record("push/AndroidPushChannels.kt:239", it)

@@ -59,6 +59,7 @@ class ImaPushTest {
         var listEnd = true
         var search = JSONArray()
         var refuseAppend: String? = null
+        var silentAfterWrite: String? = null
         var refuseImport: String? = null
         var refuseAuth = false
         var refuseAll: String? = null
@@ -76,6 +77,12 @@ class ImaPushTest {
                 if (refuseAuth) return MockResponse().setResponseCode(401).setBody(JSONObject().put("code", 200002).put("msg", "skill auth failed").toString())
                 refuseAll?.let { return refuse(it) }
                 return when (path) {
+                    silentAfterWrite -> {
+                        // 内容已经写进去，但回复没有送回来
+                        val id = body.optString("note_id").ifEmpty { "n${notes.size + 1}" }
+                        notes[id] = notes[id].orEmpty() + body.getString("content")
+                        MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+                    }
                     "import_doc" -> if (staleFolder != null && body.optString("folder_id") == staleFolder) {
                         refuse("文件夹不存在", 310001)
                     } else refuseImport?.let { refuse(it, 210003) } ?: run {
@@ -92,15 +99,16 @@ class ImaPushTest {
                         val rows = JSONArray((body.getInt("start") until minOf(end, search.length())).map { search.getJSONObject(it) })
                         ok(JSONObject().put("search_note_infos", rows).put("is_end", end >= search.length()))
                     }
+                    "get_doc_content" -> ok(JSONObject().put("content", notes[body.getString("note_id")].orEmpty().replace(Regex("[*#-]"), "")))
                     else -> refuse("unknown $path")
                 }
             }
         }; start() }
-        // 保留并检查生产请求的地址，再只在测试里转到本地假服务器。
+        // 保留并检查生产请求的地址，再只在测试里转到本地假服务器。localhost 有两个地址，超时后会换到没监听的那个，所以写死。
         fun newTransport() = PushTransport(OkHttpClient.Builder().addInterceptor { chain ->
             originals += chain.request()
-            chain.proceed(chain.request().newBuilder().url(server.url(chain.request().url.encodedPath)).build())
-        }.build(), imaNotebookPrefs = notebookPrefs)
+            chain.proceed(chain.request().newBuilder().url(server.url(chain.request().url.encodedPath).newBuilder().host("127.0.0.1").build()).build())
+        }.build(), localPrefs = notebookPrefs, limits = { PushLimits(2_000, 1_000) })
         val transport = newTransport()
         override fun close() = server.shutdown()
 
@@ -420,6 +428,43 @@ class ImaPushTest {
                 it.getString("folder_id") to it.getString("cursor")
             })
             assertEquals(mapOf("recent" to "新增"), f.notes)
+        }
+    }
+
+    /** 卡 322：追加已写进笔记但没等到回复，重试时先读笔记核对，不重复写；没写进去的照常补上 */
+    @Test fun appendWithoutReplyIsCheckedBeforeWritingAgain() = runBlocking {
+        Ima(prefs()).use { f ->
+            fun day(time: String) = daily(append = "\n\n---\n\n**追加于 2026-10-24 $time**\n\n### E2 补一条\n- 核对范围", noteId = "n7")
+            f.silentAfterWrite = "append_doc"
+            val error = f.transport.send(channel, ima, day("10:00")).exceptionOrNull() as PushFailure
+            assertEquals(PushErrors.REPLY_TIMEOUT, error.message); assertEquals(PushReach.Uncertain, error.reach)
+            assertEquals(listOf("append_doc"), f.calls.map { it.first })
+            f.silentAfterWrite = null
+            f.transport.send(channel, ima, day("10:01")).getOrThrow()
+            assertEquals("已写进去就只读不写", listOf("append_doc", "get_doc_content"), f.calls.map { it.first })
+            // 核对过一次就翻篇：之后同样的内容照常追加
+            f.transport.send(channel, ima, day("10:02")).getOrThrow()
+            assertEquals("append_doc", f.calls.last().first)
+
+            f.silentAfterWrite = "append_doc"
+            f.transport.send(channel, ima, day("10:03")).exceptionOrNull()!!
+            f.silentAfterWrite = null; f.notes["n7"] = "同一分钟追加的别的内容 追加于 2026-10-24 10:03 其他"
+            f.transport.send(channel, ima, day("10:04")).getOrThrow()
+            assertEquals(listOf("append_doc", "get_doc_content", "append_doc"), f.calls.takeLast(3).map { it.first })
+        }
+    }
+
+    /** 卡 322：新建已成功但没等到回复，重试时按标题找到那篇，不再把整篇追加一遍 */
+    @Test fun createdNoteWithoutReplyIsAdoptedInsteadOfAppendedAgain() = runBlocking {
+        Ima(prefs()).use { f ->
+            f.silentAfterWrite = "import_doc"
+            assertTrue(f.transport.send(channel, ima - "folder", daily(append = "正文")).isFailure)
+            f.silentAfterWrite = null
+            f.recent.put(JSONObject().put("note_id", "n1").put("title", message.title))
+            val again = daily(append = "正文", noteId = "deleted")
+            f.transport.send(channel, ima - "folder", again).getOrThrow()
+            assertEquals("n1", again.memory!!.getString("imaNoteId"))
+            assertEquals(listOf("list_note", "import_doc", "list_note"), f.calls.map { it.first })
         }
     }
 

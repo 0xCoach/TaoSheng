@@ -29,7 +29,28 @@ internal class PushFailure(
     val location: PushExceptionLocation? = null,
     val retryAt: Long? = null,
     val responseProblem: PushResponseProblem? = null,
+    val reach: PushReach? = null,
 ) : IOException(message)
+
+/** 没拿到回复时，请求走到了哪一步；对方明确答复过的失败不带这个值。 */
+internal enum class PushReach {
+    /** 没连上，内容一定没有送到 */
+    Unreached,
+    /** 连上了但没等到完整回复，内容可能已经送到 */
+    Uncertain,
+}
+
+/** [connectMillis] 管到能发请求为止（域名、连接、代理、证书）；[replyMillis] 管连上以后的上传和等待回复。 */
+internal data class PushLimits(val connectMillis: Long, val replyMillis: Long) {
+    companion object {
+        fun of(kind: PushKind?) = PushLimits(10_000, when (kind) {
+            // 只发一条短消息。等太短会把已经送到的当成失败，重试后收到两条。
+            PushKind.PushPlus, PushKind.WeCom, PushKind.ServerChan, PushKind.Feishu, PushKind.DingTalk -> 30_000
+            // 要传长文档或文件，或者由对方的程序处理完才回复。
+            else -> 60_000
+        })
+    }
+}
 internal data class PushMessage(val title: String, val body: String, val topic: PushTopic?, val deepLink: String?, val at: Long,
     val review: DailyReview? = null, val memory: JSONObject? = null,
     val memoryDate: String? = null, val memoryWithLines: Boolean = false,
@@ -75,13 +96,17 @@ internal interface SubscriptionDelivery {
 
 internal class PushTransport(private val client: OkHttpClient = OkHttpClient(), private val smtp: SmtpSender = SmtpSender(),
     private val now: () -> Long = System::currentTimeMillis,
-    imaNotebookPrefs: SharedPreferences? = null,
+    /** 只留在本机的小记录：ima 笔记本编号、ima 和 Notion 没写完的进度。 */
+    localPrefs: SharedPreferences? = null,
     private val localFolder: (Map<String, String>) -> LocalFolderStorage = { throw PushFailure("文件夹不可用，请重新选择") },
-    nutstore: (HttpUrl, String) -> NutstoreRequests.Account? = { _, _ -> null }) : SubscriptionDelivery {
-    private val http = PushHttp(client, nutstore = nutstore)
-    private val notion = NotionPush(http)
-    private val ima = ImaPush(http, imaNotebookPrefs)
+    nutstore: (HttpUrl, String) -> NutstoreRequests.Account? = { _, _ -> null },
+    limits: (PushKind?) -> PushLimits = PushLimits::of) : SubscriptionDelivery {
+    private val http = PushHttp(client, nutstore = nutstore, limits = limits)
+    private val notion = NotionPush(http, localPrefs)
+    private val ima = ImaPush(http, localPrefs)
     fun forgetImaNotebook(channelId: Long) = ima.forgetNotebook(channelId)
+    /** 通道删除后清掉没写完的进度。 */
+    fun forgetProgress(channelId: Long) { ima.forgetPending(channelId); notion.forgetPending(channelId) }
     private val folder = MarkdownFolderPush(http)
     override fun syncFolder(values: Map<String, String>, state: PushSyncState, files: Map<String, String>, category: Boolean,
                             now: Long, limit: Int, deleteWithin: Set<String>?): SyncBatch {
@@ -212,7 +237,7 @@ internal class PushTransport(private val client: OkHttpClient = OkHttpClient(), 
             PushFields.validate(kind, values)
             when (kind) {
                 PushKind.Email -> { PushTrace.current()?.stage = "发送"; smtp.send(values, format, message) }
-                PushKind.Notion -> notion.send(values, format, message)
+                PushKind.Notion -> notion.send(values, format, message, channelId = channelId)
                 PushKind.Ima -> ima.send(values, format, message, channelId)
                 PushKind.LocalFolder -> localFolder(values).send(format, message)
                 PushKind.MarkdownFolder -> linkedS3(values, client)?.let { S3FolderRemote(it, values.getValue("folder")).send(format, message) } ?: folder.send(values, format, message)
@@ -267,9 +292,11 @@ internal class PushResponse(val code: Int, val text: String, val etag: String?, 
 internal class PushHttp(client: OkHttpClient, private val kind: PushKind? = null,
     private val values: Map<String, String> = emptyMap(),
     private val nutstore: (HttpUrl, String) -> NutstoreRequests.Account? = { _, _ -> null },
-    private val combineFolder: Boolean = false) {
+    private val combineFolder: Boolean = false,
+    private val limits: (PushKind?) -> PushLimits = PushLimits::of) {
     fun context(kind: PushKind, values: Map<String, String>, combineFolder: Boolean = false) =
-        PushHttp(client, kind, values, nutstore, combineFolder)
+        PushHttp(client, kind, values, nutstore, combineFolder, limits)
+    private val limit = limits(kind)
     private var folderStarted = false
     private val budget by lazy {
         if (kind == PushKind.MarkdownFolder) nutstore(
@@ -277,14 +304,43 @@ internal class PushHttp(client: OkHttpClient, private val kind: PushKind? = null
         ) else null
     }
     private val client = client.newBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
-        .callTimeout(10, TimeUnit.SECONDS).connectTimeout(10, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).writeTimeout(10, TimeUnit.SECONDS).build()
-    fun execute(request: Request, allowed: Set<Int> = emptySet(), readBody: Boolean = true, api: PushDocumentApi? = null): PushResponse = try {
-        PushTrace.current()?.stage = "发送"
-        executeRaw(request, allowed, readBody, api)
-    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-    catch (e: Exception) { throw PushErrors.failure(e, values, request.url.toString()) }
+        .callTimeout(limit.connectMillis + limit.replyMillis, TimeUnit.MILLISECONDS).connectTimeout(limit.connectMillis, TimeUnit.MILLISECONDS)
+        .readTimeout(limit.replyMillis, TimeUnit.MILLISECONDS).writeTimeout(limit.replyMillis, TimeUnit.MILLISECONDS)
+        .apply { if (MarkConnected !in networkInterceptors()) addNetworkInterceptor(MarkConnected) }.build()
+    fun execute(request: Request, allowed: Set<Int> = emptySet(), readBody: Boolean = true, api: PushDocumentApi? = null): PushResponse {
+        val dial = Dial()
+        return try {
+            PushTrace.current()?.apply { stage = "发送"; step = "${kind?.name?.lowercase() ?: "http"}/${api?.step ?: request.method.lowercase()}" }
+            executeRaw(request, allowed, readBody, api, dial)
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) {
+            val reach = if (e is PushFailure) e.reach else if (dial.connected) PushReach.Uncertain else PushReach.Unreached
+            throw PushErrors.failure(if (dial.expired) java.net.SocketTimeoutException() else e, values, request.url.toString(), reach)
+        }
+    }
 
-    private fun executeRaw(request: Request, allowed: Set<Int>, readBody: Boolean, api: PushDocumentApi?): PushResponse {
+    /** 一次请求的连接阶段。OkHttp 的连接超时不含域名解析和证书握手，所以另外计时。 */
+    private class Dial {
+        private val state = java.util.concurrent.atomic.AtomicInteger(0)
+        val connected get() = state.get() == 1
+        val expired get() = state.get() == 2
+        fun connect() { state.compareAndSet(0, 1) }
+        fun expire() = state.compareAndSet(0, 2)
+    }
+    /** 网络拦截器在连接（含代理和证书）就绪之后、发出请求之前执行。 */
+    private object MarkConnected : Interceptor {
+        override fun intercept(chain: Interceptor.Chain): Response {
+            chain.request().tag(Dial::class.java)?.connect()
+            return chain.proceed(chain.request())
+        }
+    }
+    private companion object {
+        val dialTimer: java.util.concurrent.ScheduledExecutorService = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "push-dial-timeout").apply { isDaemon = true }
+        }
+    }
+
+    private fun executeRaw(request: Request, allowed: Set<Int>, readBody: Boolean, api: PushDocumentApi?, dial: Dial): PushResponse {
         val budget = budget
         budget?.request(firstFolderRequest = combineFolder && !folderStarted)
         folderStarted = true
@@ -292,7 +348,9 @@ internal class PushHttp(client: OkHttpClient, private val kind: PushKind? = null
         val source = PushResponseSource("${kind?.name?.lowercase() ?: "http"}/$step", api?.subject)
         // 通用响应仍在达到 64 KiB 时拒绝。文档接口最多可读满 2 MiB。
         val maxBytes = if (api == null) 64 * 1024 - 1 else 2 * 1024 * 1024
-        return client.newCall(request).execute().use { response ->
+        val call = client.newCall(request.newBuilder().tag(Dial::class.java, dial).build())
+        val watch = dialTimer.schedule({ if (dial.expire()) call.cancel() }, limit.connectMillis, TimeUnit.MILLISECONDS)
+        return try { call.execute() } finally { watch.cancel(false) }.use { response ->
             if (budget != null && (response.code == 429 || response.code == 503)) throw budget.rejected()
             fun read(includeBody: Boolean) = readResponse(response, includeBody, maxBytes, source)
             if (!response.isSuccessful && response.code !in allowed) {

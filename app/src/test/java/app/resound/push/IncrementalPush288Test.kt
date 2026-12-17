@@ -400,6 +400,104 @@ class IncrementalPush288Test {
         assertFalse(receiver.files.values.any { "关闭的每周回顾" in it })
     }
 
+    private val withTodos = timed.copy(records = setOf(RecordKind.Timeline, RecordKind.Todos),
+        lines = LinesMode.Off, layout = FolderLayout.ByDay)
+
+    private suspend fun Fixture.oldTodoReceipts() {
+        val created = today.minusDays(80)
+        val completed = today.minusDays(43)
+        event(1, created)
+        event(2, completed)
+        push(true)
+        // 旧版核对时已把这项从创建日和完成日滤掉。保留当时的正文及指纹，去掉新格式标记。
+        state().apply {
+            json.remove("todoHistoryDate")
+            for (date in listOf(created, completed)) {
+                timedDays.optJSONObject("$date")?.optJSONObject("Records")?.remove("todoHistory")
+                files.optJSONObject(MemoryFolder.dailyPath(date))?.remove("todoHistory")
+            }
+            save()
+        }
+        db.memory().insertItems(listOf(app.resound.data.MemoryItemEntity(1, null, "待办", null, "历史已完成",
+            null, null, null, null, "Done", at(created), doneAt = at(completed))))
+        receiver.sent.clear()
+    }
+
+    @Test fun upgradeBackfillsOnlyMissingTodosForBothMailModes334() {
+        for (mode in MessageUpdate.entries) scenario(PushKind.Email, withTodos.copy(messageUpdate = mode)) {
+            oldTodoReceipts()
+            buildRuntime().run(1, manual = true).getOrThrow()
+            assertTrue("$mode 不应重发", receiver.sent.isEmpty())
+            for (date in listOf(today.minusDays(80), today.minusDays(43))) {
+                val records = state().timedDays.getJSONObject("$date").getJSONObject("Records").getJSONObject("records")
+                assertTrue(records.has("item:1"))
+            }
+            db.writeSql("UPDATE memory_events SET title='真实修改' WHERE id=1")
+            push(true)
+            val message = receiver.sent.single()
+            if (mode == MessageUpdate.OnlyChanges) {
+                assertNull(message.memory)
+                assertTrue("修改 · E1" in message.body && "真实修改" in message.body && "历史已完成" !in message.body)
+            } else {
+                assertTrue("真实修改" in message.memory!!.getString("markdown"))
+            }
+        }
+    }
+
+    @Test fun upgradeFromLegacyMailHashesUsesSameTodoHistory334() {
+        for (mode in MessageUpdate.entries) scenario(PushKind.Email, withTodos.copy(legacyTiming = true,
+            incremental = mode == MessageUpdate.OnlyChanges, messageUpdate = mode)) {
+            oldTodoReceipts()
+            state().apply {
+                timedDays.remove("${today.minusDays(80)}")
+                val date = today.minusDays(43)
+                val sent = timedDays.remove("$date") as JSONObject
+                val path = MemoryFolder.dailyPath(date)
+                val records = sent.getJSONObject("Records").getJSONObject("records")
+                files.put(path, JSONObject().put("sourceHash", sha256(templates.getString(path) + canonical(records))))
+                save()
+            }
+            push(true)
+            assertTrue(receiver.sent.isEmpty())
+            save(channel.subscription.copy(legacyTiming = false))
+            db.writeSql("UPDATE memory_events SET title='迁移后编辑' WHERE id=2")
+            push(true)
+            val message = receiver.sent.single()
+            if (mode == MessageUpdate.OnlyChanges)
+                assertTrue("迁移后编辑" in message.body && "历史已完成" !in message.body)
+            else assertTrue("迁移后编辑" in message.memory!!.getString("markdown"))
+        }
+    }
+
+    @Test fun upgradeKeepsSimultaneousEventEditAndLaterTodoChanges334() =
+        scenario(PushKind.Telegram, withTodos) {
+            oldTodoReceipts()
+            db.writeSql("UPDATE memory_events SET title='同时改动' WHERE id=2")
+            push(true)
+            val update = receiver.sent.single()
+            assertTrue("同时改动" in update.body && "历史已完成" !in update.body)
+            db.writeSql("UPDATE memory_items SET content='修改旧待办' WHERE id=1")
+            buildRuntime().run(1).getOrThrow()
+            assertTrue(receiver.sent.drop(1).any { "修改 · I1" in it.body && "修改旧待办" in it.body })
+        }
+
+    @Test fun upgradeDoesNotUploadUnchangedHistory334() {
+        for (kind in listOf(PushKind.MarkdownFolder, PushKind.Notion)) for (legacy in listOf(false, true)) {
+            scenario(kind, withTodos.copy(legacyTiming = legacy)) {
+                oldTodoReceipts()
+                receiver.files.clear()
+                buildRuntime().run(1).getOrThrow()
+                assertTrue("$kind 旧排程=$legacy", receiver.sent.isEmpty() && receiver.files.keys.none { it.startsWith("daily/") })
+                db.writeSql("UPDATE memory_events SET title='触发更新' WHERE id=1")
+                push(true)
+                val date = today.minusDays(80)
+                val doc = if (kind == PushKind.Notion) receiver.sent.single().memory!!.getString("markdown")
+                    else receiver.files.getValue(MemoryFolder.dailyPath(date))
+                assertTrue("触发更新" in doc && "历史已完成" in doc)
+            }
+        }
+    }
+
     @Test fun completedTodoStaysInEveryDayAndLeavesOnlyTheRollingList334() =
         scenario(PushKind.LocalFolder, timed.copy(records = setOf(RecordKind.Todos), lines = LinesMode.Off)) {
             val created = today.minusDays(12)

@@ -24,7 +24,9 @@ internal fun JSONObject.rememberMessages(rows: Map<String, JSONObject>, contents
     for (content in contents) {
         val records = JSONObject()
         groups[content]?.forEach { (key, row) -> records.put(key, row) }
-        put(content.name, JSONObject().put("records", records))
+        val part = JSONObject().put("records", records)
+        if (content == PushContent.Records) part.put(TODO_HISTORY, true)
+        put(content.name, part)
     }
 }
 

@@ -147,6 +147,11 @@ internal class SubscriptionRuntime(
         } else {
             seedMessageDocuments(channel, state)
         }
+        if ((channel.kind.sendsDocumentMessages || channel.kind in folderKinds || channel.kind == PushKind.Notion) &&
+            !state.json.has("todoHistoryDate")) {
+            state.todoHistoryDate(day(now(), zone()))
+            state.save()
+        }
         return state
     }
 
@@ -666,7 +671,23 @@ internal class SubscriptionRuntime(
                     }
                     val section = threads[date]?.section
                     val notes = if (attachReminder && date == today) reminders.map { it.text } else emptyList()
-                    return days.load(date, section, notes, state.sentSleep(channel, date))
+                    val sleep = state.sentSleep(channel, date)
+                    val doc = days.load(date, section, notes, sleep) ?: return null
+                    if (!rebuilding && !rebuild && (folderChannel || channel.kind == PushKind.Notion && s.incremental)) {
+                        val receipt = state.files.optJSONObject(MemoryFolder.dailyPath(date))
+                        if (receipt != null && !receipt.optBoolean(TODO_HISTORY)) {
+                            val previous = doc.source.beforeTodoHistory(s, state.todoHistoryDate(today), zone())
+                            if (previous !== doc.source) {
+                                val old = PublishedDays(s, today, historical, zone()) { previous }.load(date, section, notes, sleep)
+                                fun hash(d: PublishedDay) = if (folderChannel) sha256(d.markdown) else d.fingerprint()
+                                // 只迁移源指纹。远端实际内容的哈希和上次上传模板仍保留。
+                                if (old != null && receipt.optString("sourceHash") == hash(old))
+                                    receipt.put("sourceHash", hash(doc))
+                            }
+                            receipt.put(TODO_HISTORY, true)
+                        }
+                    }
+                    return doc
                 }
                 if (reminders.isNotEmpty() && !attachReminder) for (reminder in reminders) {
                     transport.send(channel, values,
@@ -779,7 +800,7 @@ internal class SubscriptionRuntime(
                         incrementalMessages || channel.kind == PushKind.Ima || channel.kind == PushKind.Notion && (dayFinal || reminderOnly || s.incremental && !rebuild),
                         started, !dayWorkOnly && !summaryOnly && !reminderOnly,
                         if (reminderOnly) setOf(today) else if (changedDocs || summaryPatch) summaryDates + candidateDates else null,
-                        if (reminderOnly) null else replay, ::document)
+                        if (reminderOnly) null else replay, manualCheck = manual && !rebuild, load = ::document)
                     else -> throw PushFailure("这个通道只支持摘要和提醒")
                 }
                 if (attachReminder && reminders.isNotEmpty() && reminders.all { it.text in state.templates.optString(MemoryFolder.dailyPath(today)) })
@@ -1224,7 +1245,7 @@ internal class SubscriptionRuntime(
     }
     private suspend fun sendDocuments(channel: PushChannel, values: Map<String, String>, dates: Set<LocalDate>,
         state: PushSyncState, incremental: Boolean, at: Long, removeMissing: Boolean = true,
-        scopedDays: Set<LocalDate>? = null, replay: ReplayDocuments? = null,
+        scopedDays: Set<LocalDate>? = null, replay: ReplayDocuments? = null, manualCheck: Boolean = false,
         load: suspend (LocalDate) -> PublishedDay?): String {
         val messageChannel = channel.kind.sendsDocumentMessages
         val candidates = dates.filterTo(sortedSetOf()) { scopedDays == null || it in scopedDays }
@@ -1254,7 +1275,7 @@ internal class SubscriptionRuntime(
                 if (doc == null) replay?.acknowledge(date, null)
                 if (date in removals) continue
                 if (doc != null) documents++
-                if (incremental && !PushTrace.current()?.skipped.isNullOrEmpty()) continue
+                if ((incremental || manualCheck) && !PushTrace.current()?.skipped.isNullOrEmpty()) continue
                 val s = channel.subscription
                 val contents = s.messageContents()
                 val sent = state.timedDays.optJSONObject(date.toString())
@@ -1262,17 +1283,28 @@ internal class SubscriptionRuntime(
                 val rows = doc?.records?.forMessage(doc.source, s, date, zones).orEmpty()
                 val hash = sha256(doc?.body.orEmpty())
                 val previous = state.files.optJSONObject(path)
-                if (incremental && (sent != null || state.hasLegacyMessage(date))) {
-                    val prior = sent ?: JSONObject()
+                // 旧排程的“现在推一次”也先核对，重发整天只决定有改动时的消息格式。
+                var whole = true
+                if ((incremental || manualCheck) && (sent != null || state.hasLegacyMessage(date))) {
+                    val prior = sent?.copyJson() ?: JSONObject()
+                    val records = prior.optJSONObject(PushContent.Records.name)
+                    val upgrade = doc != null && PushContent.Records in contents && records != null && !records.optBoolean(TODO_HISTORY)
+                    if (upgrade) {
+                        val reference = state.todoHistoryDate(day(at, zone()))
+                        prior.put(PushContent.Records.name, records.upgradeMessageTodos(doc.source, s, reference, zone(), rows))
+                    }
                     val missing = contents.filterNotTo(mutableSetOf()) { prior.has(it.name) }
                     val migrate = missing.isNotEmpty() && state.hasLegacyMessage(date)
                     if (migrate) prior.rememberMessages(state.legacyBaseline(date, rows), missing)
                     val update = MessageChanges(zones).message(date, at, prior.messageRecords(contents), rows)
-                    if (update != null) {
+                    if (update == null && !migrate && !upgrade) continue
+                    whole = update != null && !incremental
+                    if (update != null && incremental) {
                         sendDayMessage(channel, values, state, update)
                         count++
-                    } else if (!migrate) continue
-                } else {
+                    }
+                }
+                if (whole) {
                     if (doc == null) continue
                     val updated = previous != null && (previous.optString("messageHash") != hash &&
                         previous.optString("sourceHash") != doc.fingerprint())
@@ -1322,6 +1354,7 @@ internal class SubscriptionRuntime(
                 deliver(payload)
                 replay?.acknowledge(date, payload)
                 payload.optString("imaNoteId").takeIf(String::isNotBlank)?.let { fingerprint.put("noteId", it) }
+                if (channel.kind == PushKind.Notion) fingerprint.put(TODO_HISTORY, true)
                 state.files.put(path, fingerprint)
                 state.templates.put(path, doc.markdown)
                 if (doc.transcript == null) state.templates.remove(transcript) else state.templates.put(transcript, doc.transcript)

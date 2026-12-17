@@ -101,6 +101,8 @@ internal class TimedPush(
     private val baseline = state.timedDays
     private val pages = state.folderIndex.takeIf { isFolder && resume }
     private val summaries = SubscriptionPlan.summaries
+    private val versionedRecords = channel.kind.sendsDocumentMessages || isFolder || channel.kind == PushKind.Notion
+    private val historyDate by lazy { state.todoHistoryDate(today) }
 
     suspend fun prepare(selection: TimedSelection, manual: Boolean, rebuild: Boolean): TimedPacket {
         val packet = TimedPacket()
@@ -164,12 +166,13 @@ internal class TimedPush(
             val next = stored.copyJson()
             val message = channel.kind.sendsDocumentMessages
             val legacy = message && !rebuild && state.hasLegacyMessage(date)
-            val prior = if (legacy && scopes.keys.any { !stored.has(it.name) }) stored.copyJson() else stored
+            // 迁移只替换比较用的板块。原回执保持不变，待本批成功后再提交新格式。
+            val prior = JSONObject(stored, stored.keys().asSequence().toList().toTypedArray())
             val selected = linkedSetOf<PushContent>()
             val fresh = linkedSetOf<PushContent>()
             var imaSource = PushSnapshot()
             for ((content, finalize) in scopes) {
-                val old = prior.optJSONObject(content.name)
+                var old = prior.optJSONObject(content.name)
                 if (old?.optBoolean("final") == true) continue
                 if (old == null && content in selection.reconcileOnly) continue
                 // 已投递的消息不会因退出订阅范围而被删除。
@@ -188,16 +191,28 @@ internal class TimedPush(
                     if (finalize) throw PushFailure("昨日内容有记录无法读取，修复后可重试")
                     continue
                 }
+                val recordPart = versionedRecords && content == PushContent.Records
+                if (recordPart) current?.put(TODO_HISTORY, true)
                 if (legacy && old == null) {
                     val rows = current?.optJSONObject("records")?.entries()?.toMap().orEmpty()
                     val before = state.legacyBaseline(date, rows)
                     prior.rememberMessages(before, setOf(content))
-                    next.put(content.name, current ?: JSONObject().put("records", JSONObject()))
+                    next.put(content.name, current ?: prior.getJSONObject(content.name))
                     if (current != null) selected += content
                     if (before.size != rows.size) fresh += content
                     continue
                 }
                 if (current == null && old == null && !finalize) continue
+                if (recordPart && current != null && old?.optBoolean(TODO_HISTORY) != true && !rebuild &&
+                    (old != null || message && baseline.has(date.toString()))) {
+                    if (message) {
+                        val rows = current.getJSONObject("records").entries().toMap()
+                        old = (old ?: JSONObject()).upgradeMessageTodos(part.second, s, historyDate, zone, rows)
+                    } else if (old != null) {
+                        old = upgradeDocumentPart(date, old, current, part.second)
+                    }
+                    prior.put(content.name, old)
+                }
                 if (part != null && channel.kind == PushKind.Ima) {
                     imaSource = mergePublicationDays(listOf(imaSource, part.second))
                 }
@@ -208,7 +223,7 @@ internal class TimedPush(
                 if (finalize || different) fresh += content
                 if (current != null || finalize) {
                     next.put(content.name, (current ?: JSONObject()).apply { if (finalize) put("final", true) })
-                } else if (message) next.put(content.name, JSONObject().put("records", JSONObject()))
+                } else if (message) next.rememberMessages(emptyMap(), setOf(content))
                 else next.remove(content.name)
             }
             val wholeDay = channel.kind.sendsDocumentMessages && s.messageUpdate == MessageUpdate.WholeDay
@@ -252,8 +267,19 @@ internal class TimedPush(
         return packet
     }
 
+    /** 文件夹和 Notion 只有旧版成品与回执完全一致时才原地升级，真实变动仍会上传。 */
+    private suspend fun upgradeDocumentPart(date: LocalDate, old: JSONObject, current: JSONObject, data: PushSnapshot): JSONObject {
+        val saved = canonical(old)
+        if (saved == canonical(current.inOldDocumentFormat())) return current
+        val previous = data.beforeTodoHistory(s, historyDate, zone)
+        if (previous === data) return old
+        val original = readPart(date, PushContent.Records, false, previous, current)?.first ?: return old
+        return if (saved == canonical(original.inOldDocumentFormat())) current else old
+    }
+
     /** 正文按内容生成一次。文件与 Notion 重用已发布的其他片段。 */
-    private suspend fun readPart(date: LocalDate, content: PushContent, finalize: Boolean, raw: PushSnapshot): Pair<JSONObject, PushSnapshot>? {
+    private suspend fun readPart(date: LocalDate, content: PushContent, finalize: Boolean, raw: PushSnapshot,
+        reuseThread: JSONObject? = null): Pair<JSONObject, PushSnapshot>? {
         val scope = s.forContent(setOf(content))
         val referenceDay = if (finalize) date else today
         val selected = raw.select(scope.copy(rangeDays = null), null, referenceDay, zone)
@@ -285,7 +311,8 @@ internal class TimedPush(
             }.joinToString("\n").trim())
             if (content == PushContent.Records) {
                 out.put("title", rendered.title).put("events", timeline.size).put("stars", timeline.count { it.starred })
-                dayThread(date, timeline)?.let { out.put("thread", it) }
+                val thread = if (reuseThread == null) dayThread(date, timeline) else reuseThread.opt("thread")
+                thread?.let { out.put("thread", it) }
                 if (isFolder && s.layout == FolderLayout.ByCategory) {
                     out.put("categories", JSONArray(folder.categoryRows(data, scope, keepExpired = true).filter { it.date == date }.map {
                         JSONObject().put("path", it.path).put("at", it.at).put("id", it.id).put("body", it.body).put("done", it.done?.toString())

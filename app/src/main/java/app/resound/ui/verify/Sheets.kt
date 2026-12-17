@@ -24,6 +24,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -34,6 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** 按钮的轻重：主要 = 实心暖橙；次要 = 浅底；危险 = 红字浅红底 */
 enum class ActionKind { Primary, Secondary, Danger }
@@ -68,6 +73,9 @@ private val KeepUpwardScroll = object : androidx.compose.ui.input.nestedscroll.N
         if (available.y < 0f) available.copy(x = 0f) else androidx.compose.ui.unit.Velocity.Zero
 }
 
+/** 关闭被拒绝后多久把面板升回来：留出调用方移除面板的时间 */
+private const val SHEET_RETURN_MS = 120L
+
 /** 从底部弹出的面板：标题 + 说明 + 内容；所有确认、编辑类弹窗统一用它 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,9 +87,15 @@ fun RsSheet(title: String, subtitle: String? = null, onDismiss: () -> Unit,
             trailing: (@Composable () -> Unit)? = null,
             content: @Composable ColumnScope.() -> Unit) {
     val c = Rs.colors
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    // 系统组件会记住第一次传入的关闭动作；内容切换后要按最新的来
+    val latestDismiss by rememberUpdatedState(onDismiss)
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        // 系统是先把面板滑走、再来问能不能关。调用方不同意关（正在保存、必须先确认）时面板还在，只是看不见，
+        // 透明窗口会挡住整页点击，像卡死一样（327）。所以没关掉就把面板升回来；真关掉了，这个协程随面板一起取消。
+        onDismissRequest = { latestDismiss(); scope.launch { delay(SHEET_RETURN_MS); sheetState.show() } },
+        sheetState = sheetState,
         containerColor = c.elevated,
         dragHandle = { Box(Modifier.padding(vertical = 10.dp).size(width = 36.dp, height = 5.dp).clip(CircleShape).background(if (c.isDark) c.textTertiary.fade(0.35f) else c.separator)) },
     ) {

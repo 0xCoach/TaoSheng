@@ -530,17 +530,44 @@ internal fun RedeemSheet(service: OfficialService, onDone: (Wallet) -> Unit, onD
     var code by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    RsSheet("使用兑换码", "输入收到的兑换码，会员或点数立即到账。", onDismiss = onDismiss) {
+    var redeemed by remember { mutableStateOf<Pair<Wallet, String>?>(null) }
+    val done = redeemed
+    // 到账了先在同一个面板里明确说一声，再由调用方接着走（存恢复码等）；点按钮、下划、返回都算看到了
+    RsSheet(if (done != null) "兑换成功" else "使用兑换码", if (done != null) null else "输入收到的兑换码，会员或点数立即到账。",
+        onDismiss = { if (done != null) onDone(done.first) else if (!busy) onDismiss() }) {
+        if (done != null) { RedeemedContent(done.first, done.second) { onDone(done.first) }; return@RsSheet }
         SheetInput(code, "兑换码") { code = it.uppercase().filter { ch -> ch.isLetterOrDigit() || ch == '-' }.take(24); error = null }
         error?.let { Text(it, style = RsType.subhead, color = c.critical) }
         ActionButton(if (busy) "兑换中…" else "兑换", ActionKind.Primary, enabled = !busy && code.count { it.isLetterOrDigit() } >= 12) {
             busy = true
             scope.launch {
-                runCatching { service.redeem(code) }.onSuccess(onDone).onFailure { error = describe(it) }
+                val before = service.wallet.value
+                runCatching { service.redeem(code) }.onSuccess { redeemed = it to redeemGain(before, it) }.onFailure { error = describe(it) }
                 busy = false
             }
         }
     }
+}
+
+/** 这次兑换到了什么。兑换前没读到余额时不猜数字，只说已到账。 */
+internal fun redeemGain(before: Wallet?, after: Wallet): String {
+    val member = after.membership
+    if (member != null && (before == null || member.expiresAt != before.membership?.expiresAt)) return member.tierName.ifBlank { "会员" } + "已到账"
+    val added = if (before == null) 0 else after.paidMillicredits - before.paidMillicredits
+    return if (added > 0) "+${points(added)} 点" else "已到账"
+}
+
+@Composable
+private fun RedeemedContent(wallet: Wallet, gain: String, onOk: () -> Unit) {
+    val c = Rs.colors
+    Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+        ConfettiBurst(Modifier.matchParentSize())
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(gain, style = RsType.title.copy(fontSize = 34.sp, lineHeight = 42.sp), color = c.accent, textAlign = TextAlign.Center)
+            Text("现在共有 ${points(wallet.totalMillicredits)} 点", style = RsType.subhead, color = c.textSecondary)
+        }
+    }
+    ActionButton("好的", ActionKind.Primary, onClick = onOk)
 }
 
 // ---------- 明细 ----------
@@ -808,7 +835,8 @@ internal fun SaveRecoverySheet(service: OfficialService, given: String?, first: 
             }
             ActionButton("完成", ActionKind.Primary, enabled = confirmed, onClick = onDone)
         }
-        if (shown == null && error != null) ActionButton("稍后再说", ActionKind.Secondary, onClick = onDone)
+        // 还没拿到码（正在生成或失败）时没有东西可存，不把人留在这里；钱包里没有恢复码的话，下次进官方服务页会再提醒
+        if (shown == null) ActionButton("稍后再说", ActionKind.Secondary, onClick = onDone)
     }
 }
 

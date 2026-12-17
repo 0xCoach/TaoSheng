@@ -92,7 +92,7 @@ data class CreditCharge(
     val wallet: Wallet,
 )
 
-/** 额度明细的一行（服务端流水）。 */
+/** 服务端逐笔流水，只用来核算当天云端转写扣了多少；给用户看的明细用 [LedgerDay]。 */
 data class LedgerEntry(
     val id: String,
     val at: Long,
@@ -109,6 +109,32 @@ data class LedgerEntry(
     val tier: MemberTier? = null,
     val periods: Int = 0,
 )
+
+/** 额度明细的一页，按天从近到远；[next] 传给下一次查询，没有更早的记录时为 null */
+data class LedgerPage(val days: List<LedgerDay>, val next: String?)
+/** 一天。[date] 为北京时间的 yyyy-MM-dd，和每日用量同一种分法。[usage] 每类一行，用得多的在前 */
+data class LedgerDay(val date: String, val usedMillicredits: Long, val usage: List<LedgerUsage>, val credits: List<LedgerCredit>)
+/** 一天里某一类用了多少；技能按名字分开。 */
+data class LedgerUsage(
+    val category: LedgerCategory,
+    val title: String,
+    /** 名字只在本机有，不能写进反馈信息 */
+    val custom: Boolean,
+    val charge: LedgerAmount,
+    /** 各用了几次；旧记录没有，为空 */
+    val times: Map<RunTrigger, Int>,
+    val lastAt: Long,
+    val unfinishedAt: Long? = null,
+)
+/** 入账、退款、到期等点数进出 */
+data class LedgerCredit(val id: String, val at: Long, val kind: LedgerKind, val title: String, val charge: LedgerAmount,
+    val tier: MemberTier? = null, val periods: Int = 0)
+/** 正数为入账，负数为扣点。[unfinished]：其中没完成、但已产生用量的请求数 */
+data class LedgerAmount(val deltaMillicredits: Long, val sources: Map<CreditSource, Long>, val unfinished: Int = 0)
+enum class RunTrigger(val wire: String) { Auto("auto"), Manual("manual"), Redo("redo") }
+enum class LedgerCategory(val wire: String) {
+    Digest("digest"), Transcribe("asr"), Skill("skill"), Topic("topic"), Import("import"), Ask("ask"), Review("review"), Other("other")
+}
 
 enum class LedgerKind { Trial, Redeem, Purchase, Charge, Refund, Adjust, Expire }
 enum class CreditSource(val wire: String) { Trial("trial"), Subscription("subscription"), Pack("pack") }
@@ -354,7 +380,8 @@ interface OfficialService {
     /** 这台手机此刻能不能领体验点、能领多少（只查不发；未注册时会先注册）。查不到（网络等）返回 null */
     suspend fun trialStatus(): TrialStatus? = null
 
-    suspend fun ledger(beforeId: String?, limit: Int): List<LedgerEntry>
+    /** 每天每类一行的明细；[before] 传上一页的 [LedgerPage.next]，[limit] 为天数 */
+    suspend fun ledger(before: String?, limit: Int): LedgerPage
     suspend fun dailyUsage(days: Int): List<DailyUsage>
     /** 按自己最近的用量估算；用得太少、旧服务端或取不到时为 null */
     suspend fun usageEstimate(): UsageEstimate? = null

@@ -128,6 +128,40 @@ internal fun parseLedger(o: JsonObject) = o.rows("entries").map {
         CreditSource.entries.find { s -> s.wire == it.optional("source") },
         it.optional("tier")?.takeIf { t -> t.isNotBlank() }?.let(::MemberTier), it["periods"]?.jsonPrimitive?.intOrNull ?: 0)
 }
+
+private fun ledgerAmount(o: JsonObject): LedgerAmount {
+    val sources = o.getValue("sources").jsonObject
+    return LedgerAmount(o.number("deltaMillicredits"),
+        CreditSource.entries.associateWith { sources[it.wire]?.jsonPrimitive?.longOrNull ?: 0L }.filterValues { it != 0L },
+        o["unfinished"]?.jsonPrimitive?.intOrNull ?: 0)
+}
+
+internal fun parseLedgerDays(o: JsonObject, names: RunNameStore? = null) = LedgerPage(o.rows("days").map { day ->
+    LedgerDay(day.text("date"), day.number("usedMillicredits"), mergeUsage(day.rows("usage").map {
+        val custom = it.optional("name") == LedgerRun.CUSTOM_SKILL
+        val local = it.optional("runId")?.takeIf { custom }?.let { id -> runCatching { names?.lookup(id) }.getOrNull() }
+        val times = it.getValue("times").jsonObject
+        LedgerUsage(LedgerCategory.entries.find { c -> c.wire == it.text("category") } ?: LedgerCategory.Other, local ?: it.text("title"), custom,
+            ledgerAmount(it), RunTrigger.entries.associateWith { t -> times[t.wire]?.jsonPrimitive?.intOrNull ?: 0 }.filterValues { n -> n > 0 },
+            it.number("lastAt"), it["unfinishedAt"]?.jsonPrimitive?.longOrNull)
+    }), day.rows("credits").map {
+        LedgerCredit(it.text("id"), it.number("at"), LedgerKind.entries.firstOrNull { k -> k.name.equals(it.text("kind"), true) } ?: LedgerKind.Adjust,
+            it.text("title"), ledgerAmount(it), it.optional("tier")?.takeIf { t -> t.isNotBlank() }?.let(::MemberTier),
+            it["periods"]?.jsonPrimitive?.intOrNull ?: 0)
+    })
+}, o.optional("next"))
+
+/** 服务端不知道自定义技能叫什么，按次给；换成本机的名字后，同名的并成一行。 */
+private fun mergeUsage(rows: List<LedgerUsage>) = rows.groupBy { Triple(it.category, it.custom, it.title) }.values.map { same ->
+    same.reduce { a, b ->
+        fun <K> add(x: Map<K, Long>, y: Map<K, Long>) = (x.keys + y.keys).associateWith { (x[it] ?: 0) + (y[it] ?: 0) }
+        a.copy(charge = LedgerAmount(a.charge.deltaMillicredits + b.charge.deltaMillicredits, add(a.charge.sources, b.charge.sources),
+            a.charge.unfinished + b.charge.unfinished),
+            times = RunTrigger.entries.associateWith { (a.times[it] ?: 0) + (b.times[it] ?: 0) }.filterValues { it > 0 },
+            lastAt = maxOf(a.lastAt, b.lastAt), unfinishedAt = listOfNotNull(a.unfinishedAt, b.unfinishedAt).maxOrNull())
+    }
+}.sortedBy { it.charge.deltaMillicredits }
+
 internal fun parseUsage(rows: List<JsonObject>) = rows.map {
     val totals = mutableMapOf<OfficialFeature, Long>()
     for ((wire, amount) in it.getValue("byFeature").jsonObject) {

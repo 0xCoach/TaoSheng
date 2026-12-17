@@ -9,6 +9,8 @@ import app.resound.push.*
 import app.resound.platform.ZoneProvider
 import app.resound.digest.core.ReviewPrompt as CorePrompt
 import app.resound.digest.core.ReviewInput as PromptInput
+import app.resound.official.LedgerRun
+import app.resound.official.RunAction
 import app.resound.official.strategy.FeatureAttempt
 import app.resound.official.strategy.FeatureStrategy
 import app.resound.usage.UsagePurpose
@@ -17,6 +19,11 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.datetime.toKotlinLocalDate
 import kotlinx.datetime.toJavaLocalDate
+
+/** 回顾开始前会先补转写和整理；先单独带着，真正生成回顾时才用，免得那些请求也记成回顾。 */
+private class ReviewLedger(val run: LedgerRun) : kotlin.coroutines.AbstractCoroutineContextElement(Key) {
+    companion object Key : kotlin.coroutines.CoroutineContext.Key<ReviewLedger>
+}
 
 /** 安卓系统任务、模型、通知、偏好与旧日期调用的适配。 */
 class RoomReviewRepository(
@@ -50,13 +57,15 @@ class RoomReviewRepository(
                 val task = FeatureStrategy()
                 lateinit var attempt: FeatureAttempt
                 var source = material
-                val reply = configured.failover.featureChat(LlmUse.Review, preset, key, memory, prepare = { actual ->
+                val run = currentCoroutineContext()[ReviewLedger]?.run ?: LedgerRun(LedgerRun.newId(), null, RunAction.Manual)
+                val reply = withContext(run) { configured.failover.featureChat(LlmUse.Review, preset, key, memory, prepare = { actual ->
                     attempt = task.resolve("review", actual)
                     source = limitReviewEvents(material, attempt.param("maxEvents"))
                     val system = CorePrompt.system(attempt.prompt(template, date.toString()), appName)
                     val input = CorePrompt.input(date, source, timezone, minutes)
                     system to ReviewInputBudgetRules.fit(input, system, LlmInputBudget.inputChars(actual))
                 }) { actual, secret, system, input -> attempt.request { modelRequest(actual, secret, system, input) } }
+                }
                 ReviewReply(reply.content, reply.promptTokens, reply.completionTokens, reply.actualModel, reply.cachedTokens, source, attempt::report)
             }
         })
@@ -77,7 +86,8 @@ class RoomReviewRepository(
     fun windowText(date: LocalDate) = store.windowText(date.toKotlinLocalDate())
     override fun setDailyAt(minutes: Int) = store.setDailyAt(minutes)
     override fun setPushEnabled(enabled: Boolean) = store.setPushEnabled(enabled)
-    internal suspend fun run(date: LocalDate, scheduled: Boolean) = store.run(date.toKotlinLocalDate(), scheduled)
+    internal suspend fun run(date: LocalDate, scheduled: Boolean) =
+        withContext(ReviewLedger(LedgerRun(LedgerRun.newId(), null, if (scheduled) RunAction.Auto else RunAction.Manual))) { store.run(date.toKotlinLocalDate(), scheduled) }
     private suspend fun notify(title: String, body: String, link: String, row: ReviewEntity) {
         if (notifier is ChannelNotifier) notifier.send(title, body, link, PushTopic.DailyReview, remoteReview = store.review(row))
         else notifier.send(title, body, link, PushTopic.DailyReview)

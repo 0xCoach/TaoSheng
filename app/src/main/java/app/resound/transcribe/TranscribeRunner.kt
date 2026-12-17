@@ -1,11 +1,15 @@
 package app.resound.transcribe
 
 import app.resound.data.*
+import app.resound.official.LedgerRun
+import app.resound.official.RunAction
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.time.LocalDate
+import java.util.UUID
+import kotlin.coroutines.EmptyCoroutineContext
 
 private const val WAITING_FOR_LOCAL_FALLBACK = "等待攒批后在本机转写"
 
@@ -180,11 +184,16 @@ class TranscribeRunner(
                         TranscribeSource.Local -> heavy.withLock { recognize() }
                         TranscribeSource.OfficialCloud -> {
                             val scope = "segment:${candidate.id}:${candidate.startAt}:${candidate.endAt}"
+                            // 导入的录音每个文件一行，重新转写另成一行；实时录音按天合并（见 OfficialCloudAsr）
+                            val file = origin?.let { dao.importKey(it) }
+                            val run = if (file == null && redoRequestId == null) null else LedgerRun(
+                                UUID.nameUUIDFromBytes("asr:${file ?: today()}:${redoRequestId != null}".encodeToByteArray()).toString(),
+                                if (file != null) "import_asr" else null, if (redoRequestId != null) RunAction.Redo else RunAction.Manual)
                             heavy.withLock {
                                 withContext(OfficialAsrInvocation(scope, redoRequestId) {
                                     usedLocal = true
                                     localResume?.begin(candidate.id)
-                                }) { recognize() }
+                                } + (run ?: EmptyCoroutineContext)) { recognize() }
                             }
                         }
                         else -> recognize()

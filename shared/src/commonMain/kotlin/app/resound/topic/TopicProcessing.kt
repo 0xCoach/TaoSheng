@@ -18,7 +18,8 @@ import app.resound.topic.core.TopicBlockNote
     val summaryEntries: Map<String, String> = emptyMap(),
     /** 用户点了“重新整理”，下一轮据此决定沿用哪些块。 */ val redo: Boolean = false,
     val skipWaiting: Boolean = false, val completedSegments: Set<Long> = emptySet(),
-    val endedAt: Long? = null, val generationStartedAt: Long? = null)
+    val endedAt: Long? = null, val generationStartedAt: Long? = null,
+    /** 额度明细用的编号：续做、补新原话沿用，点“重新整理”换新。 */ val ledgerRun: String = "", val ledgerRedo: Boolean = false)
 @Serializable data class TopicProgress(val phase: String = "", val completed: Int = 0, val total: Int = 0,
     val notes: Map<String, String> = emptyMap(), val error: String? = null, val finished: Boolean = false, val draft: String? = null,
     val blocksTotal: Int = 0, val blocksDone: Int = 0, val blocksFailed: Int = 0,

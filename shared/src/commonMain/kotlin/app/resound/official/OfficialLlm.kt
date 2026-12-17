@@ -182,6 +182,11 @@ class OfficialLlm(
                 if (usesExperience) put("experienceConsent", "v1")
                 put("requestId", newRequestId())
                 if (!stream) coroutineContext[BillingTask]?.id?.let { put("taskId", it) }
+                // 只影响明细怎么显示；本机记名失败不耽误请求
+                coroutineContext[LedgerRun]?.let { run ->
+                    put("run", run.wire())
+                    run.localName?.let { name -> runCatching { client.runNames?.remember(run.id, name) } }
+                }
                 put("messages", messages)
                 if (!tools.isNullOrEmpty()) put("tools", tools)
                 put("stream", stream)

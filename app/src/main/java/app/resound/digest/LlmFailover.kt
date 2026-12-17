@@ -11,7 +11,9 @@ import app.resound.data.MemoryDao
 import app.resound.official.OfficialError
 import app.resound.official.OfficialFeature
 import app.resound.official.OfficialPurpose
+import app.resound.official.LedgerRun
 import app.resound.official.OfficialLlmRequest
+import app.resound.official.RunAction
 import app.resound.usage.UsagePurpose
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -26,10 +28,12 @@ data class LlmSwitch(val at: Long, val feature: String, val originalModel: Strin
 
 internal class DigestBatchNeedsSplit : Exception()
 
-internal enum class LlmUse(val label: String, val usage: UsagePurpose, val official: OfficialPurpose) {
+/** [action]、[runName]：外层没有说明属于哪次使用时，额度明细按这个显示。 */
+internal enum class LlmUse(val label: String, val usage: UsagePurpose, val official: OfficialPurpose,
+    val action: RunAction = RunAction.Manual, val runName: String? = null) {
     Merge("合并事件", UsagePurpose.Digest, OfficialFeature.Digest),
     Review("回顾", UsagePurpose.Review, OfficialFeature.DigestPurpose.Review),
-    NightWeek("夜里周报", UsagePurpose.Review, OfficialFeature.DigestPurpose.Review),
+    NightWeek("夜里周报", UsagePurpose.Review, OfficialFeature.DigestPurpose.Review, RunAction.Auto, "night_week"),
     Skill("技能", UsagePurpose.Skill, OfficialFeature.DigestPurpose.Skill),
     RedoSkill("重做技能", UsagePurpose.Skill, OfficialFeature.DigestPurpose.Skill),
     ImportMinutes("导入纪要", UsagePurpose.Digest, OfficialFeature.DigestPurpose.Topic),
@@ -37,7 +41,7 @@ internal enum class LlmUse(val label: String, val usage: UsagePurpose, val offic
     Topic("专题整理", UsagePurpose.Digest, OfficialFeature.DigestPurpose.Topic),
     Todo("手动待办", UsagePurpose.Digest, OfficialFeature.DigestPurpose.Todo),
     Things("寻物", UsagePurpose.Things, OfficialFeature.DigestPurpose.Things),
-    AskSuggestion("问答推荐", UsagePurpose.Ask, OfficialFeature.Ask),
+    AskSuggestion("问答推荐", UsagePurpose.Ask, OfficialFeature.Ask, RunAction.Auto, "ask_suggestion"),
 }
 
 class LlmFailover(
@@ -263,9 +267,11 @@ class LlmFailover(
         return reply.copy(actualModel = actual.model)
     }
 
-    private suspend fun <T> withFeature(feature: OfficialPurpose, call: suspend () -> T): T {
-        if (kotlin.coroutines.coroutineContext[OfficialLlmRequest]?.feature == feature) return call()
-        return withContext(OfficialLlmRequest(feature)) { call() }
+    private suspend fun <T> withFeature(use: LlmUse, call: suspend () -> T): T {
+        val context = kotlin.coroutines.coroutineContext
+        val run = context[LedgerRun] ?: LedgerRun(LedgerRun.newId(), use.runName, use.action)
+        if (context[OfficialLlmRequest]?.feature == use.official) return withContext(run) { call() }
+        return withContext(OfficialLlmRequest(use.official) + run) { call() }
     }
 
     internal fun request(use: LlmUse, dao: MemoryDao,
@@ -274,14 +280,14 @@ class LlmFailover(
         suspend fun run() = chat(use.label, p, key, system, user, call) {
             dao.addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, use.usage, it.cachedTokens)
         }
-        withFeature(use.official) { run() }
+        withFeature(use) { run() }
     }
 
     internal suspend fun featureChat(use: LlmUse, primary: LlmPreset, key: String,
         dao: MemoryDao,
         prepare: suspend (LlmPreset) -> Pair<String, String>,
         request: suspend (LlmPreset, String, String, String) -> LlmReply,
-    ) = withFeature(use.official) {
+    ) = withFeature(use) {
         chatPrepared(use.label, primary, key, failedUsage = {
             dao.addUsage(LocalDate.now().toString(), it.promptTokens, it.completionTokens, use.usage, it.cachedTokens)
         }, prepare = prepare, request = request)

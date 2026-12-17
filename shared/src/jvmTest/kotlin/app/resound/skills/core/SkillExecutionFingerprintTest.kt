@@ -54,7 +54,15 @@ class SkillExecutionFingerprintTest {
         fixture.assertRetryThenDeduplication()
     }
 
+    @Test fun everyRunHasItsOwnLedgerLine() = runTest {
+        val fixture = Fixture()
+        fixture.execution.afterDigest()
+        assertEquals("阅读记录", fixture.runs.single()!!.localName)
+        assertTrue(fixture.runs.single()!!.wire().toString().endsWith(""""name":"custom","action":"after_digest"}"""))
+    }
+
     private class Fixture {
+        val runs = mutableListOf<app.resound.official.LedgerRun?>()
         private var now = DAY.atMillis(LocalTime(12, 0))
         val store = RunStore()
         var requests = 0
@@ -68,6 +76,7 @@ class SkillExecutionFingerprintTest {
                     override val ready = true
                     override suspend fun request(system: String, user: String): SkillReply {
                         requests++
+                        runs += kotlin.coroutines.coroutineContext[app.resound.official.LedgerRun]
                         return SkillReply("""{"cards":[{"title":"阅读记录","values":{},"evidence":["L1"]}]}""", 1, 1)
                     }
                 }

@@ -27,7 +27,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
 import app.resound.official.Catalog
 import app.resound.official.DailyUsage
-import app.resound.official.LedgerEntry
 import app.resound.official.Notice
 import app.resound.official.OfficialError
 import app.resound.official.OfficialException
@@ -49,8 +48,6 @@ import app.resound.official.Membership
 import app.resound.official.MemberReminder
 import app.resound.official.MemberTier
 import app.resound.official.ProductKind
-import app.resound.official.LedgerKind
-import app.resound.official.CreditSource
 import app.resound.official.noticeHistory
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
@@ -607,44 +604,6 @@ private fun UsageCard(days: List<DailyUsage>, onAll: () -> Unit) {
     }
 }
 
-@Composable
-private fun LedgerSheet(service: OfficialService, onDismiss: () -> Unit) {
-    val products = service.catalog.collectAsStateWithLifecycle().value?.products.orEmpty()
-    val c = Rs.colors
-    val scope = rememberCoroutineScope()
-    var items by remember { mutableStateOf<List<LedgerEntry>>(emptyList()) }
-    var more by remember { mutableStateOf(true) }
-    var loading by remember { mutableStateOf(false) }
-    suspend fun load() {
-        if (loading || !more) return
-        loading = true
-        val page = runCatching { service.ledger(items.lastOrNull()?.id, 30) }.getOrDefault(emptyList())
-        items = items + page; more = page.size == 30; loading = false
-    }
-    LaunchedEffect(Unit) { load() }
-    RsSheet("额度明细", "每一笔入账和扣点", onDismiss = onDismiss, fixedHeight = true) {
-        if (items.isEmpty() && !loading) Text("还没有记录", style = RsType.subhead, color = c.textTertiary)
-        items.forEach { e ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(e.note.ifBlank { if (e.kind == LedgerKind.Expire) "会员本期剩余到期清零" else "" }, style = RsType.body, color = c.text, maxLines = 1)
-                    Text(clock(e.at) + when (e.source) { CreditSource.Subscription -> " · 会员"; CreditSource.Pack -> " · 加量包"; CreditSource.Trial -> " · 体验"; null -> "" },
-                        style = RsType.caption, color = c.textTertiary)
-                }
-                val plus = e.deltaMillicredits > 0
-                // 开通会员这一行本身不加点（每期到账另有一行），显示档位和期数
-                val tier = e.tier
-                if (e.deltaMillicredits == 0L && tier != null) Text(products.firstOrNull { it.tier == tier && it.periods == e.periods }?.name ?: tier.wire,
-                    style = RsType.body.copy(fontWeight = FontWeight.Medium), color = c.accent)
-                else Text((if (plus) "+" else "−") + points(kotlin.math.abs(e.deltaMillicredits)), style = RsType.body.copy(fontWeight = FontWeight.Medium),
-                    color = if (plus) c.good else c.text)
-            }
-        }
-        if (more) Text(if (loading) "加载中…" else "加载更多", style = RsType.subhead, color = c.accent,
-            modifier = Modifier.align(Alignment.CenterHorizontally).springClick { scope.launch { load() } }.padding(8.dp))
-    }
-}
-
 // ---------- 使用设置 ----------
 
 @Composable
@@ -1017,11 +976,6 @@ internal fun minutesText(minutes: Double): String {
 }
 
 private fun groupCode(code: String) = code.filter { it.isLetterOrDigit() }.chunked(RecoveryCodeFormat.GROUP).joinToString("-")
-
-private fun clock(at: Long): String {
-    val t = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault())
-    return "%d/%d %d:%02d".format(t.monthValue, t.dayOfMonth, t.hour, t.minute)
-}
 
 internal fun describe(e: Throwable): String = when ((e as? OfficialException)?.error) {
     OfficialError.InsufficientCredits -> "额度不够了"

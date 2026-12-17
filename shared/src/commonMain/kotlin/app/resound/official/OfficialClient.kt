@@ -12,12 +12,11 @@ import kotlin.math.ceil
 
 class OfficialClient(
     private val discovery: OfficialDiscovery, private val requests: OfficialRequests,
-    private val dispatcher: CoroutineDispatcher, private val version: Int, private val recentSpeechMillis: suspend () -> Long,
+    private val dispatcher: CoroutineDispatcher, private val version: Int, internal val runNames: RunNameStore? = null,
+    private val recentSpeechMillis: suspend () -> Long,
 ) : OfficialService {
     private val balance = MutableStateFlow<Wallet?>(null)
     override val wallet = balance.asStateFlow()
-    private data class LedgerPage(val revision: Long, val before: String?, val limit: Int, val rows: List<LedgerEntry>)
-    private val lastPage = MutableStateFlow<LedgerPage?>(null)
     private val products = MutableStateFlow<Catalog?>(null)
     override val catalog = products.asStateFlow()
     private val discoveryUsable = MutableStateFlow(false)
@@ -103,7 +102,6 @@ class OfficialClient(
         requests.observe(OfficialOperation.Recovery) { trace ->
             requests.device(config.api, trace) {
                 balance.value = null
-                lastPage.value = null
             }
         }
         Unit
@@ -141,24 +139,11 @@ class OfficialClient(
         }
     } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
-    override suspend fun ledger(beforeId: String?, limit: Int): List<LedgerEntry> {
-        val cursor = beforeId?.let { "&before=${it.encodeURLParameter()}" }.orEmpty()
-        return try {
-            call("wallet?limit=$limit$cursor") { json, _ ->
-                val root = json.jsonObject
-                val snapshot = parseWallet(root)
-                val rows = parseLedger(root)
-                accept(snapshot)
-                lastPage.update { old ->
-                    if (old == null || old.revision <= snapshot.revision) LedgerPage(snapshot.revision, beforeId, limit, rows) else old
-                }
-                rows
-            }
-        } catch (e: OfficialException) {
-            if (e.error != OfficialError.Network) throw e
-            lastPage.value?.takeIf { it.before == beforeId && it.limit == limit && it.revision == wallet.value?.revision }?.rows ?: throw e
-        }
+    override suspend fun ledger(before: String?, limit: Int): LedgerPage {
+        val cursor = before?.let { "&before=${it.encodeURLParameter()}" }.orEmpty()
+        return call("ledger?limit=$limit$cursor") { json, _ -> parseLedgerDays(json.jsonObject, runNames) }
     }
+
     override suspend fun dailyUsage(days: Int) = call("usage/daily?days=$days") { json, _ ->
         parseUsage(if (json is JsonArray) json.map { it.jsonObject } else json.jsonObject.rows("days"))
     }
@@ -200,11 +185,11 @@ class OfficialClient(
         config
     }
 
-    internal suspend fun recognizeAsr(request: OfficialAsrRequest, audio: ByteArray, revision: String, at: Long,
+    internal suspend fun recognizeAsr(request: OfficialAsrRequest, audio: ByteArray, revision: String, at: Long, run: LedgerRun,
                                       checkAllowed: () -> Unit) = operation {
         val config = asrConfig()
         val reply = requests.observe(OfficialOperation.Asr) { trace ->
-            val json = requests.postAudio(config.api, request.path(), audio, revision, trace, checkAllowed)
+            val json = requests.postAudio(config.api, request.path(), audio, revision, run, trace, checkAllowed)
             parseOfficialAsr(json, request, at, wallet.value, ::accept)
         }
         online.value = usable(config)

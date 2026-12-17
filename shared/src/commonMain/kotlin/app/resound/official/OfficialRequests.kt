@@ -215,9 +215,9 @@ class OfficialRequests(
         }
     }
 
-    internal suspend fun postAudio(api: String, path: String, body: ByteArray, revision: String, trace: OfficialResponseTrace,
+    internal suspend fun postAudio(api: String, path: String, body: ByteArray, revision: String, run: LedgerRun, trace: OfficialResponseTrace,
                                    checkAllowed: () -> Unit): JsonElement =
-        signed(api, path, body, listOf(PROCESSORS_HEADER to revision), trace) { _, headers ->
+        signed(api, path, body, listOf(PROCESSORS_HEADER to revision, "X-TS-Run" to run.wire().toString()), trace) { _, headers ->
             checkAllowed()
             send(api + path, headers, body, trace, audioTransport)
         }

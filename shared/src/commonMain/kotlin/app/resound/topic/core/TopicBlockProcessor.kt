@@ -2,6 +2,8 @@ package app.resound.topic.core
 
 import app.resound.diagnostics.FailureNotes
 import app.resound.digest.core.TranscriptLineData
+import app.resound.official.LedgerRun
+import app.resound.official.RunAction
 import app.resound.topic.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -12,6 +14,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
@@ -45,7 +48,7 @@ class TopicBlockProcessor(
     private val clockText: (Long) -> String,
 ) {
     /** 官方服务每个账户同时最多 3 个请求，转写与日常整理也要用，专题只占 2 个。 */
-    companion object { const val PARALLEL = 2 }
+    companion object { const val PARALLEL = 2; private val FILE_KINDS = setOf("call", "meeting", "training") }
     private var state = TopicCheckpoint(format = 3)
     private val lock = Mutex()
     private suspend fun save(value: TopicCheckpoint) { store.write(id, value); state = value }
@@ -102,6 +105,10 @@ class TopicBlockProcessor(
         val ended = !TopicBlocks.active(g.row.status)
         val blocks = TopicBlocks.timeline(g, now())
         state = store.read(id)?.takeIf { it.format == 3 } ?: TopicCheckpoint(format = 3, progress = TopicProgress(lastProgressAt = now()))
+        if (state.ledgerRun.isEmpty() || state.redo) save(state.copy(ledgerRun = LedgerRun.newId(), ledgerRedo = state.redo))
+        // 在“重新整理”任务里处理文件时，归到那次任务；否则用检查点里的编号，重启后续做仍是同一行。
+        val ledger = (currentCoroutineContext()[LedgerRun] ?: LedgerRun(state.ledgerRun, null, if (state.ledgerRedo) RunAction.Redo else RunAction.Manual))
+            .named(if (generator.file) "import_" + g.row.kind.lowercase().takeIf { it in FILE_KINDS }.let { it ?: "normal" } else null)
         val complete = segments.filter { it.status in TopicBlocks.terminal }.map { it.id }.toSet()
         val newlyEnded = ended && state.endedAt == null
         val progressed = (complete - state.completedSegments).isNotEmpty() || newlyEnded
@@ -164,7 +171,9 @@ class TopicBlockProcessor(
                     val frozen = w.cache.todoContext ?: todoContext()
                     update { st -> st.copy(blocks = st.blocks + (w.block.index to st.blocks.getValue(w.block.index).copy(todoContext = frozen))) }
                     val requests = session(w.block.index, w.fp); requests.begin()
-                    val result = bounded { generator.block(g, w.speech, w.previous, frozen, w.marks, unseparated, requests) }
+                    val result = withContext(ledger.part(w.block.index + 1, blocks.size)) {
+                        bounded { generator.block(g, w.speech, w.previous, frozen, w.marks, unseparated, requests) }
+                    }
                     requests.prune()
                     update { st -> st.copy(blocks = st.blocks + (w.block.index to st.blocks.getValue(w.block.index).copy(
                         state = TopicBlockState.Done, result = result, error = null)),
@@ -215,7 +224,7 @@ class TopicBlockProcessor(
             if (state.generationStartedAt == null) save(state.copy(generationStartedAt = now(), progress = state.progress.copy(lastProgressAt = now())))
             onWork()
             val requests = session(null, summaryKey); requests.begin()
-            val generated = bounded { generator.summarize(g, results, missing, requests) }
+            val generated = withContext(ledger.summary()) { bounded { generator.summarize(g, results, missing, requests) } }
             requests.prune()
             save(state.copy(summary = Json.encodeToString(TopicBlockSummary.serializer(), generated),
                 progress = state.progress.copy(lastProgressAt = now(), phase = "汇总完成")))

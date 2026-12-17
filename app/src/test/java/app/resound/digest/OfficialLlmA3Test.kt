@@ -55,6 +55,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [32], application = Application::class)
@@ -277,6 +278,11 @@ class OfficialLlmA3Test {
                             {}, { true }, provider, files = files)
                         engine.run("fixture", RedoRequest(ids, scope = kind), {}, { _, _ -> })
                         assertEquals("$module:$label", db.redoData().events(0, 3_600_000).single().strategy)
+                        if (label != "builtin") {
+                            val run = f.sent.last().getJSONObject("run")
+                            assertEquals("redo", run.getString("action"))
+                            assertEquals("同一任务续做仍是一行", UUID.nameUUIDFromBytes("redo:fixture".encodeToByteArray()).toString(), run.getString("id"))
+                        }
                         if (label == "builtin") assertEquals(emptyList<String>(), f.byokHeaders.last())
                         else assertEquals(listOf("$module:$label"), f.strategyHeaders.last())
                     }
@@ -288,6 +294,24 @@ class OfficialLlmA3Test {
             AppGraph.strategyProvider = oldProvider
             AppGraph.prompts = oldPrompts ?: prompts
         }
+    }
+
+    @Test fun everyRequestCarriesItsLedgerRun() = runBlocking {
+        val f = Fixture()
+        f.selectOfficial()
+        f.settings.consentProcessors("p1")
+        f.withDatabase { db ->
+            suspend fun send(use: LlmUse) = f.digest.failover.request(use, db.memory(), f.client::chatJson)(f.digest.preset, "", "s", "u")
+            val outer = app.resound.official.LedgerRun("0123456789abcdef", "import_training", app.resound.official.RunAction.Manual)
+            kotlinx.coroutines.withContext(outer.part(2, 3)) { send(LlmUse.ImportMinutes) }
+            repeat(2) { send(LlmUse.AskSuggestion) }
+            send(LlmUse.Todo)
+        }
+        val runs = f.sent.map { it.getJSONObject("run") }
+        assertEquals("""{"id":"0123456789abcdef","name":"import_training","action":"manual","stage":"part","part":2,"total":3}""", runs[0].toString())
+        assertEquals(listOf("ask_suggestion", "ask_suggestion", ""), runs.drop(1).map { it.optString("name") })
+        assertEquals(listOf("auto", "auto", "manual"), runs.drop(1).map { it.getString("action") })
+        assertEquals(4, runs.map { it.getString("id") }.distinct().size)
     }
 
     @Test fun officialWirePurposeForEveryCallSite() = runBlocking {

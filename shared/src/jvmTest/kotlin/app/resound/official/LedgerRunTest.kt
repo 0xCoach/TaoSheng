@@ -12,12 +12,13 @@ import org.junit.Test
 class LedgerRunTest {
     private val names = object : RunNameStore {
         override fun remember(runId: String, name: String) = Unit
-        override fun lookup(runId: String) = if (runId == "run-1") "晨会要点" else null
+        override fun lookup(runId: String) = if (runId in setOf("run-1", "run-2")) "晨会要点" else null
     }
-    private fun page(vararg rows: String) = parseLedgerRuns(Json.parseToJsonElement("""{"next":"7","runs":[${rows.joinToString(",")}]}""").jsonObject, names)
-    private fun row(id: String, name: String?, title: String, extra: String = "") = """{"id":"$id","runId":"$id","at":5,"kind":"chat","feature":"skill",
-        "name":${name?.let { "\"$it\"" }},"trigger":"redo","title":"$title","tier":null,"periods":null,"parts":3,"deltaMillicredits":-1042,
-        "sources":{"trial":-1000,"subscription":0,"pack":-42},"requests":4,"unfinished":1$extra}"""
+    private fun page(vararg usage: String, credits: String = "") = parseLedgerDays(Json.parseToJsonElement(
+        """{"next":"2026-12-10","days":[{"date":"2026-12-17","usedMillicredits":3126,"usage":[${usage.joinToString(",")}],"credits":[$credits]}]}""").jsonObject, names)
+    private fun usage(category: String, title: String, name: String? = null, runId: String? = null, auto: Int = 1) = """{"category":"$category","title":"$title",
+        "name":${name?.let { "\"$it\"" }},"runId":${runId?.let { "\"$it\"" }},"deltaMillicredits":-1042,"sources":{"trial":-1000,"subscription":0,"pack":-42},
+        "times":{"auto":$auto,"manual":0,"redo":1},"unfinished":1,"lastAt":9,"unfinishedAt":7,"future":{"a":1}}"""
 
     @Test fun sendsCodesOnlyAndKeepsCustomNameLocal() {
         val run = LedgerRun("0123456789abcdef", LedgerRun.CUSTOM_SKILL, RunAction.AfterDigest, "我的私人技能")
@@ -44,22 +45,23 @@ class LedgerRunTest {
         assertTrue(Regex("[A-Za-z0-9-]{16,64}").matches(LedgerRun.liveTranscription(0).id))
     }
 
-    @Test fun customNameComesFromThisPhoneOnly() {
-        val rows = page(row("run-1", "custom", "自定义技能"), row("run-2", "custom", "自定义技能"), row("run-1", "meeting", "会议速记")).rows
+    @Test fun customSkillsGetLocalNamesAndMergeByName() {
+        val rows = page(usage("skill", "自定义技能", "custom", "run-1"), usage("skill", "自定义技能", "custom", "run-2"),
+            usage("skill", "自定义技能", "custom", "run-3"), usage("skill", "会议速记", "meeting")).days.single().usage
         assertEquals(listOf("晨会要点", "自定义技能", "会议速记"), rows.map { it.title })
+        assertEquals(listOf(true, true, false), rows.map { it.custom })
+        assertEquals(LedgerAmount(-2084, mapOf(CreditSource.Trial to -2000L, CreditSource.Pack to -84L), 2), rows.first().charge)
+        assertEquals(mapOf(RunTrigger.Auto to 2, RunTrigger.Redo to 2), rows.first().times)
     }
 
-    @Test fun readsAmountsSourcesAndUnknownFields() {
-        val page = page(row("run-2", null, "整理", ""","future":{"a":1}"""))
-        assertEquals("7", page.next)
-        val row = page.rows.single()
-        assertEquals(RunTrigger.Redo, row.trigger); assertEquals(3, row.parts); assertEquals(LedgerKind.Charge, row.kind)
-        assertEquals(LedgerAmount(-1042, mapOf(CreditSource.Trial to -1000L, CreditSource.Pack to -42L), 1), row.charge)
-    }
-
-    @Test fun oldRecordsHaveNoRun() {
-        val row = page("""{"id":"41","runId":null,"at":5,"kind":"chat","name":null,"trigger":null,"title":"技能（未记录名称）","parts":0,
-            "deltaMillicredits":-40,"sources":{"trial":0,"subscription":-40,"pack":0},"requests":1,"unfinished":0}""").rows.single()
-        assertNull(row.runId); assertNull(row.trigger); assertEquals("41", row.id)
+    @Test fun readsDaysCreditsAndUnknownCategories() {
+        val page = page(usage("digest", "整理", auto = 0), usage("video", "视频"), credits = """{"id":"8","at":5,"kind":"redeem","title":"兑换码",
+            "tier":null,"periods":null,"deltaMillicredits":350000,"sources":{"trial":0,"subscription":0,"pack":350000}}""")
+        assertEquals("2026-12-10", page.next)
+        val day = page.days.single()
+        assertEquals("2026-12-17" to 3126L, day.date to day.usedMillicredits)
+        assertEquals(listOf(LedgerCategory.Digest, LedgerCategory.Other), day.usage.map { it.category })
+        assertEquals(mapOf(RunTrigger.Redo to 1), day.usage.first().times)
+        assertEquals(LedgerCredit("8", 5, LedgerKind.Redeem, "兑换码", LedgerAmount(350_000, mapOf(CreditSource.Pack to 350_000L))), day.credits.single())
     }
 }

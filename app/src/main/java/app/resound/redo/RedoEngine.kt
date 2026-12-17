@@ -16,6 +16,7 @@ import app.resound.skills.SkillCardRow
 import app.resound.official.BillingTask
 import app.resound.official.LedgerRun
 import app.resound.official.RunAction
+import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -244,8 +245,10 @@ internal class RedoEngine(
                 val official = if (source == TranscribeSource.OfficialCloud)
                     OfficialAsrInvocation("redo:$id:${segment.id}") else null
                 try {
+                    val run = currentCoroutineContext()[LedgerRun]
+                        ?.named(if (db.transcribe().originId(segment.id) != null) "import_asr" else null) ?: EmptyCoroutineContext
                     val result = if (official != null)
-                        withContext(official) { recognize(segment, source) }
+                        withContext(official + run) { recognize(segment, source) }
                     else recognize(segment, source)
                     currentCoroutineContext().ensureActive(); checkpoint()
                     db.writeTransaction {

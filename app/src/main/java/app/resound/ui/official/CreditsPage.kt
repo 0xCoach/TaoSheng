@@ -977,11 +977,6 @@ internal fun minutesText(minutes: Double): String {
 
 private fun groupCode(code: String) = code.filter { it.isLetterOrDigit() }.chunked(RecoveryCodeFormat.GROUP).joinToString("-")
 
-internal fun clock(at: Long): String {
-    val t = java.time.Instant.ofEpochMilli(at).atZone(java.time.ZoneId.systemDefault())
-    return "%d/%d %d:%02d".format(t.monthValue, t.dayOfMonth, t.hour, t.minute)
-}
-
 internal fun describe(e: Throwable): String = when ((e as? OfficialException)?.error) {
     OfficialError.InsufficientCredits -> "额度不够了"
     OfficialError.DailyLimit -> "今天的用量到上限了，明天恢复"

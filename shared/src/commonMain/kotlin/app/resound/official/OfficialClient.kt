@@ -139,12 +139,11 @@ class OfficialClient(
         }
     } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
 
-    override suspend fun ledgerRuns(before: String?, limit: Int): LedgerPage {
+    override suspend fun ledger(before: String?, limit: Int): LedgerPage {
         val cursor = before?.let { "&before=${it.encodeURLParameter()}" }.orEmpty()
-        return call("ledger?limit=$limit$cursor") { json, _ -> parseLedgerRuns(json.jsonObject, runNames) }
+        return call("ledger?limit=$limit$cursor") { json, _ -> parseLedgerDays(json.jsonObject, runNames) }
     }
-    override suspend fun ledgerParts(runId: String) =
-        call("ledger/${runId.encodeURLParameter()}") { json, _ -> parseLedgerParts(json.jsonObject) }
+
     override suspend fun dailyUsage(days: Int) = call("usage/daily?days=$days") { json, _ ->
         parseUsage(if (json is JsonArray) json.map { it.jsonObject } else json.jsonObject.rows("days"))
     }

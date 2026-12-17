@@ -1,143 +1,174 @@
 package app.resound.ui.official
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.resound.AppGraph
 import app.resound.official.*
-import app.resound.ui.verify.RsSheet
-import app.resound.ui.verify.springClick
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
+import app.resound.ui.verify.RsSheet
+import app.resound.ui.verify.springClick
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
-/** 一次运行的分段明细，点开才取 */
-internal sealed interface PartsState {
-    data object Loading : PartsState
-    data object Failed : PartsState
-    data class Ready(val parts: List<LedgerPart>) : PartsState
-}
+private const val PAGE_DAYS = 14
 
+/** 额度明细：每天每类一行，只回答“点数花在哪了”；点开看为什么扣。每次、每段的细节在管理后台。 */
 @Composable
 internal fun LedgerSheet(service: OfficialService, onDismiss: () -> Unit) {
+    val c = Rs.colors
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val products = service.catalog.collectAsStateWithLifecycle().value?.products.orEmpty()
+    val support = AppGraph.officialSupportId?.collectAsStateWithLifecycle()?.value
     val scope = rememberCoroutineScope()
-    var rows by remember { mutableStateOf<List<LedgerRunRow>>(emptyList()) }
+    var days by remember { mutableStateOf<List<LedgerDay>>(emptyList()) }
     var next by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
-    val opened = remember { mutableStateMapOf<String, PartsState>() }
     suspend fun load() {
         loading = true; failed = false
         try {
-            val page = service.ledgerRuns(next, 30)
-            // 翻页途中又扣了点的运行会移到最前，已经显示过的不重复列
-            val shown = rows.mapTo(hashSetOf()) { it.id }
-            rows = rows + page.rows.filter { it.id !in shown }
+            val page = service.ledger(next, PAGE_DAYS)
+            days = days + page.days
             next = page.next
         } catch (e: CancellationException) { throw e } catch (_: Exception) { failed = true }
         loading = false
     }
-    suspend fun loadParts(id: String) {
-        opened[id] = PartsState.Loading
-        val state = try { PartsState.Ready(service.ledgerParts(id)) } catch (e: CancellationException) { throw e } catch (_: Exception) { PartsState.Failed }
-        // 加载途中收起的不再弹开
-        if (id in opened) opened[id] = state
-    }
     LaunchedEffect(Unit) { load() }
-    RsSheet("额度明细", "每次使用扣了多少，长录音可点开看各分段", onDismiss = onDismiss, fixedHeight = true) {
-        LedgerRows(rows, products, opened) { row ->
-            val id = row.runId ?: return@LedgerRows
-            if (opened[id] == null || opened[id] == PartsState.Failed) scope.launch { loadParts(id) } else opened.remove(id)
+    RsSheet("额度明细", "点数每天用在了哪里，点一行看说明", onDismiss = onDismiss, fixedHeight = true) {
+        LedgerDays(days, products) { day, usage ->
+            clipboard.setText(AnnotatedString(ledgerFeedback(support, day.date, usage)))
+            Toast.makeText(context, "已复制，可以直接发给客服", Toast.LENGTH_SHORT).show()
         }
-        val c = Rs.colors
+        val link = Modifier.align(Alignment.CenterHorizontally)
         when {
-            loading -> Text("加载中…", style = RsType.subhead, color = c.textTertiary, modifier = Modifier.align(Alignment.CenterHorizontally).padding(8.dp))
+            loading -> Text("加载中…", style = RsType.subhead, color = c.textTertiary, modifier = link.padding(8.dp))
             failed -> Text("没加载出来，点这里重试", style = RsType.subhead, color = c.accent,
-                modifier = Modifier.align(Alignment.CenterHorizontally).springClick { scope.launch { load() } }.padding(8.dp))
-            rows.isEmpty() -> Text("还没有记录", style = RsType.subhead, color = c.textTertiary)
-            next != null -> Text("加载更多", style = RsType.subhead, color = c.accent,
-                modifier = Modifier.align(Alignment.CenterHorizontally).springClick { scope.launch { load() } }.padding(8.dp))
+                modifier = link.springClick { scope.launch { load() } }.padding(8.dp))
+            days.isEmpty() -> Text("还没有记录", style = RsType.subhead, color = c.textTertiary, modifier = link.padding(top = 48.dp))
+            next != null -> Text("更早的记录", style = RsType.subhead, color = c.accent,
+                modifier = link.springClick { scope.launch { load() } }.padding(8.dp))
         }
     }
 }
 
 @Composable
-internal fun LedgerRows(rows: List<LedgerRunRow>, products: List<Product>, opened: Map<String, PartsState>, onToggle: (LedgerRunRow) -> Unit) {
+internal fun LedgerDays(days: List<LedgerDay>, products: List<Product>, today: LocalDate = LocalDate.now(LEDGER_ZONE),
+    onCopy: (LedgerDay, LedgerUsage) -> Unit) {
     val c = Rs.colors
-    rows.forEach { row ->
-        key(row.id) {
-            val expandable = row.runId != null && row.parts > 1
-            val state = row.runId?.let(opened::get)
-            Column(Modifier.fillMaxWidth()) {
-                Row((if (expandable) Modifier.springClick { onToggle(row) }.semantics { stateDescription = if (state == null) "已收起" else "已展开" } else Modifier)
-                    .fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(listOfNotNull(row.title, row.trigger?.label).joinToString(" · "), style = RsType.body, color = c.text)
-                        Text(listOfNotNull(clock(row.at), sourceText(row.charge),
-                            if (expandable) if (state == null) "${row.parts} 项 ›" else "收起" else null).joinToString(" · "),
-                            style = RsType.caption, color = c.textTertiary)
-                        if (row.charge.unfinished > 0) Text(UNFINISHED, style = RsType.caption, color = c.textSecondary)
-                    }
-                    // 开通会员这一行本身不加点（每期到账另有一行），显示档位和期数
-                    val tier = row.tier
-                    if (row.charge.deltaMillicredits == 0L && tier != null) Text(products.firstOrNull { it.tier == tier && it.periods == row.periods }?.name ?: tier.wire,
-                        style = RsType.body.copy(fontWeight = FontWeight.Medium), color = c.accent)
-                    else Delta(row.charge.deltaMillicredits)
+    // 一次只展开一行，页面不会越点越长
+    var opened by remember { mutableStateOf<String?>(null) }
+    days.forEachIndexed { i, day ->
+        key(day.date) {
+            if (i > 0) Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.textTertiary.copy(alpha = 0.2f)))
+            Column(Modifier.fillMaxWidth().padding(top = if (i > 0) 8.dp else 0.dp, bottom = 8.dp)) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.Bottom) {
+                    val (name, date) = dayLabel(LocalDate.parse(day.date), today)
+                    Text(name, style = RsType.headline, color = c.text, modifier = Modifier.alignByBaseline())
+                    date?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(start = 8.dp).alignByBaseline()) }
+                    Spacer(Modifier.weight(1f))
+                    if (day.usage.isNotEmpty()) Text("共 ${shortPoints(day.usedMillicredits)} 点", style = RsType.caption, color = c.textTertiary,
+                        modifier = Modifier.alignByBaseline())
                 }
-                AnimatedVisibility(state != null) {
-                    // 收起动画期间保留最后的内容
-                    val last = remember { mutableStateOf(state) }
-                    if (state != null) last.value = state
-                    Column(Modifier.fillMaxWidth().padding(start = 16.dp, bottom = 6.dp)) {
-                        when (val shown = last.value) {
-                            is PartsState.Ready -> shown.parts.forEach { part ->
-                                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                                        Text(part.title, style = RsType.subhead, color = c.textSecondary)
-                                        // 只有混着扣的才需要在每段写明来源
-                                        if (row.charge.sources.size > 1 || part.charge.unfinished > 0) Text(listOfNotNull(
-                                            sourceText(part.charge).takeIf { row.charge.sources.size > 1 },
-                                            UNFINISHED.takeIf { part.charge.unfinished > 0 }).joinToString(" · "), style = RsType.caption, color = c.textTertiary)
-                                    }
-                                    Text(signed(part.charge.deltaMillicredits), style = RsType.subhead, color = c.textSecondary)
-                                }
-                            }
-                            PartsState.Failed -> Text("没加载出来，点上面一行重试", style = RsType.caption, color = c.textTertiary)
-                            else -> Text("加载中…", style = RsType.caption, color = c.textTertiary)
-                        }
-                    }
+                day.usage.forEach { usage ->
+                    val id = "${day.date}|${usage.category}|${usage.custom}|${usage.title}"
+                    UsageRow(usage, opened == id, { opened = if (opened == id) null else id }) { onCopy(day, usage) }
                 }
+                day.credits.forEach { CreditRow(it, products) }
             }
         }
     }
 }
 
 @Composable
-private fun Delta(milli: Long) {
+private fun UsageRow(usage: LedgerUsage, open: Boolean, onToggle: () -> Unit, onCopy: () -> Unit) {
     val c = Rs.colors
-    Text(signed(milli), style = RsType.body.copy(fontWeight = FontWeight.Medium), color = if (milli > 0) c.good else c.text)
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().springClick(onToggle).semantics { stateDescription = if (open) "已展开" else "已收起" }
+            .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(usage.label(), style = RsType.body, color = c.text, modifier = Modifier.weight(1f).padding(end = 16.dp))
+            Text(shortPoints(-usage.charge.deltaMillicredits), style = RsType.body.copy(fontFeatureSettings = "tnum"), color = c.text)
+        }
+        AnimatedVisibility(open) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Note(listOfNotNull(timesText(usage), "最近一次 ${time(usage.lastAt)}").joinToString(" · "))
+                sourceText(usage.charge)?.let { Note("扣自$it") }
+                unfinishedText(usage)?.let { Note("未完成 $it") }
+                Text("复制反馈信息", style = RsType.caption, color = c.accent, modifier = Modifier.springClick(onCopy).padding(top = 3.dp, bottom = 4.dp, end = 12.dp))
+            }
+        }
+    }
 }
 
-private const val UNFINISHED = "含未完成的请求，已产生用量"
+@Composable
+private fun Note(text: String) = Text(text, style = RsType.caption, color = Rs.colors.textTertiary)
+
+@Composable
+private fun CreditRow(credit: LedgerCredit, products: List<Product>) {
+    val c = Rs.colors
+    val delta = credit.charge.deltaMillicredits
+    val tier = credit.tier?.takeIf { delta == 0L }
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(credit.title, style = RsType.body, color = c.text, modifier = Modifier.weight(1f).padding(end = 16.dp))
+        // 开通会员这一行本身不加点（每期到账另有一行），显示档位和期数
+        if (tier != null) Text(products.firstOrNull { it.tier == tier && it.periods == credit.periods }?.name ?: tier.wire, style = RsType.body, color = c.textSecondary)
+        else Text((if (delta > 0) "+" else if (delta < 0) "−" else "") + shortPoints(kotlin.math.abs(delta)),
+            style = RsType.body.copy(fontFeatureSettings = "tnum"), color = if (delta > 0) c.good else c.text)
+    }
+}
+
 private val RunTrigger.label get() = when (this) { RunTrigger.Auto -> "自动"; RunTrigger.Manual -> "手动"; RunTrigger.Redo -> "重做" }
-private val CreditSource.label get() = when (this) { CreditSource.Trial -> "体验"; CreditSource.Subscription -> "会员"; CreditSource.Pack -> "加量包" }
+private val CreditSource.label get() = when (this) { CreditSource.Trial -> "体验点"; CreditSource.Subscription -> "会员"; CreditSource.Pack -> "加量包" }
+
+private fun LedgerUsage.label(name: String = title) = if (category == LedgerCategory.Skill && name != "技能") "技能 · $name" else name
+
+/** 实时转写随录音一直在跑，数次数没有意义 */
+internal fun timesText(usage: LedgerUsage): String? = usage.times.entries.joinToString("，") { (trigger, n) ->
+    if (usage.category == LedgerCategory.Transcribe && trigger == RunTrigger.Auto) "录音时自动转写" else "${trigger.label} $n 次"
+}.ifEmpty { null }
 
 /** 一种来源只写名字；混着扣时写清各扣多少 */
 internal fun sourceText(charge: LedgerAmount): String? = when (charge.sources.size) {
     0 -> null
     1 -> charge.sources.keys.single().label
-    else -> charge.sources.entries.joinToString(" ＋ ") { (source, amount) -> "${source.label} ${exactPoints(kotlin.math.abs(amount))}" }
+    else -> charge.sources.entries.joinToString("，") { (source, amount) -> "${source.label} ${shortPoints(kotlin.math.abs(amount))}" }
 }
 
-/** 账本精度是千分之一点，原样显示，末尾的 0 不写。余额等概数用 [points]。 */
-internal fun exactPoints(milli: Long): String = java.math.BigDecimal.valueOf(milli, 3).stripTrailingZeros().toPlainString()
-internal fun signed(milli: Long) = (if (milli > 0) "+" else if (milli < 0) "−" else "") + exactPoints(kotlin.math.abs(milli))
+private fun unfinishedText(usage: LedgerUsage) = usage.unfinishedAt?.takeIf { usage.charge.unfinished > 0 }
+    ?.let { "${usage.charge.unfinished} 次，最近 ${time(it)}" }
+
+/** 给客服定位用：只有编号、日期、类别和时间。自定义技能名不写进去。 */
+internal fun ledgerFeedback(support: String?, date: String, usage: LedgerUsage) = listOfNotNull(
+    support?.let { "涛声支持编号 $it" }, "日期 $date", "功能 ${usage.label(if (usage.custom) "自定义技能" else usage.title)}",
+    "点数 ${shortPoints(-usage.charge.deltaMillicredits)}", "最近一次 ${time(usage.lastAt)}",
+    unfinishedText(usage)?.let { "未完成 $it" }).joinToString("\n")
+
+/** 服务端按北京时间分天，“今天”也按它算 */
+private val LEDGER_ZONE = ZoneId.of("Asia/Shanghai")
+private fun time(at: Long) = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
+internal fun dayLabel(day: LocalDate, today: LocalDate): Pair<String, String?> {
+    val date = (if (day.year == today.year) "" else "${day.year} 年 ") + "${day.monthValue} 月 ${day.dayOfMonth} 日"
+    return when (day) { today -> "今天" to date; today.minusDays(1) -> "昨天" to date
+        else -> date to "周" + "一二三四五六日"[day.dayOfWeek.value - 1] }
+}
+
+/** 给用户看的点数一律一位小数，上下对齐；扣了但不到 0.1 的如实说，不写成 0 */
+internal fun shortPoints(milli: Long) = if (milli in 1..99) "不到 0.1" else java.math.BigDecimal.valueOf(milli, 3).setScale(1, java.math.RoundingMode.HALF_UP).toPlainString()

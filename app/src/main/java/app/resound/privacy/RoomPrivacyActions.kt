@@ -138,7 +138,14 @@ class RoomPrivacyActions(
             val result = recordingPrivacy(selected.map { it.id }) { db.writeTransaction {
                 onStage(EventDeletionPhase.Records)
                 val segments = selected
-                val explicitRanges = explicitEvents.mapNotNull { id -> db.memory().event(id)?.let { id to (it.startAt to it.endAt) } }.toMap()
+                // 导入的文件和那段时间手机上发生的事无关（时间还可能是估的），删它不连带清手机的标记、屏幕和外放记录。
+                // 来源要在删段之前取；按时间范围删除时 [screenRange] 仍全部清掉。
+                val files = segments.map { it.id }.distinct().chunked(400).flatMap { db.memory().segmentOrigins(it) }
+                    .filter { it.originId != null }.mapTo(hashSetOf()) { it.id }
+                val fileEvents = if (files.isEmpty()) emptySet() else explicitEvents.filterTo(hashSetOf()) { id ->
+                    dao.eventSegments(id).let { own -> own.isNotEmpty() && own.all { it.id in files } }
+                }
+                val explicitRanges = (explicitEvents - fileEvents).mapNotNull { id -> db.memory().event(id)?.let { id to (it.startAt to it.endAt) } }.toMap()
                 for (path in extraFiles.distinct()) dao.queueCleanup(PrivacyFileCleanup(path))
                 val events = mutableSetOf<Long>()
                 events += explicitEvents
@@ -177,7 +184,7 @@ class RoomPrivacyActions(
                 if (!keepEvents) db.memory().repairMergedItems()
                 // 按指定范围或逐段时间删除；不把不相邻录音之间的记录一起删除。
                 val ranges = screenRange?.let { listOf(it) }
-                    ?: segments.map { it.startAt to it.endAt }.distinct()
+                    ?: segments.filter { it.id !in files }.map { it.startAt to it.endAt }.distinct()
                 for ((from, until) in (ranges + explicitRanges.values).distinct()) {
                     // 夜里记录（睡眠时间、鼾声、咳嗽）不随时间线删除；只有“全部清除”才清夜里。
                     // 梦话的原话来自被删的录音，提交后按录音是否还在刷新（见下方 nightSpeech）。

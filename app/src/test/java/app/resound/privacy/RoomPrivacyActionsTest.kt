@@ -101,6 +101,28 @@ class RoomPrivacyActionsTest {
         assertEquals(ForgetResult(1, 1, 1, 2), privacy.deleteRecent(10))
         assertEquals(0, count("memory_events")); assertEquals(0, count("memory_items"))
     }
+    /** 导入文件与手机同一时段：删导入不动手机的标记和屏幕记录；设备同步的录音算手机录音，照常清；按时间范围删除照常全清 */
+    @Test fun deletingImportedFileKeepsPhoneMarksAndScreenTime() = runBlocking {
+        suspend fun record(name: String, device: Boolean) = db.imports().insert(app.resound.importer.ImportRecordRow(pendingId = name,
+            fileName = name, kind = "Normal", startAt = 100_000, endAt = 101_000, byChannel = false, ingestComplete = true, deviceRecording = device))
+        suspend fun phone() {
+            db.marks().insert(app.resound.marks.MarkRow(at = 100_500, beforeMillis = 0, afterMillis = 0, label = null, source = "test", createdAt = now))
+            db.screenTime().insertEvents(listOf(ScreenEventRow(at = 100_500, pkg = "test", cls = "", type = 1)))
+        }
+        suspend fun left() = db.marks().overlapping(0, now).size to db.screenTime().events(0, now).size
+        val file = record("file", false); val device = record("device", true)
+        for (id in 1L..3L) { segment(id, 100_000); db.transcribe().update(db.transcribe().segment(id).copy(importRecordId = if (id == 3L) device else file)) }
+        db.memory().insertEvent(eventRow(1).copy(startAt = 100_000, endAt = 101_000)); line(1, 1, 1)
+        phone()
+        assertEquals(1, privacy.forgetEvent(1).events)
+        assertEquals(1, privacy.forgetSegment(2).segments)
+        assertEquals(1 to 1, left())
+        assertNull(db.screenTime().state(SCREEN_SOURCE)?.floor)
+        assertEquals(1, privacy.forgetSegment(3).segments)
+        assertEquals(0 to 0, left())
+        phone(); privacy.deleteRange(0, now)
+        assertEquals(0 to 0, left())
+    }
     @Test fun sequentialBatchDeletionWorksBeyondFiveEvents() = runBlocking {
         for (id in 1L..20L) {
             event(id); segment(id, now - id); line(id, id, id)

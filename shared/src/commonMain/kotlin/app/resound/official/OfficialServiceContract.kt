@@ -150,7 +150,16 @@ data class Storefront(
     val redeemLabel: String? = null,
     /** 商品下面的用量说明（“分钟数按实际使用估算……”）；旧服务端没有 */
     val usageNote: String? = null,
+    /** 1 点约能整理几分钟说话，可以是小数；旧服务端没有时用 [Catalog.minutesPerCredit] */
+    val digestMinutesPerCredit: Double? = null,
+    /** 余额下面那句，含 {minutes}；没有时用 App 自带的 */
+    val balanceLine: String? = null,
+    /** 官方服务页的规则；没有时用 App 自带的 */
+    val rules: List<String> = emptyList(),
 )
+
+/** 按这个用户自己最近的用量估算 1 点能整理几分钟；[line] 是对应的说明，含 {minutes} */
+data class UsageEstimate(val minutesPerCredit: Double, val line: String?)
 
 data class StoreDisplay(
     val showPrices: Boolean = true, val showBadges: Boolean = true,
@@ -219,13 +228,18 @@ data class Notice(
 
 /** 首页要显示的官方公告：已生效、未结束、受众对得上、没被关掉 */
 fun visibleNotices(notices: List<Notice>, now: Long, wallet: Wallet?, dismissed: Set<String>): List<Notice> = notices.filter { n ->
-    (n.effectiveAt == null || n.effectiveAt <= now) && (n.endsAt == null || now < n.endsAt) && n.id !in dismissed &&
-        when (n.audience) {
-            "paid" -> wallet != null && (wallet.paidMillicredits > 0 || wallet.hasRecoveryCode)
-            "trial" -> wallet != null && wallet.trialClaimed && wallet.paidMillicredits == 0L && !wallet.hasRecoveryCode
-            else -> true
-        }
+    (n.effectiveAt == null || n.effectiveAt <= now) && n.id !in dismissed && n.openTo(now, wallet)
 }
+
+private fun Notice.openTo(now: Long, wallet: Wallet?) = (endsAt == null || now < endsAt) && when (audience) {
+    "paid" -> wallet != null && (wallet.paidMillicredits > 0 || wallet.hasRecoveryCode)
+    "trial" -> wallet != null && wallet.trialClaimed && wallet.paidMillicredits == 0L && !wallet.hasRecoveryCode
+    else -> true
+}
+
+/** 官方服务页的公告：首页关掉的、提前通知还没生效的都能看到；新的在前，没写时间的排最后 */
+fun noticeHistory(notices: List<Notice>, now: Long, wallet: Wallet?): List<Notice> =
+    notices.filter { it.openTo(now, wallet) }.sortedByDescending { it.effectiveAt ?: 0 }
 
 /** 处理方名单（/v1/processors，与 iOS i64 同格式）。 */
 data class Processors(val revision: String, val items: List<Processor>, val trainingUse: String)
@@ -342,6 +356,8 @@ interface OfficialService {
 
     suspend fun ledger(beforeId: String?, limit: Int): List<LedgerEntry>
     suspend fun dailyUsage(days: Int): List<DailyUsage>
+    /** 按自己最近的用量估算；用得太少、旧服务端或取不到时为 null */
+    suspend fun usageEstimate(): UsageEstimate? = null
 
     suspend fun redeem(code: String): Wallet
     /** 取服务端图片资源（如公众号二维码）；只接受 /v1/assets/<id> */

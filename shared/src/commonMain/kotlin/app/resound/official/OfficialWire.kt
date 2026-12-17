@@ -44,8 +44,16 @@ internal fun parseStorefront(s: JsonObject): Storefront {
         (s["periodLabels"] as? JsonObject).orEmpty().mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v.jsonPrimitive.content } }.toMap(),
         s["monthlyEquivalent"]?.jsonPrimitive?.booleanOrNull ?: false, t(r, "periodLowText"), t(r, "expiringSoonText"),
         parseDisplay(s["display"] as? JsonObject), parseCommunity(s["community"] as? JsonObject),
-        s.optional("redeemLabel")?.takeIf { it.isNotBlank() }, s.optional("usageNote")?.takeIf { it.isNotBlank() })
+        s.optional("redeemLabel")?.takeIf { it.isNotBlank() }, s.optional("usageNote")?.takeIf { it.isNotBlank() },
+        (s["digestMinutesPerCredit"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it > 0 }, minutesLine(s, "balanceLine"),
+        (s["rules"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) })
 }
+
+/** 没有 {minutes} 的句子填不进数字，当作没配 */
+private fun minutesLine(o: JsonObject, key: String) = o.optional(key)?.takeIf { "{minutes}" in it }
+
+internal fun parseEstimate(o: JsonObject) = (o["minutesPerCredit"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it > 0 }
+    ?.let { UsageEstimate(it, minutesLine(o, "line")) }
 
 private fun parseDisplay(d: JsonObject?): StoreDisplay {
     if (d == null) return StoreDisplay()

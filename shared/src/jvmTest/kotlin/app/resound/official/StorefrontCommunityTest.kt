@@ -47,4 +47,22 @@ class StorefrontCommunityTest {
         assertEquals("分钟数按实际使用估算", store(""","usageNote":"分钟数按实际使用估算"""").usageNote)
         assertNull(store(""","usageNote":"  """").usageNote)
     }
+
+    @Test fun rulesAndBalanceLineAreOptional() {
+        val old = store("")
+        assertEquals(emptyList<String>(), old.rules); assertNull(old.balanceLine); assertNull(old.digestMinutesPerCredit)
+        val s = store(""","rules":["第一条"," ","第二条"],"digestMinutesPerCredit":2.5,"balanceLine":"约够 {minutes} 分钟"""")
+        assertEquals(listOf("第一条", "第二条"), s.rules)
+        assertEquals(2.5, s.digestMinutesPerCredit!!, 0.0)
+        assertEquals("约够 {minutes} 分钟", s.balanceLine)
+        // 写漏占位符、下发 null 都退回 App 自带的
+        val bad = store(""","rules":null,"digestMinutesPerCredit":null,"balanceLine":"约够很久"""")
+        assertEquals(emptyList<String>(), bad.rules); assertNull(bad.balanceLine); assertNull(bad.digestMinutesPerCredit)
+    }
+
+    @Test fun estimateNeedsEnoughUsage() {
+        fun parse(s: String) = parseEstimate(Json.parseToJsonElement(s).jsonObject)
+        assertNull(parse("""{"minutesPerCredit":null,"line":"约够 {minutes} 分钟"}"""))
+        assertEquals(UsageEstimate(3.5, null), parse("""{"minutesPerCredit":3.5,"line":null}"""))
+    }
 }

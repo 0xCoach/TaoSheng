@@ -162,6 +162,9 @@ class OfficialClient(
     override suspend fun dailyUsage(days: Int) = call("usage/daily?days=$days") { json, _ ->
         parseUsage(if (json is JsonArray) json.map { it.jsonObject } else json.jsonObject.rows("days"))
     }
+    override suspend fun usageEstimate(): UsageEstimate? = try {
+        call("usage/estimate") { json, _ -> parseEstimate(json.jsonObject) }
+    } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
     override suspend fun asset(path: String): ByteArray {
         if (!ASSET_PATH.matches(path)) throw OfficialException(OfficialError.FeatureDisabled)
         val config = resolveConfig()

@@ -14,7 +14,8 @@ import org.json.JSONObject
 import java.io.File
 import java.time.LocalDate
 
-internal data class RedoSelection(val ranges: List<RedoRange>, val events: List<MemoryEventEntity>, val segments: List<SegmentWithLines>)
+internal data class RedoSelection(val ranges: List<RedoRange>, val events: List<MemoryEventEntity>, val segments: List<SegmentWithLines>,
+    val windows: Map<Long?, List<RedoRange>> = emptyMap())
 internal data class RedoDigest(val events: List<Pair<MemoryEventEntity, List<Long>>>, val items: (List<Long>) -> List<MemoryItemEntity>)
 
 /** 合并的取料结果：严格按事件 id 取原话，不按时间范围捞。 */
@@ -36,26 +37,41 @@ internal class RedoEngine(
 ) {
     private val dao = db.redoData()
     private val snapshots = RedoSnapshot(db)
+    private suspend fun sources(events: List<MemoryEventEntity>) = events.map { it.id }.chunked(400)
+        .flatMap { db.topics().eventSources(it) }.groupBy({ it.eventId }, { it.importRecordId })
+
     suspend fun select(request: RedoRequest): RedoSelection {
+        if (request.scope == RedoScope.TranscribeOnly) {
+            val explicit = db.transcribe().exportSegments(request.segmentIds.distinct())
+            return RedoSelection(mergedRanges(explicit.map { RedoRange(it.segment.startAt, it.segment.endAt) }), emptyList(), explicit)
+        }
         val chosen = request.eventIds.distinct().mapNotNull { db.memory().event(it) }
-        val explicit = db.transcribe().exportSegments(request.segmentIds.distinct())
-        val picked = mergedRanges(if (request.scope == RedoScope.TranscribeOnly) explicit.map { RedoRange(it.segment.startAt, it.segment.endAt) }
-            else chosen.map { RedoRange(it.startAt, it.endAt) })
-        val ranges = if (request.scope == RedoScope.TranscribeOnly) picked else joinNearby(picked, chosen.map { it.id }.toSet())
-        val events = if (request.scope == RedoScope.TranscribeOnly) emptyList() else ranges.flatMap { dao.events(it.start, it.end) }.distinctBy { it.id }
-        val segments = if (request.scope == RedoScope.TranscribeOnly) explicit else db.transcribe().exportSegments(ranges.flatMap { dao.segments(it.start, it.end) }.map { it.id }.distinct())
-        return RedoSelection(ranges, events, segments)
+        val origins = sources(chosen)
+        val windows = chosen.flatMap { e -> origins[e.id].orEmpty().map { it to e } }
+            .groupBy({ it.first }, { it.second }).mapValues { (origin, selected) ->
+                joinNearby(mergedRanges(selected.map { RedoRange(it.startAt, it.endAt) }), selected.map { it.id }.toSet(), origin)
+            }
+        val ranges = windows.values.flatten()
+        val nearby = ranges.flatMap { dao.events(it.start, it.end) }.distinctBy { it.id }
+        val byEvent = sources(nearby)
+        val events = nearby.filter { e -> byEvent[e.id]?.all { source ->
+            windows[source].orEmpty().any { it.overlaps(e.startAt, e.endAt) }
+        } == true }
+        val segments = windows.flatMap { (origin, spans) ->
+            spans.flatMap { dao.segments(it.start, it.end) }.filter { it.importRecordId == origin }
+        }
+        return RedoSelection(ranges, events, db.transcribe().exportSegments(segments.map { it.id }.distinct()), windows)
     }
     /**
      * 选中的相邻事件挨得近（间隔不超过停顿时长）、中间也没有没选的事件，就连成一段，
      * 这样一起重新整理，碎事件才能合并；否则每个事件各整理各的，碎的还是碎的。
      */
-    private suspend fun joinNearby(ranges: List<RedoRange>, selected: Set<Long>): List<RedoRange> {
+    private suspend fun joinNearby(ranges: List<RedoRange>, selected: Set<Long>, origin: Long?): List<RedoRange> {
         val gap = pauseMillis()
         val out = mutableListOf<RedoRange>()
         for (r in ranges) {
             val last = out.lastOrNull()
-            if (last != null && r.start - last.end <= gap && dao.events(last.end, r.start).all { it.id in selected })
+            if (last != null && r.start - last.end <= gap && sources(dao.events(last.end, r.start)).none { (id, ids) -> origin in ids && id !in selected })
                 out[out.lastIndex] = last.copy(end = maxOf(last.end, r.end))
             else out += r
         }
@@ -113,11 +129,28 @@ internal class RedoEngine(
             s.events.count { it.editedAt != null }, asr.etaMillis?.let { it + if (request.scope == RedoScope.TranscribeOnly) 0 else 15_000L * s.ranges.size },
             if (request.scope == RedoScope.TranscribeOnly) asr.costYuan else null, editedLines = editedLines)
     }
-    private fun selectors(s: RedoSelection, scope: RedoScope): Map<String, String> = linkedMapOf<String, String>().apply {
+    // 技能卡按引用的原话跟随重做。混合引用保留原卡，无引用的旧卡沿用手机规则。
+    private suspend fun cardsFor(windows: Map<Long?, List<RedoRange>>): Map<Long?, List<SkillCardRow>> {
+        if (windows.isEmpty()) return emptyMap()
+        val ranges = windows.values.flatten()
+        val refs = dao.cards().filter { card -> ranges.any { it.overlaps(card.at, card.endAt ?: card.at + 1) } }
+            .associateWith { card -> JSONArray(card.evidenceJson).let { a -> List(a.length()) { a.optLong(it) } } }
+        val lines = refs.values.flatten().distinct().chunked(400).flatMap { db.memory().refreshLines(it) }
+        val origins = db.memory().originsOf(lines)
+        val byLine = lines.associate { it.id to origins[it.segmentId] }
+        return refs.mapNotNull { (card, ids) ->
+            val sources = ids.map { byLine[it] }.distinct()
+            if (sources.size > 1) return@mapNotNull null
+            val origin = sources.singleOrNull()
+            if (windows[origin].orEmpty().any { it.overlaps(card.at, card.endAt ?: card.at + 1) }) origin to card else null
+        }.groupBy({ it.first }, { it.second })
+    }
+
+    private fun selectors(s: RedoSelection, scope: RedoScope, cards: List<SkillCardRow>): Map<String, String> = linkedMapOf<String, String>().apply {
         if (scope != RedoScope.TranscribeOnly) {
             put("memory_events", "id IN (${s.events.map { it.id }.sqlIds()})")
             put("memory_items", "eventId IN (${s.events.map { it.id }.sqlIds()})")
-            put("skill_cards", cardWhere(s.ranges))
+            put("skill_cards", "id IN (${cards.map { it.id }.sqlIds()})")
         }
         val refs = "SELECT id FROM transcript_lines WHERE segmentId IN (${s.segments.map { it.segment.id }.sqlIds()})"
         put("memory_items", "eventId IN (${s.events.map { it.id }.sqlIds()}) OR lineId IN ($refs) OR doneHintLineId IN ($refs)")
@@ -125,19 +158,16 @@ internal class RedoEngine(
         if (scope.transcribes) put("segments", "id IN (${s.segments.map { it.segment.id }.sqlIds()})")
     }
 
-    private fun mergeSelectors(selection: MergeSelection, span: RedoRange): Map<String, String> {
+    private fun mergeSelectors(selection: MergeSelection, cards: List<SkillCardRow>): Map<String, String> {
         val chosenIds = selection.events.map { it.id }.sqlIds()
         val linkedLines = selection.lines.map { it.id }.sqlIds()
         return linkedMapOf(
             "memory_events" to "id IN ($chosenIds)",
             "memory_items" to "eventId IN ($chosenIds)",
             "transcript_lines" to "id IN ($linkedLines)",
-            "skill_cards" to cardWhere(listOf(span)),
+            "skill_cards" to "id IN (${cards.map { it.id }.sqlIds()})",
         )
     }
-
-    private fun cardWhere(ranges: List<RedoRange>) = if (ranges.isEmpty()) "0" else
-        "deletedAt IS NULL AND (" + ranges.joinToString(" OR ") { "(at < ${it.end} AND COALESCE(endAt, at + 1) > ${it.start})" } + ")"
 
     suspend fun run(id: String, request: RedoRequest, checkpoint: () -> Unit, progress: suspend (String, Float) -> Unit) {
         if (request.scope == RedoScope.Merge) { runMerge(id, request, checkpoint, progress); return }
@@ -145,7 +175,9 @@ internal class RedoEngine(
         if (snapshot?.applied == true) return // 已提交但未发布终态时被杀，不重复收费/替换。
         val s = select(request)
         require(s.ranges.isNotEmpty()) { "所选记录已不存在" }
-        val selectors = selectors(s, request.scope)
+        val groupedCards = cardsFor(s.windows)
+        val cards = groupedCards.values.flatten()
+        val selectors = selectors(s, request.scope, cards)
         if (snapshot == null) {
             db.writeTransaction {
                 checkpoint()
@@ -219,11 +251,17 @@ internal class RedoEngine(
             db.writeTransaction { checkpoint(); saveAfter(true) }; return
         }
         progress("重新整理", .7f)
-        val lines = (db.transcribe().exportSegments(s.segments.map { it.segment.id }).flatMap { it.lines } + dao.eventLines(s.events.map { it.id }))
-            .distinctBy { it.id }.filter { l -> s.ranges.any { it.overlaps(l.startAt, l.endAt) } }.sortedBy { it.startAt }
-        require(lines.isNotEmpty()) { "这些时间段没有可整理的原话" }
+        val selectedIds = s.events.map { it.id }.toSet()
+        val candidates = (db.transcribe().exportSegments(s.segments.map { it.segment.id }).flatMap { it.lines } + dao.eventLines(selectedIds.toList()))
+            .distinctBy { it.id }.filter { it.eventId == null || it.eventId in selectedIds }.sortedBy { it.startAt }
+        val origins = db.memory().originsOf(candidates)
         val seenLines = mutableSetOf<Long>()
-        val batches = s.ranges.flatMap { range -> DigestRunner.batches(lines.filter { range.overlaps(it.startAt, it.endAt) && seenLines.add(it.id) }) }
+        val batches = s.windows.flatMap { (origin, spans) ->
+            val own = candidates.filter { it.segmentId in origins && origins[it.segmentId] == origin }
+            spans.flatMap { range -> DigestRunner.batches(own.filter { range.overlaps(it.startAt, it.endAt) && seenLines.add(it.id) }) }
+        }
+        val lines = batches.flatten()
+        require(lines.isNotEmpty()) { "这些时间段没有可整理的原话" }
         suspend fun digestWithRetry(batch: List<TranscriptLineEntity>): List<RedoDigest> {
             checkpoint(); currentCoroutineContext().ensureActive()
             return try {
@@ -242,11 +280,18 @@ internal class RedoEngine(
             digestWithRetry(batch)
         }
         var events = parts.flatMap { it.events }
-        val starred = s.events.filter { it.starred }.mapNotNull { old -> events.indices.maxByOrNull { i -> overlap(old.startAt, old.endAt, events[i].first.startAt, events[i].first.endAt) }
+        val oldOrigins = sources(s.events)
+        val lineOrigins = lines.associate { it.id to origins[it.segmentId] }
+        val eventOrigins = events.map { (_, ids) -> lineOrigins[ids.firstOrNull()] }
+        val starred = s.events.filter { it.starred }.mapNotNull { old ->
+            events.indices.filter { eventOrigins[it] in oldOrigins[old.id].orEmpty() }
+                .maxByOrNull { i -> overlap(old.startAt, old.endAt, events[i].first.startAt, events[i].first.endAt) }
             ?.takeIf { i -> overlap(old.startAt, old.endAt, events[i].first.startAt, events[i].first.endAt) > 0 } }.toSet()
         events = events.mapIndexed { i, pair -> pair.first.copy(starred = i in starred, starredAt = if (i in starred) now() else null) to pair.second }
-        val cards = dao.cards().filter { c -> s.ranges.any { it.overlaps(c.at, c.endAt ?: c.at + 1) } }
-        val newCards = regenerate(cards.filterNot { it.manual }, events, lines)
+        val newCards = groupedCards.flatMap { (origin, group) ->
+            regenerate(group.filterNot { it.manual }, events.filterIndexed { i, _ -> eventOrigins[i] == origin },
+                lines.filter { lineOrigins[it.id] == origin })
+        }
         checkpoint(); currentCoroutineContext().ensureActive()
         commitReplace(
             payload = payload, snapshotRow = snapshot!!, trackedSelectors = trackedSelectors, originalItems = originalItems,
@@ -254,6 +299,7 @@ internal class RedoEngine(
                 var offset = 0
                 parts.flatMap { part -> part.items(ids.subList(offset, offset + part.events.size)).also { offset += part.events.size } }
             },
+            sameSource = { old, index -> eventOrigins[index] in oldOrigins[old].orEmpty() },
             participatingLines = lines, cards = cards, newCards = newCards, checkpoint = checkpoint,
         )
     }
@@ -268,11 +314,14 @@ internal class RedoEngine(
         require(events.size >= 2) { "至少选两件事才能合并" }
         require(maxGap(events) < MERGE_MAX_GAP_MS) { "选中的事相隔太久，只能合并前后挨着的事" }
         require(lines.isNotEmpty()) { "这些事没有可合并的原话" }
+        require(db.memory().singleOrigin(lines)) { "只能合并同一来源的事件" }
 
         val first = minOf(events.first().startAt, lines.first().startAt)
         val last = maxOf(events.maxOf { it.endAt }, lines.maxOf { it.endAt })
         val span = RedoRange(first, last)
-        val affected = mergeSelectors(selection, span)
+        val origin = db.transcribe().segment(lines.first().segmentId).importRecordId
+        val cards = cardsFor(mapOf(origin to listOf(span)))[origin].orEmpty()
+        val affected = mergeSelectors(selection, cards)
         val snapshot = saved ?: db.writeTransaction {
             checkpoint()
             val contents = snapshots.capture(affected)
@@ -299,8 +348,7 @@ internal class RedoEngine(
             starred = inheritedStar,
             starredAt = if (inheritedStar) now() else null,
         ) to merged.second)
-        val cards = dao.cards().filter { card -> span.overlaps(card.at, card.endAt ?: card.at + 1) }
-        val contextSegments = dao.segments(span.start, span.end).map { it.id }
+        val contextSegments = dao.segments(span.start, span.end).filter { it.importRecordId == origin }.map { it.id }
         val context = db.transcribe().exportSegments(contextSegments).asSequence()
             .flatMap { it.lines.asSequence() }.distinctBy { it.id }.sortedBy { it.startAt }.toList()
         val candidateCards = regenerate(cards.filterNot { it.manual }, replacements, context)
@@ -330,6 +378,7 @@ internal class RedoEngine(
         cards: List<SkillCardRow>,
         newCards: List<SkillCardRow>,
         checkpoint: () -> Unit,
+        sameSource: (Long, Int) -> Boolean = { _, _ -> true },
         /** 合并：旧事件的提取项全部原样保留、改挂到新事件，不重新生成 */
         keepAllItems: Boolean = false,
     ) {
@@ -348,10 +397,10 @@ internal class RedoEngine(
             db.writeSql("DELETE FROM memory_events WHERE id IN (${oldIds.sqlIds()})")
             val previousByLine = participatingLines.associate { it.id to it.eventId }
             val corrections = mutableMapOf<Long, Map<String, String>>()
-            val ids = newEvents.map { (event, refs) ->
+            val ids = newEvents.mapIndexed { index, (event, refs) ->
                 val sources = refs.mapNotNull { previousByLine[it] }.toSet()
-                val previous = oldEvents.filter { it.id in sources || sources.isEmpty() &&
-                    overlap(it.startAt, it.endAt, event.startAt, event.endAt) > 0 }
+                val previous = oldEvents.filter { sameSource(it.id, index) && (it.id in sources || sources.isEmpty() &&
+                    overlap(it.startAt, it.endAt, event.startAt, event.endAt) > 0) }
                 val updated = event.withPeopleEdits(previous)
                 db.memory().insertEvent(updated).also { id ->
                     if (updated.peopleEditsJson != null) corrections[id] = updated.nameChanges()
@@ -361,7 +410,9 @@ internal class RedoEngine(
             val incoming = itemsFor(ids).map { it.correctWho(corrections[it.eventId]) }.filterNot { it.hasOtherTodoOwner() }
             // 沿用 saveDigest 的保护规则：同类别、同原话/同旧事件或相同文本不重复生成。
             val sourceEvents = participatingLines.associate { it.id to it.eventId }
+            val byId = ids.withIndex().associate { it.value to it.index }
             val kept = incoming.filterNot { fresh -> preserved.any { old ->
+                (byId[fresh.eventId]?.let { index -> old.eventId?.let { sameSource(it, index) } } != false) &&
                 (old.category == fresh.category || old.category in setOf("待办", "约定", "备忘") && fresh.category in setOf("待办", "约定", "备忘")) &&
                     (old.content.trim() == fresh.content.trim() || fresh.lineId != null && fresh.lineId == old.lineId ||
                         old.eventId != null && (sourceEvents[fresh.lineId] == old.eventId || fresh.lineId == null))
@@ -369,7 +420,8 @@ internal class RedoEngine(
             db.memory().insertItems(distinctDigestItems(kept))
             preserved.forEach { old ->
                 val event = oldEvents.find { it.id == old.eventId }
-                val target = event?.let { e -> newEvents.indices.maxByOrNull { i -> overlap(e.startAt, e.endAt, newEvents[i].first.startAt, newEvents[i].first.endAt) } }
+                val target = event?.let { e -> newEvents.indices.filter { sameSource(e.id, it) }
+                    .maxByOrNull { i -> overlap(e.startAt, e.endAt, newEvents[i].first.startAt, newEvents[i].first.endAt) } }
                 dao.item(old.copy(eventId = target?.let { ids[it] }))
             }
             db.memory().markDigested(participatingLines.map { it.id }, now())

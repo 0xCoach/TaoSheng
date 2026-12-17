@@ -70,6 +70,8 @@ data class MemoryItemEntity(
     @ColumnInfo(defaultValue = "0") val attributionUncertain: Boolean = false,
 )
 
+data class SegmentOrigin(val id: Long, val importRecordId: Long?)
+
 data class ItemRepeatCount(val id: Long, val repeats: Int)
 
 /** 节奏基准只用时间和事件统计字段，不能读取七天原话正文。 */
@@ -98,6 +100,9 @@ abstract class MemoryDao {
 
     @Query("UPDATE memory_events SET transcriptEditedAt = NULL WHERE id = :id AND transcriptEditedAt = :revision")
     abstract suspend fun dismissTranscriptEdit(id: Long, revision: Long)
+
+    @Query("SELECT * FROM memory_items WHERE eventId IN (:ids) AND deleted=0")
+    abstract suspend fun itemsForEvents(ids: List<Long>): List<MemoryItemEntity>
 
     @Update abstract suspend fun writeItem(row: MemoryItemEntity)
     @Query("SELECT * FROM memory_items WHERE mergedInto IN (:ids) AND deleted = 0")
@@ -152,12 +157,15 @@ abstract class MemoryDao {
     @Query("SELECT * FROM transcript_lines WHERE id IN (:ids) ORDER BY startAt, id")
     abstract suspend fun refreshLines(ids: List<Long>): List<TranscriptLineEntity>
 
+    @Query("SELECT id,importRecordId FROM segments WHERE id IN (:ids)")
+    abstract suspend fun segmentOrigins(ids: List<Long>): List<SegmentOrigin>
+
     /** 某时间范围内还没转写完的录音段数（会补进来的，整理要等它们） */
     @Query(
-        """SELECT COUNT(*) FROM segments WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='segments'), 1e25) AND endAt > :start AND startAt < :end
-           AND (status IN ('Pending', 'Running') OR (status = 'Failed' AND attempts < 5))""",
+        """SELECT COUNT(*) FROM segments INDEXED BY index_segments_startAt WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='segments'), 1e25) AND endAt > :start AND startAt < :end
+           AND importRecordId IS :source AND (status IN ('Pending', 'Running') OR (status = 'Failed' AND attempts < 5))""",
     )
-    abstract suspend fun unfinishedSegments(start: Long, end: Long): Int
+    abstract suspend fun unfinishedSegments(start: Long, end: Long, source: Long? = null): Int
 
     @Query("SELECT COUNT(*) FROM transcript_lines l CROSS JOIN segments s ON s.id = l.segmentId WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $OUTSIDE_TOPICS")
     abstract fun observeUndigestedCount(): Flow<Int>
@@ -184,7 +192,7 @@ abstract class MemoryDao {
     @Query("UPDATE transcript_lines SET digestedAt = :at WHERE id IN (:ids)")
     abstract suspend fun markDigested(ids: List<Long>, at: Long)
 
-    @Query("SELECT COUNT(*) FROM transcript_lines l WHERE l.id IN (:ids) AND NOT ($OUTSIDE_TOPICS)")
+    @Query("SELECT COUNT(*) FROM transcript_lines l CROSS JOIN segments s ON s.id=l.segmentId WHERE l.id IN (:ids) AND NOT ($OUTSIDE_TOPICS)")
     abstract suspend fun topicLineCount(ids: List<Long>): Int
 
     /** 一次整理的结果原子写入：事件、提取项、句子归属、整理标记 */

@@ -58,7 +58,7 @@ class TopicRulesRepository(
     private suspend fun currentGroup() = dao.byStates(listOf("Running","Paused")).firstOrNull()
         ?: throw TopicException("没有进行中的专题")
     private suspend fun checkConflict(start: Long, end: Long, except: Long? = null, repeat: Set<DayOfWeek> = emptySet()) {
-        requireTopic(!TopicPolicy.conflicts(start, end, repeat, dao.conflictWindow(start,end,repeat.isNotEmpty()).filter { it.row.id != except }, zone()), TopicPolicy.CONFLICT)
+        requireTopic(!TopicPolicy.conflicts(start, end, repeat, dao.conflictWindow(start,end,repeat.isNotEmpty()).filter { it.row.id != except && TopicSources.includes(it.row.sources, null) }, zone()), TopicPolicy.CONFLICT)
     }
     /** 卡 227：没起名字的已完成专题，带上合成那件事的标题，列表和搜索都能认出是哪一场。 */
     private suspend fun titled(g: TopicGroup): Topic {
@@ -88,7 +88,7 @@ class TopicRulesRepository(
             requireTopic(durationMinutes == null || durationMinutes in 15..240, "专题时长应为 15～240 分钟")
             requireTopic(dao.byStates(listOf("Running","Paused")).isEmpty(), "请先结束当前专题")
             val at = now()
-            val previous = dao.conflictWindow(at-TopicPolicy.LOOK_BACK,at,false).filter { it.row.status != "Cancelled" }.flatMap { it.spans }
+            val previous = dao.conflictWindow(at-TopicPolicy.LOOK_BACK,at,false).filter { it.row.status != "Cancelled" && TopicSources.includes(it.row.sources, null) }.flatMap { it.spans }
                 .mapNotNull { it.endAt }.filter { it <= at }.maxOrNull() ?: Long.MIN_VALUE
             val from = maxOf(at - TopicPolicy.LOOK_BACK, previous, dao.digestedUntil(at - TopicPolicy.LOOK_BACK, at) ?: Long.MIN_VALUE)
                 .coerceAtMost(at)
@@ -185,41 +185,43 @@ class TopicRulesRepository(
         dao.update(g.row.copy(status = "Cancelled", revision = g.row.revision + 1))
     } }
 
-    override suspend fun previewFromEvents(ids: List<Long>): TopicReplacePreview = dao.transaction { previewEvents(ids) }
-    private suspend fun previewEvents(ids: List<Long>): TopicReplacePreview {
+    override suspend fun previewFromEvents(ids: List<Long>): TopicReplacePreview = dao.transaction { previewEvents(ids).first }
+    private suspend fun previewEvents(ids: List<Long>): Pair<TopicReplacePreview, String> {
         requireTopic(ids.isNotEmpty(), "请先选择事件")
         val events = ids.distinct().map { dao.event(it) ?: throw TopicException("所选事件已不存在") }
         requireTopic(!dao.hasOwnedEvents(ids.toList()), "所选事件已经属于专题")
-        return preview(events.minOf { it.startAt }, events.maxOf { it.endAt })
+        val sources = dao.eventSources(ids)
+        return preview(events.minOf { it.startAt }, events.maxOf { it.endAt }, sources) to sources
     }
     override suspend fun previewFromRange(start: Long, end: Long) = dao.transaction { preview(start, end) }
-    private suspend fun preview(start: Long, end: Long): TopicReplacePreview {
+    private suspend fun preview(start: Long, end: Long, sources: String = TopicSources.PHONE): TopicReplacePreview {
         requireTopic(end > start && end <= now(), "请选择已经过去的有效时段")
         var from = start; var until = end
         var events: List<MemoryEventData>
         do {
-            events = dao.ordinaryEvents(from, until)
+            events = dao.ordinaryEvents(from, until, sources)
             val a = minOf(from, events.minOfOrNull { it.startAt } ?: from)
             val b = maxOf(until, events.maxOfOrNull { it.endAt } ?: until)
             val expanded = a != from || b != until
             from = a; until = b
         } while (expanded)
-        val conflict = TopicPolicy.conflicts(from, until, emptySet(), dao.conflictWindow(from,until,false), zone())
+        val conflict = TopicPolicy.conflicts(from, until, emptySet(), dao.conflictWindow(from,until,false)
+            .filter { TopicSources.intersect(sources, it.row.sources) }, zone())
         return TopicReplacePreview(from, until, events.map { TopicReplacedEvent(it.id, it.title, it.startAt, it.endAt, it.starred) },
             dao.eventItems(events.map { it.id }).count { !it.deleted && it.category in setOf("待办", "约定", "备忘") && TopicPolicy.changed(it) },
             events.count { it.starred }, conflict, if (conflict) TopicPolicy.CONFLICT else null)
     }
     override suspend fun createFromEvents(ids: List<Long>, kind: TopicKind, name: String?) = create(kind, name) { previewEvents(ids) }
-    override suspend fun createFromRange(start: Long, end: Long, kind: TopicKind, name: String?) = create(kind, name) { preview(start, end) }
-    private suspend fun create(kind: TopicKind, name: String?, preview: suspend () -> TopicReplacePreview): Result<Long> = result {
+    override suspend fun createFromRange(start: Long, end: Long, kind: TopicKind, name: String?) = create(kind, name) { preview(start, end) to TopicSources.PHONE }
+    private suspend fun create(kind: TopicKind, name: String?, preview: suspend () -> Pair<TopicReplacePreview, String>): Result<Long> = result {
         val id = edit {
             // 确认后重新计算，不能用界面早先的预览作为写入依据。
-            val p = preview()
+            val (p, sources) = preview()
             requireTopic(!p.conflict, TopicPolicy.CONFLICT)
             val events = p.events.map { it.id }
             val retained = dao.eventItems(events).filter(TopicPolicy::changed).map { it.id }
             val id = dao.insert(TopicRow(kind = kind.name, name = name.clean(), status = "Ended", createdAt = now(),
-                retainedItemIds = JSONArray(retained).toString(), starred = p.starredEventCount > 0))
+                sources = sources, retainedItemIds = JSONArray(retained).toString(), starred = p.starredEventCount > 0))
             dao.span(TopicSpanRow(topicId = id, startAt = p.startAt, endAt = p.endAt))
             dao.attachItems(retained, null)
             dao.releaseEvents(events)
@@ -263,7 +265,7 @@ class TopicRulesRepository(
             // releaseGenerated 已释放原事件全部句子，未合成时也要解除被剪句子的整理标记。
             g.spans.forEach { span ->
                 val a = maxOf(start, span.startAt); val b = minOf(end, span.endAt ?: now())
-                if (a < b) dao.releaseRange(a, b)
+                if (a < b) dao.releaseRange(a, b, g.row.sources)
             }
             state == "Ended"
         }
@@ -275,7 +277,7 @@ class TopicRulesRepository(
             val row = releaseGenerated(g)
             dao.closeSpan(topicId, minOf(now(), g.deadline()))
             // 只释放实际时段；预约没有已归属原话。
-            if (g.row.status != "Scheduled") g.spans.forEach { dao.releaseRange(it.startAt, it.endAt ?: minOf(now(), g.deadline())) }
+            if (g.row.status != "Scheduled") g.spans.forEach { dao.releaseRange(it.startAt, it.endAt ?: minOf(now(), g.deadline()), g.row.sources) }
             dao.update(row.copy(status = "Cancelled", revision = row.revision + 1, error = null))
         }
     } }
@@ -285,7 +287,7 @@ class TopicRulesRepository(
             requireTopic(g.row.status !in setOf("Running", "Paused"), "专题还在进行，请先结束或取消")
             if (g.row.status != "Cancelled") {
                 releaseGenerated(g)
-                if (g.row.status != "Scheduled") g.spans.forEach { dao.releaseRange(it.startAt, it.endAt ?: minOf(now(), g.deadline())) }
+                if (g.row.status != "Scheduled") g.spans.forEach { dao.releaseRange(it.startAt, it.endAt ?: minOf(now(), g.deadline()), g.row.sources) }
             }
             dao.deleteTopic(topicId)
         }

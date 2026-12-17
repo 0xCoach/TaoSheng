@@ -3,7 +3,7 @@ package app.resound.importer
 import androidx.room.*
 
 @Entity(tableName = "import_fingerprints")
-data class ImportFingerprint(@PrimaryKey val fingerprint: String, val seenAt: Long)
+data class ImportFingerprint(@PrimaryKey val fingerprint: String, val seenAt: Long, val importRecordId: Long? = null)
 
 @Entity(tableName = "folder_observations", primaryKeys = ["folderId", "documentId"])
 data class FolderObservation(val folderId: String, val documentId: String, val size: Long,
@@ -13,6 +13,17 @@ data class FolderObservation(val folderId: String, val documentId: String, val s
 interface FolderImportDao {
     @Query("SELECT EXISTS(SELECT 1 FROM import_fingerprints WHERE fingerprint = :key)")
     suspend fun contains(key: String): Boolean
+    // 文件夹选“只收新的”时也会记下旧文件的指纹。手动分享不应将这些文件算作已导入。
+    @Query("""SELECT EXISTS(SELECT 1 FROM import_fingerprints f WHERE f.fingerprint=:key
+        AND (f.importRecordId IS NOT NULL OR NOT EXISTS (SELECT 1 FROM folder_observations o
+            WHERE o.ignored=1 AND o.fingerprint=f.fingerprint)))""")
+    suspend fun previouslyImported(key: String): Boolean
+    @Query("""SELECT COALESCE(
+        (SELECT r.id FROM import_fingerprints f JOIN import_records r ON r.id=f.importRecordId WHERE f.fingerprint=:key),
+        (SELECT r.id FROM folder_recordings f JOIN import_records r ON r.id=f.importRecordId WHERE f.fingerprint=:key LIMIT 1))""")
+    suspend fun existingRecord(key: String): Long?
+    @Query("UPDATE import_fingerprints SET importRecordId=:id WHERE fingerprint=:key")
+    suspend fun link(key: String, id: Long)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun remember(row: ImportFingerprint)
     @Query("SELECT * FROM folder_observations WHERE folderId = :id")
     suspend fun observations(id: String): List<FolderObservation>

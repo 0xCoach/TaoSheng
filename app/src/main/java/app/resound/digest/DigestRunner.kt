@@ -2,6 +2,7 @@ package app.resound.digest
 
 import app.resound.prompts.BuiltinPromptTemplates
 import app.resound.data.saveDigest
+import app.resound.importer.refreshImportDates
 import app.resound.digest.core.DigestOutcome
 import app.resound.diagnostics.FailureNotes
 import kotlinx.coroutines.NonCancellable
@@ -113,23 +114,31 @@ class DigestRunner(
             val activeIds = undigested.mapTo(hashSetOf()) { it.id }
             val staleSplits = prefs.all.filter { (key, first) -> key.startsWith("split-batch-v2:") && (first as? Long)?.let { kotlin.math.abs(it) } !in activeIds }
             if (staleSplits.isNotEmpty()) prefs.edit().also { editor -> staleSplits.keys.forEach(editor::remove) }.apply()
+            val origins = dao.originsOf(undigested)
+            // 改时间后仍挂在旧事件上的原话只重算日期，和新原话分别提交。
+            fun source(line: TranscriptLineEntity): Pair<Long?, Boolean> {
+                val origin = origins.getValue(line.segmentId)
+                return origin to (origin != null && line.eventId != null)
+            }
             val chunks = verifiedPendingChunks(preset)
-            val available = undigested.filterNot { it.id in held || it.id in restoring }
-            val retryLines = available.associateBy { it.id }.toMutableMap()
-            chunks.flatten().forEach { retryLines.remove(it.id) }
+            val available = undigested.filter { it.segmentId in origins && it.id !in held && it.id !in restoring }
+            val remaining = available.associateBy { it.id }.toMutableMap()
+            chunks.flatten().forEach { remaining.remove(it.id) }
             retries.forEach { ids ->
-                val batch = ids.mapNotNull(retryLines::remove)
-                if (batch.isNotEmpty()) chunks += batch
+                // 只拆已获本轮授权的重试，未决请求仍由原凭据保护。
+                chunks.addAll(ids.mapNotNull(remaining::remove).groupBy(::source).values)
             }
             var limitFailure: DigestBatchLimitException? = null
-            val deferred = try {
-                // 只有按间隔自动整理的可以攒；用户点的、按时间点的、回顾前的马上整理
-                appendReadyChunks(chunks, available, forceNow, preset,
-                    onIntervalDeferred.takeUnless { forceNow || manual || settings.timing.mode.value != DigestMode.Interval })
-            } catch (e: DigestBatchLimitException) {
-                limitFailure = e
-                false
+            var deferred = false
+            val mayWait = onIntervalDeferred != null && !forceNow && !manual && settings.timing.mode.value == DigestMode.Interval
+            for ((origin, lines) in remaining.values.groupBy(::source)) {
+                try {
+                    if (appendReadyChunks(chunks, lines, forceNow, preset, origin.first, mayWait)) deferred = true
+                } catch (e: DigestBatchLimitException) {
+                    limitFailure = e
+                }
             }
+            if (deferred && chunks.isEmpty()) onIntervalDeferred?.invoke()
             _progress.value = _progress.value.copy(total = chunks.sumOf { it.size }, batches = chunks.size)
             val key = lazy {
                 synchronized(settings.providers.guard) {
@@ -198,7 +207,7 @@ class DigestRunner(
         for (pending in dao.pendingDigests()) {
             val source = dao.refreshLines(pending.ids())
             // 保留短路顺序：来源不完整时不再查主题或核对模型。
-            if (source.size == pending.ids().size && dao.topicLineCount(pending.ids()) == 0 && matches(pending, source, preset))
+            if (source.size == pending.ids().size && dao.singleOrigin(source) && dao.topicLineCount(pending.ids()) == 0 && matches(pending, source, preset))
                 chunks += source
             else dao.removePendingDigest(pending.id)
         }
@@ -210,11 +219,15 @@ class DigestRunner(
         undigested: List<TranscriptLineEntity>,
         force: Boolean,
         preset: LlmPreset,
-        onIntervalDeferred: (() -> Unit)?,
+        origin: Long?,
+        mayWait: Boolean,
     ): Boolean {
-        val replayIds = chunks.flatten().map { it.id }.toSet()
-        val readySessions = sessions(undigested.filterNot { it.id in replayIds }, gapMillis()).map { session ->
-            if (closed(session, force)) session else settledPrefix(session)
+        val windows = windows(origin)
+        val gap = gapMillis()
+        val readySessions = sessions(undigested, gap).map { session ->
+            val snapshot = session.map { it.snapshot() }
+            if (windows.closed(snapshot, force, gap)) session
+            else session.take(windows.settledPrefixSize(snapshot, gap, settings.maxWaitMinutes.value * 60_000L))
         }
         val actual = settings.failover.expected(preset)
         val attempt = FeatureStrategy().resolve("digest", actual)
@@ -223,10 +236,7 @@ class DigestRunner(
             return false
         }
         // 每次请求都带同样一大段说明，零碎原话单独发最不划算：先攒着，到点再把相邻的小段合成一次发。
-        if (onIntervalDeferred != null && tooFew(readySessions.flatten())) {
-            onIntervalDeferred()
-            return true
-        }
+        if (mayWait && tooFew(readySessions.flatten())) return true
         val zone = ZoneId.systemDefault()
         val merged = DigestBatches.mergeSmall(readySessions, attempt.param("maxBatchLines", DigestBatches.OFFICIAL_MAX_LINES),
             attempt.param("maxBatchChars", DigestBatches.OFFICIAL_MAX_CHARS),
@@ -249,7 +259,8 @@ class DigestRunner(
             }
             _progress.value = _progress.value.copy(batch = index + 1, batchStartedAt = elapsed(), reasoningChars = 0, contentChars = 0)
             val refreshed = dao.refreshLines(chunk.map { it.id })
-            if (refreshed.size != chunk.size || refreshed.any { it.digestedAt != null }) continue
+            if (refreshed.size != chunk.size || refreshed.any { it.digestedAt != null } || !dao.singleOrigin(refreshed) ||
+                dao.topicLineCount(refreshed.map { it.id }) != 0) continue
             val error = try {
                 digest(refreshed, preset, key, onEvents)
             } catch (e: BatchInterrupted) {
@@ -334,9 +345,12 @@ class DigestRunner(
                 }
             }
             val indexed = lines
-            val unfinished = dao.unfinishedForDigest()
+            val imported = dao.segmentOrigins(listOf(lines.first().segmentId)).singleOrNull()?.importRecordId != null
+            val refreshing = imported && lines.all { it.eventId != null }
+            val oldEvents = if (refreshing) lines.mapNotNull { it.eventId }.toSet() else emptySet()
+            val unfinished = dao.unfinishedForDigest().filterNot { it.eventId in oldEvents }
             val candidates = unfinished.map { it.id }.toSet()
-            var thingBatch = thingExtraction?.prepare(indexed)
+            var thingBatch = if (refreshing) null else thingExtraction?.prepare(indexed)
             val thingTask = thingBatch?.let { FeatureStrategy() }
             var requireEvidence = false
             var digestAttempt: FeatureAttempt? = null
@@ -419,7 +433,8 @@ class DigestRunner(
                                     BuiltinPromptTemplates.render("digest.things_user_separator", "THINGS_DATA" to it)
                                 } ?: "") + input)
                             }
-                            val today = LocalDate.now()
+                            val today = if (imported) Instant.ofEpochMilli(lines.first().startAt)
+                                .atZone(ZoneId.systemDefault()).toLocalDate() else LocalDate.now()
                             val prompt = attempt.prompt(template, today.toString()) {
                                 app.resound.digest.core.DigestPrompt.withUserRules(it, settings.userRules.value)
                             }
@@ -484,7 +499,8 @@ class DigestRunner(
             stage = "写事件和待办"
             val at = now()
             val save: suspend () -> Unit = { dao.transaction {
-                dao.saveDigest(
+                if (refreshing) dao.refreshImportDates(lines, items, at)
+                else dao.saveDigest(
                     events = events.mapIndexed { eventIndex, e ->
                         MemoryEventEntity(
                             startAt = e.startAt, endAt = e.endAt, scene = if (items.none { it.eventIndex == eventIndex && it.category in setOf("待办", "约定") } && isMedia(e.startAt, e.endAt)) "媒体" else e.scene, title = e.title, summary = e.summary,
@@ -507,10 +523,10 @@ class DigestRunner(
                 dao.removePendingDigest(storedId)
                 stage = "写事件和待办"
             } }
-            if (thingExtraction != null) thingExtraction.commit(thingBatch, content, events, save) else save()
+            if (thingExtraction != null && !refreshing) thingExtraction.commit(thingBatch, content, events, save) else save()
             actualModels.remove(storedId)
             prefs.edit().remove("local-$batchId").remove("local-$storedId").apply()
-            if (events.isNotEmpty()) onEvents()
+            if (!refreshing && events.isNotEmpty()) onEvents()
             runCatching { app.resound.search.EmbeddingScheduler.enqueue(appContext) }
             clearFailures(lines.first().id)
             if (requested) settings.batchBudget.succeeded(usedPreset)
@@ -627,12 +643,14 @@ class DigestRunner(
 
     private fun gapMillis() = settings.pauseMinutes.value * 60_000L
 
-    private val windows = DigestWindows(RoomDigestWindowStore(dao), app.resound.platform.NowMillis(now))
-    internal suspend fun closed(session: List<TranscriptLineEntity>, force: Boolean): Boolean =
-        windows.closed(session.map { it.snapshot() }, force, gapMillis())
+    private fun windows(origin: Long?) =
+        DigestWindows(RoomDigestWindowStore(dao, origin), app.resound.platform.NowMillis(now))
 
-    internal suspend fun settledPrefix(session: List<TranscriptLineEntity>): List<TranscriptLineEntity> =
-        session.take(windows.settledPrefixSize(session.map { it.snapshot() }, gapMillis(), settings.maxWaitMinutes.value * 60_000L))
+    internal suspend fun closed(session: List<TranscriptLineEntity>, force: Boolean): Boolean {
+        val origins = dao.originsOf(session)
+        if (origins.values.distinct().size != 1 || session.any { it.segmentId !in origins }) return false
+        return windows(origins.values.first()).closed(session.map { it.snapshot() }, force, gapMillis())
+    }
 
     private fun failed(firstLineId: Long): Int {
         val n = prefs.getInt("fail-$firstLineId", 0) + 1
@@ -670,4 +688,12 @@ class DigestRunner(
         fun sessions(lines: List<TranscriptLineEntity>, gapMillis: Long = GAP_MS) = DigestBatches.sessions(lines, gapMillis, { it.startAt }, { it.endAt })
 
     }
+}
+
+internal suspend fun MemoryDao.originsOf(lines: List<TranscriptLineEntity>): Map<Long, Long?> =
+    lines.map { it.segmentId }.distinct().chunked(500).flatMap { segmentOrigins(it) }.associate { it.id to it.importRecordId }
+
+internal suspend fun MemoryDao.singleOrigin(lines: List<TranscriptLineEntity>): Boolean {
+    val origins = originsOf(lines)
+    return lines.all { it.segmentId in origins } && origins.values.distinct().size == 1
 }

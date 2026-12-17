@@ -79,6 +79,7 @@ class FolderImports117Test {
         folders.scan()
         val entry = requireNotNull(importer.next())
         assertEquals(ImportKind.Training, entry.kind); assertNull(entry.asr)
+        assertTrue(entry.record(now).startEstimated)
         assertEquals(original.modified, entry.startAt); assertTrue(importer.pending.value.isEmpty())
         assertEquals(listOf(1), notifications); assertEquals(1, folders.state.value.lastImported)
         assertEquals(now, folders.state.value.lastImportedAt)
@@ -110,10 +111,11 @@ class FolderImports117Test {
     }
 
     @Test fun oldFilesIncludingEmptyGrowingFileAreIgnoredButNewFileImports() = runBlocking {
-        source.file("old.wav"); source.file("empty.wav", ByteArray(0))
+        val old = source.file("old.wav"); source.file("empty.wav", ByteArray(0))
         folders.addFolder(tree, ImportKind.Normal, false)
         source.file("empty.wav", byteArrayOf(1, 2, 3))
         folders.scan(); assertNull(importer.next())
+        assertFalse(importer.receive(listOf(old.uri)).single().getOrThrow().alreadyImported)
         source.file("new.wav", ByteArray(100) { 7 })
         folders.scan(); folders.scan()
         assertEquals("new.wav", importer.next()!!.pending.info.displayName)

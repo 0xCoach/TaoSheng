@@ -21,11 +21,12 @@ internal class MemoryTopicStore160 : TopicStore {
  override suspend fun deleteTopic(id: Long) { spans.removeAll { it.topicId==id }; marks.removeAll { it.topicId==id }; rows.remove(id) }
  override suspend fun digestedUntil(start: Long,end: Long): Long?=null
  override suspend fun segmentIds(id: Long,now: Long)=emptyList<Long>()
- override suspend fun ordinaryEvents(start: Long,end: Long)=events.filter { it.startAt < end && it.endAt > start }
+ override suspend fun eventSources(ids: List<Long>) = app.resound.topic.TopicSources.PHONE
+ override suspend fun ordinaryEvents(start: Long,end: Long,sources: String)=events.filter { it.startAt < end && it.endAt > start }
  override suspend fun eventItems(ids: List<Long>)=emptyList<MemoryItemData>()
  override suspend fun attachItems(ids: List<Long>,eventId: Long?) {}
  override suspend fun releaseEvents(ids: List<Long>) {}
- override suspend fun releaseRange(start: Long,end: Long) {}
+ override suspend fun releaseRange(start: Long,end: Long,sources: String) {}
  override suspend fun deleteEvents(ids: List<Long>) {}
  override suspend fun deleteCard(id: Long) {}
  override suspend fun lastRecording(start: Long,end: Long): Long?=null

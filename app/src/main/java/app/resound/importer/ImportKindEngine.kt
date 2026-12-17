@@ -88,6 +88,10 @@ internal class ImportKindEngine(
         }
     }
 
+    suspend fun changeStart(id: Long, startAt: Long) = gate.withLock {
+        audioIdle { stable { db.moveImport(id, startAt) } }
+    }
+
     suspend fun change(id: Long, kind: ImportKind) = gate.withLock {
         audioIdle { stable {
             db.writeTransaction {

@@ -75,6 +75,7 @@ internal class TopicEngine(
             val active = app.resound.topic.core.TopicBlocks.active(g.row.status)
             var processor: app.resound.topic.core.TopicBlockProcessor? = null
             try {
+                val includesPhone = TopicSources.includes(g.row.sources, null)
                 val lines = dao.lines(g.row.id)
                 val checkpoint = checkpoints.read(g.row.id)
                 // 已完成专题：没有新原话就不动（新旧版都一样），不因升级、改字或认人自动重做整段。
@@ -98,7 +99,7 @@ internal class TopicEngine(
                     { java.time.Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).format(java.time.format.DateTimeFormatter.ofPattern("HH:mm")) })
                 var announced = false
                 val outcome = processor.run(g.snapshot(), lines.map { it.snapshot() }, segmentStates,
-                    { block -> block.ranges.any { recordingPending(it.startAt, it.endAt) } }, network,
+                    { block -> includesPhone && block.ranges.any { recordingPending(it.startAt, it.endAt) } }, network,
                     {
                         val latestRetained = dao.items((dao.get(g.row.id)?.row ?: g.row).retainedIds()).filterNot { it.deleted }
                         val latestUnfinished = (db.memory().unfinishedForDigest() + latestRetained.filter { it.status !in setOf("Done", "Ignored") }).distinctBy { it.id }
@@ -134,7 +135,7 @@ internal class TopicEngine(
                     val latest = dao.get(g.row.id) ?: return@writeTransaction false
                     if (latest.row.revision != revision || latest.row.status != "Summarizing") return@writeTransaction false
                     if (topicSource(latest, dao.lines(g.row.id)) != source || dao.segments(g.row.id, now()) != segments ||
-                        (currentCheckpoint?.skipWaiting != true && latest.spans.any { recordingPending(it.startAt, it.endAt ?: now()) })) {
+                        (includesPhone && currentCheckpoint?.skipWaiting != true && latest.spans.any { recordingPending(it.startAt, it.endAt ?: now()) })) {
                         dao.update(latest.row.copy(status = "Ended")); pending = true; return@writeTransaction false
                     }
                     val previousEvent = latest.row.eventId?.let { db.memory().event(it) }

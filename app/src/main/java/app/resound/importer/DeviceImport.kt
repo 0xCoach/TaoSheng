@@ -34,8 +34,11 @@ internal fun deviceImport(context: Context, db: CaptureDatabase, importer: Andro
                 delay(250)
             }
         }
-        if (slice.from == 0L && slice.to == file.durationMillis)
-            db.folderImports().remember(ImportFingerprint(audioFingerprint(source), System.currentTimeMillis()))
+        if (slice.from == 0L && slice.to == file.durationMillis) {
+            val fingerprint = audioFingerprint(source)
+            db.folderImports().remember(ImportFingerprint(fingerprint, System.currentTimeMillis()))
+            db.imports().byPending(id)?.let { db.folderImports().link(fingerprint, it.id) }
+        }
     }
 
 /** 所有封装格式复用系统解码；裸 PCM16 约定为 16kHz 单声道小端。 */

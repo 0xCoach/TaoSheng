@@ -39,7 +39,9 @@ internal object DayVolumeRows {
         "night_tags", "night_tag_links", "night_personal", "night_weeks", "night_notice")
     fun exported(table: String, column: String) = table != "segments" || column != "localAudio"
     fun inRowValues(table: String, column: String) = exported(table, column) &&
-        !(table == "import_records" && column == "importedAt") &&
+        !(table == "import_records" && column in setOf("importedAt", "startEstimated")) &&
+        !(table == "topics" && column == "sources") &&
+        !(table == "import_fingerprints" && column == "importRecordId") &&
         !(table == "memory_items" && column == "attributionUncertain") &&
         !(table == "memory_events" && column == "strategy")
     val zone: ZoneId = ZoneId.of("Asia/Shanghai")
@@ -124,6 +126,9 @@ internal object DayVolumeRows {
                         query("SELECT * FROM `$table`$predicate ORDER BY $order$limit", arguments) { c ->
                             val names = c.columnNames
                             val importedAt = if (table == "import_records") names.indexOf("importedAt") else -1
+                            val estimated = if (table == "import_records") names.indexOf("startEstimated") else -1
+                            val sources = if (table == "topics") names.indexOf("sources") else -1
+                            val recordId = if (table == "import_fingerprints") names.indexOf("importRecordId") else -1
                             val uncertain = if (table == "memory_items") names.indexOf("attributionUncertain") else -1
                             val strategy = if (table == "memory_events") names.indexOf("strategy") else -1
                             val indices = names.indices.filter { inRowValues(table, names[it]) }.sortedBy { names[it] }
@@ -170,6 +175,9 @@ internal object DayVolumeRows {
                                 writer.write("}")
                                 // 46 版按 values 插行，忽略行外元数据。旧记录继续逐字采用原有格式。
                                 if (importedAt >= 0 && !c.isNull(importedAt)) writer.write(",\"importedAt\":${c.getLong(importedAt)}")
+                                if (estimated >= 0 && c.getLong(estimated) != 0L) writer.write(",\"startEstimated\":1")
+                                if (sources >= 0) writer.write(",\"sources\":" + JSONObject.quote(c.getText(sources)))
+                                if (recordId >= 0 && !c.isNull(recordId)) writer.write(",\"importRecordId\":${c.getLong(recordId)}")
                                 if (uncertain >= 0 && c.getLong(uncertain) != 0L) writer.write(",\"attributionUncertain\":1")
                                 if (strategy >= 0 && !c.isNull(strategy)) writer.write(",\"strategy\":" + JSONObject.quote(c.getText(strategy)))
                                 writer.write("}\n")
@@ -191,6 +199,9 @@ internal object DayVolumeRows {
             require(table in if (state) global else dated.keys)
             val values = row.getJSONObject("values")
             if (table == "import_records" && !row.isNull("importedAt")) values.put("importedAt",row.getLong("importedAt"))
+            if (table == "import_records" && row.has("startEstimated")) values.put("startEstimated",row.getInt("startEstimated"))
+            if (table == "topics") values.put("sources",row.optString("sources", ""))
+            if (table == "import_fingerprints" && !row.isNull("importRecordId")) values.put("importRecordId",row.getLong("importRecordId"))
             if (table == "memory_items" && row.has("attributionUncertain")) values.put("attributionUncertain", row.getInt("attributionUncertain"))
             if (table == "memory_events" && !row.isNull("strategy")) values.put("strategy", row.getString("strategy"))
             if (originalTable == "llm_usage") values.put("purpose", "Other")
@@ -232,6 +243,7 @@ internal object DayVolumeRows {
                     db.immediateTransaction {
                         insert(this, state, true)
                         days.forEach { insert(this, it, false) }
+                        executeSql(app.resound.topic.TopicSources.KEEP_EXISTING)
                         executeSql(app.resound.marks.MarkSchema.BACKFILL)
                         executeSql(app.resound.marks.MarkSchema.CLEAN_EMPTY_SEQUENCE)
                         // 恢复收尾：覆盖指针以表内实际事件为准；状态卷比事件卷新时避免假覆盖。

@@ -43,6 +43,17 @@ class SegmentDigestRulesTest {
         assertEquals(1, SegmentDigestRules.untranscribed(day))
     }
 
+    @Test fun interleavedImportsKeepEveryLineAndIgnoreLongSilences() {
+        val day = listOf(s(1, 0, 1000), s(2, 500, 900).copy(importRecordId = 7, importName = "文件甲"),
+            s(3, 901, 2000).copy(importRecordId = 8), s(4, 2100, 3000),
+            s(5, 1_201_000, 1_202_000).copy(importRecordId = 7))
+        val spans = SegmentDigestRules.spans(day.reversed())
+        assertEquals(listOf(listOf(1L, 4L), listOf(2L, 5L), listOf(3L)), spans.map { it.map { s -> s.segmentId } })
+        val merged = spans.map(SegmentDigestRules::merged)
+        assertEquals("文件甲", merged[1].importName)
+        assertEquals(day.flatMap { it.lines }.sortedBy { it.id }, merged.flatMap { it.lines }.sortedBy { it.id })
+    }
+
     @Test fun heldPlaybackSegmentStaysAlone() {
         val day = listOf(s(1, 0, 1000), s(2, 2000, 3000, review = PlaybackDigestReview.AwaitingApproval), s(3, 4000, 5000))
         assertEquals(listOf(listOf(1L), listOf(2L), listOf(3L)), SegmentDigestRules.spans(day).map { sp -> sp.map { it.segmentId } })

@@ -51,6 +51,7 @@ class TranscribeRunner(
     private val afterSegment: suspend (SegmentEntity) -> Unit = {},
     private val recordSpeed: (TranscribeSource?, Long, Long) -> Unit = { _, _, _ -> },
     private val topicTraining: suspend (Long) -> Boolean = { false },
+    private val importTraining: suspend (Long, Long) -> Boolean = { _, _ -> false },
     private val doubaoFallback: () -> Boolean = { false },
     private val customFallbackCredential: () -> String? = { null },
     /** 本机模型是否可用；可用时云端服务出错改用本机转写。 */
@@ -145,7 +146,7 @@ class TranscribeRunner(
                         outcome = "SkippedEnv"
                         return RoundDecision.Continue
                     }
-                    val training = topicTraining(candidate.startAt)
+                    val training = candidate.importRecordId?.let { importTraining(candidate.startAt, it) } ?: topicTraining(candidate.startAt)
                     val distinguish = if (training) false else candidate.separateSpeakers ?: separateSpeakers(candidate.startAt)
                     if (training) dao.topicTraining(candidate.id)
                     dao.rememberSpeakers(candidate.id, distinguish)

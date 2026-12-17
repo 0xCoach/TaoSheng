@@ -54,13 +54,12 @@ class ImportWork(context: Context, params: WorkerParameters) : CoroutineWorker(c
                 var error: String? = null
                 try {
                     if (record == null) {
-                        val row = ImportRecordRow(importedAt = System.currentTimeMillis(), pendingId = recordKey, fileName = entry.recordName ?: entry.pending.info.displayName,
-                            kind = (entry.kind ?: ImportKind.Normal).name, startAt = entry.recordStart ?: requireNotNull(entry.startAt),
-                            endAt = entry.recordEnd ?: (requireNotNull(entry.startAt) + entry.pending.info.durationMillis), byChannel = false)
-                        app.database.imports().insert(row)
+                        app.database.imports().insert(entry.record(System.currentTimeMillis()))
                         record = requireNotNull(app.database.imports().byPending(recordKey))
                     }
-                    app.database.folderRecordings().attached(id, requireNotNull(record).id)
+                    val recordId = requireNotNull(record).id
+                    entry.fingerprint?.let { app.database.folderImports().link(it, recordId) }
+                    app.database.folderRecordings().attached(id, recordId)
                     if (importer.isCancelled(id)) throw ImportFailure("已取消导入")
                     setForeground(foreground(entry))
                     importer.update(id, 0, 0)

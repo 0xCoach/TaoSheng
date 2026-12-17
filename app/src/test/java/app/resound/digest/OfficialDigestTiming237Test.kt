@@ -169,6 +169,17 @@ class OfficialDigestTiming237Test {
         }
     }
 
+    @Test fun waitingImportDoesNotHoldPhoneOrJoinSmallSessions() = runBlocking {
+        val id = db.imports().insert(app.resound.importer.ImportRecordRow(pendingId = "test", fileName = "合成", kind = "Normal",
+            startAt = base, endAt = base + now, byChannel = false, ingestComplete = true, speakersReady = true))
+        now = 100 * 60_000L
+        line(1, 0, 1000); line(2, 50 * 60_000L, 50 * 60_000L + 1000); line(3, 20 * 60_000L, 20 * 60_000L + 1000)
+        db.transcribe().update(db.transcribe().segment(2).copy(importRecordId = id))
+        interval(runner())
+        assertEquals(1, requested.size)
+        assertEquals(listOf(2L), db.memory().undigestedLines().map { it.id })
+    }
+
     @Test fun fewLinesAreHeldForUpToAnHourAcrossRestarts() = runBlocking {
         countLines()
         val spoken = now

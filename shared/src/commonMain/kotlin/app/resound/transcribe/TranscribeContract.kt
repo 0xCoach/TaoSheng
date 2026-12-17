@@ -98,6 +98,8 @@ data class SegmentTranscript(
     val playbackDigestReview: PlaybackDigestReview = PlaybackDigestReview.NotRequired,
     /** 以这台手机自己外放为主；false 时暂不整理的原因是电视、音乐等背景声 */
     val phonePlayback: Boolean = false,
+    val importRecordId: Long? = null,
+    val importName: String? = null,
 )
 
 data class TranscribeQueueState(

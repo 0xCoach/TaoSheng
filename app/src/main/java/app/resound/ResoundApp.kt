@@ -270,6 +270,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             onLocalFallback = { source, reason -> app.resound.transcribe.LocalFallbackNotice.record(source, reason) },
             recordTiming = { PipelineTimes.recordSegment(this, it) },
             defaultSource = { settings.queueSource }, separateSpeakers = asrSpeed::effectiveSeparateSpeakers, topicTraining = database.topics()::trainingAt,
+            importTraining = database.topics()::trainingForSource,
             beforeTranscribe = envSound::beforeTranscribe,
             beginBatch = { envSound.beginBatch() }, endBatch = { envSound.endBatch() }, sharedPcm = sharedPcm,
             afterSegment = { app.resound.topic.TopicWork.enqueue(this) },
@@ -327,7 +328,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             app.resound.importer.ImportSpeakers(database, pcmReader::readPcm, { CampPlusEmbedding(this) },
                 reading = { ids, block -> voiceprintRepository.withAudioReading(ids, block) },
                 commit = { block -> voiceprintRepository.withStableResults(block) }),
-            idle = transcribeRunner::withIdleAudio,
+            idle = { block -> transcribeRunner.withIdleAudio { digestRunner.withIdle(block) } },
             transcribe = scheduler::runNow, ready = { scheduler.runNow(); voiceprintRepository.cleanupAudio() },
             stable = { block -> voiceprintRepository.withStableResults(block) })
         topics = app.resound.topic.TopicFeature.create(this, database, digestSettings, llm, hotwords::merged)

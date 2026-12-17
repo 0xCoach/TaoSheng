@@ -58,6 +58,22 @@ class Redo071Test {
         }, now = { 100 })
     private suspend fun run(e: RedoEngine, id: String = "one", request: RedoRequest = RedoRequest(eventIds = listOf(1), scope = RedoScope.DigestOnly)) = e.run(id, request, {}, { _, _ -> })
 
+    @Test fun redoSelectedImportDoesNotReplaceOverlappingPhoneEvent() = runBlocking {
+        seed(); seed(id = 2)
+        val card = db.skills().save(app.resound.skills.SkillCardRow(0, "meeting", 1, "纪要", "", 0,
+            "test", 2000, 4000, "合成纪要", "", "[]", "{}", "[2]", 1, false))
+        val id = db.imports().insert(ImportRecordRow(pendingId = "test", fileName = "合成", kind = "Meeting",
+            startAt = 1000, endAt = 4000, byChannel = false, cardId = card))
+        db.transcribe().update(db.transcribe().segment(2).copy(importRecordId = id))
+        val engine = engine()
+        run(engine, request = RedoRequest(listOf(2), scope = RedoScope.DigestOnly))
+        assertEquals(1L, db.transcribe().linesForRedo(1).single().eventId)
+        assertEquals("旧事件", db.memory().event(1)!!.title)
+        assertEquals("新事件", db.memory().event(db.imports().observeEventIds(id).first().single())!!.title)
+        assertTrue(engine.undo("one").isSuccess)
+        assertEquals("合成纪要", db.skills().activeCard(card)!!.title)
+    }
+
     @Test fun digestReplacesAndInheritsStarAndPreservesCompletedTodo() = runBlocking {
         seed()
         db.memory().insertItems(listOf(MemoryItemEntity(id = 7, eventId = 1, category = "待办", kind = null, content = "交报告",

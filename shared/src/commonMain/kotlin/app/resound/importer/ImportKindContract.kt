@@ -29,6 +29,7 @@ data class ImportRecord(
     val byChannel: Boolean,
     /** 卡 199：没有纪要标题时的展示标题，原始文件名仍在 fileName。 */
     val defaultTitle: String? = null,
+    val startEstimated: Boolean = false,
 )
 
 interface ImportKinds {

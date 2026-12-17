@@ -27,14 +27,16 @@ object SegmentDigestRules {
      */
     fun spans(day: List<SegmentTranscript>, gapMs: Long = 5 * 60_000L): List<List<SegmentTranscript>> {
         val done = day.filter { it.status == TranscriptStatus.Done && it.lines.isNotEmpty() }.sortedBy { it.startAt }
+        val groups = done.groupBy { it.importRecordId }
+        val imports = groups.filterKeys { it != null }.values
         val out = mutableListOf<MutableList<SegmentTranscript>>()
-        for (seg in done) {
+        for (seg in groups[null].orEmpty()) {
             val last = out.lastOrNull()
             val held = seg.playbackDigestReview == PlaybackDigestReview.AwaitingApproval
             val lastHeld = last?.any { it.playbackDigestReview == PlaybackDigestReview.AwaitingApproval } == true
             if (last != null && !held && !lastHeld && seg.startAt - last.maxOf { it.endAt } <= gapMs) last += seg else out += mutableListOf(seg)
         }
-        return out
+        return (out + imports).sortedBy { it.first().startAt }
     }
 
     /** 一段对话合成一张卡显示：时间取首尾，原话按时间排，有一段还有原声就能播放 */

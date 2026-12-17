@@ -22,9 +22,9 @@ internal fun suggestedStart(date: String?, modified: Long?, duration: Long): Lon
     val recorded = date?.let { value ->
         runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
             ?: runCatching { OffsetDateTime.parse(value).toInstant().toEpochMilli() }.getOrNull()
-            ?: listOf("yyyyMMdd'T'HHmmss.SSSX", "yyyyMMdd'T'HHmmssX", "yyyy-MM-dd HH:mm:ss").firstNotNullOfOrNull { pattern ->
+            ?: listOf("uuuuMMdd'T'HHmmss.SSSX", "uuuuMMdd'T'HHmmssX", "uuuu-MM-dd HH:mm:ss").firstNotNullOfOrNull { pattern ->
                 runCatching {
-                    val parsed = DateTimeFormatter.ofPattern(pattern).parse(value)
+                    val parsed = DateTimeFormatter.ofPattern(pattern).withResolverStyle(java.time.format.ResolverStyle.STRICT).parse(value)
                     runCatching { Instant.from(parsed) }.getOrElse { LocalDateTime.from(parsed).atZone(ZoneId.systemDefault()).toInstant() }.toEpochMilli()
                 }.getOrNull()
             }

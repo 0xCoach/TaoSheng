@@ -14,10 +14,10 @@ import app.resound.data.writeTransaction
 import kotlinx.coroutines.flow.map
 fun TopicRow.snapshot() = app.resound.topic.core.TopicRow(id = id, kind = kind, name = name, status = status, createdAt = createdAt, plannedStartAt = plannedStartAt,
     plannedEndAt = plannedEndAt, repeatRule = repeatRule, eventId = eventId, cardId = cardId, error = error, revision = revision, quietOverride = quietOverride,
-    retainedItemIds = retainedItemIds, starred = starred, quietNotifiedAfter = quietNotifiedAfter, endingNotifiedAt = endingNotifiedAt)
+    retainedItemIds = retainedItemIds, starred = starred, quietNotifiedAfter = quietNotifiedAfter, endingNotifiedAt = endingNotifiedAt, sources = sources)
 fun app.resound.topic.core.TopicRow.android() = TopicRow(id = id, kind = kind, name = name, status = status, createdAt = createdAt, plannedStartAt = plannedStartAt, plannedEndAt = plannedEndAt,
     repeatRule = repeatRule, eventId = eventId, cardId = cardId, error = error, revision = revision, quietOverride = quietOverride, retainedItemIds = retainedItemIds,
-    starred = starred, quietNotifiedAfter = quietNotifiedAfter, endingNotifiedAt = endingNotifiedAt)
+    starred = starred, quietNotifiedAfter = quietNotifiedAfter, endingNotifiedAt = endingNotifiedAt, sources = sources)
 fun TopicSpanRow.snapshot() = app.resound.topic.core.TopicSpanRow(id = id, topicId = topicId, startAt = startAt, endAt = endAt)
 fun app.resound.topic.core.TopicSpanRow.android() = TopicSpanRow(id = id, topicId = topicId, startAt = startAt, endAt = endAt)
 fun TopicMarkRow.snapshot() = app.resound.topic.core.TopicMarkRow(id = id, topicId = topicId, at = at)
@@ -69,11 +69,12 @@ class RoomTopicStore(private val db: CaptureDatabase, private val markRange: () 
  }
  override suspend fun digestedUntil(start: Long, end: Long) = dao.digestedUntil(start, end)
  override suspend fun segmentIds(id: Long, now: Long) = dao.segments(id,now).map { it.id }
- override suspend fun ordinaryEvents(start: Long, end: Long) = dao.ordinaryEvents(start, end).map { it.snapshot() }
+ override suspend fun eventSources(ids: List<Long>) = TopicSources.encode(ids.chunked(400).flatMap { dao.eventSources(it) }.map { it.importRecordId ?: 0 })
+ override suspend fun ordinaryEvents(start: Long, end: Long, sources: String) = dao.ordinaryEvents(start, end, sources).map { it.snapshot() }
  override suspend fun eventItems(ids: List<Long>) = dao.eventItems(ids).map { it.snapshot() }
  override suspend fun attachItems(ids: List<Long>, eventId: Long?) = dao.attachItems(ids, eventId)
  override suspend fun releaseEvents(ids: List<Long>) = dao.releaseEvents(ids)
- override suspend fun releaseRange(start: Long, end: Long) = dao.releaseRange(start, end)
+ override suspend fun releaseRange(start: Long, end: Long, sources: String) = dao.releaseRange(start, end, sources)
  override suspend fun deleteEvents(ids: List<Long>) = dao.deleteEvents(ids)
  override suspend fun deleteCard(id: Long) = dao.deleteCard(id)
  override suspend fun lastRecording(start: Long, end: Long) = dao.lastRecording(start, end)

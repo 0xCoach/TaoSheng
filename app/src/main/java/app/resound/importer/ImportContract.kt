@@ -16,12 +16,14 @@ import kotlinx.coroutines.flow.StateFlow
 data class ImportInfo(
     val displayName: String,
     val durationMillis: Long,
-    /** 从文件里读到的录制时间（元数据或修改时间）；读不到为 null，界面让用户自己选 */
+    /** 接收时给确认页的建议值。新文件无时间线索时为接收时间减时长，旧队列可能为空。 */
     val suggestedStartAt: Long?,
+    val startEstimated: Boolean = false,
 )
 
 /** 收到但还没开始的导入（等用户确认开始时间） */
-data class PendingImport(val id: String, val info: ImportInfo)
+data class PendingImport(val id: String, val info: ImportInfo,
+    val existingRecordId: Long? = null, val alreadyImported: Boolean = false)
 
 /** 导入进度：解码 → 切段 → 入库；之后片段进入正常转写队列 */
 data class ImportProgress(

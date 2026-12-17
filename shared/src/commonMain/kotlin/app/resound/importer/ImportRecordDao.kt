@@ -23,6 +23,7 @@ data class ImportRecordRow(
     /** 区分“转写失败后自动恢复”和“纪要失败，等待用户重试”。 */
     val summaryRequested: Boolean = true, val speakersReady: Boolean = false,
     val importedAt: Long? = null,
+    @ColumnInfo(defaultValue = "0") val startEstimated: Boolean = false,
 )
 
 data class ImportRecordWithSegments(@Embedded val row: ImportRecordRow,
@@ -67,6 +68,17 @@ abstract class ImportRecordDao {
     abstract fun day(start: Long, end: Long): Flow<List<ImportRecordWithSegments>>
     @Query("SELECT * FROM import_records WHERE ingestComplete = 1 AND summaryRequested = 1 ORDER BY id")
     abstract suspend fun pending(): List<ImportRecordRow>
+    // 从指定导入的索引出发。旧版混合事件保留在普通时间线，不把手机内容折进导入卡。
+    @Query("SELECT e.id FROM memory_events e WHERE e.deleted=0 AND " + IMPORT_EVENTS + " ORDER BY e.startAt,e.id")
+    abstract fun observeEventIds(id: Long): Flow<List<Long>>
+
+    @Query("SELECT e.id FROM memory_events e WHERE " + IMPORT_EVENTS)
+    abstract suspend fun eventsOfImport(id: Long): List<Long>
+    @Query("UPDATE memory_events SET startAt=startAt+:delta,endAt=endAt+:delta WHERE id IN (:ids)")
+    abstract suspend fun shiftEvents(ids: List<Long>, delta: Long)
+    @Query("UPDATE transcript_lines SET digestedAt=NULL WHERE eventId IN (SELECT id FROM memory_events WHERE deleted=0 AND id IN (:ids))")
+    abstract suspend fun recheckDates(ids: List<Long>)
+
     @Query("SELECT * FROM segments WHERE importRecordId = :id ORDER BY startAt, importChannel, id")
     abstract suspend fun segments(id: Long): List<SegmentEntity>
     @Query("SELECT l.* FROM transcript_lines l JOIN segments s ON s.id = l.segmentId WHERE s.importRecordId = :id ORDER BY l.startAt, s.importChannel, l.id")
@@ -83,6 +95,13 @@ abstract class ImportRecordDao {
             revision = old.revision + 1, summaryRequested = true))
     }
 }
+
+private const val IMPORT_EVENTS = """e.id IN (
+    SELECT DISTINCT l.eventId FROM segments s INDEXED BY index_segments_importRecordId
+    CROSS JOIN transcript_lines l INDEXED BY index_transcript_lines_segmentId ON l.segmentId=s.id
+    WHERE s.importRecordId=:id AND l.eventId IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM transcript_lines x CROSS JOIN segments other ON other.id=x.segmentId
+        WHERE x.eventId=e.id AND other.importRecordId IS NOT :id)"""
 
 private const val SUMMARY_CANDIDATE = "r.ingestComplete = 1 AND r.summaryRequested = 1 AND r.status != 'Summarizing'"
 

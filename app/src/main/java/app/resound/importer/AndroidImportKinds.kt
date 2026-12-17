@@ -55,13 +55,16 @@ class AndroidImportKinds internal constructor(
     }
     override fun startBatch(pendingIds: List<String>, startAts: List<Long>, asr: TranscribeSource?, kind: ImportKind, merge: Boolean) {
         require(pendingIds.size == startAts.size && pendingIds.distinct().size == pendingIds.size)
+        val confirmed = mutableMapOf<String, ImportInfo>()
         val files = pendingIds.mapIndexed { index, id ->
             val entry = requireNotNull(importer.entry(id)) { "导入文件已不存在" }
             require(entry.startAt == null) { "文件已经开始导入" }
-            ImportKindPolicy.BatchFile(id, startAts[index], entry.pending.info.durationMillis, entry.pending.info.suggestedStartAt != null)
+            val info = entry.confirmed(kind, startAts[index])
+            confirmed[id] = info
+            ImportKindPolicy.BatchFile(id, requireNotNull(info.suggestedStartAt), info.durationMillis, !entry.unknownTime || !info.startEstimated)
         }
         check(prefs.edit().putString("last", kind.name).commit()); last.value = kind
-        importer.startBatch(ImportKindPolicy.batch(files, merge), asr, kind)
+        importer.startBatch(ImportKindPolicy.batch(files, merge), asr, kind, confirmed)
     }
     private fun presented(source: Flow<List<ImportRecordWithSegments>>) = combine(source, db.folderRecordings().observe()) { records, files ->
         records.map { record ->
@@ -74,6 +77,17 @@ class AndroidImportKinds internal constructor(
         date.toJavaLocalDate().atStartOfDay(SKILL_ZONE(date.toJavaLocalDate())).toInstant().toEpochMilli(), date.toJavaLocalDate().plusDays(1).atStartOfDay(SKILL_ZONE(date.toJavaLocalDate())).toInstant().toEpochMilli()
     ))
     override fun record(id: Long): Flow<ImportRecord?> = presented(db.imports().observe(id).map { listOfNotNull(it) }).map { it.firstOrNull() }
+    internal fun observeEventIds(id: Long) = db.imports().observeEventIds(id).distinctUntilChanged()
+
+    internal suspend fun moveStart(id: Long, start: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        try {
+            engine.changeStart(id, start)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { return@withContext Result.failure(e) }
+        // 新时间已提交，唤醒失败由启动巡检续做，不能误报为时间修改失败。
+        try { transcribe() } catch (e: Exception) { FailureNotes.record("importer/改时间后调度", e) }
+        Result.success(Unit)
+    }
     override fun changeKind(recordId: Long, kind: ImportKind) {
         scope.launch(Dispatchers.IO) { engine.change(recordId, kind); transcribe(); enqueue(context) }
     }

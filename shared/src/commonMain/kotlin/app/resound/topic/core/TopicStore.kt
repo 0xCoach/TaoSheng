@@ -24,11 +24,12 @@ suspend fun deleteSpans(id: Long)
 suspend fun deleteTopic(id: Long)
 suspend fun digestedUntil(start: Long, end: Long): Long?
 suspend fun segmentIds(id: Long, now: Long): List<Long>
-suspend fun ordinaryEvents(start: Long, end: Long): List<MemoryEventData>
+suspend fun eventSources(ids: List<Long>): String
+suspend fun ordinaryEvents(start: Long, end: Long, sources: String = app.resound.topic.TopicSources.PHONE): List<MemoryEventData>
 suspend fun eventItems(ids: List<Long>): List<MemoryItemData>
 suspend fun attachItems(ids: List<Long>, eventId: Long?)
 suspend fun releaseEvents(ids: List<Long>)
-suspend fun releaseRange(start: Long, end: Long)
+suspend fun releaseRange(start: Long, end: Long, sources: String = app.resound.topic.TopicSources.PHONE)
 suspend fun deleteEvents(ids: List<Long>)
 suspend fun deleteCard(id: Long)
 suspend fun lastRecording(start: Long, end: Long): Long?

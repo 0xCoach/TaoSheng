@@ -5,11 +5,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
@@ -19,6 +21,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.resound.AppGraph
 import app.resound.official.*
+import app.resound.ui.settings.GlyphIcon
+import app.resound.ui.settings.SettingsGlyph
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
 import app.resound.ui.verify.RsSheet
@@ -100,20 +104,26 @@ internal fun LedgerDays(days: List<LedgerDay>, products: List<Product>, today: L
     }
 }
 
+private val ICON = 22.dp
+private val GAP = 11.dp
+
 @Composable
 private fun UsageRow(usage: LedgerUsage, dayTotal: Long, open: Boolean, onToggle: () -> Unit, onCopy: () -> Unit) {
     val c = Rs.colors
     Column(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().springClick(onToggle).semantics { stateDescription = if (open) "已展开" else "已收起" }
-            .padding(vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(usage.label(), style = RsType.body, color = c.text, modifier = Modifier.weight(1f).padding(end = 16.dp))
-                Text(shortPoints(-usage.charge.deltaMillicredits), style = RsType.body.copy(fontFeatureSettings = "tnum"), color = c.text)
+        Row(Modifier.fillMaxWidth().springClick(onToggle).semantics { stateDescription = if (open) "已展开" else "已收起" }
+            .padding(vertical = 9.dp), horizontalArrangement = Arrangement.spacedBy(GAP), verticalAlignment = Alignment.CenterVertically) {
+            SmallIcon(usage.category.glyph, c.accent, c.accentSoft)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(usage.label(), style = RsType.body, color = c.text, modifier = Modifier.weight(1f).padding(end = 16.dp))
+                    Text(shortPoints(-usage.charge.deltaMillicredits), style = RsType.body.copy(fontFeatureSettings = "tnum"), color = c.text)
+                }
+                ShareBar(-usage.charge.deltaMillicredits, dayTotal)
             }
-            ShareBar(-usage.charge.deltaMillicredits, dayTotal)
         }
         AnimatedVisibility(open) {
-            Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(Modifier.fillMaxWidth().padding(start = ICON + GAP, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Note(listOfNotNull(timesText(usage), "最近一次 ${time(usage.lastAt)}").joinToString(" · "))
                 sourceText(usage.charge)?.let { Note("扣自$it") }
                 unfinishedText(usage)?.let { Note("未完成 $it") }
@@ -123,13 +133,18 @@ private fun UsageRow(usage: LedgerUsage, dayTotal: Long, open: Boolean, onToggle
     }
 }
 
-/** 占当天的比例。只用一种颜色：长短说明多少，名字说明是什么。 */
+/** 小号图标：浅底加线条，只做点缀 */
+@Composable
+private fun SmallIcon(glyph: SettingsGlyph, tint: Color, background: Color) =
+    Box(Modifier.size(ICON).clip(RoundedCornerShape(7.dp)).background(background), contentAlignment = Alignment.Center) { GlyphIcon(glyph, tint, 13.dp, 2.2f) }
+
+/** 占当天的比例。只用一种颜色：长短说明多少，图标和名字说明是什么。 */
 @Composable
 private fun ShareBar(used: Long, total: Long) {
     val c = Rs.colors
     val share = if (total > 0) (used.toFloat() / total).coerceIn(0f, 1f) else 0f
-    Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(c.track)) {
-        Box(Modifier.fillMaxHeight().widthIn(min = 5.dp).fillMaxWidth(share).clip(CircleShape).background(c.accent))
+    Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(c.track)) {
+        Box(Modifier.fillMaxHeight().widthIn(min = 4.dp).fillMaxWidth(share).clip(CircleShape).background(c.accent))
     }
 }
 
@@ -141,8 +156,10 @@ private fun CreditRow(credit: LedgerCredit, products: List<Product>) {
     val c = Rs.colors
     val delta = credit.charge.deltaMillicredits
     val tier = credit.tier?.takeIf { delta == 0L }
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(credit.title, style = RsType.body, color = c.text, modifier = Modifier.weight(1f).padding(end = 16.dp))
+    val tint = if (delta < 0) c.textTertiary else c.good
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(GAP), verticalAlignment = Alignment.CenterVertically) {
+        SmallIcon(when { tier != null -> SettingsGlyph.Check; delta < 0 -> SettingsGlyph.Minus; else -> SettingsGlyph.Plus }, tint, tint.copy(alpha = 0.14f))
+        Text(credit.title, style = RsType.body, color = c.text, modifier = Modifier.weight(1f).padding(end = 5.dp))
         // 开通会员这一行本身不加点（每期到账另有一行），显示档位和期数
         if (tier != null) Text(products.firstOrNull { it.tier == tier && it.periods == credit.periods }?.name ?: tier.wire, style = RsType.body, color = c.textSecondary)
         else Text((if (delta > 0) "+" else if (delta < 0) "−" else "") + shortPoints(kotlin.math.abs(delta)),
@@ -150,6 +167,16 @@ private fun CreditRow(credit: LedgerCredit, products: List<Product>) {
     }
 }
 
+private val LedgerCategory.glyph get() = when (this) {
+    LedgerCategory.Digest -> SettingsGlyph.Lines
+    LedgerCategory.Transcribe -> SettingsGlyph.Wave
+    LedgerCategory.Skill -> SettingsGlyph.Sparkle
+    LedgerCategory.Topic -> SettingsGlyph.Book
+    LedgerCategory.Import -> SettingsGlyph.Import
+    LedgerCategory.Ask -> SettingsGlyph.Chat
+    LedgerCategory.Review -> SettingsGlyph.Moon
+    LedgerCategory.Other -> SettingsGlyph.Grid
+}
 private val RunTrigger.label get() = when (this) { RunTrigger.Auto -> "自动"; RunTrigger.Manual -> "手动"; RunTrigger.Redo -> "重做" }
 private val CreditSource.label get() = when (this) { CreditSource.Trial -> "体验点"; CreditSource.Subscription -> "会员"; CreditSource.Pack -> "加量包" }
 

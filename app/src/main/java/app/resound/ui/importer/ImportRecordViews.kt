@@ -52,7 +52,8 @@ private fun kindIcon(k: ImportKind) = when (k) { ImportKind.Meeting -> "meeting"
 
 private fun statusText(r: ImportRecord): String? = when (r.status) {
     ImportRecordStatus.Transcribing -> "转写中"
-    ImportRecordStatus.Summarizing -> if (r.kind == ImportKind.Normal) "整理中" else "生成纪要中"
+    // 断网、太忙这类暂时的失败会自己接着整理，整理好的部分不重来
+    ImportRecordStatus.Summarizing -> if (r.error != null) "稍后自动重试" else "整理中"
     ImportRecordStatus.Failed -> "没完成"
     ImportRecordStatus.Done -> null
 }
@@ -84,7 +85,7 @@ internal fun ImportLine(r: ImportRecord, events: List<MemoryEvent>, onOpen: () -
     val first = events.minByOrNull { it.startAt }
     val kindName = r.kind.title.substringBefore(" ")
     val done = r.status == ImportRecordStatus.Done
-    val title = (card?.title ?: first?.title)?.takeIf { done && it.isNotBlank() } ?: r.defaultTitle ?: "导入的$kindName"
+    val title = (card?.title ?: first?.title)?.takeIf { done && it.isNotBlank() } ?: r.defaultTitle ?: if (r.kind == ImportKind.Normal) "导入的录音" else "导入的$kindName"
     val summary = (card?.summary ?: first?.summary)?.takeIf { done && it.isNotBlank() }
     val ink = app.resound.ui.skills.skillInk(kindIcon(r.kind))
     Row(Modifier.fillMaxWidth().springClick(onOpen).padding(start = 18.dp, end = 18.dp, top = 12.dp, bottom = 12.dp)) {
@@ -97,7 +98,7 @@ internal fun ImportLine(r: ImportRecord, events: List<MemoryEvent>, onOpen: () -
                 Text(title, style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.text, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                 Spacer(Modifier.width(6.dp))
-                Text("导入·$kindName", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = ink, maxLines = 1,
+                Text(if (r.kind == ImportKind.Normal) "导入" else "导入·$kindName", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = ink, maxLines = 1,
                     modifier = Modifier.clip(androidx.compose.foundation.shape.CircleShape).background(ink.copy(alpha = 0.12f))
                         .padding(horizontal = 7.dp, vertical = 1.dp))
             }
@@ -107,7 +108,7 @@ internal fun ImportLine(r: ImportRecord, events: List<MemoryEvent>, onOpen: () -
             }
             Spacer(Modifier.height(3.dp))
             val st = statusText(r)
-            Text(listOfNotNull(if (r.startEstimated) "时间为估算" else null, r.fileName.substringBeforeLast('.'), length(r.endAt - r.startAt), st ?: if (events.isNotEmpty()) "${events.size} 件事" else null)
+            Text(listOfNotNull(if (r.startEstimated) "时间为估算" else null, r.fileName.substringBeforeLast('.'), length(r.endAt - r.startAt), st ?: if (events.size > 1) "${events.size} 件事" else null)
                 .joinToString(" · "), style = RsType.caption, color = if (r.status == ImportRecordStatus.Failed) c.critical else c.textTertiary,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -149,7 +150,7 @@ fun ImportRecordSheet(id: Long, onOpenEvent: (MemoryEvent) -> Unit, onDismiss: (
         statusText(r)?.let { Text(it + (r.error?.let { e -> "：$e" } ?: ""), style = RsType.subhead, color = if (r.status == ImportRecordStatus.Failed) c.critical else c.textSecondary) }
         StartTimeRow(r)
         // 纪要
-        if (r.kind != ImportKind.Normal) RsCard(color = c.fill, padding = PaddingValues(16.dp)) {
+        RsCard(color = c.fill, padding = PaddingValues(16.dp)) {
             if (card != null) Row(Modifier.fillMaxWidth().springClick { onOpenCard(card) }, verticalAlignment = Alignment.CenterVertically) {
                 app.resound.ui.skills.SkillIcon(card.icon, 36.dp)
                 Spacer(Modifier.width(12.dp))
@@ -158,7 +159,12 @@ fun ImportRecordSheet(id: Long, onOpenEvent: (MemoryEvent) -> Unit, onDismiss: (
                     Text(card.summary, style = RsType.caption, color = c.textSecondary, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
                 Text("›", style = RsType.title, color = c.textTertiary)
-            } else Text(if (r.status == ImportRecordStatus.Done || r.status == ImportRecordStatus.Failed) "还没有纪要，可以点下面“重新生成”" else "转写完会自动生成纪要",
+            } else Text(when {
+                r.status == ImportRecordStatus.Failed -> "还没整理好，可以点下面“重新整理”"
+                r.status != ImportRecordStatus.Done -> "转写完会自动整理成一件事"
+                mine.isNotEmpty() -> "这是以前按几件事整理的，点下面“重新整理”可以合成一件"
+                else -> "没有整理出内容。如果已设为专题，请到专题里看"
+            },
                 style = RsType.subhead, color = c.textTertiary)
         }
         // 播放整段
@@ -168,7 +174,7 @@ fun ImportRecordSheet(id: Long, onOpenEvent: (MemoryEvent) -> Unit, onDismiss: (
         if (r.segmentIds.isNotEmpty()) ActionButton("导出录音", ActionKind.Secondary) { exporting = true }
         // 整理出的事
         if (mine.isNotEmpty()) {
-            Text("整理出的 ${mine.size} 件事", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textTertiary)
+            Text(if (mine.size == 1 && card != null) "待办、原话和修改" else "整理出的 ${mine.size} 件事", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textTertiary)
             RsCard(color = c.fill, padding = PaddingValues(vertical = 4.dp)) {
                 mine.forEachIndexed { i, e ->
                     if (i > 0) androidx.compose.foundation.layout.Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(c.separator))
@@ -181,12 +187,12 @@ fun ImportRecordSheet(id: Long, onOpenEvent: (MemoryEvent) -> Unit, onDismiss: (
             }
         }
         // 改类型 / 重新生成
-        Text("类型不对？改了会重新生成纪要", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textTertiary)
+        Text("类型不对？改了会重新整理", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textTertiary)
         KindChoice(changing ?: r.kind) { changing = if (it == r.kind) null else it }
-        val busy = r.status == ImportRecordStatus.Transcribing || r.status == ImportRecordStatus.Summarizing
+        val busy = r.status == ImportRecordStatus.Transcribing || r.status == ImportRecordStatus.Summarizing && r.error == null
         changing?.let { k ->
             ActionButton("改成“${k.title}”并重新整理", ActionKind.Primary, enabled = !busy) { kinds.changeKind(r.id, k); changing = null }
-        } ?: if (r.kind != ImportKind.Normal) ActionButton("重新生成纪要", ActionKind.Secondary, enabled = !busy) { kinds.regenerate(r.id) } else Unit
+        } ?: ActionButton("重新整理", ActionKind.Secondary, enabled = !busy) { kinds.regenerate(r.id) }
         // 删除整次导入：录音、原话、整理出的事和待办、纪要一起删；点两次确认
         if (AppGraph.isPrivacyReady) {
             val scope = androidx.compose.runtime.rememberCoroutineScope()
@@ -220,7 +226,7 @@ internal fun StartTimeRow(r: ImportRecord) {
     var editing by remember(r.id) { mutableStateOf(false) }
     var saving by remember(r.id) { mutableStateOf(false) }
     var problem by remember(r.id) { mutableStateOf<String?>(null) }
-    val busy = r.status == ImportRecordStatus.Transcribing || r.status == ImportRecordStatus.Summarizing
+    val busy = r.status == ImportRecordStatus.Transcribing || r.status == ImportRecordStatus.Summarizing && r.error == null
     RsCard(color = c.fill, padding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

@@ -109,8 +109,24 @@ class AndroidImportKinds internal constructor(
     companion object {
         internal fun enqueue(context: Context) {
             WorkManager.getInstance(context).enqueueUniqueWork("import-summaries", ExistingWorkPolicy.APPEND_OR_REPLACE,
-                OneTimeWorkRequestBuilder<ImportSummaryWork>().setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build())
+                OneTimeWorkRequestBuilder<ImportSummaryWork>().build())
         }
+        private const val RETRY = "import-summaries-retry"
+        private const val ATTEMPT = "attempt"
+        internal fun retryMinutes(attempt: Int) = minOf(30L, 1L shl attempt.coerceIn(0, 5))
+
+        /**
+         * 暂时没整理成的另排一条重试，不占正常队列：否则后来导入的、用户点的“重新整理”都要陪着等退避。
+         * [attempt] 为空表示由正常队列发起：已有重试在等就不再排；重试自己发起的接在自己后面，间隔逐次加长。
+         */
+        internal fun retryLater(context: Context, attempt: Int?) {
+            val next = (attempt ?: -1) + 1
+            WorkManager.getInstance(context).enqueueUniqueWork(RETRY, if (attempt == null) ExistingWorkPolicy.KEEP else ExistingWorkPolicy.APPEND_OR_REPLACE,
+                OneTimeWorkRequestBuilder<ImportSummaryWork>().setInitialDelay(retryMinutes(next), TimeUnit.MINUTES)
+                    .setInputData(workDataOf(ATTEMPT to next))
+                    .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build())
+        }
+        internal fun attempt(data: Data): Int? = data.getInt(ATTEMPT, -1).takeIf { it >= 0 }
         internal fun create(context: Context, db: CaptureDatabase, importer: AndroidAudioImporter, scope: CoroutineScope,
             settings: AndroidDigestSettings, llm: LlmClient, speakers: ImportSpeakers,
             idle: suspend (suspend () -> Unit) -> Unit, transcribe: () -> Unit, ready: suspend () -> Unit,
@@ -151,10 +167,12 @@ class ImportSummaryWork(context: Context, params: WorkerParameters) : CoroutineW
             try { setForeground(getForegroundInfo()) } catch (e: CancellationException) { throw e } catch (caught: Exception) {
                 FailureNotes.record("importer/AndroidImportKinds.kt:107", caught)
                 /* 前台受限时仍可用普通 Worker。 */ }
-            if ((AppGraph.importKinds as AndroidImportKinds).engine.run()) Result.retry() else Result.success()
+            if ((AppGraph.importKinds as AndroidImportKinds).engine.run()) AndroidImportKinds.retryLater(applicationContext, AndroidImportKinds.attempt(inputData))
+            Result.success()
         } catch (e: CancellationException) { throw e }
         catch (caught: Exception) {
             FailureNotes.record("importer/AndroidImportKinds.kt:111", caught)
-            Result.retry() }
+            AndroidImportKinds.retryLater(applicationContext, AndroidImportKinds.attempt(inputData))
+            Result.success() }
     }
 }

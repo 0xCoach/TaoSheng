@@ -70,6 +70,22 @@ class Import324Shots {
         assertEquals(7L, PlayerNav.openImport)
     }
 
+    @Test fun oneImportIsOneThing() {
+        val r = ImportRecord(7, "周会录音.m4a", ImportKind.Normal, at, at + 3_600_000, ImportRecordStatus.Done, null, null, listOf(1), false)
+        val event = app.resound.digest.MemoryEvent(1, at, at + 3_600_000, "会议", "讨论排期和预算", "确定下周提交方案，预算维持不变。",
+            emptyList(), emptyList(), null, null, null, false, emptyList())
+        show {
+            ImportLine(r, listOf(event)) {}
+            ImportLine(r.copy(id = 8), listOf(event, event.copy(id = 2))) {}
+            ImportLine(r.copy(id = 9, status = ImportRecordStatus.Summarizing, error = "整理未完成，网络断开"), emptyList()) {}
+        }
+        shoot("one")
+        compose.onNodeWithText("2 件事", substring = true).assertExists()
+        compose.onNodeWithText("1 件事", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("导入的录音").assertExists()
+        compose.onNodeWithText("稍后自动重试", substring = true).assertExists()
+    }
+
     private fun show(content: @Composable ColumnScope.() -> Unit) {
         compose.mainClock.autoAdvance = false
         compose.setContent { ResoundTheme(ThemeMode.Light) { Column(Modifier.fillMaxSize().background(Rs.colors.background).padding(16.dp),

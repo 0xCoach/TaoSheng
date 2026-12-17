@@ -192,9 +192,10 @@ fun TodayScreen(
     // 当天的事还没读出来时，卡片也先不显示：卡片读得快，否则一打开时间线上会只闪一下会议纪要
     val shownCards = if (events == null) emptyList() else
         when (filter) { TimelineFilter.All -> cards; TimelineFilter.Meeting -> cards.filter { it.skillId == "meeting" }; else -> emptyList() }
-    // 导入的录音在时间线上只占一张卡：这段时间整理出的事和它的纪要收进卡里（只在“全部”时合并）
+    // 导入的录音在时间线上只占一张卡：这段时间整理出的事和它的纪要收进卡里
     val records = if (app.resound.AppGraph.isImportKindsReady) remember(date) { app.resound.AppGraph.importKinds.records(date.toKotlinLocalDate()) }.collectAsStateWithLifecycle(initialValue = emptyList()).value else emptyList()
-    val folded = if (filter == TimelineFilter.All) records else emptyList()
+    // 卡 325：换到哪个筛选，一次导入都只占一张卡；筛选时只留有事件符合的
+    val folded = records
     // 卡 324：按原话来源归到导入，不按时间；手机同时录到的事照常单独显示。归属还没读出来的一瞬间先按时间放，免得闪
     val foldedIds = folded.map { it.id }
     val importOf by remember(foldedIds) { app.resound.ui.importer.importEventOwners(foldedIds) }.collectAsStateWithLifecycle(initialValue = null)
@@ -208,6 +209,7 @@ fun TodayScreen(
         app.resound.topic.core.TopicProcessingRules.pending(it) && it.eventId == null
     }.map { TimelineEntry.TopicPending(it) } else emptyList()
     val importEntries = folded.map { rec -> TimelineEntry.Import(rec, shownEvents.filter { inImport(it) == rec }) }
+        .filter { filter == TimelineFilter.All || it.events.isNotEmpty() }
     // 卡 199：同步文件夹里列出、还没转写的录音（只在“全部”时显示）
     val listedEntries = if (filter == TimelineFilter.All && app.resound.AppGraph.isCallRecordingReady) remember(date) {
         val zone = java.time.ZoneId.systemDefault()

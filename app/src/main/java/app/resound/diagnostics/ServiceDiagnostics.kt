@@ -33,7 +33,10 @@ data class ServiceConclusion internal constructor(val reason: String, val action
 }
 
 internal data class ServiceFailure(val kind: ServiceErrorKind, val status: Int? = null) {
-    val conclusion: ServiceConclusion get() = when (kind) {
+    /** 议题 #113：每类结论都带上状态码，归类不准时用户也能分辨；不带服务返回的原文。 */
+    val conclusion: ServiceConclusion get() = base.let { it.copy(reason = it.reason + statusSuffix) }
+    private val statusSuffix get() = status?.takeIf { it in 300..599 && kind != ServiceErrorKind.Other }?.let { "（HTTP $it）" } ?: ""
+    private val base: ServiceConclusion get() = when (kind) {
         ServiceErrorKind.Auth -> ServiceConclusion("密钥无效或已过期", "到服务商控制台确认权限或重新生成密钥后填进来")
         ServiceErrorKind.Quota -> ServiceConclusion("服务商账户余额不足或额度已用完", "到服务商控制台补充额度或换个密钥")
         ServiceErrorKind.RateLimit -> ServiceConclusion("请求太频繁，服务商限流了", "稍后再试，持续遇到时减少同时发出的请求")

@@ -43,11 +43,10 @@ class CustomAsrProvider(
             }
         }, audio.durationMillis, audio.separateSpeakers, key, beforeAudio)
 
-    internal suspend fun testConnection(key: String): AsrResult {
-        val bytes = silentWav()
-        return recognize(AudioUpload("silence.wav", "wav", bytes.size.toLong()) { it(bytes) },
-            1_000, false, key, {}, probe = true)
-    }
+    /** 议题 #113：测试发一段真实人声，全零静音会被部分网关当成坏请求拒掉。 */
+    internal suspend fun testConnection(key: String, sample: ByteArray): AsrResult =
+        recognize(AudioUpload(TEST_SAMPLE, "wav", sample.size.toLong()) { it(sample) },
+            TestSample.durationMillis(sample), false, key, {}, probe = true)
 
     private suspend fun recognize(upload: AudioUpload, duration: Long, separateSpeakers: Boolean, key: String,
         beforeAudio: suspend () -> Unit, probe: Boolean = false): AsrResult = withContext(Dispatchers.IO) {
@@ -93,13 +92,17 @@ class CustomAsrProvider(
         }
     }
 }
-/** 一秒单声道 PCM 16 kHz，测试只发全零采样。 */
-private fun silentWav(): ByteArray {
-    val sampleBytes = 16_000 * 2
-    return java.nio.ByteBuffer.allocate(44 + sampleBytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        .put("RIFF".toByteArray()).putInt(36 + sampleBytes).put("WAVEfmt ".toByteArray())
-        .putInt(16).putShort(1).putShort(1).putInt(16_000).putInt(32_000).putShort(2).putShort(16)
-        .put("data".toByteArray()).putInt(sampleBytes).array()
+internal const val TEST_SAMPLE = "asr-test.wav"
+
+/** 测试连接用的人声样本：assets/asr-test.wav，16 kHz 单声道 16 位 PCM。 */
+internal object TestSample {
+    fun durationMillis(wav: ByteArray): Long {
+        val buffer = java.nio.ByteBuffer.wrap(wav).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val byteRate = buffer.getInt(28)
+        val data = buffer.getInt(40)
+        require(byteRate > 0 && data > 0) { "测试音频格式不对" }
+        return data * 1_000L / byteRate
+    }
 }
 
 class ConfiguredAsrProvider(
@@ -127,6 +130,7 @@ class ConfiguredAsrProvider(
         headers = { settings.headers(TranscribeSource.Doubao.name) }, plan = { settings.doubaoPlan.value })
     private val local = tracked(LocalAsrProvider(context, settings, hotwords))
     private val customProvider = CustomAsrProvider(settings, hotwords = hotwords)
+    private val testSample by lazy { context.assets.open(TEST_SAMPLE).use { it.readBytes() } }
     private val custom = tracked(customProvider)
     private val cloud = official?.let { OfficialAsrProvider(it, local, officialNetwork) } ?: local
     override suspend fun recognize(audio:AsrAudio,key:String,beforeAudio:suspend()->Unit):AsrResult =
@@ -145,7 +149,7 @@ class ConfiguredAsrProvider(
     internal suspend fun testCloudConnection(source: TranscribeSource, key: String, plan: Boolean): CustomCapability? =
         when (source) {
             TranscribeSource.Doubao -> { doubao.testConnection(key, plan); null }
-            TranscribeSource.Custom -> customProvider.testConnection(key).customCapability
+            TranscribeSource.Custom -> customProvider.testConnection(key, testSample).customCapability
             else -> error("当前转写服务不支持测试连接")
         }
 

@@ -48,7 +48,10 @@ class YesterdayDocumentTest {
                 reminders += message
                 return Result.success(Unit)
             }
-            val payload = requireNotNull(message.memory)
+            val payload = message.memory ?: run {
+                documentMessages += message
+                return Result.success(Unit)
+            }
             if (payload.optString("date") == failDate?.toString()) throw PushFailure("测试日期传输失败")
             documentMessages += message
             messages += payload
@@ -129,19 +132,20 @@ class YesterdayDocumentTest {
 
         event(3, at(yesterday, 15))
         ordinary()
-        assertEquals(listOf("$yesterday"), output.messages.drop(2).map { it.getString("date") })
-        assertTrue(output.documentMessages.last().title.startsWith("更新"))
-        assertTrue(output.documentMessages.last().body.startsWith("更新"))
-        assertTrue(output.messages.last().getString("markdown").contains("### E3 ·"))
+        assertEquals(2, output.messages.size)
+        val update = output.documentMessages.drop(2).single()
+        assertNull(update.memory)
+        assertTrue("$yesterday" in update.title && "新增 · E3" in update.body)
+        assertFalse("测试事件1" in update.body)
 
         val tomorrow = date.plusDays(1)
         clock = at(tomorrow, 10)
         event(4, clock)
         ordinary()
-        assertEquals(listOf("$tomorrow"), output.messages.drop(3).map { it.getString("date") })
+        assertEquals(listOf("$tomorrow"), output.messages.drop(2).map { it.getString("date") })
         assertFalse(output.documentMessages.last().title.startsWith("更新"))
         runtime.run(1, rebuild = true).getOrThrow()
-        assertEquals(listOf("$yesterday", "$date", "$tomorrow"), output.messages.drop(4).map { it.getString("date") })
+        assertEquals(listOf("$yesterday", "$date", "$tomorrow"), output.messages.drop(3).map { it.getString("date") })
     }
 
     @Test fun incrementalEmail() = incrementalMessages(PushKind.Email)
@@ -178,8 +182,10 @@ class YesterdayDocumentTest {
 
         event(3, at(date, 14))
         ordinary()
-        assertEquals(listOf("$yesterday", "$date"), output.messages.map { it.getString("date") })
-        assertTrue(output.documentMessages.last().title.startsWith("更新"))
+        assertEquals(1, output.messages.size)
+        val update = output.documentMessages.drop(1).single()
+        assertTrue("$date" in update.title && "新增 · E3" in update.body)
+        assertFalse("测试事件2" in update.body)
     }
 
     @Test fun oneDaySendsOnlyYesterdayIncludingAfterMidnight() = fixture(PushKind.Telegram, rangeDays = 1, incremental = true) {

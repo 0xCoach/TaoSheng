@@ -47,6 +47,19 @@ internal fun SubscriptionRuntime.attachPublicationSources(database: CaptureDatab
             cards=raw.cards.filter { it.id !in cards }, lines=raw.lines.filter { it.id !in hidden },
             lineOrigins=raw.lineOrigins.filterKeys { it !in hidden }, repeats=raw.items.filter { it.lineId !in hidden && it.eventId !in events }.groupingBy { it.mergedInto ?: it.id }.eachCount())
     }
+    summarySource = { message ->
+        when (message.topic) {
+            PushTopic.DailyReview -> message.review?.let { review ->
+                database.push().archivedReviews(review.date.toString()).firstOrNull {
+                    it.type == "daily" && it.brief == review.brief && (review.generatedAt == 0L || review.generatedAt == it.generatedAt)
+                }?.let { PushSnapshot(reviews = listOf(it)) }
+            }
+            PushTopic.SkillCard -> message.deepLink?.substringAfter("&id=", "")?.toLongOrNull()?.let { id ->
+                database.skills().activeCard(id)?.let { PushSnapshot(cards = listOf(it)) }
+            }
+            else -> null
+        }
+    }
     publicationDates = database::publicationDates
     publicationChanges = PublicationChanges(database)
     archiveSource = { date,lines,manual,zones ->

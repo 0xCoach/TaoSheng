@@ -196,7 +196,7 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
         return Sections(title, es.size + items.size + cs.size + rs.size, body, transcript)
     }
 
-    data class CategoryRow(val path: String, val date: LocalDate, val at: Long, val id: Long, val body: String)
+    data class CategoryRow(val path: String, val date: LocalDate, val at: Long, val id: Long, val body: String, val done: LocalDate? = null)
 
     fun categoryPaths(s: PushSubscription): Set<String> = buildSet {
         if (RecordKind.Starred in s.records) add("starred-highlights.md")
@@ -205,7 +205,7 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
         if (RecordKind.Decisions in s.records) add("decisions-and-facts.md")
     }
 
-    fun categoryRows(data: PushSnapshot, s: PushSubscription): List<CategoryRow> = buildList {
+    fun categoryRows(data: PushSnapshot, s: PushSubscription, keepExpired: Boolean = false): List<CategoryRow> = buildList {
         if (RecordKind.Starred in s.records) for (event in data.events.filter { it.starred }) {
             val day = date(event.startAt)
             add(CategoryRow("starred-highlights.md", day, event.startAt, event.id,
@@ -221,7 +221,11 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
             } ?: continue
             val day = date(entry.createdAt)
             val path = if (name != "todos-and-appointments.md" && day < cutoff) "archive/${day.year}/$name" else name
-            add(CategoryRow(path, day, entry.createdAt, entry.id, item(entry, data)))
+            // 日文档永久保留完成记录。只有当前待办汇总随日期滚动。
+            val done = if (name == "todos-and-appointments.md" && entry.status == "Done")
+                entry.doneAt?.let(::date) ?: continue else null
+            if (keepExpired || done == null || done >= today.minusDays(29))
+                add(CategoryRow(path, day, entry.createdAt, entry.id, item(entry, data), done))
         }
     }
 

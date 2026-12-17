@@ -14,7 +14,8 @@ internal class CategoryDocuments(private val database: File) {
         }
     }
 
-    fun update(rows: List<MemoryFolder.CategoryRow>, days: Set<LocalDate>?, alsoRefresh: Set<String>): Set<String> = use { db ->
+    fun update(rows: List<MemoryFolder.CategoryRow>, days: Set<LocalDate>?, alsoRefresh: Set<String>,
+        expiredTodos: Map<Long, LocalDate>): Set<String> = use { db ->
         db.beginTransaction()
         try {
             db.execSQL("CREATE TABLE IF NOT EXISTS category_row(day TEXT, path TEXT, at INTEGER, id INTEGER, body TEXT, PRIMARY KEY(day,path,id))")
@@ -24,6 +25,11 @@ internal class CategoryDocuments(private val database: File) {
             if (days == null) {
                 db.execSQL("DELETE FROM category_row")
                 db.execSQL("DELETE FROM category_pending")
+            }
+            for ((id, day) in expiredTodos) {
+                val path = "todos-and-appointments.md"
+                if (db.delete("category_row", "day=? AND path=? AND id=?", arrayOf(day.toString(), path, id.toString())) > 0)
+                    pending.add(path)
             }
             val groups = rows.groupBy { it.date }
             for (day in days ?: groups.keys) {

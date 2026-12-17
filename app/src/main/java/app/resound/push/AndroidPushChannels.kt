@@ -653,6 +653,9 @@ class AndroidPushChannels internal constructor(
                 if (!subscriptions.retryDocument(channel.id, day)) return@run Attempt(Result.success(Unit), message)
                 snapshot = message.copy(memory = null, memoryDate = date, body = "$date 的记忆文档")
                 Result.success(Unit)
+            } else if (!testing && channel.kind.sendsDocumentMessages &&
+                message.topic in setOf(PushTopic.DailyReview, PushTopic.SkillCard)) {
+                subscriptions.sendSummary(id, message)
             } else transport.send(channel, values, snapshot)
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { Result.failure(PushErrors.failure(e, values)) }

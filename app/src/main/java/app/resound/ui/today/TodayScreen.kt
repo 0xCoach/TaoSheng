@@ -1002,7 +1002,10 @@ internal fun TimelineLine(event: MemoryEvent, onLongPress: (() -> Unit)? = null,
                 }
             }
             Spacer(Modifier.height(2.dp))
-            Text(event.summary, style = RsType.caption.copy(lineHeight = 18.sp), color = c.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            // 旧版整理的事可能没有概要：用要点代替，都没有就不留空行
+            event.summary.ifBlank { app.resound.digest.core.DigestPrompt.summaryOf(event.points) }.takeIf { it.isNotBlank() }?.let {
+                Text(it, style = RsType.caption.copy(lineHeight = 18.sp), color = c.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
             EventContextLine(app.resound.ui.context.rememberPlaceDuring(event.startAt, event.endAt)?.label(),
                 app.resound.ui.envsound.rememberEventEnv(event), rememberEventInUse(event), Modifier.padding(top = 3.dp))
         }
@@ -1156,7 +1159,7 @@ internal fun EventSheet(event: MemoryEvent, memory: MemoryRepository, onClose: (
                 }
             }
             Spacer(Modifier.height(12.dp))
-            Text(shown.summary, style = RsType.body, color = c.text)
+            if (shown.summary.isNotBlank()) Text(shown.summary, style = RsType.body, color = c.text)
             app.resound.ui.context.EventPlaceLine(shown, Modifier.padding(top = 14.dp))
             app.resound.ui.envsound.EventEnvDetail(shown, Modifier.padding(top = 14.dp))
 

@@ -18,9 +18,17 @@ class DigestEvidenceTest {
         val event = parse("""{"from":1,"to":2,"title":"议题","summary":"决定了","points":["讨论中","旁证","未知"],
             "evidence":{"title":[1,2],"summary":[1,3],"points":[[2],[81],[1.5]]}}""").first.single()
         assertEquals("议题", event.title)
-        // 依据里有本事件以外的编号才丢；无法识别的编号（1.5）不算依据，保留原文
-        assertEquals("", event.summary)
+        // 编号全在本事件以外才丢，部分越界照留；无法识别的编号（1.5）不算依据，保留原文
+        assertEquals("决定了", event.summary)
         assertEquals(listOf("讨论中", "未知"), event.points)
+    }
+
+    @Test fun summaryFallsBackToPointsInsteadOfBlank() {
+        val points = """"points":["讨论中","定了时间","未知"]"""
+        val foreign = parse("""{"from":1,"to":2,"title":"议题","summary":"别处的事",$points,"evidence":{"summary":[3]}}""").first.single()
+        assertEquals("讨论中；定了时间", foreign.summary)
+        assertEquals("讨论中；定了时间", parse("""{"from":1,"to":2,"title":"议题",$points}""").first.single().summary)
+        assertEquals("", parse("""{"from":1,"to":2,"title":"议题"}""").first.single().summary)
     }
 
     @Test fun invalidSourceNeverCreatesATodo() {

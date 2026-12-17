@@ -19,11 +19,11 @@ object DigestEvidence {
         }
 
     /**
-     * 依据只用来排除张冠李戴：给出的编号有落在本事件以外的，丢弃这条陈述。
+     * 依据只用来排除张冠李戴：给出的编号全在本事件以外才丢弃这条陈述，部分越界（常见只差一两行）照留。
      * 模型漏写或写错格式时保留原文：自报编号本身不能证明内容真实，不该因此清空标题摘要。
      */
     internal fun supported(refs: Arr?, range: IntRange): Boolean =
-        numbers(refs).all { it in range.first.toLong()..range.last.toLong() }
+        numbers(refs).let { refs -> refs.isEmpty() || refs.any { it in range.first.toLong()..range.last.toLong() } }
 
     internal fun named(name: String, lines: List<TranscriptLineData>, unseparated: Set<Long>): Boolean =
         lines.any { line ->

@@ -144,6 +144,9 @@ object DigestPrompt {
         val attributionUncertain: Boolean = false,
     )
 
+    /** 模型没写概要、或概要被丢弃时，用前两条要点代替。 */
+    fun summaryOf(points: List<String>): String = points.filter { it.isNotBlank() }.take(2).joinToString("；")
+
     /** 归属只看依据行：认出是负责人或来自语音输入才算明确。模型自报的归属不可靠，不采用。 */
     internal fun attributionUncertain(source: TranscriptLineData?): Boolean =
         source == null || (source.speakerName != "我" && source.voiceInputJson.isNullOrBlank())
@@ -194,7 +197,6 @@ object DigestPrompt {
             fun statement(field: String): String = e.optStringOrNull(field).orEmpty().takeIf {
                 !requireEvidence || DigestEvidence.supported(refs?.optJSONArray(field), modelRange)
             }.orEmpty()
-            val summary = statement("summary")
             val points = if (requireEvidence) DigestEvidence.points(e, refs?.optJSONArray("points"), modelRange) else e.optJSONArray("points").strings()
             ParsedEvent(
                 lineIds = slice.map { it.id },
@@ -203,7 +205,8 @@ object DigestPrompt {
                 scene = scene(e.optString("scene"), requireEvidence),
                 // 标题只是话题标签，不按依据清空
                 title = e.optStringOrNull("title")?.trim().orEmpty().ifBlank { "未命名" }.take(30),
-                summary = summary,
+                // 有要点就不留空概要
+                summary = statement("summary").ifBlank { summaryOf(points) },
                 points = points,
                 people = e.optJSONArray("people").strings().filterNot { it.startsWith("说话人") }.filter {
                     !requireEvidence || DigestEvidence.named(it, slice, unseparated)

@@ -600,6 +600,8 @@ abstract class CaptureDatabase : RoomDatabase() {
         val MIGRATION_51_52 = object : Migration(51, 52) {
             override fun migrate(db: androidx.sqlite.SQLiteConnection) {
                 db.execSQL("ALTER TABLE import_records ADD COLUMN startEstimated INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE import_records ADD COLUMN deviceRecording INTEGER NOT NULL DEFAULT 0")
+                RecordingOrigin.backfill(db)
                 db.execSQL("ALTER TABLE import_fingerprints ADD COLUMN importRecordId INTEGER")
                 db.execSQL("ALTER TABLE topics ADD COLUMN sources TEXT NOT NULL DEFAULT ',0,'")
                 db.execSQL("UPDATE topics SET sources=''")

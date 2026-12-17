@@ -40,7 +40,8 @@ class CallRecording199AndroidTest {
         override fun files(tree: Uri)=files.toList()
         override fun stat(uri: Uri)=files.first { it.uri==uri }
         override fun fingerprint(document: FolderDocument)=audioFingerprint(ByteArrayInputStream(bytes(document)))
-        override fun metadata(document: FolderDocument): AudioMetadata { reads++;return AudioMetadata(60_000,null) }
+        var date: String? = null
+        override fun metadata(document: FolderDocument): AudioMetadata { reads++;return AudioMetadata(60_000,date) }
         fun bytes(file: FolderDocument)=ByteArray(100) { (file.name.hashCode()+it).toByte() }
         fun add(name: String, days: Int): FolderDocument {
             val file=FolderDocument(Uri.parse("content://calls/document/$name"),name,100,now-days*86400_000L)
@@ -57,6 +58,15 @@ class CallRecording199AndroidTest {
         folders=AndroidFolderImports(context,db,scope,importer,docs,{now},{_,_,_->},{})
     }
     @After fun close()=runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin();db.close();File(context.cacheDir,"import").deleteRecursively();Unit }
+    @Test fun placeholderClockIgnoredByPreviewAndCallHistory()=runBlocking {
+        docs.date = "19040101T000000Z"
+        val file = docs.add("通话.m4a", 1)
+        val preview = folders.preview(tree)
+        assertEquals(1, preview.last7)
+        assertEquals(file.modified - 60_000, preview.oldestAt)
+        folders.addHistory(tree, ImportKind.Call, FolderHistory.ListAll)
+        assertEquals(preview.oldestAt, db.folderRecordings().all().single().startAt)
+    }
     @Test fun previewThreeHundredFilesCachedAndAddReusesMetadata()=runBlocking {
         repeat(300) { docs.add("录音$it.wav",1+it%40) }
         val begin=System.nanoTime();val preview=folders.preview(tree)

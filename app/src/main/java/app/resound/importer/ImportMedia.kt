@@ -18,7 +18,11 @@ internal class ImportFailure(message: String) : Exception(message)
 internal data class SharedAudio(val name: String, val modified: Long?, val source: String = "")
 internal data class AudioMetadata(val duration: Long, val date: String?, val channels: Int = 1)
 
-internal fun suggestedStart(date: String?, modified: Long?, duration: Long): Long? {
+// 未填写创建时间的 MP4 可能读出 1904 年。仅校验文件内的录制时间，不限制用户手选时间。
+internal fun validRecordingTime(at: Long?, now: Long = System.currentTimeMillis()): Long? =
+    at?.takeIf { it >= 946_684_800_000L && it - 86_400_000L <= now }
+
+internal fun suggestedStart(date: String?, modified: Long?, duration: Long, now: Long = System.currentTimeMillis()): Long? {
     val recorded = date?.let { value ->
         runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
             ?: runCatching { OffsetDateTime.parse(value).toInstant().toEpochMilli() }.getOrNull()
@@ -29,7 +33,7 @@ internal fun suggestedStart(date: String?, modified: Long?, duration: Long): Lon
                 }.getOrNull()
             }
     }
-    return recorded ?: modified?.takeIf { it > 0 }?.minus(duration)
+    return validRecordingTime(recorded, now) ?: modified?.takeIf { it > 0 }?.minus(duration)
 }
 
 internal class ImportMedia(private val context: Context) {

@@ -1,6 +1,7 @@
 package app.resound.importer
 
 import app.resound.data.MemoryItemEntity
+import app.resound.data.RecordingOrigin
 
 import androidx.sqlite.execSQL
 import androidx.room.*
@@ -24,6 +25,7 @@ data class ImportRecordRow(
     val summaryRequested: Boolean = true, val speakersReady: Boolean = false,
     val importedAt: Long? = null,
     @ColumnInfo(defaultValue = "0") val startEstimated: Boolean = false,
+    @ColumnInfo(defaultValue = "0") val deviceRecording: Boolean = false,
 )
 
 data class ImportRecordWithSegments(@Embedded val row: ImportRecordRow,
@@ -36,7 +38,7 @@ abstract class ImportRecordDao {
     @Query("UPDATE memory_items SET eventId = (SELECT eventId FROM transcript_lines WHERE id = memory_items.lineId) WHERE eventId IS NULL AND lineId IN (SELECT l.id FROM transcript_lines l JOIN segments s ON s.id = l.segmentId WHERE s.importRecordId = :id)")
     abstract suspend fun attachTodoEvents(id: Long)
     @Query("SELECT id FROM import_records WHERE id IN (:ids) AND kind = 'Call'") abstract suspend fun callIds(ids: List<Long>): List<Long>
-    @Query("SELECT id FROM import_records") abstract suspend fun ids(): List<Long>
+    @Query("SELECT id FROM import_records WHERE ${RecordingOrigin.FILE_RECORD}") abstract suspend fun ids(): List<Long>
     @Query("SELECT * FROM memory_items WHERE category = '待办' AND lineId IN (SELECT l.id FROM transcript_lines l JOIN segments s ON s.id = l.segmentId WHERE s.importRecordId = :id) ORDER BY id")
     abstract suspend fun todos(id: Long): List<MemoryItemEntity>
     @Insert(onConflict = OnConflictStrategy.IGNORE) abstract suspend fun insert(row: ImportRecordRow): Long
@@ -60,13 +62,13 @@ abstract class ImportRecordDao {
     fun observeSummaryReady(): Flow<List<ImportSummaryReady>> = observeSummaryCandidates().distinctUntilChanged()
         .flatMapLatest { if (it) observeReadyWithSegments() else flowOf(emptyList()) }
         .distinctUntilChanged()
-    @Transaction @Query("SELECT * FROM import_records ORDER BY startAt, id")
+    @Transaction @Query("SELECT * FROM import_records WHERE ${RecordingOrigin.FILE_RECORD} ORDER BY startAt, id")
     abstract fun observe(): Flow<List<ImportRecordWithSegments>>
-    @Transaction @Query("SELECT * FROM import_records WHERE id = :id")
+    @Transaction @Query("SELECT * FROM import_records WHERE id = :id AND ${RecordingOrigin.FILE_RECORD}")
     abstract fun observe(id: Long): Flow<ImportRecordWithSegments?>
-    @Transaction @Query("SELECT * FROM import_records WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='import_records'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt, id")
+    @Transaction @Query("SELECT * FROM import_records WHERE ${RecordingOrigin.FILE_RECORD} AND startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='import_records'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt, id")
     abstract fun day(start: Long, end: Long): Flow<List<ImportRecordWithSegments>>
-    @Query("SELECT * FROM import_records WHERE ingestComplete = 1 AND summaryRequested = 1 ORDER BY id")
+    @Query("SELECT * FROM import_records WHERE ${RecordingOrigin.FILE_RECORD} AND ingestComplete = 1 AND summaryRequested = 1 ORDER BY id")
     abstract suspend fun pending(): List<ImportRecordRow>
     // 从指定导入的索引出发。旧版混合事件保留在普通时间线，不把手机内容折进导入卡。
     @Query("SELECT e.id FROM memory_events e WHERE e.deleted=0 AND " + IMPORT_EVENTS + " ORDER BY e.startAt,e.id")
@@ -99,11 +101,11 @@ abstract class ImportRecordDao {
 private const val IMPORT_EVENTS = """e.id IN (
     SELECT DISTINCT l.eventId FROM segments s INDEXED BY index_segments_importRecordId
     CROSS JOIN transcript_lines l INDEXED BY index_transcript_lines_segmentId ON l.segmentId=s.id
-    WHERE s.importRecordId=:id AND l.eventId IS NOT NULL)
-    AND NOT EXISTS (SELECT 1 FROM transcript_lines x CROSS JOIN segments other ON other.id=x.segmentId
-        WHERE x.eventId=e.id AND other.importRecordId IS NOT :id)"""
+    WHERE s.importRecordId=:id AND ${RecordingOrigin.ID}=:id AND l.eventId IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM transcript_lines x CROSS JOIN segments s ON s.id=x.segmentId
+        WHERE x.eventId=e.id AND ${RecordingOrigin.ID} IS NOT :id)"""
 
-private const val SUMMARY_CANDIDATE = "r.ingestComplete = 1 AND r.summaryRequested = 1 AND r.status != 'Summarizing'"
+private const val SUMMARY_CANDIDATE = "${RecordingOrigin.FILE_RECORD} AND r.ingestComplete = 1 AND r.summaryRequested = 1 AND r.status != 'Summarizing'"
 
 /** 覆盖失败段删除、隐私删除等所有 SQL 删段入口；同事务撤销包含已删原话的纪要。 */
 object ImportRecordSchema {

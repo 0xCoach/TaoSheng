@@ -39,7 +39,7 @@ internal object DayVolumeRows {
         "night_tags", "night_tag_links", "night_personal", "night_weeks", "night_notice")
     fun exported(table: String, column: String) = table != "segments" || column != "localAudio"
     fun inRowValues(table: String, column: String) = exported(table, column) &&
-        !(table == "import_records" && column in setOf("importedAt", "startEstimated")) &&
+        !(table == "import_records" && column in setOf("importedAt", "startEstimated", "deviceRecording")) &&
         !(table == "topics" && column == "sources") &&
         !(table == "import_fingerprints" && column == "importRecordId") &&
         !(table == "memory_items" && column == "attributionUncertain") &&
@@ -127,6 +127,7 @@ internal object DayVolumeRows {
                             val names = c.columnNames
                             val importedAt = if (table == "import_records") names.indexOf("importedAt") else -1
                             val estimated = if (table == "import_records") names.indexOf("startEstimated") else -1
+                            val device = if (table == "import_records") names.indexOf("deviceRecording") else -1
                             val sources = if (table == "topics") names.indexOf("sources") else -1
                             val recordId = if (table == "import_fingerprints") names.indexOf("importRecordId") else -1
                             val uncertain = if (table == "memory_items") names.indexOf("attributionUncertain") else -1
@@ -176,6 +177,7 @@ internal object DayVolumeRows {
                                 // 46 版按 values 插行，忽略行外元数据。旧记录继续逐字采用原有格式。
                                 if (importedAt >= 0 && !c.isNull(importedAt)) writer.write(",\"importedAt\":${c.getLong(importedAt)}")
                                 if (estimated >= 0 && c.getLong(estimated) != 0L) writer.write(",\"startEstimated\":1")
+                                if (device >= 0 && c.getLong(device) != 0L) writer.write(",\"deviceRecording\":1")
                                 if (sources >= 0) writer.write(",\"sources\":" + JSONObject.quote(c.getText(sources)))
                                 if (recordId >= 0 && !c.isNull(recordId)) writer.write(",\"importRecordId\":${c.getLong(recordId)}")
                                 if (uncertain >= 0 && c.getLong(uncertain) != 0L) writer.write(",\"attributionUncertain\":1")
@@ -200,6 +202,7 @@ internal object DayVolumeRows {
             val values = row.getJSONObject("values")
             if (table == "import_records" && !row.isNull("importedAt")) values.put("importedAt",row.getLong("importedAt"))
             if (table == "import_records" && row.has("startEstimated")) values.put("startEstimated",row.getInt("startEstimated"))
+            if (table == "import_records" && row.has("deviceRecording")) values.put("deviceRecording",row.getInt("deviceRecording"))
             if (table == "topics") values.put("sources",row.optString("sources", ""))
             if (table == "import_fingerprints" && !row.isNull("importRecordId")) values.put("importRecordId",row.getLong("importRecordId"))
             if (table == "memory_items" && row.has("attributionUncertain")) values.put("attributionUncertain", row.getInt("attributionUncertain"))
@@ -243,6 +246,11 @@ internal object DayVolumeRows {
                     db.immediateTransaction {
                         insert(this, state, true)
                         days.forEach { insert(this, it, false) }
+                        // 增量备份可以同时包含新旧日卷。等状态卷和所有日期就位，再恢复设备切片的来源。
+                        val deviceIds = usePrepared(RecordingOrigin.LEGACY_KEYS) { keys ->
+                            buildList { while (keys.step()) add(RecordingOrigin.pendingId(keys.getText(0))) }
+                        }
+                        for (pending in deviceIds) executeSql(RecordingOrigin.MARK_DEVICE, arrayOf(pending))
                         executeSql(app.resound.topic.TopicSources.KEEP_EXISTING)
                         executeSql(app.resound.marks.MarkSchema.BACKFILL)
                         executeSql(app.resound.marks.MarkSchema.CLEAN_EMPTY_SEQUENCE)

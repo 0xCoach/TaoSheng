@@ -340,6 +340,7 @@ class AskCatalog267Test {
         val pending = java.util.UUID.nameUUIDFromBytes("device-0".toByteArray()).toString()
         db.writeSql("DELETE FROM folder_recordings WHERE importRecordId=1")
         db.writeSql("UPDATE import_records SET importedAt=?,pendingId=? WHERE id=1", arrayOf<Any?>(epoch+10*day,pending))
+        db.writeSql(RecordingOrigin.MARK_DEVICE, arrayOf(RecordingOrigin.pendingId("device-0")))
         db.writeSql("UPDATE segments SET importRecordId=1,sourceId='import' WHERE id=1")
         val imports = imports()
         val range = AskRange("2024-01-11","2024-01-11")

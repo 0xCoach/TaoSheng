@@ -62,6 +62,25 @@ class TranscriptRepository177Test {
         val file = File("src/test/resources/repo177/RoomTranscriptRepository/$name.txt")
         assertEquals(file.readText(), output)
     }
+    @Test fun deviceSlicesJoinPhoneWithoutImportLabels() = runBlocking {
+        val settings = Settings()
+        val repo = RoomTranscriptRepository(context, db.transcribe(), settings, TranscribeScheduler(context, settings),
+            scope, ZoneProvider { "UTC" }, app.resound.platform.SystemNow, Dispatchers.IO)
+        for (id in 7L..9L) db.imports().insert(app.resound.importer.ImportRecordRow(
+            id, "test$id", "合成$id", "Normal", 1000, 5000, false, deviceRecording = id != 7L))
+        listOf(null, 8L, 7L, 9L).forEachIndexed { index, record ->
+            val id = index + 1L
+            val start = id * 1000
+            db.capture().segment(SegmentEntity(id, start, start + 500, if (record == null) "mic" else "import",
+                "audio$id", 1, "Done", importRecordId = record))
+            db.transcribe().insertLines(listOf(TranscriptLineEntity(id, id, start, start + 500, "合成$id", null)))
+        }
+        dispatcher.start()
+        val rows = repo.day(LocalDate(1970, 1, 1)).first().sortedBy { it.startAt }
+        assertEquals(listOf(null, null, "合成7", null), rows.map { it.importName })
+        val spans = SegmentDigestRules.spans(rows)
+        assertEquals(listOf(listOf(1L, 2L, 4L), listOf(3L)), spans.map { span -> span.map { it.segmentId } })
+    }
     @Test fun queryQueueAndSubscriptionMatchOldRepository() = runBlocking {
         val prefs = context.getSharedPreferences("transcribe-queue", 0)
         prefs.edit().putLong("lastRunAt", 1000).putString("lastError", "合成旧错误").commit()

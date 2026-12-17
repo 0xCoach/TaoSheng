@@ -345,7 +345,7 @@ class DigestRunner(
                 }
             }
             val indexed = lines
-            val imported = dao.segmentOrigins(listOf(lines.first().segmentId)).singleOrNull()?.importRecordId != null
+            val imported = dao.segmentOrigins(listOf(lines.first().segmentId)).singleOrNull()?.originId != null
             val refreshing = imported && lines.all { it.eventId != null }
             val oldEvents = if (refreshing) lines.mapNotNull { it.eventId }.toSet() else emptySet()
             val unfinished = dao.unfinishedForDigest().filterNot { it.eventId in oldEvents }
@@ -691,7 +691,7 @@ class DigestRunner(
 }
 
 internal suspend fun MemoryDao.originsOf(lines: List<TranscriptLineEntity>): Map<Long, Long?> =
-    lines.map { it.segmentId }.distinct().chunked(500).flatMap { segmentOrigins(it) }.associate { it.id to it.importRecordId }
+    lines.map { it.segmentId }.distinct().chunked(500).flatMap { segmentOrigins(it) }.associate { it.id to it.originId }
 
 internal suspend fun MemoryDao.singleOrigin(lines: List<TranscriptLineEntity>): Boolean {
     val origins = originsOf(lines)

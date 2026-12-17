@@ -58,6 +58,21 @@ class Redo071Test {
         }, now = { 100 })
     private suspend fun run(e: RedoEngine, id: String = "one", request: RedoRequest = RedoRequest(eventIds = listOf(1), scope = RedoScope.DigestOnly)) = e.run(id, request, {}, { _, _ -> })
 
+    @Test fun deviceRedoIncludesOverlappingPhoneButKeepsFile() = runBlocking {
+        seed()
+        for (id in 2L..3L) {
+            seed(id = id)
+            val record = db.imports().insert(ImportRecordRow(pendingId = "test$id", fileName = "合成", kind = "Normal",
+                startAt = id * 1000, endAt = id * 1000 + 2000, byChannel = false, deviceRecording = id == 2L))
+            db.transcribe().update(db.transcribe().segment(id).copy(importRecordId = record))
+        }
+        run(engine(), request = RedoRequest(listOf(2), scope = RedoScope.DigestOnly))
+        val replaced = db.transcribe().linesForRedo(2).single().eventId!!
+        assertEquals("新事件", db.memory().event(replaced)!!.title)
+        assertEquals(replaced, db.transcribe().linesForRedo(1).single().eventId)
+        assertEquals(3L, db.transcribe().linesForRedo(3).single().eventId)
+    }
+
     @Test fun redoSelectedImportDoesNotReplaceOverlappingPhoneEvent() = runBlocking {
         seed(); seed(id = 2)
         val card = db.skills().save(app.resound.skills.SkillCardRow(0, "meeting", 1, "纪要", "", 0,

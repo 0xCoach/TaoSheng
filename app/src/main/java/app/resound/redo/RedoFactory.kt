@@ -93,7 +93,7 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
                     val (text, _) = contextPrompt.transcript(batch, unseparated = hiddenSpeakers)
                     val input = DigestPrompt.withTodoContext(DigestPrompt.withHotwords(text, hotwords()), memory.unfinishedForDigest(),
                         memory.ignoredForDigest(System.currentTimeMillis() - 60L * 86_400_000))
-                    val today = if (db.transcribe().segment(batch.first().segmentId).importRecordId == null) LocalDate.now()
+                    val today = if (db.transcribe().originId(batch.first().segmentId) == null) LocalDate.now()
                         else java.time.Instant.ofEpochMilli(batch.first().startAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
                     val prompt = attempt.prompt(template, today.toString()) {
                         app.resound.digest.core.DigestPrompt.withUserRules(it, digestSettings.userRules.value)

@@ -69,7 +69,7 @@ class RoomTopicStore(private val db: CaptureDatabase, private val markRange: () 
  }
  override suspend fun digestedUntil(start: Long, end: Long) = dao.digestedUntil(start, end)
  override suspend fun segmentIds(id: Long, now: Long) = dao.segments(id,now).map { it.id }
- override suspend fun eventSources(ids: List<Long>) = TopicSources.encode(ids.chunked(400).flatMap { dao.eventSources(it) }.map { it.importRecordId ?: 0 })
+ override suspend fun eventSources(ids: List<Long>) = TopicSources.encode(ids.chunked(400).flatMap { dao.eventSources(it) }.map { it.originId ?: 0 })
  override suspend fun ordinaryEvents(start: Long, end: Long, sources: String) = dao.ordinaryEvents(start, end, sources).map { it.snapshot() }
  override suspend fun eventItems(ids: List<Long>) = dao.eventItems(ids).map { it.snapshot() }
  override suspend fun attachItems(ids: List<Long>, eventId: Long?) = dao.attachItems(ids, eventId)

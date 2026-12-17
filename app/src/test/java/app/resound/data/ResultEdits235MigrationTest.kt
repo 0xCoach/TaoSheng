@@ -46,22 +46,39 @@ class ResultEdits235MigrationTest {
         context.deleteDatabase(name)
         val work = File(context.cacheDir, "source324-${System.nanoTime()}").apply { mkdirs() }
         try {
+            val key = "a".repeat(64)
+            val pending = java.util.UUID.nameUUIDFromBytes(key.toByteArray())
             createOld(context, name, 51) { old ->
+                old.execSQL("INSERT INTO import_fingerprints(fingerprint,seenAt) VALUES ('device:$key',1)")
                 old.execSQL("""INSERT INTO import_records(id,pendingId,fileName,kind,startAt,endAt,byChannel,status,
-                    ingestComplete,revision,summaryRequested,speakersReady) VALUES (7,'a','合成','Normal',10,40,0,'Done',1,1,0,1)""")
+                    ingestComplete,revision,summaryRequested,speakersReady) VALUES
+                    (7,'a','合成','Normal',10,40,0,'Done',1,1,0,1),
+                    (8,'$pending','合成','Normal',10,40,0,'Done',1,1,0,1)""")
                 old.execSQL("""INSERT INTO topics(id,kind,status,createdAt,revision,quietOverride,retainedItemIds,starred)
                     VALUES (1,'Normal','Ended',1,2,0,'[]',0)""")
                 old.execSQL("INSERT INTO topic_spans(topicId,startAt,endAt) VALUES(1,10,40)")
                 old.execSQL("""INSERT INTO segments(id,startAt,endAt,sourceId,path,sizeBytes,status,importRecordId)
-                    VALUES (1,10,40,'mic','a',1,'Done',NULL),(2,10,40,'import','b',1,'Done',7)""")
-                old.execSQL("""INSERT INTO transcript_lines(id,segmentId,startAt,endAt,text) VALUES (1,1,11,20,'甲'),(2,2,12,21,'乙')""")
+                    VALUES (1,10,40,'mic','a',1,'Done',NULL),(2,10,40,'import','b',1,'Done',7),(3,10,40,'import','c',1,'Done',8)""")
+                old.execSQL("""INSERT INTO transcript_lines(id,segmentId,startAt,endAt,text)
+                    VALUES (1,1,11,20,'甲'),(2,2,12,21,'乙'),(3,3,13,22,'丙')""")
                 old.execSQL("CREATE TRIGGER topic_track_segments_UPDATE BEFORE UPDATE ON segments BEGIN SELECT 1; END")
             }
+            suspend fun verifySources(db: CaptureDatabase) {
+                assertEquals(CaptureDatabase.VERSION, db.testSql.version)
+                assertTrue(db.imports().get(8)!!.deviceRecording)
+                assertNull(db.transcribe().originId(3))
+                assertEquals(7L, db.transcribe().originId(2))
+                assertEquals(",0,7,", db.topics().get(1)!!.row.sources)
+                assertEquals(listOf(1L, 2L, 3L), db.topics().lines(1).map { it.id })
+                assertTrue(db.memory().undigestedLines().isEmpty())
+            }
+            val (oldVersion, oldFiles) = DayVolumeRows.write(context.getDatabasePath(name), File(work, "old-days"))
+            val legacy = File(work, "legacy.db")
+            DayVolumeRows.rebuild(context, legacy, oldVersion, oldFiles.getValue("state"), oldFiles.filterKeys { it != "state" }.values.toList())
+            CaptureDatabase.open(context, legacy.path).use { verifySources(it) }
             val snapshot = File(work, "copy.db")
             CaptureDatabase.open(context, name).use { db ->
-                assertEquals(CaptureDatabase.VERSION, db.testSql.version)
-                assertEquals(listOf(1L, 2L), db.topics().lines(1).map { it.id })
-                assertTrue(db.memory().undigestedLines().isEmpty())
+                verifySources(db)
                 TopicMaintenance(db).late()
                 assertTrue(db.readSql("SELECT sql FROM sqlite_master WHERE name='topic_track_source_segments_UPDATE'") {
                     it.step() && "importRecordId" in it.getText(0)
@@ -70,6 +87,8 @@ class ResultEdits235MigrationTest {
                 assertFalse(record.startEstimated)
                 db.imports().update(record.copy(startEstimated = true))
                 db.folderImports().remember(ImportFingerprint("test", 1, 7))
+                // 新备份不再依赖设备指纹来识别切片。
+                db.writeSql("DELETE FROM import_fingerprints WHERE fingerprint GLOB 'device:*'")
                 BackupArchive.snapshot(db, snapshot)
             }
             val (version, files) = DayVolumeRows.write(snapshot, File(work, "days"))
@@ -78,8 +97,7 @@ class ResultEdits235MigrationTest {
             for (copy in listOf(snapshot, target)) CaptureDatabase.open(context, copy.path).use { db ->
                 assertTrue(db.imports().get(7)!!.startEstimated)
                 assertEquals(7L, db.folderImports().existingRecord("test"))
-                assertEquals(",0,7,", db.topics().get(1)!!.row.sources)
-                assertEquals(listOf(1L, 2L), db.topics().lines(1).map { it.id })
+                verifySources(db)
             }
         } finally { context.deleteDatabase(name); work.deleteRecursively() }
     }

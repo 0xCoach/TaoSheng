@@ -1,6 +1,7 @@
 package app.resound.importer
 
 import androidx.room.*
+import app.resound.data.RecordingOrigin
 
 @Entity(tableName = "import_fingerprints")
 data class ImportFingerprint(@PrimaryKey val fingerprint: String, val seenAt: Long, val importRecordId: Long? = null)
@@ -19,8 +20,8 @@ interface FolderImportDao {
             WHERE o.ignored=1 AND o.fingerprint=f.fingerprint)))""")
     suspend fun previouslyImported(key: String): Boolean
     @Query("""SELECT COALESCE(
-        (SELECT r.id FROM import_fingerprints f JOIN import_records r ON r.id=f.importRecordId WHERE f.fingerprint=:key),
-        (SELECT r.id FROM folder_recordings f JOIN import_records r ON r.id=f.importRecordId WHERE f.fingerprint=:key LIMIT 1))""")
+        (SELECT r.id FROM import_fingerprints f JOIN import_records r ON r.id=f.importRecordId WHERE f.fingerprint=:key AND ${RecordingOrigin.FILE_RECORD}),
+        (SELECT r.id FROM folder_recordings f JOIN import_records r ON r.id=f.importRecordId WHERE f.fingerprint=:key AND ${RecordingOrigin.FILE_RECORD} LIMIT 1))""")
     suspend fun existingRecord(key: String): Long?
     @Query("UPDATE import_fingerprints SET importRecordId=:id WHERE fingerprint=:key")
     suspend fun link(key: String, id: Long)

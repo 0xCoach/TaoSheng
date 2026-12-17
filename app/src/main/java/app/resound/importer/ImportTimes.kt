@@ -26,15 +26,17 @@ internal fun fileStart(name: String, zone: ZoneId = ZoneId.systemDefault()): Lon
 internal fun importInfo(name: String, duration: Long, recorded: Long?, modified: Long?, call: Boolean,
                         fallback: Long? = null): ImportInfo {
     val clock = modified?.takeIf { it > 0 }
+    // 确认时也可能读到升级前队列里保存的时间。
+    val recording = validRecordingTime(recorded)
     if (call) {
-        val parsed = CallFileNames.parse(name, clock, recorded, duration, TimeZone.currentSystemDefault())
+        val parsed = CallFileNames.parse(name, clock, recording, duration, TimeZone.currentSystemDefault())
         val estimated = when (parsed.timeSource) {
             CallTimeSource.FileName -> false
-            CallTimeSource.FileClock -> recorded == null
+            CallTimeSource.FileClock -> recording == null
             CallTimeSource.FileNameTimeOnly, CallTimeSource.Unknown -> true
         }
         return ImportInfo(name, duration, parsed.startAt ?: fallback, estimated)
     }
-    val exact = recorded ?: fileStart(name)
+    val exact = recording ?: fileStart(name)
     return ImportInfo(name, duration, exact ?: fallback ?: clock?.minus(duration), exact == null)
 }

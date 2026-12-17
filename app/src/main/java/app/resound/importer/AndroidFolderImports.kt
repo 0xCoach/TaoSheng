@@ -146,9 +146,9 @@ internal class AndroidFolderImports(
     } }
     private fun inspect(file: FolderDocument): FolderMediaSnapshot {
         val audio = try { documents.metadata(file) } catch (e: CancellationException) { throw e } catch (_: Exception) { AudioMetadata(0,null) }
-        val recorded = suggestedStart(audio.date,null,audio.duration)
+        val recorded = suggestedStart(audio.date, null, audio.duration, clock())
         val call = CallFileNames.parse(file.name,file.modified.takeIf { it > 0 },recorded,audio.duration,kotlinx.datetime.TimeZone.currentSystemDefault())
-        return FolderMediaSnapshot(file.uri.toString(),file.name,file.size,file.modified,audio.duration,recorded,call)
+        return FolderMediaSnapshot(file.uri.toString(),file.name,file.size,file.modified,audio.duration,recorded ?: fileStart(file.name),call)
     }
     private suspend fun updateListed() {
         val counts = db.folderRecordings().all().filter { it.state != "Imported" }.groupingBy { it.folderId }.eachCount()

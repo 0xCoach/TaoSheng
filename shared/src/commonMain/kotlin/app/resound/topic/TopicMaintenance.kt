@@ -1,6 +1,7 @@
 package app.resound.topic
 
 import app.resound.data.CaptureDatabase
+import app.resound.data.RecordingOrigin
 import app.resound.data.readSql
 import app.resound.data.writeSql
 import app.resound.data.writeTransaction
@@ -69,8 +70,8 @@ class TopicMaintenance(private val db: CaptureDatabase) {
                             statements+="UPDATE history_bounds SET duration=$p.endAt-$p.startAt WHERE source='topic_spans' AND duration<$p.endAt-$p.startAt"
                         }
                     }
-                    "transcript_lines" -> statements+=dirty("$p.startAt", "(SELECT importRecordId FROM segments WHERE id=$p.segmentId)")
-                    "segments" -> statements+=dirty("startAt", "$p.importRecordId", "FROM transcript_lines WHERE segmentId=$p.id")
+                    "transcript_lines" -> statements+=dirty("$p.startAt", "(SELECT ${RecordingOrigin.ID} FROM segments s WHERE s.id=$p.segmentId)")
+                    "segments" -> statements+=dirty("startAt", RecordingOrigin.forSegment(p), "FROM transcript_lines WHERE segmentId=$p.id")
                 }
             }
             if(op!="INSERT") side("OLD")
@@ -85,9 +86,9 @@ class TopicMaintenance(private val db: CaptureDatabase) {
                 put(before,"CREATE TRIGGER $before BEFORE INSERT ON topic_spans BEGIN $old; END")
             }
             if(op=="INSERT" && table=="transcript_lines")
-                statements+=dirty("l.startAt","s.importRecordId","FROM transcript_lines l JOIN segments s ON s.id=l.segmentId WHERE l.id=NEW.id")
+                statements+=dirty("l.startAt",RecordingOrigin.ID,"FROM transcript_lines l JOIN segments s ON s.id=l.segmentId WHERE l.id=NEW.id")
             if(op=="INSERT" && table=="segments")
-                statements+=dirty("l.startAt","s.importRecordId","FROM segments s CROSS JOIN transcript_lines l ON l.segmentId=s.id WHERE s.path=NEW.path OR s.id=NEW.id")
+                statements+=dirty("l.startAt",RecordingOrigin.ID,"FROM segments s CROSS JOIN transcript_lines l ON l.segmentId=s.id WHERE s.path=NEW.path OR s.id=NEW.id")
             // 插入后的主键才是自增编号；时段的旧归属在替换前单独登记。
             val timing=if(table in setOf("topics","topic_spans")) "AFTER" else "BEFORE"
             put(name,"CREATE TRIGGER $name $timing $operation ON $table BEGIN ${statements.joinToString("; ")}; END")

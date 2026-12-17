@@ -96,6 +96,7 @@ internal class ImportKindEngine(
         audioIdle { stable {
             db.writeTransaction {
                 val old = dao.get(id) ?: return@writeTransaction
+                if (old.deviceRecording) return@writeTransaction
                 val segments = dao.segments(id)
                 old.cardId?.let { dao.deleteCard(it) }
                 val byChannel = kind == ImportKind.Call && segments.any { it.importChannel != null }
@@ -125,6 +126,7 @@ internal class ImportKindEngine(
     suspend fun regenerate(id: Long) = gate.withLock {
         db.writeTransaction {
             val row = dao.get(id) ?: return@writeTransaction
+            if (row.deviceRecording) return@writeTransaction
             // 无原声的改类型必须显式重新导入，不能把旧分人结果冒充新类型。
             if (row.error?.startsWith("原声已清理") == true) return@writeTransaction
             row.cardId?.let { dao.deleteCard(it) }

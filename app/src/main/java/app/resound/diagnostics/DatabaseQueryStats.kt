@@ -81,7 +81,7 @@ internal class QueryStatsDriver(
 
     private fun source(sql: String): String? {
         // 取首见 DAO 作为标签。共用同一 SQL 的入口合并计数，仅在首次遇到该语句时取栈。
-        if (sql == "SELECT * FROM import_records ORDER BY startAt, id") return "ImportRecordDao.observe"
+        if (sql == "SELECT * FROM import_records WHERE ${app.resound.data.RecordingOrigin.FILE_RECORD} ORDER BY startAt, id") return "ImportRecordDao.observe"
         if (sql.startsWith("SELECT * FROM room_table_modification_log", true) ||
             sql.contains("FROM room_table_modification_log", true)) return null
         val frame = Throwable().stackTrace.firstOrNull {

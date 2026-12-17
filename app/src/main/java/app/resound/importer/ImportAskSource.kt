@@ -4,14 +4,11 @@ import app.resound.ask.core.*
 import app.resound.ask.AskSource
 import app.resound.ask.sources.*
 import app.resound.net.Obj
-import java.util.UUID
 
 internal fun SourceDatabase.imports(): AskSourceProvider {
     val records = rows("imports", "导入录音", "导入的录音文件，含来源、录音时间、时长、通话对象和关联原话",
         "import_records", "startAt", """
-            SELECT r.id,r.startAt,r.endAt,r.importedAt,substr(r.fileName,1,160),r.kind,r.pendingId,
-                f.id IS NOT NULL,
-                (SELECT group_concat(d.key, char(10)) FROM device_transfers d WHERE d.phoneStart=r.startAt AND d.imported=1),
+            SELECT r.id,r.startAt,r.endAt,r.importedAt,substr(r.fileName,1,160),r.kind,r.deviceRecording,f.id IS NOT NULL,
                 l.id,substr(l.text,1,360),f.partyName,f.number
             FROM import_records r LEFT JOIN folder_recordings f ON f.id=(
                 SELECT id FROM folder_recordings WHERE importRecordId=r.id ORDER BY startAt DESC,id DESC LIMIT 1)
@@ -22,6 +19,7 @@ internal fun SourceDatabase.imports(): AskSourceProvider {
                 ORDER BY t.startAt,t.id LIMIT 1)
             WHERE (${overlap("import_records","r.startAt","r.endAt")}) OR (r.importedAt>=?1 AND r.importedAt<?2)
            """, CollectionMode.OnDemand,
+        // 设备传输与切片的关联已在写入或升级时保存到导入记录。
         setOf("device_transfers","folder_recordings","segments","transcript_lines"), setOf("import_record"),
         filters = listOf(AskFilter("contact",AskFilterType.Text,"按通话对象姓名或号码查找","通话对象")),
         matches = { row, filters ->
@@ -34,28 +32,27 @@ internal fun SourceDatabase.imports(): AskSourceProvider {
         val start = c.getLong(1)
         val end = c.getLong(2)
         val imported = if (c.isNull(3)) null else c.getLong(3)
-        val pendingId = c.text(6)
         val origin = when {
+            c.getInt(6) != 0 -> "外接设备"
             c.getInt(7) != 0 -> "录音文件夹"
-            c.text(8).lineSequence().any { it.isNotEmpty() && UUID.nameUUIDFromBytes(it.toByteArray()).toString() == pendingId } -> "外接设备"
             else -> "录音文件"
         }
         val duration = (end - start).coerceAtLeast(0)
         val fields = Obj().put("origin",origin).put("start",time(start)).put("end",time(end))
             .put("durationMs",duration).put("importedAt",imported?.let(::time))
-        val parsed = if (c.text(5) == ImportKind.Call.name && (c.isNull(11) || c.isNull(12)))
+        val parsed = if (c.text(5) == ImportKind.Call.name && (c.isNull(10) || c.isNull(11)))
             CallFileNames.parse(c.text(4), null, start, duration, zone) else null
-        val number = c.text(12).ifBlank { parsed?.number.orEmpty() }.ifBlank { null }
-        val contact = c.text(11).ifBlank { parsed?.name.orEmpty() }.ifBlank { number }
+        val number = c.text(11).ifBlank { parsed?.number.orEmpty() }.ifBlank { null }
+        val contact = c.text(10).ifBlank { parsed?.name.orEmpty() }.ifBlank { number }
         fields.put("contact",contact).put("number",number)
         val quote = buildString {
             append(origin).append("，").append(ImportKind.entries.find { it.name == c.text(5) }?.title ?: "录音")
             append("，录音于 ").append(time(start)).append("，时长 ").append(duration / 1000).append(" 秒")
             contact?.let { append("，通话对象 $it") }
             imported?.let { append("，导入于 ${time(it)}") }
-            if (!c.isNull(9)) {
-                fields.put("lineId",c.getLong(9))
-                append("，关联原话：").append(c.text(10))
+            if (!c.isNull(8)) {
+                fields.put("lineId",c.getLong(8))
+                append("，关联原话：").append(c.text(9))
             }
         }
         val at = imported?.takeIf { it in bounds } ?: start

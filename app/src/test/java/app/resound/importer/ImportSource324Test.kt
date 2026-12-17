@@ -18,6 +18,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.ByteArrayInputStream
+import java.io.File
+import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
 
@@ -91,18 +93,67 @@ class ImportSource324Test {
         assertEquals(2, memory.refreshLines(listOf(1, 2)).mapNotNull { it.eventId }.distinct().size)
     }
 
-    @Test fun liveAndScheduledTopicsOnlySeePhoneAudio() = runBlocking {
+    private suspend fun deviceSlice(key: String, start: Long): Long {
+        val importer = AndroidAudioImporter(context, scope, enqueue = {}, fingerprints = db.folderImports())
+        val id = java.util.UUID.nameUUIDFromBytes(key.toByteArray()).toString()
+        val wav = File.createTempFile("slice", ".wav", context.cacheDir)
+        try {
+            importer.receiveDevice(wav, id, "合成设备.wav", start, 500, "device:$key")
+            val entry = importer.entry(id)!!
+            importer.remember(entry)
+            val record = db.imports().insert(entry.record(now).copy(ingestComplete = true))
+            importer.finish(id, null)
+            return record
+        } finally { wav.delete() }
+    }
+
+    @Test fun deviceSlicesWaitAndDigestWithPhoneWhileFileStaysSeparate() = runBlocking {
         record()
-        line(1, 7, now-900); line(2, null, now-800)
+        val a = deviceSlice("slice-a", 1000)
+        val b = deviceSlice("slice-b", 1500)
+        line(1, null); line(2, a); line(3, 7); line(4, b, 1550)
+        line(5, a, 1150, status = "Pending")
+        val calls = mutableListOf<String>()
+        val digest = runner(calls)
+        digest.run(force = true)
+        assertEquals(listOf(1L, 2L, 4L), memory.undigestedLines().map { it.id })
+        db.transcribe().update(db.transcribe().segment(5).copy(status = "Empty"))
+        digest.run(force = true)
+        assertEquals(listOf(listOf(3), listOf(1, 2, 4)), calls.map { input ->
+            Regex("合成句([0-9]+)").findAll(input).map { it.groupValues[1].toInt() }.toList()
+        })
+        assertEquals(listOf(7L), db.imports().day(0, 2000).first().map { it.row.id })
+        assertTrue(db.imports().pending().isEmpty())
+        assertTrue(db.imports().observeEventIds(a).first().isEmpty())
+        val daily = memory.refreshLines(listOf(1, 2, 4)).mapNotNull { it.eventId }.distinct().single()
+        assertEquals(listOf(daily), repo.previewFromEvents(listOf(daily)).events.map { it.id })
+        assertEquals(listOf(1L, 2L, 4L), db.redoData().segments(0, 2000, null).filter { it.status == "Done" }.map { it.id })
+        assertEquals(a, db.transcribe().segment(2).importRecordId)
+    }
+
+    @Test fun liveAndScheduledTopicsTakeDeviceButNotFileAndTrackLateSlices() = runBlocking {
+        record()
+        val device = deviceSlice("live", now-900)
+        line(1, 7, now-900); line(2, null, now-800); line(5, device, now-700)
         val id = repo.start(TopicKind.Training, null, 15).topicId!!
-        assertEquals(listOf(2L), db.topics().lines(id).map { it.id })
-        assertEquals(listOf(2L), db.topics().observeProgress(listOf(id)).first().map { it.id })
+        assertEquals(listOf(2L, 5L), db.topics().lines(id).map { it.id })
+        assertEquals(listOf(2L, 5L), db.topics().observeProgress(listOf(id)).first().map { it.id })
+        assertTrue(db.topics().trainingForSource(now-700, db.transcribe().originId(5)))
         assertFalse(db.topics().trainingForSource(now-900, 7))
         repo.end()
+        event(10); memory.assignLines(listOf(2, 5), 10); memory.markDigested(listOf(2, 5), now)
+        db.topics().update(db.topics().get(id)!!.row.copy(status = "Done", eventId = 10))
+        val maintenance = TopicMaintenance(db)
+        assertTrue(maintenance.late().isEmpty())
+        line(6, 7, now-600)
+        assertTrue(maintenance.late().isEmpty())
+        line(7, device, now-500)
+        assertEquals(listOf(id), maintenance.late())
+        assertEquals(listOf(id), db.topics().observeLateTranscriptIds().first())
         val scheduled = repo.schedule(TopicKind.Meeting, null, now+1000, now+3000).getOrThrow()
-        line(3, 7, now+1500); line(4, null, now+1600)
-        assertEquals(listOf(4L), db.topics().lines(scheduled).map { it.id })
-        assertEquals(listOf(1L, 3L), memory.undigestedLines().map { it.id })
+        line(3, 7, now+1500); line(4, null, now+1600); line(8, deviceSlice("next", now+1500), now+1700)
+        assertEquals(listOf(4L, 8L), db.topics().lines(scheduled).map { it.id })
+        assertEquals(listOf(1L, 6L, 3L), memory.undigestedLines().map { it.id })
     }
 
     @Test fun selectedImportCoexistsWithRangeAndLateSpeechReturnsOnlyToOwner() = runBlocking {
@@ -188,7 +239,8 @@ class ImportSource324Test {
     @Test fun metadataFullFilenameAndEstimatesRespectPriority() {
         val name = "录音_20261210_093012.m4a"
         val expected = LocalDateTime.of(2026, 12, 10, 9, 30, 12).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        assertEquals(123L, importInfo(name, 100, 123, 400, false).suggestedStartAt)
+        val recorded = Instant.parse("2020-03-15T10:00:00Z").toEpochMilli()
+        assertEquals(recorded, importInfo(name, 100, recorded, 400, false).suggestedStartAt)
         assertEquals(expected, importInfo(name, 100, null, 400, false).suggestedStartAt)
         assertEquals(expected, fileStart("会议 2026-12-10 09:30:12.wav"))
         assertNull(suggestedStart("20260230T090000Z", null, 100))
@@ -198,6 +250,20 @@ class ImportSource324Test {
             assertEquals(300L, importInfo(invalid, 100, null, 400, false).suggestedStartAt)
         }
         assertTrue(importInfo("通话 09:30.wav", 100, null, 400, true).startEstimated)
+    }
+
+    @Test fun placeholderAndFarFutureMetadataFallBackBeforeSelectingTime() {
+        val clock = Instant.parse("2026-08-15T10:00:00Z").toEpochMilli()
+        assertEquals(clock + 86_400_000, suggestedStart("2026-08-16T10:00:00Z", null, 0, clock))
+        assertNull(suggestedStart("2026-08-16T10:00:00.001Z", null, 0, clock))
+        assertEquals(946684800000L, suggestedStart("20000101T000000Z", null, 0, clock))
+        val placeholder = Instant.parse("1904-01-01T00:00:00Z").toEpochMilli()
+        assertEquals(clock - 100, suggestedStart("19040101T000000.000Z", clock, 100, clock))
+        val named = "合成_20250301_170000.m4a"
+        assertEquals(fileStart(named), importInfo(named, 100, placeholder, clock, false).suggestedStartAt)
+        val call = importInfo("通话.m4a", 100, placeholder, clock, true)
+        assertEquals(clock - 100, call.suggestedStartAt)
+        assertTrue(call.startEstimated)
     }
 
     @Test fun duplicateCanStillBeQueuedAndEditedStartSurvivesRestart() = runBlocking {

@@ -41,7 +41,7 @@ internal const val OUTSIDE_TOPICS = """NOT EXISTS (SELECT 1 FROM topic_spans ts 
             UNION ALL SELECT duration FROM history_bounds WHERE source GLOB 'topic_open:*') AND t.status != 'Cancelled' AND ${TopicSources.MATCH} AND l.startAt >= ts.startAt AND l.startAt < COALESCE(ts.endAt, t.plannedEndAt,
         (SELECT MIN(initial_span.startAt) + 14400000 FROM topic_spans initial_span WHERE initial_span.topicId = t.id)))"""
 
-data class EventSource(val eventId: Long, val importRecordId: Long?)
+data class EventSource(val eventId: Long, val originId: Long?)
 
 data class TopicSegmentProgress(val id: Long, val status: String, val voiceprintProcessedAt: Long?)
 
@@ -93,7 +93,7 @@ interface TopicDao {
     suspend fun trainingForSource(at: Long, source: Long?): Boolean
     suspend fun trainingAt(at: Long) = trainingForSource(at, null)
     // 只有起点上界，不能补起点下界漏掉跨区间原话；表扫描比大范围索引回表更省。
-    @Query("SELECT MAX(l.endAt) FROM transcript_lines l CROSS JOIN segments s ON s.id=l.segmentId WHERE s.importRecordId IS NULL AND l.digestedAt IS NOT NULL AND l.startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='transcript_lines'), 1e25) AND l.startAt < :end AND l.endAt > :start")
+    @Query("SELECT MAX(l.endAt) FROM transcript_lines l CROSS JOIN segments s ON s.id=l.segmentId WHERE ${RecordingOrigin.ID} IS NULL AND l.digestedAt IS NOT NULL AND l.startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='transcript_lines'), 1e25) AND l.startAt < :end AND l.endAt > :start")
     suspend fun digestedUntil(start: Long, end: Long): Long?
     // 重叠时段仍只返回一份原话（原EXISTS语义），先按小区间定位时间索引。
     @Query("""SELECT DISTINCT l.* FROM topic_spans ts CROSS JOIN topics t ON t.id=ts.topicId
@@ -106,7 +106,7 @@ interface TopicDao {
         AND s.startAt < COALESCE(ts.endAt, :now) AND s.endAt > ts.startAt ORDER BY s.startAt, s.id""")
     suspend fun segments(id: Long, now: Long): List<SegmentEntity>
     // 无原话的旧事件沿用手机来源，不能仅因同一时段有导入就归到导入上。
-    @Query("""SELECT DISTINCT e.id AS eventId, s.importRecordId FROM memory_events e
+    @Query("""SELECT DISTINCT e.id AS eventId, ${RecordingOrigin.ID} AS originId FROM memory_events e
         LEFT JOIN transcript_lines l ON l.eventId=e.id LEFT JOIN segments s ON s.id=l.segmentId
         WHERE e.id IN (:ids)""")
     suspend fun eventSources(ids: List<Long>): List<EventSource>
@@ -114,7 +114,7 @@ interface TopicDao {
     @Query("""SELECT * FROM memory_events WHERE deleted = 0 AND startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='memory_events'), 1e25) AND startAt < :end AND endAt > :start
         AND id NOT IN (SELECT eventId FROM topics WHERE eventId IS NOT NULL AND status != 'Cancelled')
         AND NOT EXISTS (SELECT 1 FROM transcript_lines l CROSS JOIN segments s ON s.id=l.segmentId
-            WHERE l.eventId=memory_events.id AND instr(:sources, ',' || COALESCE(s.importRecordId,0) || ',')=0)
+            WHERE l.eventId=memory_events.id AND instr(:sources, ',' || COALESCE(${RecordingOrigin.ID},0) || ',')=0)
         AND (instr(:sources, ',0,')>0 OR EXISTS (SELECT 1 FROM transcript_lines WHERE eventId=memory_events.id))
         ORDER BY startAt, id""")
     suspend fun ordinaryEvents(start: Long, end: Long, sources: String = TopicSources.PHONE): List<MemoryEventEntity>
@@ -127,11 +127,11 @@ interface TopicDao {
     @Query("UPDATE transcript_lines SET eventId = NULL, digestedAt = NULL WHERE eventId IN (:ids)") suspend fun releaseEvents(ids: List<Long>)
     @Query("""UPDATE transcript_lines SET eventId = NULL, digestedAt = NULL WHERE startAt >= :start AND startAt < :end
         AND EXISTS (SELECT 1 FROM segments s WHERE s.id=transcript_lines.segmentId
-            AND instr(:sources, ',' || COALESCE(s.importRecordId,0) || ',')>0)""")
+            AND instr(:sources, ',' || COALESCE(${RecordingOrigin.ID},0) || ',')>0)""")
     suspend fun releaseRange(start: Long, end: Long, sources: String = TopicSources.PHONE)
     @Query("DELETE FROM memory_events WHERE id IN (:ids)") suspend fun deleteEvents(ids: List<Long>)
     @Query("DELETE FROM skill_cards WHERE id = :id") suspend fun deleteCard(id: Long)
-    @Query("""SELECT MAX(endAt) FROM segments WHERE importRecordId IS NULL AND sourceId != 'voice-input' AND status NOT IN ('SkippedPlayback', 'SkippedEnv', 'Empty')
+    @Query("""SELECT MAX(endAt) FROM segments s WHERE ${RecordingOrigin.ID} IS NULL AND sourceId != 'voice-input' AND status NOT IN ('SkippedPlayback', 'SkippedEnv', 'Empty')
         AND startAt >= :start AND startAt < :end""") suspend fun lastRecording(start: Long, end: Long): Long?
     @Query("UPDATE segments SET nextRetryAt = 0 WHERE id IN (:ids) AND status = 'Failed' AND attempts < 5")
     suspend fun prioritize(ids: List<Long>)

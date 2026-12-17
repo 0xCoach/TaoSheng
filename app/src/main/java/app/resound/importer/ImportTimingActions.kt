@@ -26,6 +26,7 @@ internal fun MemoryItemEntity.canRecalculateDate() = !deleted && origin == "dige
 /** 调用方已等转写、认人、普通整理空闲。网络重算只在事务内登记，不边改时间边发请求。 */
 internal suspend fun CaptureDatabase.moveImport(id: Long, startAt: Long) = writeTransaction {
     val record = requireNotNull(imports().get(id)) { "导入记录不存在" }
+    check(!record.deviceRecording) { "设备同步的录音属于日常录音" }
     check(record.ingestComplete) { "请等文件导入完成再修改时间" }
     val delta = Math.subtractExact(startAt, record.startAt)
     if (delta == 0L) {

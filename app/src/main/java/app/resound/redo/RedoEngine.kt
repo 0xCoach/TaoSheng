@@ -38,7 +38,7 @@ internal class RedoEngine(
     private val dao = db.redoData()
     private val snapshots = RedoSnapshot(db)
     private suspend fun sources(events: List<MemoryEventEntity>) = events.map { it.id }.chunked(400)
-        .flatMap { db.topics().eventSources(it) }.groupBy({ it.eventId }, { it.importRecordId })
+        .flatMap { db.topics().eventSources(it) }.groupBy({ it.eventId }, { it.originId })
 
     suspend fun select(request: RedoRequest): RedoSelection {
         if (request.scope == RedoScope.TranscribeOnly) {
@@ -58,7 +58,7 @@ internal class RedoEngine(
             windows[source].orEmpty().any { it.overlaps(e.startAt, e.endAt) }
         } == true }
         val segments = windows.flatMap { (origin, spans) ->
-            spans.flatMap { dao.segments(it.start, it.end) }.filter { it.importRecordId == origin }
+            spans.flatMap { dao.segments(it.start, it.end, origin) }
         }
         return RedoSelection(ranges, events, db.transcribe().exportSegments(segments.map { it.id }.distinct()), windows)
     }
@@ -319,7 +319,7 @@ internal class RedoEngine(
         val first = minOf(events.first().startAt, lines.first().startAt)
         val last = maxOf(events.maxOf { it.endAt }, lines.maxOf { it.endAt })
         val span = RedoRange(first, last)
-        val origin = db.transcribe().segment(lines.first().segmentId).importRecordId
+        val origin = db.transcribe().originId(lines.first().segmentId)
         val cards = cardsFor(mapOf(origin to listOf(span)))[origin].orEmpty()
         val affected = mergeSelectors(selection, cards)
         val snapshot = saved ?: db.writeTransaction {
@@ -348,7 +348,7 @@ internal class RedoEngine(
             starred = inheritedStar,
             starredAt = if (inheritedStar) now() else null,
         ) to merged.second)
-        val contextSegments = dao.segments(span.start, span.end).filter { it.importRecordId == origin }.map { it.id }
+        val contextSegments = dao.segments(span.start, span.end, origin).map { it.id }
         val context = db.transcribe().exportSegments(contextSegments).asSequence()
             .flatMap { it.lines.asSequence() }.distinctBy { it.id }.sortedBy { it.startAt }.toList()
         val candidateCards = regenerate(cards.filterNot { it.manual }, replacements, context)

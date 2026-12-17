@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 52,
-    "identityHash": "a48ab5071b1a0201deb92550d68da4d2",
+    "identityHash": "8053d7c6e6eeef87552f283c2c3871c7",
     "entities": [
       {
         "tableName": "nights",
@@ -1742,7 +1742,7 @@
       },
       {
         "tableName": "import_records",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `pendingId` TEXT NOT NULL, `fileName` TEXT NOT NULL, `kind` TEXT NOT NULL, `startAt` INTEGER NOT NULL, `endAt` INTEGER NOT NULL, `byChannel` INTEGER NOT NULL, `status` TEXT NOT NULL, `error` TEXT, `cardId` INTEGER, `ingestComplete` INTEGER NOT NULL, `revision` INTEGER NOT NULL, `summaryRequested` INTEGER NOT NULL, `speakersReady` INTEGER NOT NULL, `importedAt` INTEGER, `startEstimated` INTEGER NOT NULL DEFAULT 0)",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `pendingId` TEXT NOT NULL, `fileName` TEXT NOT NULL, `kind` TEXT NOT NULL, `startAt` INTEGER NOT NULL, `endAt` INTEGER NOT NULL, `byChannel` INTEGER NOT NULL, `status` TEXT NOT NULL, `error` TEXT, `cardId` INTEGER, `ingestComplete` INTEGER NOT NULL, `revision` INTEGER NOT NULL, `summaryRequested` INTEGER NOT NULL, `speakersReady` INTEGER NOT NULL, `importedAt` INTEGER, `startEstimated` INTEGER NOT NULL DEFAULT 0, `deviceRecording` INTEGER NOT NULL DEFAULT 0)",
         "fields": [
           {
             "fieldPath": "id",
@@ -1834,6 +1834,13 @@
           {
             "fieldPath": "startEstimated",
             "columnName": "startEstimated",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "deviceRecording",
+            "columnName": "deviceRecording",
             "affinity": "INTEGER",
             "notNull": true,
             "defaultValue": "0"
@@ -4720,7 +4727,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'a48ab5071b1a0201deb92550d68da4d2')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '8053d7c6e6eeef87552f283c2c3871c7')"
     ]
   }
 }

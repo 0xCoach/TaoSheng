@@ -26,13 +26,21 @@ internal data class ImportEntry(val pending: PendingImport, val startAt: Long? =
         val info = pending.info
         if (info.suggestedStartAt != start) return info.copy(suggestedStartAt = start, startEstimated = false)
         return importInfo(info.displayName, info.durationMillis, recorded, modified, kind == ImportKind.Call)
-            .let { if (it.suggestedStartAt == null) info else it }
+            .let {
+                when {
+                    it.suggestedStartAt != null -> it
+                    recorded != null && validRecordingTime(recorded) == null ->
+                        it.copy(suggestedStartAt = System.currentTimeMillis() - info.durationMillis)
+                    else -> info
+                }
+            }
     }
 
     fun record(now: Long) = ImportRecordRow(importedAt = now, pendingId = recordKey ?: pending.id,
         fileName = recordName ?: pending.info.displayName, kind = (kind ?: ImportKind.Normal).name,
         startAt = recordStart ?: requireNotNull(startAt), endAt = recordEnd ?: (requireNotNull(startAt) + pending.info.durationMillis),
-        byChannel = false, startEstimated = pending.info.startEstimated)
+        byChannel = false, startEstimated = pending.info.startEstimated,
+        deviceRecording = fingerprint?.startsWith(app.resound.data.RecordingOrigin.DEVICE_PREFIX) == true)
 }
 
 /** 文件先落盘，再提交确认信息；队列与确认列表同一次 commit，避免进程死亡丢掉授权内容。 */

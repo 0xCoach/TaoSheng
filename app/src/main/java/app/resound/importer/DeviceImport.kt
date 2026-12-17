@@ -2,6 +2,7 @@ package app.resound.importer
 
 import android.content.Context
 import app.resound.data.CaptureDatabase
+import app.resound.data.RecordingOrigin
 import app.resound.devices.*
 import kotlinx.coroutines.*
 import java.io.File
@@ -22,7 +23,7 @@ internal fun deviceImport(context: Context, db: CaptureDatabase, importer: Andro
                     val effective = if (slice.from == 0L && slice.to == file.durationMillis) slice.copy(to = actualDuration) else slice
                     deviceWav(source, converted, file.format, effective)
                     if (old != null) db.imports().update(old.copy(error = null, ingestComplete = false))
-                    importer.receiveDevice(converted, id, file.name, effective.start, effective.to - effective.from, "device:$key")
+                    importer.receiveDevice(converted, id, file.name, effective.start, effective.to - effective.from, RecordingOrigin.DEVICE_PREFIX + key)
                 } finally { converted.delete() }
             }
             while (true) {

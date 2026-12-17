@@ -146,7 +146,8 @@ class TranscribeRunner(
                         outcome = "SkippedEnv"
                         return RoundDecision.Continue
                     }
-                    val training = candidate.importRecordId?.let { importTraining(candidate.startAt, it) } ?: topicTraining(candidate.startAt)
+                    val origin = candidate.importRecordId?.let { dao.originId(candidate.id) }
+                    val training = origin?.let { importTraining(candidate.startAt, it) } ?: topicTraining(candidate.startAt)
                     val distinguish = if (training) false else candidate.separateSpeakers ?: separateSpeakers(candidate.startAt)
                     if (training) dao.topicTraining(candidate.id)
                     dao.rememberSpeakers(candidate.id, distinguish)

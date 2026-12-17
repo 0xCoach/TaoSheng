@@ -70,7 +70,7 @@ data class MemoryItemEntity(
     @ColumnInfo(defaultValue = "0") val attributionUncertain: Boolean = false,
 )
 
-data class SegmentOrigin(val id: Long, val importRecordId: Long?)
+data class SegmentOrigin(val id: Long, val originId: Long?)
 
 data class ItemRepeatCount(val id: Long, val repeats: Int)
 
@@ -138,13 +138,13 @@ abstract class MemoryDao {
     /** 已转写、还没整理过的句子（按时间）。稀疏筛选先扫原话，避免时间排序索引全量回表。 */
     @Query(
         """SELECT l.* FROM transcript_lines l CROSS JOIN segments s ON s.id = l.segmentId
-           WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $OUTSIDE_TOPICS AND l.voiceInputPendingUntil IS NULL AND (s.importRecordId IS NULL OR EXISTS (SELECT 1 FROM import_records r WHERE r.id = s.importRecordId AND r.ingestComplete = 1 AND r.speakersReady = 1)) ORDER BY l.startAt, l.id""",
+           WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $OUTSIDE_TOPICS AND l.voiceInputPendingUntil IS NULL AND (${RecordingOrigin.ID} IS NULL OR EXISTS (SELECT 1 FROM import_records r WHERE r.id = s.importRecordId AND r.ingestComplete = 1 AND r.speakersReady = 1)) ORDER BY l.startAt, l.id""",
     )
     abstract suspend fun undigestedLines(): List<TranscriptLineEntity>
 
     @Query(
         """SELECT COUNT(*) FROM transcript_lines l CROSS JOIN segments s ON s.id = l.segmentId
-           WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $OUTSIDE_TOPICS AND l.voiceInputPendingUntil IS NULL AND (s.importRecordId IS NULL OR EXISTS (SELECT 1 FROM import_records r WHERE r.id = s.importRecordId AND r.ingestComplete = 1 AND r.speakersReady = 1)) ORDER BY l.startAt, l.id""",
+           WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $OUTSIDE_TOPICS AND l.voiceInputPendingUntil IS NULL AND (${RecordingOrigin.ID} IS NULL OR EXISTS (SELECT 1 FROM import_records r WHERE r.id = s.importRecordId AND r.ingestComplete = 1 AND r.speakersReady = 1)) ORDER BY l.startAt, l.id""",
     )
     abstract suspend fun undigestedCount(): Int
 
@@ -157,13 +157,13 @@ abstract class MemoryDao {
     @Query("SELECT * FROM transcript_lines WHERE id IN (:ids) ORDER BY startAt, id")
     abstract suspend fun refreshLines(ids: List<Long>): List<TranscriptLineEntity>
 
-    @Query("SELECT id,importRecordId FROM segments WHERE id IN (:ids)")
+    @Query("SELECT s.id,${RecordingOrigin.ID} AS originId FROM segments s WHERE s.id IN (:ids)")
     abstract suspend fun segmentOrigins(ids: List<Long>): List<SegmentOrigin>
 
     /** 某时间范围内还没转写完的录音段数（会补进来的，整理要等它们） */
     @Query(
-        """SELECT COUNT(*) FROM segments INDEXED BY index_segments_startAt WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='segments'), 1e25) AND endAt > :start AND startAt < :end
-           AND importRecordId IS :source AND (status IN ('Pending', 'Running') OR (status = 'Failed' AND attempts < 5))""",
+        """SELECT COUNT(*) FROM segments s INDEXED BY index_segments_startAt WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='segments'), 1e25) AND endAt > :start AND startAt < :end
+           AND ${RecordingOrigin.ID} IS :source AND (status IN ('Pending', 'Running') OR (status = 'Failed' AND attempts < 5))""",
     )
     abstract suspend fun unfinishedSegments(start: Long, end: Long, source: Long? = null): Int
 

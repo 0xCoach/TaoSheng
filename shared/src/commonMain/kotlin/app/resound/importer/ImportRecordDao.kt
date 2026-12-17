@@ -68,7 +68,8 @@ abstract class ImportRecordDao {
     abstract fun observe(id: Long): Flow<ImportRecordWithSegments?>
     @Transaction @Query("SELECT * FROM import_records WHERE ${RecordingOrigin.FILE_RECORD} AND startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='import_records'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt, id")
     abstract fun day(start: Long, end: Long): Flow<List<ImportRecordWithSegments>>
-    @Query("SELECT * FROM import_records WHERE ${RecordingOrigin.FILE_RECORD} AND ingestComplete = 1 AND summaryRequested = 1 ORDER BY id")
+    // 设备切片也要经过认人准备，准备完成后直接交回日常整理。
+    @Query("SELECT * FROM import_records WHERE ingestComplete = 1 AND summaryRequested = 1 ORDER BY id")
     abstract suspend fun pending(): List<ImportRecordRow>
     // 从指定导入的索引出发。旧版混合事件保留在普通时间线，不把手机内容折进导入卡。
     @Query("SELECT e.id FROM memory_events e WHERE e.deleted=0 AND " + IMPORT_EVENTS + " ORDER BY e.startAt,e.id")
@@ -105,7 +106,7 @@ private const val IMPORT_EVENTS = """e.id IN (
     AND NOT EXISTS (SELECT 1 FROM transcript_lines x CROSS JOIN segments s ON s.id=x.segmentId
         WHERE x.eventId=e.id AND ${RecordingOrigin.ID} IS NOT :id)"""
 
-private const val SUMMARY_CANDIDATE = "${RecordingOrigin.FILE_RECORD} AND r.ingestComplete = 1 AND r.summaryRequested = 1 AND r.status != 'Summarizing'"
+private const val SUMMARY_CANDIDATE = "r.ingestComplete = 1 AND r.summaryRequested = 1 AND r.status != 'Summarizing'"
 
 /** 覆盖失败段删除、隐私删除等所有 SQL 删段入口；同事务撤销包含已删原话的纪要。 */
 object ImportRecordSchema {

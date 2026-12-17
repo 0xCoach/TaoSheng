@@ -599,13 +599,24 @@ abstract class CaptureDatabase : RoomDatabase() {
 
         val MIGRATION_51_52 = object : Migration(51, 52) {
             override fun migrate(db: androidx.sqlite.SQLiteConnection) {
-                db.execSQL("ALTER TABLE import_records ADD COLUMN startEstimated INTEGER NOT NULL DEFAULT 0")
-                db.execSQL("ALTER TABLE import_records ADD COLUMN deviceRecording INTEGER NOT NULL DEFAULT 0")
-                RecordingOrigin.backfill(db)
-                db.execSQL("ALTER TABLE import_fingerprints ADD COLUMN importRecordId INTEGER")
-                db.execSQL("ALTER TABLE topics ADD COLUMN sources TEXT NOT NULL DEFAULT ',0,'")
-                db.execSQL("UPDATE topics SET sources=''")
-                db.execSQL(app.resound.topic.TopicSources.KEEP_EXISTING)
+                fun addColumn(table: String, name: String, definition: String): Boolean {
+                    db.prepare("PRAGMA table_info($table)").use { columns ->
+                        while (columns.step()) if (columns.getText(1) == name) return false
+                    }
+                    db.execSQL("ALTER TABLE $table ADD COLUMN $name $definition")
+                    return true
+                }
+                addColumn("import_records", "startEstimated", "INTEGER NOT NULL DEFAULT 0")
+                if (addColumn("import_records", "deviceRecording", "INTEGER NOT NULL DEFAULT 0"))
+                    RecordingOrigin.backfill(db)
+                addColumn("import_fingerprints", "importRecordId", "INTEGER")
+                // 重放迁移不能覆盖用户后来选择的专题来源。
+                if (addColumn("topics", "sources", "TEXT NOT NULL DEFAULT ',0,'")) {
+                    db.execSQL("UPDATE topics SET sources=''")
+                    db.execSQL(app.resound.topic.TopicSources.KEEP_EXISTING)
+                }
+                // 来源已随导入记录持久化，不再按录音时间反查设备传输表。
+                db.execSQL("DROP INDEX IF EXISTS index_device_transfers_phoneStart")
             }
         }
 

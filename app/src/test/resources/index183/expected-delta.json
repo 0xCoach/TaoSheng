@@ -39,25 +39,25 @@
   ],
   "version": {
     "oldLine": "user_version=33",
-    "newLine": "user_version=51",
+    "newLine": "user_version=52",
     "occurrences": 1
   },
   "identity": {
     "table": "room_master_table",
     "columns": "columns=[\"id\",\"identity_hash\"]",
     "oldRow": "[{\"integer\":42},{\"text\":\"c8e25a89cb4bb9cf5903037158d9d8d3\"}]",
-    "newRow": "[{\"integer\":42},{\"text\":\"ec508fe43d9629c277c20ce4aee591f2\"}]",
+    "newRow": "[{\"integer\":42},{\"text\":\"e46173d004599e59ed5e40dee6d1ff04\"}]",
     "occurrences": 1
   },
   "oldIdentityHash": "c8e25a89cb4bb9cf5903037158d9d8d3",
-  "newIdentityHash": "ec508fe43d9629c277c20ce4aee591f2",
+  "newIdentityHash": "e46173d004599e59ed5e40dee6d1ff04",
   "oldSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
     "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c8e25a89cb4bb9cf5903037158d9d8d3')"
   ],
   "newSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ec508fe43d9629c277c20ce4aee591f2')"
+    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'e46173d004599e59ed5e40dee6d1ff04')"
   ],
   "indices": [
     {
@@ -510,21 +510,6 @@
       "occurrences": 1
     },
     {
-      "name": "index_device_transfers_phoneStart",
-      "table": "device_transfers",
-      "row": "[\"index\",\"index_device_transfers_phoneStart\",\"device_transfers\",\"CREATE INDEX `index_device_transfers_phoneStart` ON `device_transfers` (`phoneStart`)\"]",
-      "occurrences": 1,
-      "schemaIndex": {
-        "name": "index_device_transfers_phoneStart",
-        "unique": false,
-        "columnNames": [
-          "phoneStart"
-        ],
-        "orders": [],
-        "createSql": "CREATE INDEX IF NOT EXISTS `index_device_transfers_phoneStart` ON `${TABLE_NAME}` (`phoneStart`)"
-      }
-    },
-    {
       "name": "index_import_records_importedAt",
       "table": "import_records",
       "row": "[\"index\",\"index_import_records_importedAt\",\"import_records\",\"CREATE INDEX `index_import_records_importedAt` ON `import_records` (`importedAt`)\"]",
@@ -960,10 +945,26 @@
     {
       "table": "import_records",
       "columnsOldLine": "columns=[\"id\",\"pendingId\",\"fileName\",\"kind\",\"startAt\",\"endAt\",\"byChannel\",\"status\",\"error\",\"cardId\",\"ingestComplete\",\"revision\",\"summaryRequested\",\"speakersReady\"]",
-      "columnsNewLine": "columns=[\"id\",\"pendingId\",\"fileName\",\"kind\",\"startAt\",\"endAt\",\"byChannel\",\"status\",\"error\",\"cardId\",\"ingestComplete\",\"revision\",\"summaryRequested\",\"speakersReady\",\"importedAt\"]",
+      "columnsNewLine": "columns=[\"id\",\"pendingId\",\"fileName\",\"kind\",\"startAt\",\"endAt\",\"byChannel\",\"status\",\"error\",\"cardId\",\"ingestComplete\",\"revision\",\"summaryRequested\",\"speakersReady\",\"importedAt\",\"startEstimated\",\"deviceRecording\"]",
+      "dataSuffix": ",null,{\"integer\":0},{\"integer\":0}]",
+      "insertSql": "ALTER TABLE import_records ADD COLUMN importedAt INTEGER, startEstimated INTEGER NOT NULL DEFAULT 0, deviceRecording INTEGER NOT NULL DEFAULT 0",
+      "masterFreshLine": "[\"table\",\"import_records\",\"import_records\",\"CREATE TABLE `import_records` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `pendingId` TEXT NOT NULL, `fileName` TEXT NOT NULL, `kind` TEXT NOT NULL, `startAt` INTEGER NOT NULL, `endAt` INTEGER NOT NULL, `byChannel` INTEGER NOT NULL, `status` TEXT NOT NULL, `error` TEXT, `cardId` INTEGER, `ingestComplete` INTEGER NOT NULL, `revision` INTEGER NOT NULL, `summaryRequested` INTEGER NOT NULL, `speakersReady` INTEGER NOT NULL, `importedAt` INTEGER, `startEstimated` INTEGER NOT NULL DEFAULT 0, `deviceRecording` INTEGER NOT NULL DEFAULT 0)\"]"
+    },
+    {
+      "table": "topics",
+      "columnsOldLine": "columns=[\"id\",\"kind\",\"name\",\"status\",\"createdAt\",\"plannedStartAt\",\"plannedEndAt\",\"repeatRule\",\"eventId\",\"cardId\",\"error\",\"revision\",\"quietOverride\",\"retainedItemIds\",\"starred\",\"quietNotifiedAfter\",\"endingNotifiedAt\"]",
+      "columnsNewLine": "columns=[\"id\",\"kind\",\"name\",\"status\",\"createdAt\",\"plannedStartAt\",\"plannedEndAt\",\"repeatRule\",\"eventId\",\"cardId\",\"error\",\"revision\",\"quietOverride\",\"retainedItemIds\",\"starred\",\"quietNotifiedAfter\",\"endingNotifiedAt\",\"sources\"]",
+      "dataSuffix": ",{\"text\":\",0,\"}]",
+      "insertSql": "ALTER TABLE topics ADD COLUMN sources TEXT NOT NULL DEFAULT ',0,'",
+      "masterFreshLine": "[\"table\",\"topics\",\"topics\",\"CREATE TABLE `topics` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `kind` TEXT NOT NULL, `name` TEXT, `status` TEXT NOT NULL, `createdAt` INTEGER NOT NULL, `plannedStartAt` INTEGER, `plannedEndAt` INTEGER, `repeatRule` INTEGER, `eventId` INTEGER, `cardId` INTEGER, `error` TEXT, `revision` INTEGER NOT NULL, `quietOverride` INTEGER NOT NULL, `retainedItemIds` TEXT NOT NULL, `starred` INTEGER NOT NULL, `quietNotifiedAfter` INTEGER, `endingNotifiedAt` INTEGER, `sources` TEXT NOT NULL DEFAULT ',0,')\"]"
+    },
+    {
+      "table": "import_fingerprints",
+      "columnsOldLine": "columns=[\"fingerprint\",\"seenAt\"]",
+      "columnsNewLine": "columns=[\"fingerprint\",\"seenAt\",\"importRecordId\"]",
       "dataSuffix": ",null]",
-      "insertSql": "ALTER TABLE import_records ADD COLUMN importedAt INTEGER",
-      "masterFreshLine": "[\"table\",\"import_records\",\"import_records\",\"CREATE TABLE `import_records` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `pendingId` TEXT NOT NULL, `fileName` TEXT NOT NULL, `kind` TEXT NOT NULL, `startAt` INTEGER NOT NULL, `endAt` INTEGER NOT NULL, `byChannel` INTEGER NOT NULL, `status` TEXT NOT NULL, `error` TEXT, `cardId` INTEGER, `ingestComplete` INTEGER NOT NULL, `revision` INTEGER NOT NULL, `summaryRequested` INTEGER NOT NULL, `speakersReady` INTEGER NOT NULL, `importedAt` INTEGER)\"]"
+      "insertSql": "ALTER TABLE import_fingerprints ADD COLUMN importRecordId INTEGER",
+      "masterFreshLine": "[\"table\",\"import_fingerprints\",\"import_fingerprints\",\"CREATE TABLE `import_fingerprints` (`fingerprint` TEXT NOT NULL, `seenAt` INTEGER NOT NULL, `importRecordId` INTEGER, PRIMARY KEY(`fingerprint`))\"]"
     },
     {
       "table": "memory_items",

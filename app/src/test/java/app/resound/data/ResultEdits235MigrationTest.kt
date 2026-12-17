@@ -65,6 +65,7 @@ class ResultEdits235MigrationTest {
             }
             suspend fun verifySources(db: CaptureDatabase) {
                 assertEquals(CaptureDatabase.VERSION, db.testSql.version)
+                assertFalse(db.readSql("SELECT 1 FROM sqlite_master WHERE name='index_device_transfers_phoneStart'") { it.step() })
                 assertTrue(db.imports().get(8)!!.deviceRecording)
                 assertNull(db.transcribe().originId(3))
                 assertEquals(7L, db.transcribe().originId(2))

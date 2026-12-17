@@ -45,6 +45,15 @@ internal class ImportKindEngine(
                 }
                 row = dao.get(row.id) ?: continue
                 if (!row.speakersReady || !row.summaryRequested) continue
+                if (row.deviceRecording) {
+                    db.writeTransaction {
+                        val current = dao.get(row.id) ?: return@writeTransaction
+                        if (current.revision == row.revision)
+                            dao.update(current.copy(status = "Done", summaryRequested = false))
+                    }
+                    notifyReady()
+                    continue
+                }
                 val lines = dao.lines(row.id)
                 val claimed = db.writeTransaction {
                     val current = dao.get(row.id)
@@ -74,9 +83,7 @@ internal class ImportKindEngine(
                     ImportTodoMerge.merge(db, row.id)
                     dao.update(current.copy(cardId = cardId, status = "Done", summaryRequested = false))
                 }
-                try { afterReady() } catch (e: CancellationException) { throw e } catch (caught: Exception) {
-                    FailureNotes.record("importer/ImportKindEngine.kt:74", caught)
-                    /* 已保存纪要不因后续调度失败回滚。 */ }
+                notifyReady()
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 db.writeTransaction {
@@ -85,6 +92,12 @@ internal class ImportKindEngine(
                         error = (e as? LlmException)?.type?.human ?: "纪要生成失败，请重试"))
                 }
             }
+        }
+    }
+
+    private suspend fun notifyReady() {
+        try { afterReady() } catch (e: CancellationException) { throw e } catch (caught: Exception) {
+            FailureNotes.record("importer/ImportKindEngine.notifyReady", caught)
         }
     }
 

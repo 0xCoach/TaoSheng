@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 52,
-    "identityHash": "8053d7c6e6eeef87552f283c2c3871c7",
+    "identityHash": "e46173d004599e59ed5e40dee6d1ff04",
     "entities": [
       {
         "tableName": "nights",
@@ -1386,18 +1386,7 @@
           "columnNames": [
             "key"
           ]
-        },
-        "indices": [
-          {
-            "name": "index_device_transfers_phoneStart",
-            "unique": false,
-            "columnNames": [
-              "phoneStart"
-            ],
-            "orders": [],
-            "createSql": "CREATE INDEX IF NOT EXISTS `index_device_transfers_phoneStart` ON `${TABLE_NAME}` (`phoneStart`)"
-          }
-        ]
+        }
       },
       {
         "tableName": "import_fingerprints",
@@ -4727,7 +4716,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '8053d7c6e6eeef87552f283c2c3871c7')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'e46173d004599e59ed5e40dee6d1ff04')"
     ]
   }
 }

@@ -219,7 +219,13 @@ class DayVolumesTest {
     }
 
     @Test fun schema46ReaderCanInsertAllExportedFields() {
-        add(1, "2020-05-01")
+        db.testSql.execSQL("""INSERT INTO import_records(id,pendingId,fileName,kind,startAt,endAt,byChannel,status,
+            ingestComplete,revision,summaryRequested,speakersReady,importedAt,startEstimated,deviceRecording)
+            VALUES (1,'file','合成','Normal',$now,$now+1000,0,'Done',1,1,0,1,$now,1,0),
+                   (2,'slice','切片','Normal',$now,$now+1000,0,'Done',1,1,0,1,$now,0,1)""")
+        db.testSql.execSQL("INSERT INTO import_fingerprints(fingerprint,seenAt,importRecordId) VALUES ('test',$now,1)")
+        db.testSql.execSQL("""INSERT INTO topics(id,kind,status,createdAt,revision,quietOverride,retainedItemIds,starred,sources)
+            VALUES (1,'Normal','Ended',$now,1,0,'[]',0,',1,')""")
         sync()
         val state = state()
         assertEquals(46, state.manifest.getInt("schema"))
@@ -243,6 +249,38 @@ class DayVolumesTest {
             }
             assertEquals(table,expected,current)
         }
+        val dir = File(work(), "payload")
+        DayVolumes.unzip(File(remote, state.days.getJSONObject(0).getString("path")), dir) { it == "rows.jsonl" }
+        val rows = listOf(state.directory, dir).flatMap { File(it, "rows.jsonl").readLines() }
+        // 用旧表实际插入导出的 values。51 版另识别 importedAt，两版都不认识本卡的行外字段。
+        for (version in listOf(46, 51)) android.database.sqlite.SQLiteDatabase.create(null).use { legacy ->
+            val schema = JSONObject(File("../shared/schemas/app.resound.data.CaptureDatabase/$version.json").readText())
+                .getJSONObject("database").getJSONArray("entities")
+            val tables = (0 until schema.length()).map(schema::getJSONObject).associateBy { it.getString("tableName") }
+            for (table in listOf("import_records", "import_fingerprints", "topics")) {
+                legacy.execSQL(tables.getValue(table).getString("createSql").replace("\${TABLE_NAME}", table))
+            }
+            for (line in rows) {
+                val row = JSONObject(line)
+                val table = row.getString("table")
+                val values = row.getJSONObject("values")
+                if (version == 51 && table == "import_records") values.put("importedAt", row.getLong("importedAt"))
+                val keys = values.keys().asSequence().toList()
+                val args = keys.map { values.get(it).takeUnless { value -> value == JSONObject.NULL } }.toTypedArray()
+                legacy.execSQL("INSERT INTO `$table` (${keys.joinToString { "`$it`" }}) VALUES (${keys.joinToString { "?" }})", args)
+            }
+            for ((table, count) in mapOf("import_records" to 2L, "import_fingerprints" to 1L, "topics" to 1L))
+                assertEquals(count, android.database.DatabaseUtils.queryNumEntries(legacy, table))
+        }
+        val restored = CaptureDatabase.open(context, File(restore(), BackupArchive.DATABASE).path)
+        try {
+            runBlocking {
+                assertTrue(restored.imports().get(1)!!.startEstimated)
+                assertTrue(restored.imports().get(2)!!.deviceRecording)
+                assertEquals(1L, restored.folderImports().existingRecord("test"))
+                assertEquals(",1,", restored.topics().get(1)!!.row.sources)
+            }
+        } finally { restored.close() }
     }
 
     @Test fun anonymousReferencesSurviveSnapshotAndIncrementalStateChanges() = runBlocking {
@@ -254,6 +292,7 @@ class DayVolumesTest {
         BackupArchive.snapshot(db, snapshot)
         sync()
         assertEquals(51, state().manifest.getInt("schema"))
+        assertEquals(46, state().days.getJSONObject(0).getInt("schema"))
         for (file in listOf(snapshot, File(restore(), BackupArchive.DATABASE))) {
             val room = CaptureDatabase.open(context, file.path)
             try { assertArrayEquals(vector, room.voiceprint().recentOthers("manual", null, 12).single().vector) }
@@ -261,6 +300,7 @@ class DayVolumesTest {
         }
         db.voiceprint().clearOthers()
         sync()
+        assertEquals(46, state().manifest.getInt("schema"))
         val room = CaptureDatabase.open(context, File(restore(), BackupArchive.DATABASE).path)
         try { assertTrue(room.voiceprint().recentOthers("manual", null, 12).isEmpty()) }
         finally { room.close() }

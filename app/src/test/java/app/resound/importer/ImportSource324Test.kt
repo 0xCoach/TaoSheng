@@ -107,17 +107,50 @@ class ImportSource324Test {
         } finally { wav.delete() }
     }
 
+    private fun deviceEngine(prepare: suspend (ImportRecordRow) -> String? = { null }) =
+        ImportKindEngine(db, ImportSummary({ error("设备不生成文件纪要") }, { _, _ -> error("不应请求") }),
+            prepareSpeakers = prepare)
+
+    @Test fun deviceWaitsForAllSpeakerResultsBeforeDailyDigest() = runBlocking {
+        val id = deviceSlice("speakers", 1000)
+        line(1, id); line(2, id)
+        db.transcribe().update(db.transcribe().segment(1).copy(voiceprintProcessedAt = now))
+        val prepared = mutableListOf<Long>()
+        val engine = deviceEngine { row ->
+            assertEquals(0, memory.undigestedCount())
+            prepared += row.id
+            null
+        }
+        engine.run()
+        assertTrue(prepared.isEmpty())
+        assertTrue(db.imports().observeSummaryReady().first().isEmpty())
+        assertTrue(memory.undigestedLines().isEmpty())
+        db.transcribe().update(db.transcribe().segment(2).copy(voiceprintProcessedAt = now))
+        assertEquals(id, db.imports().observeSummaryReady().first().single().id)
+        assertTrue(memory.undigestedLines().isEmpty())
+        engine.run()
+        assertEquals(listOf(id), prepared)
+        assertTrue(db.imports().get(id)!!.speakersReady)
+        assertTrue(db.imports().pending().isEmpty())
+        assertEquals(listOf(1L, 2L), memory.undigestedLines().map { it.id })
+        assertNull(db.transcribe().originId(1))
+    }
+
     @Test fun deviceSlicesWaitAndDigestWithPhoneWhileFileStaysSeparate() = runBlocking {
         record()
         val a = deviceSlice("slice-a", 1000)
         val b = deviceSlice("slice-b", 1500)
         line(1, null); line(2, a); line(3, 7); line(4, b, 1550)
         line(5, a, 1150, status = "Pending")
+        for (id in listOf(2L, 4L)) db.transcribe().update(db.transcribe().segment(id).copy(voiceprintProcessedAt = now))
+        val engine = deviceEngine()
+        engine.run()
         val calls = mutableListOf<String>()
         val digest = runner(calls)
         digest.run(force = true)
-        assertEquals(listOf(1L, 2L, 4L), memory.undigestedLines().map { it.id })
+        assertEquals(listOf(1L, 4L), memory.undigestedLines().map { it.id })
         db.transcribe().update(db.transcribe().segment(5).copy(status = "Empty"))
+        engine.run()
         digest.run(force = true)
         assertEquals(listOf(listOf(3), listOf(1, 2, 4)), calls.map { input ->
             Regex("合成句([0-9]+)").findAll(input).map { it.groupValues[1].toInt() }.toList()

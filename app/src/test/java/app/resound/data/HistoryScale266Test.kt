@@ -62,7 +62,8 @@ class HistoryScale266Test {
     private fun seed(db: SQLiteDatabase, from: Int, until: Int) {
         db.beginTransaction()
         try {
-            density.forEach { (table, perDay) ->
+            val workload = if (baseline) density else mapOf("import_records" to 100) + density
+            workload.forEach { (table, perDay) ->
                 val fields = mutableMapOf<String, String>()
                 val at = "(n * $day / $perDay)"
                 db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
@@ -73,6 +74,11 @@ class HistoryScale266Test {
                                 "(n * ${density.getValue("segments")} / $perDay + 1)" else "n+1"
                             "day","date" -> "date(n / $perDay * 86400, 'unixepoch')"
                             "nightId" -> "n / $perDay + 1"
+                            "pendingId" -> "'record-' || n"
+                            "deviceRecording" -> "n % 2"
+                            "ingestComplete", "speakersReady" -> "1"
+                            "importRecordId" -> if (!baseline && table == "segments")
+                                "CASE WHEN n % 10 = 0 THEN n / 10 + 1 END" else "NULL"
                             "eventId" -> if (table == "night_feedback") "n+1" else if (cursor.getInt(3) == 0) "NULL" else "0"
                             "start","fromAt","lastSeenAt" -> at
                             "end","untilAt" -> "$at+1000"
@@ -228,6 +234,7 @@ class HistoryScale266Test {
             HistoryBounds.install(db::execSQL)
             seed(db, 0, 365)
             val plans = mutableMapOf<String,String>()
+            val originQueries = mutableSetOf<String>()
             val dateReads = DayVolumeRows.dated.map { (table, column) ->
                 val pk = db.rawQuery("PRAGMA table_info($table)",null).use { c ->
                     buildList { while (c.moveToNext()) if (c.getInt(5)>0) add(c.getInt(5) to c.getString(1)) }
@@ -239,9 +246,15 @@ class HistoryScale266Test {
                 val key = entry.getString("key")
                 val sql = entry.getString("sql").replace(Regex(""":\w+"""), "1")
                 val aliases = alias.findAll(sql).associate { it.groupValues[2] to it.groupValues[1] }
+                val usesOrigin = RecordingOrigin.ID in sql
+                var originLookup = false
                 db.rawQuery("EXPLAIN QUERY PLAN $sql", null).use { cursor ->
                     while (cursor.moveToNext()) {
                         val detail = cursor.getString(3)
+                        if (usesOrigin && "import_records" in detail) {
+                            assertFalse("$key $detail", detail.startsWith("SCAN "))
+                            if (detail.startsWith("SEARCH ") && "INTEGER PRIMARY KEY" in detail) originLookup = true
+                        }
                         Regex("""\bindex_\w+""").find(detail)?.value?.let { index ->
                             if (index !in plans || detail.startsWith("SEARCH") && " SEARCH " !in plans.getValue(index))
                                 plans[index] = "$key $detail" }
@@ -256,7 +269,13 @@ class HistoryScale266Test {
                         }
                     }
                 }
+                if (usesOrigin) {
+                    assertTrue("$key 来源应按导入主键定位", originLookup)
+                    originQueries += key
+                }
             }
+            assertTrue(originQueries.containsAll(listOf("MemoryDao.undigestedLines", "MemoryDao.unfinishedSegments",
+                "TopicData.lines", "RedoTables.segments", "ImportRecordDao.observeEventIds")))
             val original = JSONObject(File("../shared/schemas/app.resound.data.CaptureDatabase/46.json").readText())
                 .getJSONObject("database").getJSONArray("entities")
             for (index in (indexNames(schema)-indexNames(original)).sorted()) {
@@ -329,6 +348,12 @@ class HistoryScale266Test {
                     }
                 )
                 if (!baseline) operations["推送日文档事件"] = listOf(window("PushDao.archivedEvents"))
+                if (!baseline) {
+                    val ids = (last - 20 until last).joinToString()
+                    val origins = query("MemoryDao.segmentOrigins").replace(":ids", ids)
+                    assertEquals(1L, scalar(db, "SELECT count(originId) FROM ($origins)"))
+                    operations["按段取来源"] = listOf("SELECT DISTINCT originId FROM ($origins)")
+                }
                 operations.forEach { (name, queries) ->
                     val sample = measure(db, queries)
                     println("${if (baseline) "BEFORE266" else "SCALE266"} $days $name ${sample.rows} ${sample.millis}")

@@ -7,6 +7,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LITERAL = r'(?:"""[\s\S]*?"""|"(?:\\.|[^"\\])*")'
 ATOM = LITERAL + r'|\w+'
 EXPRESSION = '(?:' + ATOM + r')(?:\s*\+\s*(?:' + ATOM + '))*'
+REFERENCE = re.compile(r'\$(?:\{([\w.]+)\}|(\w+))')
 
 
 def catalog():
@@ -15,7 +16,16 @@ def catalog():
     constants = {}
     for path in files:
         for name, literal in re.findall(r'const val (\w+)\s*=\s*(' + LITERAL + ')', path.read_text()):
-            constants[name] = literal.strip('"')
+            constants[name] = constants[f'{path.stem}.{name}'] = literal.strip('"')
+
+    def expand(sql, stack=()):
+        def replace(match):
+            name = match[1] or match[2]
+            key = '.'.join(name.split('.')[-2:])
+            if key in stack or key not in constants:
+                raise ValueError(f'Unresolved Room constant: {stack} -> {name}')
+            return expand(constants[key], stack + (key,))
+        return REFERENCE.sub(replace, sql)
     rows = []
     for path in files:
         source = path.read_text()
@@ -25,7 +35,9 @@ def catalog():
         for match in matches:
             sql = ''.join(atom.strip('"') if atom.startswith('"') else constants[atom]
                           for atom in re.findall(ATOM, match[1]))
-            sql = re.sub(r'\$(\w+)', lambda token: constants[token[1]], sql)
+            sql = expand(sql)
+            if '$' in sql:
+                raise ValueError(f'Unexpanded Room query in {path}: {sql}')
             signature = re.search(r'\bfun\s+(\w+)\(([^)]*)\)', source[match.end():])
             key = f'{path.stem}.{signature[1]}'
             rows.append(dict(key=key, path=str(path.relative_to(ROOT)), sql=sql, line=source.count('\n', 0, match.start()) + 1))

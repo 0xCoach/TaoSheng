@@ -31,8 +31,7 @@ internal data class PushSnapshot(
         } == true }
         val starredIds = visible.filter { it.starred && RecordKind.Starred in s.records }.map { it.id }.toSet()
         val selectedItems = items.filter { !it.deleted && (it.eventId == null || it.eventId in ids) && it.mergedInto == null && it.status != "Ignored" && included(it.createdAt) }.filter {
-            PushRecordRules.item(s, it.category, it.status, it.eventId in starredIds,
-                it.doneAt?.let { at -> day(at, zone).toKotlinLocalDate() }, today.toKotlinLocalDate())
+            PushRecordRules.item(s, it.category, it.eventId in starredIds)
         }
         // 保留可见事件作来源/场景元数据，渲染与 delta 时再按 Timeline/Starred 选择。
         return PushSnapshot(visible, selectedItems,

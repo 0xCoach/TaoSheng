@@ -327,7 +327,9 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
         changed.entries.take(limit).forEach { (path, template) ->
             val content = template.replace(MemoryFolder.UPDATED, MemoryFolder.updatedText(now))
             remote.put(path, content, state)
-            state.files.put(path, JSONObject().put("sourceHash", sha256(template)).put("sha256", sha256(content)))
+            val receipt = JSONObject().put("sourceHash", sha256(template)).put("sha256", sha256(content))
+            if (dailyReceiptDate(path) != null) receipt.put(TODO_HISTORY, true)
+            state.files.put(path, receipt)
             state.templates.put(path, template)
             state.json.remove("temporary"); state.save(); updated++
         }

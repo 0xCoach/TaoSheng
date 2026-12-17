@@ -128,6 +128,25 @@ internal fun parseLedger(o: JsonObject) = o.rows("entries").map {
         CreditSource.entries.find { s -> s.wire == it.optional("source") },
         it.optional("tier")?.takeIf { t -> t.isNotBlank() }?.let(::MemberTier), it["periods"]?.jsonPrimitive?.intOrNull ?: 0)
 }
+private fun ledgerKind(wire: String) = if (wire == "chat") LedgerKind.Charge
+    else LedgerKind.entries.firstOrNull { it.name.equals(wire, true) } ?: LedgerKind.Adjust
+
+private fun ledgerAmount(o: JsonObject): LedgerAmount {
+    val sources = o.getValue("sources").jsonObject
+    return LedgerAmount(o.number("deltaMillicredits"),
+        CreditSource.entries.associateWith { sources[it.wire]?.jsonPrimitive?.longOrNull ?: 0L }.filterValues { it != 0L },
+        o["unfinished"]?.jsonPrimitive?.intOrNull ?: 0)
+}
+
+internal fun parseLedgerRuns(o: JsonObject, names: RunNameStore? = null) = LedgerPage(o.rows("runs").map {
+    val runId = it.optional("runId")
+    val local = if (runId != null && it.optional("name") == LedgerRun.CUSTOM_SKILL) runCatching { names?.lookup(runId) }.getOrNull() else null
+    LedgerRunRow(it.text("id"), runId, it.number("at"), ledgerKind(it.text("kind")), local ?: it.text("title"),
+        RunTrigger.entries.find { t -> t.wire == it.optional("trigger") }, ledgerAmount(it), it["parts"]?.jsonPrimitive?.intOrNull ?: 0,
+        it.optional("tier")?.takeIf { t -> t.isNotBlank() }?.let(::MemberTier), it["periods"]?.jsonPrimitive?.intOrNull ?: 0)
+}, o.optional("next"))
+internal fun parseLedgerParts(o: JsonObject) = o.rows("parts").map { LedgerPart(it.text("title"), ledgerAmount(it)) }
+
 internal fun parseUsage(rows: List<JsonObject>) = rows.map {
     val totals = mutableMapOf<OfficialFeature, Long>()
     for ((wire, amount) in it.getValue("byFeature").jsonObject) {

@@ -12,12 +12,13 @@ import kotlin.math.ceil
 
 class OfficialClient(
     private val discovery: OfficialDiscovery, private val requests: OfficialRequests,
-    private val dispatcher: CoroutineDispatcher, private val version: Int, private val recentSpeechMillis: suspend () -> Long,
+    private val dispatcher: CoroutineDispatcher, private val version: Int, internal val runNames: RunNameStore? = null,
+    private val recentSpeechMillis: suspend () -> Long,
 ) : OfficialService {
     private val balance = MutableStateFlow<Wallet?>(null)
     override val wallet = balance.asStateFlow()
-    private data class LedgerPage(val revision: Long, val before: String?, val limit: Int, val rows: List<LedgerEntry>)
-    private val lastPage = MutableStateFlow<LedgerPage?>(null)
+    private data class WalletPage(val revision: Long, val before: String?, val limit: Int, val rows: List<LedgerEntry>)
+    private val lastPage = MutableStateFlow<WalletPage?>(null)
     private val products = MutableStateFlow<Catalog?>(null)
     override val catalog = products.asStateFlow()
     private val discoveryUsable = MutableStateFlow(false)
@@ -150,7 +151,7 @@ class OfficialClient(
                 val rows = parseLedger(root)
                 accept(snapshot)
                 lastPage.update { old ->
-                    if (old == null || old.revision <= snapshot.revision) LedgerPage(snapshot.revision, beforeId, limit, rows) else old
+                    if (old == null || old.revision <= snapshot.revision) WalletPage(snapshot.revision, beforeId, limit, rows) else old
                 }
                 rows
             }
@@ -159,6 +160,12 @@ class OfficialClient(
             lastPage.value?.takeIf { it.before == beforeId && it.limit == limit && it.revision == wallet.value?.revision }?.rows ?: throw e
         }
     }
+    override suspend fun ledgerRuns(before: String?, limit: Int): LedgerPage {
+        val cursor = before?.let { "&before=${it.encodeURLParameter()}" }.orEmpty()
+        return call("ledger?limit=$limit$cursor") { json, _ -> parseLedgerRuns(json.jsonObject, runNames) }
+    }
+    override suspend fun ledgerParts(runId: String) =
+        call("ledger/${runId.encodeURLParameter()}") { json, _ -> parseLedgerParts(json.jsonObject) }
     override suspend fun dailyUsage(days: Int) = call("usage/daily?days=$days") { json, _ ->
         parseUsage(if (json is JsonArray) json.map { it.jsonObject } else json.jsonObject.rows("days"))
     }

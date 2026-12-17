@@ -110,6 +110,27 @@ data class LedgerEntry(
     val periods: Int = 0,
 )
 
+/** 额度明细的一行：一次运行，或一笔入账、调整、到期。旧记录没有运行编号，逐笔显示。 */
+data class LedgerRunRow(
+    val id: String,
+    /** 有值才能查各分段 */
+    val runId: String?,
+    val at: Long,
+    val kind: LedgerKind,
+    val title: String,
+    val trigger: RunTrigger?,
+    val charge: LedgerAmount,
+    /** 有几个分段（含汇总）；大于 1 才值得展开 */
+    val parts: Int,
+    val tier: MemberTier? = null,
+    val periods: Int = 0,
+)
+data class LedgerPart(val title: String, val charge: LedgerAmount)
+/** 正数为入账，负数为扣点。[unfinished]：其中没完成、但已产生用量的请求数 */
+data class LedgerAmount(val deltaMillicredits: Long, val sources: Map<CreditSource, Long>, val unfinished: Int = 0)
+data class LedgerPage(val rows: List<LedgerRunRow>, val next: String?)
+enum class RunTrigger(val wire: String) { Auto("auto"), Manual("manual"), Redo("redo") }
+
 enum class LedgerKind { Trial, Redeem, Purchase, Charge, Refund, Adjust, Expire }
 enum class CreditSource(val wire: String) { Trial("trial"), Subscription("subscription"), Pack("pack") }
 
@@ -355,6 +376,10 @@ interface OfficialService {
     suspend fun trialStatus(): TrialStatus? = null
 
     suspend fun ledger(beforeId: String?, limit: Int): List<LedgerEntry>
+    /** 按一次运行合并的明细；[before] 传上一页的 [LedgerPage.next] */
+    suspend fun ledgerRuns(before: String?, limit: Int): LedgerPage
+    /** 一次运行里各分段和汇总各扣了多少 */
+    suspend fun ledgerParts(runId: String): List<LedgerPart>
     suspend fun dailyUsage(days: Int): List<DailyUsage>
     /** 按自己最近的用量估算；用得太少、旧服务端或取不到时为 null */
     suspend fun usageEstimate(): UsageEstimate? = null

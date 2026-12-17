@@ -208,7 +208,9 @@ private fun ColumnScope.LiveCard(
         else remember { kotlinx.coroutines.flow.MutableStateFlow(app.resound.digest.DigestProgress()) }).collectAsStateWithLifecycle()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(digest.running) { while (true) { now = System.currentTimeMillis(); delay(if (digest.running) 1_000 else 20_000) } }
-    val topic = if (AppGraph.isTopicsReady) AppGraph.topics.current.collectAsStateWithLifecycle().value else null
+    // 进入时记住专题仓库，重组时不再重读全局，避免中途换仓库时同一张卡前后读到不同的专题
+    val topics = remember { if (AppGraph.isTopicsReady) AppGraph.topics else null }
+    val topic = topics?.current?.collectAsStateWithLifecycle()?.value
     val active = status.state == CaptureState.Listening || status.state == CaptureState.Recording
     val recording = status.state == CaptureState.Recording
     val inCall = status.busyDetail == app.resound.audio.MicYield.IN_CALL

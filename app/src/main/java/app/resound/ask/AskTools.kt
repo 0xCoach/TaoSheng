@@ -13,6 +13,8 @@ import app.resound.things.FindThingsTool
 import app.resound.transcribe.VoiceInputMetadata
 
 import app.resound.data.*
+import app.resound.importer.notesFor
+import app.resound.importer.noteMatches
 import app.resound.context.PlaceAt
 import org.json.JSONObject
 import kotlinx.coroutines.ensureActive
@@ -33,6 +35,7 @@ class AskTools(
                 while (clock.step()) accept(clock.getLong(0),clock.getText(1),if (clock.isNull(2)) null else clock.getLong(2),clock.getLong(3))
             }
         override fun terms(words: List<String>) = SearchTokens.terms(words)
+        override suspend fun noteMatches(words: List<String>) = db.noteMatches(words)
         override suspend fun semantic(names: List<String>, args: String, text: String, stays: List<PlaceAt>?) = semantic(names, JSONObject(args), text, stays)
         override fun merge(keyword: List<Long>, semantic: List<Long>) = Vectors.merge(keyword, semantic)
         override suspend fun findThings(args: String, sources: MutableList<AskSource>) = FindThingsTool(db, zone).execute(JSONObject(args), sources).toString()
@@ -41,7 +44,16 @@ class AskTools(
         core.query(name, input.toString(), ids, stays).let { Query(it.sql, it.args, it.kind) }
     }
 
-    private suspend fun read(q: Query): List<JSONObject> = db.readSql(q.sql, q.args.toTypedArray()) { cursor ->
+    private suspend fun read(q: Query): List<JSONObject> {
+        val rows = readRows(q)
+        if (q.kind == "event" && rows.firstOrNull()?.has("summary") == true) {
+            val notes = db.imports().notesFor(rows.map { it.getLong("id") })
+            for (row in rows) notes[row.getLong("id")]?.let { row.put("notes", it.take(900)) }
+        }
+        return rows
+    }
+
+    private suspend fun readRows(q: Query): List<JSONObject> = db.readSql(q.sql, q.args.toTypedArray()) { cursor ->
         buildList {
             while (cursor.step()) {
                 val row = JSONObject()

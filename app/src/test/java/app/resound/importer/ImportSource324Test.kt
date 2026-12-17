@@ -66,15 +66,15 @@ class ImportSource324Test {
         val calls = mutableListOf<String>()
         val run = runner(calls)
         run.run(force = true)
-        assertEquals(listOf(2L, 4L), memory.undigestedLines().map { it.id })
+        assertTrue(memory.undigestedLines().isEmpty())
         db.transcribe().update(db.transcribe().segment(6).copy(status = "Empty"))
         run.run(force = true)
-        assertEquals(listOf(listOf(1, 3), listOf(5), listOf(2, 4)), calls.map { input ->
+        assertEquals(listOf(listOf(1, 3)), calls.map { input ->
             Regex("合成句([0-9]+)").findAll(input).map { it.groupValues[1].toInt() }.toList()
         })
-        assertEquals(5, memory.refreshLines((1L..5L).toList()).count { it.digestedAt != null })
-        val e = db.imports().observeEventIds(7).first().single()
-        assertEquals(listOf(2L, 4L), memory.eventLines(e).first().map { it.id })
+        assertEquals(2, memory.refreshLines((1L..5L).toList()).count { it.digestedAt != null })
+        assertEquals(listOf(2L, 4L), db.imports().availableLines(7).map { it.id })
+        assertEquals(listOf(5L), db.imports().availableLines(8).map { it.id })
         val day = db.transcribe().dayTranscripts(0, 2000).first()
         assertEquals("文件7", day.single { it.segment.id == 4L }.importName)
         assertNull(day.single { it.segment.id == 1L }.importName)
@@ -82,15 +82,16 @@ class ImportSource324Test {
 
     @Test fun validOldMixedReplyIsDiscardedAndRequeuedOnce() = runBlocking {
         record(); line(1, null); line(2, 7)
-        val json = org.json.JSONArray(memory.undigestedLines().map { it.toString() }).toString()
+        val json = org.json.JSONArray(memory.refreshLines(listOf(1, 2)).map { it.toString() }).toString()
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(json.toByteArray()).joinToString("") { "%02x".format(it) }
         memory.insertPendingDigest(PendingDigest("batch-v2:$hash", "1,2", """{"events":[],"items":[]}""", "2026-01-01", 0, 0, null))
         val calls = mutableListOf<String>()
         val run = runner(calls)
         run.run(force = true); run.run(force = true)
-        assertEquals(2, calls.size)
+        assertEquals(1, calls.size)
         assertTrue(memory.pendingDigests().isEmpty())
-        assertEquals(2, memory.refreshLines(listOf(1, 2)).mapNotNull { it.eventId }.distinct().size)
+        assertNotNull(memory.refreshLines(listOf(1)).single().eventId)
+        assertNull(db.imports().availableLines(7).single().eventId)
     }
 
     private suspend fun deviceSlice(key: String, start: Long): Long {
@@ -152,7 +153,7 @@ class ImportSource324Test {
         db.transcribe().update(db.transcribe().segment(5).copy(status = "Empty"))
         engine.run()
         digest.run(force = true)
-        assertEquals(listOf(listOf(3), listOf(1, 2, 4)), calls.map { input ->
+        assertEquals(listOf(listOf(1, 2, 4)), calls.map { input ->
             Regex("合成句([0-9]+)").findAll(input).map { it.groupValues[1].toInt() }.toList()
         })
         assertEquals(listOf(7L), db.imports().day(0, 2000).first().map { it.row.id })
@@ -186,7 +187,8 @@ class ImportSource324Test {
         val scheduled = repo.schedule(TopicKind.Meeting, null, now+1000, now+3000).getOrThrow()
         line(3, 7, now+1500); line(4, null, now+1600); line(8, deviceSlice("next", now+1500), now+1700)
         assertEquals(listOf(4L, 8L), db.topics().lines(scheduled).map { it.id })
-        assertEquals(listOf(1L, 6L, 3L), memory.undigestedLines().map { it.id })
+        assertTrue(memory.undigestedLines().isEmpty())
+        assertEquals(listOf(1L, 6L, 3L), db.imports().availableLines(7).map { it.id })
     }
 
     @Test fun selectedImportCoexistsWithRangeAndLateSpeechReturnsOnlyToOwner() = runBlocking {
@@ -216,7 +218,10 @@ class ImportSource324Test {
         repo.cancel(imported)
         assertEquals(listOf(1L), memory.eventLines(21).first().map { it.id })
         assertEquals(listOf(3L), memory.eventLines(12).first().map { it.id })
-        assertEquals(listOf(2L, 4L), memory.undigestedLines().map { it.id })
+        assertTrue(db.imports().get(7)!!.summaryRequested)
+        assertEquals(listOf(2L), db.imports().availableLines(7).map { it.id })
+        assertEquals(listOf(3L, 4L), db.imports().availableLines(8).map { it.id })
+        assertTrue(memory.undigestedLines().isEmpty())
     }
 
     @Test fun shiftingImportKeepsUserActionsAndOnlyRechecksAutomaticDates() = runBlocking {

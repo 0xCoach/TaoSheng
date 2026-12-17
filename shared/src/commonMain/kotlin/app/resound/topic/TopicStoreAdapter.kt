@@ -74,7 +74,22 @@ class RoomTopicStore(private val db: CaptureDatabase, private val markRange: () 
  override suspend fun eventItems(ids: List<Long>) = dao.eventItems(ids).map { it.snapshot() }
  override suspend fun attachItems(ids: List<Long>, eventId: Long?) = dao.attachItems(ids, eventId)
  override suspend fun releaseEvents(ids: List<Long>) = dao.releaseEvents(ids)
- override suspend fun releaseRange(start: Long, end: Long, sources: String) = dao.releaseRange(start, end, sources)
+ override suspend fun importOwnership(sources: String, released: Boolean) {
+     for (id in sources.split(',').mapNotNull { it.toLongOrNull() }.filter { it != 0L }) {
+         val imports = db.imports()
+         val row = imports.get(id) ?: continue
+         if (row.deviceRecording) continue
+         row.cardId?.let { imports.deleteCard(it) }
+         // 选中旧导入的一部分时，其余已整理事件保持原状。
+         val resume = released || row.summaryRequested && imports.availableLines(id).isNotEmpty()
+         imports.update(row.copy(cardId = null, revision = row.revision + 1, error = null,
+             summaryRequested = resume, status = if (resume) "Transcribing" else "Done"))
+     }
+ }
+ override suspend fun releaseRange(start: Long, end: Long, sources: String) {
+     dao.releaseRange(start, end, sources)
+     importOwnership(sources, released = true)
+ }
  override suspend fun deleteEvents(ids: List<Long>) = dao.deleteEvents(ids)
  override suspend fun deleteCard(id: Long) = dao.deleteCard(id)
  override suspend fun lastRecording(start: Long, end: Long) = dao.lastRecording(start, end)

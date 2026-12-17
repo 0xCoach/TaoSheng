@@ -13,6 +13,7 @@ interface AskToolStore {
     suspend fun read(query: AskToolsCore.Query): List<String>
     suspend fun visitTitles(query: AskToolsCore.Query, accept: (time: Long, title: String, marked: Long?, id: Long) -> Unit)
     fun terms(words: List<String>): List<String>
+    suspend fun noteMatches(words: List<String>): List<Long> = emptyList()
     suspend fun semantic(names: List<String>, args: String, text: String, stays: List<PlaceAt>?): Map<String, List<Pair<Long, Double>>>
     fun merge(keyword: List<Long>, semantic: List<Long>): List<Long>
     suspend fun findThings(args: String, sources: MutableList<AskSource>): String
@@ -25,7 +26,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
     data class Query(val sql: String, val args: List<Any>, val kind: String)
     internal enum class Projection { Details, Sample, Count, Titles }
     internal fun query(name: String, input: JSONObject, ids: List<Long>? = null, stays: List<PlaceAt>? = null,
-        forCatalog: Boolean = false, projection: Projection = Projection.Details, extraMatches: List<Long> = emptyList()): Query {
+        forCatalog: Boolean = false, projection: Projection = Projection.Details, extraMatches: List<Long> = emptyList(), noteIds: List<Long> = emptyList()): Query {
         require(name in setOf("search_lines", "search_events", "list_items", "get_day"))
         val s = spec.getJSONObject(name)
         val allowed = when (name) {
@@ -114,6 +115,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
             val terms = store.terms(words - single.toSet())
             val alternatives = terms.map { "$prefix.id IN (SELECT rowid FROM $fts WHERE $fts MATCH ?)" } +
                 single.map { "instr(l.text, ?) > 0" } +
+                listOfNotNull(noteIds.takeIf { it.isNotEmpty() }?.let { "$prefix.id IN (${it.joinToString()})" }) +
                 listOfNotNull(extraMatches.takeIf { it.isNotEmpty() }?.let { "$prefix.id IN (${it.joinToString { "?" }})" })
             where += if (alternatives.isEmpty()) "0" else alternatives.joinToString(" OR ", "(", ")")
             args.addAll(terms)
@@ -216,9 +218,14 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
                 semantic(listOf(name), args, text, stays)[name].orEmpty().map { it.first }.distinct()
             } else emptyList()
             val chronological = forCatalog && allHistory
+            // 纪要里的关键词只增加事件候选，仍走同一组时间、人物、删除和翻页条件。
+            val notes = if (hybrid && name == "search_events") {
+                require(words!!.length() <= 8)
+                store.noteMatches(List(words.length()) { words.getString(it).trim().also { word -> require(word.length in 1..80) } })
+            } else emptyList()
             val query = query(name, args, stays = stays, forCatalog = forCatalog,
                 projection = if (stats) Projection.Sample else Projection.Details,
-                extraMatches = if (chronological) semanticIds else emptyList())
+                extraMatches = if (chronological) semanticIds else emptyList(), noteIds = notes)
             val keyword = read(query)
             if (hybrid && !chronological) {
                 val first = keyword.take(20)
@@ -234,7 +241,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
                 val conditions = JSONObject(args.toString()).apply { remove("cursor") }
                 val total = if (!stats && !truncated && !args.has("cursor")) rows.size.toLong() else
                     read(query(name, conditions, stays = stays, forCatalog = true,
-                        projection = Projection.Count, extraMatches = semanticIds)).single().getLong("matchedCount")
+                        projection = Projection.Count, extraMatches = semanticIds, noteIds = notes)).single().getLong("matchedCount")
                 metadata.put("matchedCount", total)
                 val starredList = name == "search_events" && args.optBoolean("starred_only") && (words?.length() ?: 0) == 0
                 if (stats || starredList) {
@@ -242,7 +249,7 @@ class AskToolsCore(private val store: AskToolStore, spec: String, private val zo
                     val days = JSONObject()
                     val marked = args.optString("time_basis") == "marked"
                     val grouped = stats && name == "search_events" && (args.optBoolean("starred_only") || marked)
-                    val listing = query(name, args, stays = stays, forCatalog = true, projection = Projection.Titles)
+                    val listing = query(name, args, stays = stays, forCatalog = true, projection = Projection.Titles, noteIds = notes)
                     store.visitTitles(listing) { at, title, markedAt, id ->
                         val time = AskTime.format(at,zone)
                         titles.put(JSONObject().put("title",title).put("time",time)

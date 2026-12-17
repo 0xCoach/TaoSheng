@@ -55,7 +55,13 @@ class Redo071Test {
             val e = event(0, lines.minOf { it.startAt }, lines.maxOf { it.endAt }, false).copy(title = "新事件", model = preset ?: "default")
             RedoDigest(listOf(e to lines.map { it.id })) { ids -> listOf(MemoryItemEntity(eventId = ids[0], category = "待办", kind = null,
                 content = "交报告", dueText = null, dueAt = null, who = null, lineId = lines.first().id, status = "Pending", createdAt = 10)) }
-        }, now = { 100 })
+        }, now = { 100 }, importSummary = {
+            ImportSummary({ kind ->
+                val skill = File("src/main/assets/skills/import_${kind.name.lowercase()}/skill.json")
+                app.resound.skills.SkillJson.parse(skill.readText(), app.resound.skills.SkillOrigin.Builtin).skill to ""
+            }, { _, _ -> LlmReply("""{"sections":[{"title":"新事件","notes":[{"text":"整理内容","lines":[1]}]}],
+                "actions":[],"decisions":[]}""", 0, 0) })
+        })
     private suspend fun run(e: RedoEngine, id: String = "one", request: RedoRequest = RedoRequest(eventIds = listOf(1), scope = RedoScope.DigestOnly)) = e.run(id, request, {}, { _, _ -> })
 
     @Test fun deviceRedoIncludesOverlappingPhoneButKeepsFile() = runBlocking {
@@ -78,14 +84,22 @@ class Redo071Test {
         val card = db.skills().save(app.resound.skills.SkillCardRow(0, "meeting", 1, "纪要", "", 0,
             "test", 2000, 4000, "合成纪要", "", "[]", "{}", "[2]", 1, false))
         val id = db.imports().insert(ImportRecordRow(pendingId = "test", fileName = "合成", kind = "Meeting",
-            startAt = 1000, endAt = 4000, byChannel = false, cardId = card))
+            startAt = 1000, endAt = 4000, byChannel = false, cardId = card,
+            status = "Summarizing", error = "整理未完成，等网络恢复", ingestComplete = true))
         db.transcribe().update(db.transcribe().segment(2).copy(importRecordId = id))
         val engine = engine()
-        run(engine, request = RedoRequest(listOf(2), scope = RedoScope.DigestOnly))
+        val request = RedoRequest(listOf(2), scope = RedoScope.DigestOnly)
+        val files = listOf(id)
+        assertTrue(app.resound.importer.ImportRuns.acquire(db, files))
+        try { assertTrue(runCatching { run(engine, request = request) }.exceptionOrNull()?.message?.contains("正在整理") == true) }
+        finally { app.resound.importer.ImportRuns.release(db, files) }
+        run(engine, request = request)
         assertEquals(1L, db.transcribe().linesForRedo(1).single().eventId)
         assertEquals("旧事件", db.memory().event(1)!!.title)
         assertEquals("新事件", db.memory().event(db.imports().observeEventIds(id).first().single())!!.title)
+        assertNotEquals(card, db.imports().get(id)!!.cardId)
         assertTrue(engine.undo("one").isSuccess)
+        assertEquals(card, db.imports().get(id)!!.cardId)
         assertEquals("合成纪要", db.skills().activeCard(card)!!.title)
     }
 

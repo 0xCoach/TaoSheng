@@ -25,7 +25,6 @@ import app.resound.data.CaptureDatabase
 import app.resound.devices.android.DeviceInputs
 import app.resound.digest.*
 import app.resound.digest.core.playbackLabels
-import app.resound.importer.ImportTodoMerge
 import app.resound.location.LocationRepository
 import app.resound.privacy.ForgetResult
 import app.resound.privacy.PrivacyCleanupWorker
@@ -223,7 +222,9 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             keepChannels = { if (AppGraph.isPushReady) (AppGraph.push as? app.resound.push.AndroidPushChannels)?.audioPush?.channelNames().orEmpty() else emptyList() })
         AppGraph.originalAudio = originalAudio
         voiceprintRepository.cleanupOriginalAudio = originalAudio::cleanup
+        val importCheckpoints = app.resound.importer.ImportCheckpoints(this, database)
         val privacyActions = app.resound.privacy.RoomPrivacyActions(database,
+            clearImportProgress = importCheckpoints.files::remove,
             discardRecording = CaptureService::discardCurrent,
             recentFiles = { from, until, block -> segmentFiles.withRecentDeletion(from, until, block) },
             voiceprintGuard = { block -> voiceprintRepository.withPrivacyDeletion(block) },
@@ -318,10 +319,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             playbackMillis = speechDao::playbackMillis,
             isMedia = database.envSound()::media,
             hotwords = hotwords::merged,
-            afterDigest = { manual ->
-                ImportTodoMerge.all(database)
-                skillScheduler.afterDigest(manual)
-            },
+            afterDigest = { manual -> skillScheduler.afterDigest(manual) },
         )
         AppGraph.importKinds = app.resound.importer.AndroidImportKinds.create(this, database,
             AppGraph.importer as app.resound.importer.AndroidAudioImporter, scope, digestSettings, llm,
@@ -329,12 +327,13 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
                 reading = { ids, block -> voiceprintRepository.withAudioReading(ids, block) },
                 commit = { block -> voiceprintRepository.withStableResults(block) }),
             idle = { block -> transcribeRunner.withIdleAudio { digestRunner.withIdle(block) } },
-            transcribe = scheduler::runNow, ready = { scheduler.runNow(); voiceprintRepository.cleanupAudio() },
-            stable = { block -> voiceprintRepository.withStableResults(block) })
+            transcribe = scheduler::runNow, ready = { scheduler.runNow(); voiceprintRepository.cleanupAudio()
+                app.resound.search.EmbeddingScheduler.enqueue(this) }, hotwords = hotwords::merged,
+            stable = { block -> voiceprintRepository.withStableResults(block) }, checkpoints = importCheckpoints)
         topics = app.resound.topic.TopicFeature.create(this, database, digestSettings, llm, hotwords::merged)
         AppGraph.topics = topics.repository
         val redoEngine = app.resound.redo.createRedoEngine(
-            this, database, asrChooser, settings, digestSettings, llm,
+            this, database, asrChooser, settings, digestSettings, llm, importCheckpoints = importCheckpoints,
             hotwords = hotwords::merged,
             template = digestTemplate,
             mergeTemplate = { prompts.text("merge") },

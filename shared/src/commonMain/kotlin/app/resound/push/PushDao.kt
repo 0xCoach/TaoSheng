@@ -3,11 +3,13 @@ package app.resound.push
 import androidx.room.*
 import app.resound.data.*
 import app.resound.skills.SkillCardRow
+import app.resound.importer.BOUND_IMPORT
+import app.resound.importer.ImportNoteReader
 
 data class PushLineOrigin(val id: Long, val eventId: Long?)
 
 @Dao
-abstract class PushDao {
+abstract class PushDao : ImportNoteReader {
     @Transaction open suspend fun <T> transaction(block: suspend () -> T): T = block()
     @Query("SELECT id, eventId FROM transcript_lines WHERE id IN (:ids)") abstract suspend fun lineOrigins(ids: List<Long>): List<PushLineOrigin>
     @Query("SELECT * FROM memory_events WHERE startAt >= :start ORDER BY startAt,id")
@@ -26,7 +28,7 @@ abstract class PushDao {
     @Query("""SELECT i.* FROM memory_items i LEFT JOIN memory_events e ON e.id=i.eventId
         WHERE i.mergedInto IN (:ids) AND i.deleted=0 AND (e.id IS NULL OR e.deleted=0)""")
     abstract suspend fun repeatChildren(ids: List<Long>): List<MemoryItemEntity>
-    @Query("SELECT * FROM skill_cards WHERE deletedAt IS NULL AND at >= :start ORDER BY at,id")
+    @Query("SELECT * FROM skill_cards WHERE entity NOT GLOB '$BOUND_IMPORT' AND deletedAt IS NULL AND at >= :start ORDER BY at,id")
     abstract suspend fun cards(start: Long): List<SkillCardRow>
     @Query("SELECT startDate FROM reviews WHERE endDate=:date")
     abstract suspend fun reviewsEnding(date:String):List<String>
@@ -47,7 +49,7 @@ abstract class PushDao {
                 WHERE event.startAt BETWEEN :start AND :last)
         AND i.deleted=0 AND (e.id IS NULL OR e.deleted=0) ORDER BY i.createdAt,i.id""")
     abstract suspend fun archivedItems(start:Long,last:Long):List<MemoryItemEntity>
-    @Query("SELECT * FROM skill_cards WHERE date=:date AND deletedAt IS NULL ORDER BY at,id")
+    @Query("SELECT * FROM skill_cards WHERE entity NOT GLOB '$BOUND_IMPORT' AND date=:date AND deletedAt IS NULL ORDER BY at,id")
     abstract suspend fun archivedCards(date:Long):List<SkillCardRow>
     @Query("""WITH RECURSIVE types(t) AS (
         SELECT MIN(type) FROM reviews UNION ALL SELECT (SELECT MIN(type) FROM reviews WHERE type>types.t)

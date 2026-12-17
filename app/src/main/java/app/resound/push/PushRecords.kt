@@ -1,6 +1,8 @@
 package app.resound.push
 
 import app.resound.skills.storedCard
+import app.resound.importer.notesFor
+import app.resound.importer.withNotes
 
 import androidx.room.*
 import app.resound.data.*
@@ -93,7 +95,12 @@ internal suspend fun PushDao.snapshot(start: Long, withLines: Boolean, extraOrig
             Long.MIN_VALUE -> reviews("")
             else -> reviews(day(start, ZoneId.systemDefault()).toString())
         }
-        PushSnapshot((events + linked).sortedWith(compareBy({ it.startAt }, { it.id })), rows, cards, reviews,
+        val timeline = (events + linked).sortedWith(compareBy({ it.startAt }, { it.id }))
+        val notes = notesFor(timeline.map { it.id })
+        val enriched = timeline.map { event ->
+            notes[event.id]?.let { event.copy(summary = event.summary.withNotes(it)) } ?: event
+        }
+        PushSnapshot(enriched, rows, cards, reviews,
             lines, repeats, lineOrigins = origins)
     }
 

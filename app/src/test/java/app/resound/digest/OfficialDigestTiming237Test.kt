@@ -175,9 +175,13 @@ class OfficialDigestTiming237Test {
         now = 100 * 60_000L
         line(1, 0, 1000); line(2, 50 * 60_000L, 50 * 60_000L + 1000); line(3, 20 * 60_000L, 20 * 60_000L + 1000)
         db.transcribe().update(db.transcribe().segment(2).copy(importRecordId = id))
+        countLines()
         interval(runner())
-        assertEquals(1, requested.size)
-        assertEquals(listOf(2L), db.memory().undigestedLines().map { it.id })
+        assertEquals(listOf(2), requestSizes)
+        assertTrue(db.memory().undigestedLines().isEmpty())
+        // 文件不再等日常整理凑批，仍留给独立导入任务。
+        assertEquals(listOf(2L), db.imports().availableLines(id).filter { it.digestedAt == null }.map { it.id })
+        assertEquals(id, db.imports().pending().single().id)
     }
 
     @Test fun fewLinesAreHeldForUpToAnHourAcrossRestarts() = runBlocking {

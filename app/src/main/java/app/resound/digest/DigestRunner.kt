@@ -120,7 +120,7 @@ class DigestRunner(
                 val origin = origins.getValue(line.segmentId)
                 return origin to (origin != null && line.eventId != null)
             }
-            val chunks = verifiedPendingChunks(preset)
+            val chunks = verifiedPendingChunks(preset, activeIds)
             val available = undigested.filter { it.segmentId in origins && it.id !in held && it.id !in restoring }
             val remaining = available.associateBy { it.id }.toMutableMap()
             chunks.flatten().forEach { remaining.remove(it.id) }
@@ -202,12 +202,14 @@ class DigestRunner(
         return DigestOutcome.Retryable(reason)
     }
 
-    private suspend fun verifiedPendingChunks(preset: LlmPreset): MutableList<List<TranscriptLineEntity>> {
+    private suspend fun verifiedPendingChunks(preset: LlmPreset, activeIds: Set<Long>): MutableList<List<TranscriptLineEntity>> {
         val chunks = mutableListOf<List<TranscriptLineEntity>>()
         for (pending in dao.pendingDigests()) {
             val source = dao.refreshLines(pending.ids())
             // 保留短路顺序：来源不完整时不再查主题或核对模型。
-            if (source.size == pending.ids().size && dao.singleOrigin(source) && dao.topicLineCount(pending.ids()) == 0 && matches(pending, source, preset))
+            if (source.size == pending.ids().size && dao.singleOrigin(source) &&
+                (source.all { it.id in activeIds } || dao.segmentOrigins(listOf(source.first().segmentId)).single().originId == null) &&
+                dao.topicLineCount(pending.ids()) == 0 && matches(pending, source, preset))
                 chunks += source
             else dao.removePendingDigest(pending.id)
         }
@@ -346,7 +348,8 @@ class DigestRunner(
             }
             val indexed = lines
             val imported = dao.segmentOrigins(listOf(lines.first().segmentId)).singleOrNull()?.originId != null
-            val refreshing = imported && lines.all { it.eventId != null }
+            if (imported && lines.any { it.eventId == null }) return null
+            val refreshing = imported
             val oldEvents = if (refreshing) lines.mapNotNull { it.eventId }.toSet() else emptySet()
             val unfinished = dao.unfinishedForDigest().filterNot { it.eventId in oldEvents }
             val candidates = unfinished.map { it.id }.toSet()

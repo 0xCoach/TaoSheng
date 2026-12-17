@@ -28,6 +28,7 @@ suspend fun eventSources(ids: List<Long>): String
 suspend fun ordinaryEvents(start: Long, end: Long, sources: String = app.resound.topic.TopicSources.PHONE): List<MemoryEventData>
 suspend fun eventItems(ids: List<Long>): List<MemoryItemData>
 suspend fun attachItems(ids: List<Long>, eventId: Long?)
+suspend fun importOwnership(sources: String, released: Boolean) {}
 suspend fun releaseEvents(ids: List<Long>)
 suspend fun releaseRange(start: Long, end: Long, sources: String = app.resound.topic.TopicSources.PHONE)
 suspend fun deleteEvents(ids: List<Long>)

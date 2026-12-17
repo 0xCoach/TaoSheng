@@ -7,6 +7,8 @@ import app.resound.ask.core.AskContextStore
 import app.resound.transcribe.VoiceInputMetadata
 
 import app.resound.data.*
+import app.resound.importer.notesFor
+import app.resound.importer.withNotes
 import org.json.JSONObject
 
 class AskContextReader(private val db: CaptureDatabase, private val catalog: app.resound.ask.core.AskSourceCatalog? = null) : AskContextStore {
@@ -28,14 +30,18 @@ class AskContextReader(private val db: CaptureDatabase, private val catalog: app
                 WHERE i.id=? AND i.deleted=0 AND i.mergedInto IS NULL AND (e.id IS NULL OR e.deleted=0)"""
             else -> return catalog?.refresh(source)?.toString()
         }
-        return db.readSql(sql, arrayOf(source.id)) { c ->
+        val refreshed = db.readSql(sql, arrayOf(source.id)) { c ->
             if (!c.step()) null else JSONObject().apply {
                 put("kind", source.kind)
                 c.columnNames.forEachIndexed { i, name ->
                     put(name, if (name in setOf("id", "at","endMillis")) c.getLong(i) else if (c.isNull(i)) "" else c.getText(i).take(if (name == "title") 100 else 900))
                 }
-            }?.toString()
+            }
+        } ?: return null
+        if (source.kind == "event") db.imports().notesFor(listOf(source.id))[source.id]?.let {
+            refreshed.put("notes", it.take(900))
         }
+        return refreshed.toString()
     }
 
     override suspend fun record(source: AskSource): AskContextRecord {
@@ -45,11 +51,14 @@ class AskContextReader(private val db: CaptureDatabase, private val catalog: app
         val sql = if (item) """SELECT e.id,COALESCE(e.title,i.category),COALESCE(e.summary,i.sourceText,''),COALESCE(e.startAt,i.createdAt),i.content,i.category FROM memory_items i
             LEFT JOIN memory_events e ON e.id=i.eventId WHERE i.id=? AND i.deleted=0 AND (e.id IS NULL OR e.deleted=0)"""
             else "SELECT id,title,summary,startAt FROM memory_events WHERE id=? AND deleted=0"
-        return db.readSql(sql, arrayOf(source.id)) { c ->
+        val record = db.readSql(sql, arrayOf(source.id)) { c ->
             require(c.step()) { "这条记录已不存在" }
             AskContextRecord(if (c.isNull(0)) null else c.getLong(0), c.getLong(3), c.getText(1), c.getText(2),
                 if (item) c.getText(4) else null, if (item) c.getText(5) else null)
         }
+        if (item) return record
+        val notes = db.imports().notesFor(listOf(source.id))[source.id]
+        return record.copy(summary = record.summary.withNotes(notes))
     }
     override suspend fun lines(eventId: Long?): List<AskContextLine> =
         db.readSql("SELECT id,startAt,text,coalesce(speakerName,speakerTag,'某人'),voiceInputJson FROM transcript_lines WHERE eventId=? ORDER BY startAt,id LIMIT 40", arrayOf(eventId)) { c ->

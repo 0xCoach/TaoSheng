@@ -111,6 +111,7 @@ class TopicBlockProcessor(
             progress = state.progress.copy(lastProgressAt = if (progressed) now() else state.progress.lastProgressAt, error = null)))
         val waits = linkedMapOf<Int, TopicBlockReadiness>()
         val work = mutableListOf<BlockWork>()
+        var failure: Exception? = null
         var previous = emptyList<TranscriptLineData>()
         val speeches = blocks.associate { b -> b.index to lines.filter { b.contains(it.startAt) } }
         val fingerprints = blocks.mapIndexed { i, b -> val speech = speeches.getValue(b.index)
@@ -172,6 +173,9 @@ class TopicBlockProcessor(
                 catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
                     FailureNotes.record("topic/core/TopicBlockProcessor:block", e)
+                    if (generator.file) lock.withLock {
+                        if (failure == null || classify(e).kind == TopicFailureKind.Permanent) failure = e
+                    }
                     update { st -> st.copy(blocks = st.blocks + (w.block.index to st.blocks.getValue(w.block.index).copy(
                         state = TopicBlockState.Failed, result = null, error = classify(e).message))) }
                 }
@@ -189,6 +193,12 @@ class TopicBlockProcessor(
             return TopicBlockRun(waiting = waiting || !ended)
         }
         val results = blocks.mapNotNull { state.blocks[it.index]?.result }
+        // 已标明时段的拒收也有完整块结果，缺块或漏句仍不得发布。
+        if (generator.file) {
+            failure?.let { throw it }
+            check(results.size == blocks.size && results.all { it.extract != null })
+            check(results.flatMap { it.lineIds } == lines.map { it.id })
+        }
         if (results.isEmpty() && state.blocks.values.any { it.state == TopicBlockState.Failed } && !state.skipWaiting)
             throw TopicException("全部时间块整理失败，请重试失败块")
         val missing = state.progress.blockNotes.filter { it.state != TopicBlockState.Done }.flatMap { note ->

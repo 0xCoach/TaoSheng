@@ -55,7 +55,7 @@ internal class ImportSpeakers(
             val before = original.associateBy { it.id }
             for (line in dao.lines(record.id)) {
                 val old = before[line.id] ?: continue
-                if (line.speakerTag != old.speakerTag || line.speakerManual != old.speakerManual || line.startAt != old.startAt) continue
+                if (line.speakerManual || line.speakerTag != old.speakerTag || line.speakerManual != old.speakerManual || line.startAt != old.startAt) continue
                 changed[line.id]?.let { dao.line(it(line)) }
             }
         }

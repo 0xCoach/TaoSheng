@@ -1,6 +1,7 @@
 package app.resound.skills
 
 import app.resound.net.Obj
+import app.resound.importer.BOUND_IMPORT
 import app.resound.ask.AskSource
 import app.resound.ask.core.*
 import app.resound.ask.sources.*
@@ -9,7 +10,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal fun SourceDatabase.skillCards(): AskSourceProvider {
-    val window = "FROM skill_cards WHERE ${overlap("skill_cards", "at", "endAt")} AND deletedAt IS NULL"
+    val window = "FROM skill_cards WHERE ${overlap("skill_cards", "at", "endAt")} AND deletedAt IS NULL AND entity NOT GLOB '$BOUND_IMPORT'"
     val records = rows("skills", "技能卡片", "各技能按时间生成的卡片内容、完整清单和按技能统计的张数",
         "skill_cards", "at", """SELECT id,at,skillName,title,summary,COALESCE(editedValuesJson,valuesJson),fieldsJson,endAt
             $window""", CollectionMode.OnDemand, kinds = setOf("skill"), listRows = { RecordList { row ->
@@ -46,7 +47,7 @@ internal fun SourceDatabase.skillCards(): AskSourceProvider {
         }
         override suspend fun planningDescription(): String {
             val names = mutableListOf<String>()
-            scan("""SELECT skillName FROM skill_cards WHERE deletedAt IS NULL AND trim(skillName)<>''
+            scan("""SELECT skillName FROM skill_cards WHERE deletedAt IS NULL AND entity NOT GLOB '$BOUND_IMPORT' AND trim(skillName)<>''
                 GROUP BY skillName ORDER BY max(at) DESC,skillName LIMIT 8""", emptyArray()) {
                 names += it.text(0)
                 true

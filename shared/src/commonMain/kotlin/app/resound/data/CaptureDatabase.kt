@@ -607,13 +607,17 @@ abstract class CaptureDatabase : RoomDatabase() {
                     return true
                 }
                 addColumn("import_records", "startEstimated", "INTEGER NOT NULL DEFAULT 0")
-                if (addColumn("import_records", "deviceRecording", "INTEGER NOT NULL DEFAULT 0"))
-                    RecordingOrigin.backfill(db)
+                val legacy = addColumn("import_records", "deviceRecording", "INTEGER NOT NULL DEFAULT 0")
+                if (legacy) RecordingOrigin.backfill(db)
                 addColumn("import_fingerprints", "importRecordId", "INTEGER")
                 // 重放迁移不能覆盖用户后来选择的专题来源。
                 if (addColumn("topics", "sources", "TEXT NOT NULL DEFAULT ',0,'")) {
                     db.execSQL("UPDATE topics SET sources=''")
                     db.execSQL(app.resound.topic.TopicSources.KEEP_EXISTING)
+                }
+                if (legacy) {
+                    db.execSQL(RecordingOrigin.PAUSE_LEGACY)
+                    db.execSQL(RecordingOrigin.RESUME_UNREAD)
                 }
                 // 来源已随导入记录持久化，不再按录音时间反查设备传输表。
                 db.execSQL("DROP INDEX IF EXISTS index_device_transfers_phoneStart")

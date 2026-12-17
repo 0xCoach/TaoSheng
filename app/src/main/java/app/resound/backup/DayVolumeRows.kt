@@ -177,6 +177,7 @@ internal object DayVolumeRows {
                                 // 46 版按 values 插行，忽略行外元数据。旧记录继续逐字采用原有格式。
                                 if (importedAt >= 0 && !c.isNull(importedAt)) writer.write(",\"importedAt\":${c.getLong(importedAt)}")
                                 if (estimated >= 0 && c.getLong(estimated) != 0L) writer.write(",\"startEstimated\":1")
+                                if (device >= 0) writer.write(",\"sessionFormat\":1")
                                 if (device >= 0 && c.getLong(device) != 0L) writer.write(",\"deviceRecording\":1")
                                 if (sources >= 0) writer.write(",\"sources\":" + JSONObject.quote(c.getText(sources)))
                                 if (recordId >= 0 && !c.isNull(recordId)) writer.write(",\"importRecordId\":${c.getLong(recordId)}")
@@ -193,13 +194,15 @@ internal object DayVolumeRows {
             return files
         } finally { writers.values.forEach { it.close() } }
     }
-    suspend fun insert(db: PooledConnection, rows: File, state: Boolean) {
+    suspend fun insert(db: PooledConnection, rows: File, state: Boolean, legacy: MutableList<Long>? = null) {
         rows.bufferedReader().useLines { lines -> lines.forEach { line ->
             val row = JSONObject(line)
             val originalTable = row.getString("table")
             val table = if (originalTable == "llm_usage") "llm_usage_v2" else originalTable
             require(table in if (state) global else dated.keys)
             val values = row.getJSONObject("values")
+            if (table == "import_records" && !row.has("sessionFormat"))
+                legacy?.add(values.getLong("id"))
             if (table == "import_records" && !row.isNull("importedAt")) values.put("importedAt",row.getLong("importedAt"))
             if (table == "import_records" && row.has("startEstimated")) values.put("startEstimated",row.getInt("startEstimated"))
             if (table == "import_records" && row.has("deviceRecording")) values.put("deviceRecording",row.getInt("deviceRecording"))
@@ -245,13 +248,18 @@ internal object DayVolumeRows {
                 try {
                     db.immediateTransaction {
                         insert(this, state, true)
-                        days.forEach { insert(this, it, false) }
+                        val legacy = mutableListOf<Long>()
+                        days.forEach { insert(this, it, false, legacy) }
                         // 增量备份可以同时包含新旧日卷。等状态卷和所有日期就位，再恢复设备切片的来源。
                         val deviceIds = usePrepared(RecordingOrigin.LEGACY_KEYS) { keys ->
                             buildList { while (keys.step()) add(RecordingOrigin.pendingId(keys.getText(0))) }
                         }
                         for (pending in deviceIds) executeSql(RecordingOrigin.MARK_DEVICE, arrayOf(pending))
                         executeSql(app.resound.topic.TopicSources.KEEP_EXISTING)
+                        for (id in legacy) {
+                            executeSql(RecordingOrigin.PAUSE_LEGACY + " AND id=?", arrayOf(id))
+                            executeSql(RecordingOrigin.RESUME_UNREAD + " AND id=?", arrayOf(id))
+                        }
                         executeSql(app.resound.marks.MarkSchema.BACKFILL)
                         executeSql(app.resound.marks.MarkSchema.CLEAN_EMPTY_SEQUENCE)
                         // 恢复收尾：覆盖指针以表内实际事件为准；状态卷比事件卷新时避免假覆盖。

@@ -1,6 +1,7 @@
 package app.resound.data
 
 import androidx.sqlite.SQLiteConnection
+import app.resound.topic.OUTSIDE_TOPICS
 import kotlin.math.abs
 import kotlin.math.sin
 
@@ -18,6 +19,23 @@ object RecordingOrigin {
     const val LEGACY_KEYS = """SELECT substr(fingerprint,8) FROM import_fingerprints WHERE fingerprint GLOB '${DEVICE_PREFIX}?*'
         UNION SELECT `key` FROM device_transfers WHERE imported=1"""
     const val MARK_DEVICE = "UPDATE import_records SET deviceRecording=1 WHERE pendingId=? AND $FILE_RECORD"
+
+    // 和日常整理相同的原话门槛，迁移与后续每次读取共用。专题接管的原话另由专题处理。
+    const val FILE_SPEECH = "s.status='Done' AND s.playbackDigest!=1 AND l.voiceInputPendingUntil IS NULL AND $OUTSIDE_TOPICS"
+
+    // 仅处理应用识别的任务状态，未知状态的数据原样保留。
+    const val IMPORT_STATES = "('Transcribing','Summarizing','Failed','Done')"
+    // 必须在设备和旧专题来源回填之后执行。导入中、转写中的记录仍按原来的任务完成。
+    private const val LEGACY = """$FILE_RECORD AND status IN $IMPORT_STATES AND ingestComplete=1
+        AND NOT EXISTS (SELECT 1 FROM segments s WHERE s.importRecordId=import_records.id AND s.status IN ('Pending','Running'))"""
+    const val PAUSE_LEGACY = """UPDATE import_records SET summaryRequested=0,
+        status=CASE WHEN status='Done' THEN status ELSE 'Failed' END,
+        error=CASE WHEN status='Done' THEN error ELSE COALESCE(error,'请点重新整理继续') END
+        WHERE $LEGACY AND summaryRequested=1"""
+    const val RESUME_UNREAD = """UPDATE import_records SET summaryRequested=1, status='Transcribing', error=NULL
+        WHERE $LEGACY AND EXISTS (SELECT 1 FROM segments s INDEXED BY index_segments_importRecordId
+            CROSS JOIN transcript_lines l ON l.segmentId=s.id
+            WHERE s.importRecordId=import_records.id AND l.digestedAt IS NULL AND $FILE_SPEECH)"""
 
     internal fun backfill(db: SQLiteConnection) {
         db.prepare(LEGACY_KEYS).use { keys ->

@@ -46,14 +46,14 @@ internal class RedoSnapshot(private val db: CaptureDatabase) {
     suspend fun capture(selectors: Map<String, String>) = JSONObject().apply { selectors.forEach { (t, w) -> put(t, rows(t, w)) } }
     suspend fun restore(data: JSONObject) {
         // UPDATE segments 避免 REPLACE 级联删除原话；其余表由调用者先按 ID 清理。
-        listOf("segments", "memory_events", "transcript_lines", "memory_items", "skill_cards").filter { data.has(it) }.forEach { table ->
+        listOf("import_records", "segments", "memory_events", "transcript_lines", "memory_items", "skill_cards").filter { data.has(it) }.forEach { table ->
             val rows = data.getJSONArray(table)
             for (i in 0 until rows.length()) {
                 val row = rows.getJSONObject(i)
                 val keys = row.keys().asSequence().filterNot { table == "segments" && it == "sentMillis" }.toList()
                 val values = keys.map { if (row.isNull(it)) null else row.get(it) }.toTypedArray()
-                if (table == "segments") {
-                    db.writeSql("UPDATE segments SET ${keys.joinToString { "$it = ?" }} WHERE id = ${row.getLong("id")}", values)
+                if (table == "segments" || table == "import_records") {
+                    db.writeSql("UPDATE $table SET ${keys.joinToString { "$it = ?" }} WHERE id = ${row.getLong("id")}", values)
                 } else db.writeSql("INSERT INTO $table (${keys.joinToString()}) VALUES (${keys.joinToString { "?" }})", values)
             }
         }

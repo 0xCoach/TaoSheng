@@ -120,7 +120,11 @@ internal object BackupRestore {
         val journal = RestoreJournal(context)
         if (!pending.exists()) {
             // pending -> done 是提交点；此后启动不能再回滚覆盖新记录。
-            if (done.exists()) { journal.clear(); done.deleteRecursively() }
+            if (done.exists()) {
+                app.resound.importer.ImportCheckpoints.clearAfterRestore(context)
+                journal.clear()
+                done.deleteRecursively()
+            }
             else if (journal.ready) { journal.rollback(); journal.clear() }
             return
         }
@@ -146,6 +150,7 @@ internal object BackupRestore {
             journal.rollback(); failed(); journal.clear()
             return
         }
+        app.resound.importer.ImportCheckpoints.clearAfterRestore(context)
         journal.clear()
         done.deleteRecursively()
     }

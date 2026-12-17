@@ -12,6 +12,7 @@ import android.content.pm.ServiceInfo
 import androidx.core.app.NotificationCompat
 import androidx.work.*
 import app.resound.AppGraph
+import app.resound.topic.TopicCheckpointFiles
 import app.resound.data.CaptureDatabase
 import app.resound.digest.*
 import app.resound.skills.*
@@ -21,6 +22,17 @@ import kotlinx.coroutines.flow.*
 import java.time.LocalDate
 import kotlinx.datetime.toJavaLocalDate
 import java.util.concurrent.TimeUnit
+
+/** 退避期间手动重做也从已有进度继续。两个入口按文件互斥，成功后删除进度。 */
+internal class ImportCheckpoints(context: Context, db: CaptureDatabase) {
+    companion object {
+        private const val DIRECTORY = "import-checkpoints"
+        fun clearAfterRestore(context: Context) {
+            java.io.File(context.noBackupFilesDir, DIRECTORY).deleteRecursively()
+        }
+    }
+    val files = TopicCheckpointFiles(context, DIRECTORY) { id -> db.imports().get(id)?.revision }
+}
 
 class AndroidImportKinds internal constructor(
     private val context: Context,
@@ -102,20 +114,27 @@ class AndroidImportKinds internal constructor(
         internal fun create(context: Context, db: CaptureDatabase, importer: AndroidAudioImporter, scope: CoroutineScope,
             settings: AndroidDigestSettings, llm: LlmClient, speakers: ImportSpeakers,
             idle: suspend (suspend () -> Unit) -> Unit, transcribe: () -> Unit, ready: suspend () -> Unit,
-            stable: suspend (suspend () -> Unit) -> Unit): AndroidImportKinds {
-            val summary = ImportSummary(template = { kind ->
+            stable: suspend (suspend () -> Unit) -> Unit, hotwords: () -> List<String>,
+            checkpoints: ImportCheckpoints): AndroidImportKinds {
+            val summary = generator(context, db, settings, llm, hotwords, checkpoints.files)
+            return AndroidImportKinds(context, db, importer, scope,
+                ImportKindEngine(db, summary, speakers::prepare, idle, ready, stable), transcribe)
+        }
+
+        internal fun generator(context: Context, db: CaptureDatabase, settings: AndroidDigestSettings, llm: LlmClient,
+            hotwords: () -> List<String>, checkpoints: TopicCheckpointFiles, presetId: String? = null): ImportSummary {
+            return ImportSummary(template = { kind ->
                 val id = "import_${kind.name.lowercase()}"
                 SkillJson.parse(context.assets.open("skills/$id/skill.json").bufferedReader().use { it.readText() }, SkillOrigin.Builtin).skill to
                     context.assets.open("skills/$id/prompt.md").bufferedReader().use { it.readText() }
-            }, callName = { id -> callPromptName(db,id) }, request = { system, user ->
-                val (preset, key) = settings.skillCredentials(null)
-                if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset, LlmUse.Skill.official)) throw LlmException(LlmError.Auth)
+            }, callName = { id -> callPromptName(db,id) }, checkpoints = checkpoints, hotwords = hotwords,
+                userRules = { settings.userRules.value }, marks = db.marks()::overlapping, request = { system, user ->
+                val (preset, key) = settings.skillCredentials(presetId)
+                if (key.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset, LlmUse.ImportMinutes.official)) throw LlmException(LlmError.Auth)
                 val reply = settings.failover.request(LlmUse.ImportMinutes, db.memory(), llm::chatJson)(preset, key, system, user)
                 withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Skill, reply.cachedTokens) }
                 reply
             })
-            return AndroidImportKinds(context, db, importer, scope,
-                ImportKindEngine(db, summary, speakers::prepare, idle, ready, stable), transcribe)
         }
     }
 }
@@ -132,8 +151,7 @@ class ImportSummaryWork(context: Context, params: WorkerParameters) : CoroutineW
             try { setForeground(getForegroundInfo()) } catch (e: CancellationException) { throw e } catch (caught: Exception) {
                 FailureNotes.record("importer/AndroidImportKinds.kt:107", caught)
                 /* 前台受限时仍可用普通 Worker。 */ }
-            (AppGraph.importKinds as AndroidImportKinds).engine.run()
-            Result.success()
+            if ((AppGraph.importKinds as AndroidImportKinds).engine.run()) Result.retry() else Result.success()
         } catch (e: CancellationException) { throw e }
         catch (caught: Exception) {
             FailureNotes.record("importer/AndroidImportKinds.kt:111", caught)

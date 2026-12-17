@@ -29,6 +29,7 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
     provider: SourceAsrProvider,
     situation: SituationLookup? = null,
     files: SkillFiles = SkillFiles(context),
+    importCheckpoints: app.resound.importer.ImportCheckpoints = app.resound.importer.ImportCheckpoints(context, db),
 ): RedoEngine {
     return RedoEngine(db, chooser, recognize = { segment, source ->
         val timing = SegmentTimings(segment.id, source, segment.endAt - segment.startAt)
@@ -208,5 +209,7 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
                 "重做技能 ${skill.id}：门槛复核丢弃 ${rows.size - accepted.size} 张")
             accepted.take(skill.maxCardsPerDay)
         }
-    }, pauseMillis = { digestSettings.pauseMinutes.value * 60_000L })
+    }, pauseMillis = { digestSettings.pauseMinutes.value * 60_000L }, importSummary = { presetId ->
+        app.resound.importer.AndroidImportKinds.generator(context, db, digestSettings, llm, hotwords, importCheckpoints.files, presetId)
+    })
 }

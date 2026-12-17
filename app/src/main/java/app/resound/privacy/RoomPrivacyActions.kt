@@ -40,6 +40,7 @@ class RoomPrivacyActions(
     private val forgetPlaybackSources: (Long, Long) -> Unit = { _, _ -> },
     /** 删事件时，记录提交后就返回，录音和特征文件交给它在后台清；空则当场清完。待清路径已随事务落盘。 */
     private val cleanupLater: ((suspend () -> Unit) -> Unit)? = null,
+    private val clearImportProgress: suspend (Long) -> Unit = {},
 ) : PrivacyActions, SegmentDeleter {
     private val gate = Mutex()
     private val dao = db.privacy()
@@ -211,6 +212,9 @@ class RoomPrivacyActions(
                 }
                 ForgetResult(deletedSegments, lines, deletedEvents, items)
             } }
+            withContext(kotlinx.coroutines.NonCancellable) {
+                selected.mapNotNull { it.importRecordId }.distinct().forEach { clearImportProgress(it) }
+            }
             if (nightSpeech.isNotEmpty() && app.resound.AppGraph.isNightReady) runCatching {
                 (app.resound.AppGraph.night as? app.resound.night.AndroidNight)?.store?.forgetSpeech(nightSpeech)
             }.onFailure { FailureNotes.record("privacy/night-speech", it) }

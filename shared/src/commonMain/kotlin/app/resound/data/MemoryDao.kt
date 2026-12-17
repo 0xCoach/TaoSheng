@@ -2,6 +2,7 @@ package app.resound.data
 
 import androidx.room.*
 import app.resound.topic.OUTSIDE_TOPICS
+import app.resound.importer.BOUND_IMPORT
 import app.resound.usage.UsagePurpose
 import kotlinx.coroutines.flow.Flow
 
@@ -139,13 +140,13 @@ abstract class MemoryDao {
     /** 已转写、还没整理过的句子（按时间）。稀疏筛选先扫原话，避免时间排序索引全量回表。 */
     @Query(
         """SELECT l.* FROM transcript_lines l CROSS JOIN segments s ON s.id = l.segmentId
-           WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $OUTSIDE_TOPICS AND l.voiceInputPendingUntil IS NULL AND (s.importRecordId IS NULL OR EXISTS (SELECT 1 FROM import_records r WHERE r.id = s.importRecordId AND r.ingestComplete = 1 AND r.speakersReady = 1)) ORDER BY l.startAt, l.id""",
+           WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $DAILY_OR_DATE_CHECK AND $OUTSIDE_TOPICS AND l.voiceInputPendingUntil IS NULL AND (s.importRecordId IS NULL OR EXISTS (SELECT 1 FROM import_records r WHERE r.id = s.importRecordId AND r.ingestComplete = 1 AND r.speakersReady = 1)) ORDER BY l.startAt, l.id""",
     )
     abstract suspend fun undigestedLines(): List<TranscriptLineEntity>
 
     @Query(
         """SELECT COUNT(*) FROM transcript_lines l CROSS JOIN segments s ON s.id = l.segmentId
-           WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $OUTSIDE_TOPICS AND l.voiceInputPendingUntil IS NULL AND (s.importRecordId IS NULL OR EXISTS (SELECT 1 FROM import_records r WHERE r.id = s.importRecordId AND r.ingestComplete = 1 AND r.speakersReady = 1)) ORDER BY l.startAt, l.id""",
+           WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $DAILY_OR_DATE_CHECK AND $OUTSIDE_TOPICS AND l.voiceInputPendingUntil IS NULL AND (s.importRecordId IS NULL OR EXISTS (SELECT 1 FROM import_records r WHERE r.id = s.importRecordId AND r.ingestComplete = 1 AND r.speakersReady = 1)) ORDER BY l.startAt, l.id""",
     )
     abstract suspend fun undigestedCount(): Int
 
@@ -168,13 +169,14 @@ abstract class MemoryDao {
     )
     abstract suspend fun unfinishedSegments(start: Long, end: Long, source: Long? = null): Int
 
-    @Query("SELECT COUNT(*) FROM transcript_lines l CROSS JOIN segments s ON s.id = l.segmentId WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $OUTSIDE_TOPICS")
+    @Query("SELECT COUNT(*) FROM transcript_lines l CROSS JOIN segments s ON s.id = l.segmentId WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND ${RecordingOrigin.ID} IS NULL AND $OUTSIDE_TOPICS")
     abstract fun observeUndigestedCount(): Flow<Int>
 
     /** 卡 297：某段时间里等着整理的句子编号（条件和上面的“N 句等着整理”一致），首页原话视图标状态用 */
-    @Query("SELECT l.id FROM transcript_lines l CROSS JOIN segments s ON s.id = l.segmentId WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $OUTSIDE_TOPICS AND l.startAt >= :start AND l.startAt < :end")
+    @Query("SELECT l.id FROM transcript_lines l CROSS JOIN segments s ON s.id = l.segmentId WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND ${RecordingOrigin.ID} IS NULL AND $OUTSIDE_TOPICS AND l.startAt >= :start AND l.startAt < :end")
     abstract fun observeUndigestedIds(start: Long, end: Long): Flow<List<Long>>
 
+    @Update abstract suspend fun writeEvent(row: MemoryEventEntity)
     @Insert abstract suspend fun insertEvent(row: MemoryEventEntity): Long
     @Insert abstract suspend fun insertItems(rows: List<MemoryItemEntity>)
     @Insert protected abstract suspend fun insertManualItem(row: MemoryItemEntity): Long
@@ -507,3 +509,8 @@ abstract class MemoryDao {
         repairMergedItems()
     }
 }
+
+// 旧版改时间的日期复核保留原事件指针，仅回填日期，不能生成事件。新文件在移动事务内直接换算。
+private const val DAILY_OR_DATE_CHECK = """(${RecordingOrigin.ID} IS NULL OR (l.eventId IS NOT NULL AND EXISTS
+    (SELECT 1 FROM import_records r WHERE r.id=s.importRecordId AND r.summaryRequested=0 AND r.status='Done'
+        AND NOT EXISTS (SELECT 1 FROM skill_cards c WHERE c.id=r.cardId AND c.entity GLOB '$BOUND_IMPORT'))))"""

@@ -1,5 +1,10 @@
 package app.resound.redo
 
+import app.resound.importer.ImportSummary
+import app.resound.importer.ImportRuns
+import app.resound.importer.ImportRecordRow
+import app.resound.importer.replaceImport
+import app.resound.topic.TopicOutput
 import app.resound.digest.correctWho
 import app.resound.digest.nameChanges
 import app.resound.digest.withPeopleEdits
@@ -34,6 +39,7 @@ internal class RedoEngine(
     private val now: () -> Long = System::currentTimeMillis,
     /** 停多久算说完（与自动整理同一设置）；选中的相邻事件间隔不超过它就并成一段一起重新整理 */
     private val pauseMillis: () -> Long = { DigestRunner.GAP_MS },
+    private val importSummary: (String?) -> ImportSummary = { error("导入整理未就绪") },
 ) {
     private val dao = db.redoData()
     private val snapshots = RedoSnapshot(db)
@@ -51,14 +57,20 @@ internal class RedoEngine(
             .groupBy({ it.first }, { it.second }).mapValues { (origin, selected) ->
                 joinNearby(mergedRanges(selected.map { RedoRange(it.startAt, it.endAt) }), selected.map { it.id }.toSet(), origin)
             }
+        // 选中旧文件中的任意一件，就取该文件未归专题的整场原话，不能按相邻时段遗漏后半段。
+        val files = windows.keys.filterNotNull()
+        val fileLines = files.flatMap { db.imports().availableLines(it) }
+        val fileSegments = fileLines.mapTo(hashSetOf()) { it.segmentId }
+        val fileEvents = fileLines.mapNotNull { it.eventId }.distinct().mapNotNull { db.memory().event(it) }
         val ranges = windows.values.flatten()
         val nearby = ranges.flatMap { dao.events(it.start, it.end) }.distinctBy { it.id }
         val byEvent = sources(nearby)
-        val events = nearby.filter { e -> byEvent[e.id]?.all { source ->
-            windows[source].orEmpty().any { it.overlaps(e.startAt, e.endAt) }
-        } == true }
+        val events = nearby.filter { e ->
+            byEvent[e.id] == listOf(null) && windows[null].orEmpty().any { it.overlaps(e.startAt, e.endAt) }
+        } + fileEvents
         val segments = windows.flatMap { (origin, spans) ->
-            spans.flatMap { dao.segments(it.start, it.end, origin) }
+            if (origin == null) spans.flatMap { dao.segments(it.start, it.end, null) }
+            else db.imports().segments(origin).filter { it.id in fileSegments }
         }
         return RedoSelection(ranges, events, db.transcribe().exportSegments(segments.map { it.id }.distinct()), windows)
     }
@@ -171,13 +183,30 @@ internal class RedoEngine(
 
     suspend fun run(id: String, request: RedoRequest, checkpoint: () -> Unit, progress: suspend (String, Float) -> Unit) {
         if (request.scope == RedoScope.Merge) { runMerge(id, request, checkpoint, progress); return }
-        var snapshot = dao.fullSnapshot()?.takeIf { it.jobId == id }
-        if (snapshot?.applied == true) return // 已提交但未发布终态时被杀，不重复收费/替换。
+        val existing = dao.fullSnapshot()?.takeIf { it.jobId == id }
+        if (existing?.applied == true) return
         val s = select(request)
         require(s.ranges.isNotEmpty()) { "所选记录已不存在" }
-        val groupedCards = cardsFor(s.windows)
+        val files = s.windows.keys.filterNotNull()
+        check(ImportRuns.acquire(db, files)) { "这份文件正在整理，请等整理结束再重做" }
+        try {
+            replace(id, request, s, files, existing, checkpoint, progress)
+        } finally {
+            ImportRuns.release(db, files)
+        }
+    }
+
+    private suspend fun replace(id: String, request: RedoRequest, s: RedoSelection, files: List<Long>,
+        existing: RedoSnapshotRow?, checkpoint: () -> Unit, progress: suspend (String, Float) -> Unit) {
+        var snapshot = existing
+        val groupedCards = cardsFor(s.windows.filterKeys { it == null })
         val cards = groupedCards.values.flatten()
-        val selectors = selectors(s, request.scope, cards)
+        val selectors = selectors(s, request.scope, cards).toMutableMap()
+        val affectedImports = if (request.scope == RedoScope.TranscribeOnly)
+            s.segments.mapNotNull { db.transcribe().originId(it.segment.id) }.distinct() else files
+        if (affectedImports.isNotEmpty()) selectors["import_records"] = "id IN (${affectedImports.sqlIds()})"
+        if (files.isNotEmpty()) selectors["skill_cards"] = selectors.getValue("skill_cards") +
+            " OR id IN (SELECT cardId FROM import_records WHERE id IN (${files.sqlIds()}))"
         if (snapshot == null) {
             db.writeTransaction {
                 checkpoint()
@@ -256,12 +285,21 @@ internal class RedoEngine(
             .distinctBy { it.id }.filter { it.eventId == null || it.eventId in selectedIds }.sortedBy { it.startAt }
         val origins = db.memory().originsOf(candidates)
         val seenLines = mutableSetOf<Long>()
-        val batches = s.windows.flatMap { (origin, spans) ->
+        val generator = if (files.isEmpty()) null else importSummary(request.llmPresetId)
+        val sessions = files.map { file ->
+            checkpoint()
+            val row = requireNotNull(db.imports().get(file))
+            val speech = db.imports().availableLines(file)
+            check(speech.isNotEmpty()) { "请在专题中重新整理这份录音" }
+            val hidden = speech.map { it.segmentId }.distinct().chunked(400).flatMap { db.transcribe().unseparated(it) }.toSet()
+            FileRedo(row, speech, requireNotNull(generator).generate(row, speech, hidden))
+        }
+        val batches = s.windows.filterKeys { it == null }.flatMap { (origin, spans) ->
             val own = candidates.filter { it.segmentId in origins && origins[it.segmentId] == origin }
             spans.flatMap { range -> DigestRunner.batches(own.filter { range.overlaps(it.startAt, it.endAt) && seenLines.add(it.id) }) }
         }
         val lines = batches.flatten()
-        require(lines.isNotEmpty()) { "这些时间段没有可整理的原话" }
+        require(lines.isNotEmpty() || sessions.isNotEmpty()) { "这些时间段没有可整理的原话" }
         suspend fun digestWithRetry(batch: List<TranscriptLineEntity>): List<RedoDigest> {
             checkpoint(); currentCoroutineContext().ensureActive()
             return try {
@@ -295,14 +333,18 @@ internal class RedoEngine(
         checkpoint(); currentCoroutineContext().ensureActive()
         commitReplace(
             payload = payload, snapshotRow = snapshot!!, trackedSelectors = trackedSelectors, originalItems = originalItems,
-            oldEvents = s.events, newEvents = events, itemsFor = { ids ->
+            oldEvents = s.events.filter { oldOrigins[it.id] == listOf(null) }, sessions = sessions,
+            newEvents = events, itemsFor = { ids ->
                 var offset = 0
                 parts.flatMap { part -> part.items(ids.subList(offset, offset + part.events.size)).also { offset += part.events.size } }
             },
             sameSource = { old, index -> eventOrigins[index] in oldOrigins[old].orEmpty() },
             participatingLines = lines, cards = cards, newCards = newCards, checkpoint = checkpoint,
         )
+        for (file in files) generator?.checkpoints?.remove(file)
     }
+
+    private data class FileRedo(val record: ImportRecordRow, val lines: List<TranscriptLineEntity>, val output: TopicOutput?)
 
     /** 先保存可撤销的旧数据。只有模型返回单条事件，才进入原子替换。 */
     private suspend fun runMerge(id: String, request: RedoRequest, checkpoint: () -> Unit, progress: suspend (String, Float) -> Unit) {
@@ -381,6 +423,7 @@ internal class RedoEngine(
         sameSource: (Long, Int) -> Boolean = { _, _ -> true },
         /** 合并：旧事件的提取项全部原样保留、改挂到新事件，不重新生成 */
         keepAllItems: Boolean = false,
+        sessions: List<FileRedo> = emptyList(),
     ) {
         val oldIds = oldEvents.map { it.id }
         db.writeTransaction {
@@ -432,10 +475,18 @@ internal class RedoEngine(
                 it.skillId == fresh.skillId && (it.entity == fresh.entity || overlap(it.at, it
                 .endAt ?: it.at + 1, fresh.at, fresh.endAt ?: fresh.at + 1) > 0) } }.map { db.skills().save(it.copy(id = 0)) }
             // 提交后按新旧 ID 并集记录，撤销只触碰这些行，不吞掉后来新增的录音/事件。
+            val fileEvents = mutableListOf<Long>()
+            val fileCards = mutableListOf<Long>()
+            for ((record, speech, output) in sessions) {
+                check(db.imports().get(record.id) == record && db.imports().availableLines(record.id) == speech) { "导入原话已变化，请重新选择" }
+                db.replaceImport(record.copy(revision = record.revision + 1, speakersReady = true, error = null), speech, output, now)
+                fileEvents += db.imports().availableLines(record.id).mapNotNull { it.eventId }.distinct()
+                db.imports().get(record.id)?.cardId?.let(fileCards::add)
+            }
             val afterSelectors = trackedSelectors.toMutableMap()
-            afterSelectors["memory_events"] = "id IN (${ids.sqlIds()})"
-            afterSelectors["memory_items"] = "eventId IN (${ids.sqlIds()}) OR id IN (${(preserved.map { it.id } + originalItems).sqlIds()})"
-            afterSelectors["skill_cards"] = "id IN (${(cardIds + retainedIds).sqlIds()})"
+            afterSelectors["memory_events"] = trackedSelectors.getValue("memory_events") + " OR id IN (${(ids + fileEvents).sqlIds()})"
+            afterSelectors["memory_items"] = "eventId IN (${(ids + fileEvents).sqlIds()}) OR id IN (${(preserved.map { it.id } + originalItems).sqlIds()})"
+            afterSelectors["skill_cards"] = "id IN (${(cardIds + retainedIds + fileCards).sqlIds()})"
             payload.put("after", snapshots.capture(afterSelectors))
             dao.snapshot(snapshotRow.copy(payload = payload.toString(), applied = true))
         }

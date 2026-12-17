@@ -76,7 +76,7 @@ enum class TopicFailureKind { Format, Capacity, Temporary, Permanent }
 class TopicRequestBudgetExceeded : IllegalStateException("本轮请求达到上限，已保存进度，请稍后继续")
 /** 回答写到一半就停了：与长短有关，按容量问题拆小重做，不发修复请求。 */
 class TopicOutputCutOff : IllegalStateException("模型输出未完成")
-data class TopicFailure(val kind: TopicFailureKind, val message: String)
+data class TopicFailure(val kind: TopicFailureKind, val message: String, val timeout: Boolean = false)
 
 /** 每次模型请求的输出通过业务校验后才保存；进度按原始块计数，拆分重试不虚增覆盖率。 */
 class TopicProcessingSession(private val id: Long, private val source: String, private val store: TopicCheckpointStore,
@@ -86,6 +86,7 @@ class TopicProcessingSession(private val id: Long, private val source: String, p
     private var calls = 0
     private val used = HashSet<String>()
     fun kind(e: Throwable) = classify(e).kind
+    internal fun canSkip(e: Throwable) = classify(e).let { it.kind == TopicFailureKind.Capacity && !it.timeout }
     suspend fun begin() {
         state = store.read(id)?.takeIf { it.source == source } ?: TopicCheckpoint(source)
         save(state.copy(progress = state.progress.copy(error = null, finished = false)))
@@ -157,11 +158,32 @@ class TopicProcessingSession(private val id: Long, private val source: String, p
      * 超长、截断、太慢、拒收与长短有关，可以一直拆；格式错误与长短基本无关，只拆一层，避免请求数成倍增长。
      */
     suspend fun <T, R> splitRead(lines: List<T>, read: suspend (List<T>) -> R): List<R> =
-        splitTopicReadByDepth(lines, { e, depth -> when (classify(e).kind) {
+        splitRead(lines, null, read)
+
+    /** 文件的长块拆分后若只成功了一半，续做直接沿用拆分路径，不重新请求父块。 */
+    internal suspend fun <T, R> splitRead(lines: List<T>, index: Int?, read: suspend (List<T>) -> R): List<R> {
+        fun canSplit(e: Exception, depth: Int) = when (classify(e).kind) {
             TopicFailureKind.Capacity -> true
             TopicFailureKind.Format -> depth == 0
             else -> false
-        } }, read)
+        }
+        if (index == null) return splitTopicReadByDepth(lines, ::canSplit, read)
+        suspend fun visit(part: List<T>, path: String): List<R> {
+            val key = "split:$source:$index:$path"
+            if (key !in state.entries) {
+                try { return listOf(read(part)) }
+                catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    if (part.size < 2 || !canSplit(e, path.length)) throw e
+                    save(state.copy(entries = state.entries + (key to "")))
+                }
+            }
+            used += key
+            val mid = part.size / 2
+            return visit(part.take(mid), path + "0") + visit(part.drop(mid), path + "1")
+        }
+        return visit(lines, "")
+    }
 }
 
 /** 无检查点的导入兼容入口也使用同样的二分规则；最小一行失败原样上抛，不吞来源。 */

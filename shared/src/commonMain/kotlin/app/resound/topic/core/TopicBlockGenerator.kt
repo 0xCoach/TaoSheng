@@ -15,12 +15,15 @@ import kotlinx.datetime.*
 import kotlinx.serialization.Serializable
 import kotlin.time.Instant
 
+/** 只影响本次生成，不改变专题存储或观察结果。 */
+enum class NotesMode { Topic, File, ShortFile }
+
 /** [event]、[items] 由整场笔记得出；口播稿为空，沿用各块的事件与条目。 */
 @Serializable data class TopicBlockSummary(val text: String, val card: SkillCardData? = null,
     val event: DigestPrompt.ParsedEvent? = null, val items: List<DigestPrompt.ParsedItem> = emptyList())
 
 /**
- * 请求、时钟、时区与提示词由平台注入；导入长录音的 ImportSummary 不走这里。
+ * 请求、时钟、时区与提示词由平台注入。
  * 口播稿逐块整理再合成；其他专题每段原话只读一遍记成笔记，最后编排一次目录，正文在本地拼装（见 [TopicNotes]）。
  */
 class TopicBlockGenerator(
@@ -32,7 +35,9 @@ class TopicBlockGenerator(
     private val zone: () -> TimeZone,
     private val appName: String,
     private val userRules: () -> String = { "" },
+    private val mode: NotesMode = NotesMode.Topic,
 ) {
+    internal val file get() = mode != NotesMode.Topic
     private fun kind(g: TopicGroup) = TopicKind.valueOf(g.row.kind)
     fun words(g: TopicGroup) = (hotwords() + TopicPolicy.words(g.row.name)).distinct()
     fun promptKey(g: TopicGroup): String = when (val kind = kind(g)) {
@@ -72,13 +77,13 @@ class TopicBlockGenerator(
         val chunks = TopicProcessingRules.chunks(lines, { line, text -> line.copy(text = text) }, TopicNotes.READ_CHARS) { it.text }
         session.phase("提取要点", chunks.size)
         var refused: Exception? = null; var read = 0
-        val parts = chunks.flatMap { chunk ->
-            session.splitRead(chunk) { part ->
+        val parts = chunks.flatMapIndexed { index, chunk ->
+            session.splitRead(chunk, index.takeIf { file }) { part ->
                 val picked = part.indices.filter { part[it].id in marked }
                 val user = buildString {
                     if (previous.isNotEmpty() && part.first().id == lines.first().id) appendLine("前情：\n" + previous.joinToString("\n") { it.text } + "\n")
                     if (picked.isNotEmpty()) appendLine("用户标的重点：" + picked.joinToString("、") { "[${it + 1}]" } + "\n")
-                    append(DigestPrompt.withHotwords("原话：\n" + speech(kind, part, unseparated), hotwords()))
+                    append(DigestPrompt.withHotwords("原话：\n" + speech(kind, part, unseparated), if (file) words(g) else hotwords()))
                 }
                 val rules = if (part.any { !it.voiceInputJson.isNullOrBlank() }) system + "\n\n" + DigestPrompt.VOICE_INPUT_RULES else system
                 // 归属仍按原话判断；培训没有声纹归属，待办一律由用户确认。
@@ -88,8 +93,13 @@ class TopicBlockGenerator(
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
                     // 拆到只剩几句仍被拒收：记下这几句没整理，不让整段十分钟都没有笔记。
-                    if (part.size > TopicNotes.SKIP_LINES || session.kind(e) != TopicFailureKind.Capacity) throw e
-                    refused = e
+                    if (file) {
+                        // 文件先拆到单句。超时、断网、账号等故障不能冒充内容拒收。
+                        if (part.size > 1 || !session.canSkip(e)) throw e
+                    } else {
+                        if (part.size > TopicNotes.SKIP_LINES || session.kind(e) != TopicFailureKind.Capacity) throw e
+                        refused = e
+                    }
                     TopicExtract(skipped = listOf(TopicBlockRange(part.first().startAt, part.last().endAt)))
                 }
             }.also { session.advance() }
@@ -102,20 +112,67 @@ class TopicBlockGenerator(
         val kind = kind(g)
         val parts = results.mapNotNull { it.extract }.fold(TopicExtract()) { a, b -> a + b }
         session.phase("汇总纪要", 1)
-        val outline = if (parts.sections.isEmpty()) null else try { arrange(g, parts, session) }
-        catch (e: CancellationException) { throw e }
+        val outline = try {
+            when {
+                file -> fileOutline(g, results, session)
+                parts.sections.isEmpty() -> null
+                else -> arrange(g, parts, session)
+            }
+        } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            // 编排不合格或被拒收时不让整场失败：笔记已经齐了，按小节在本地成文。网络等暂时故障照常上抛，稍后再试。
-            if (session.kind(e) !in setOf(TopicFailureKind.Format, TopicFailureKind.Capacity)) throw e
-            FailureNotes.record("topic/core/TopicBlockGenerator:outline-local", e); null
+            if (session.kind(e) != TopicFailureKind.Format &&
+                (if (file) !session.canSkip(e) else session.kind(e) != TopicFailureKind.Capacity)) throw e
+            FailureNotes.record("topic/core/TopicBlockGenerator:outline-local", e)
+            null
         }
-        val gaps = parts.skipped.joinToString("\n") { "${clock(it.startAt, zone())}–${clock(it.endAt, zone())} 有几句没整理（模型拒收）" }
+        // 导入按录音内位置定位，跨天、估算时间及后来改时都不改变跳转位置。
+        val gaps = parts.skipped.joinToString("\n") {
+            if (file) {
+                val start = g.spans.minOf { span -> span.startAt }
+                fun offset(ms: Long): String {
+                    val s = (ms - start).coerceAtLeast(0) / 1000
+                    return listOf(s / 3600, s / 60 % 60, s % 60).joinToString(":") { n -> n.toString().padStart(2, '0') }
+                }
+                "录音 ${offset(it.startAt)}–${offset(it.endAt)} 有几句没整理（模型拒收）"
+            } else "${clock(it.startAt, zone())}–${clock(it.endAt, zone())} 有几句没整理（模型拒收）"
+        }
         val skill = if (kind == TopicKind.Normal) null else cardSkill(kind)
         val summary = TopicNotesCard.build(g, kind, skill, parts, outline, results.flatMap { it.lineIds }.distinct(),
-            suffix(listOf(missing, gaps).filter { it.isNotBlank() }.joinToString("\n")), date(g.spans.minOf { it.startAt }), zone(), now)
+            suffix(listOf(missing, gaps).filter { it.isNotBlank() }.joinToString("\n")), date(g.spans.minOf { it.startAt }), zone(), now, mode, gaps)
         session.advance()
         return summary
     }
+    /** 超出一场时长的文件分组编排，各组只读自己的笔记。拼目录时平移引用编号，正文和行动始终取自所有块。 */
+    private suspend fun fileOutline(g: TopicGroup, results: List<TopicBlockResult>, session: TopicProcessingSession): TopicOutline? {
+        val groups = results.chunked((TopicPolicy.MAX_DURATION / TopicBlocks.MILLIS).toInt())
+        val outlines = mutableListOf<TopicOutline>()
+        var sections = 0
+        var notes = 0
+        var actions = 0
+        var chapters = 0
+        for (group in groups) {
+            val part = group.mapNotNull { it.extract }.fold(TopicExtract(), TopicExtract::plus)
+            if (part.sections.isEmpty() && part.actions.isEmpty()) continue
+            val outline = if (part.sections.isEmpty() || mode == NotesMode.ShortFile && part.actions.none { it.due.isNotBlank() }) {
+                if (groups.size == 1) return null
+                TopicOutline("", "", emptyList(), emptyMap(), emptyList(), emptyMap())
+            } else arrange(g, part, session)
+            outlines += outline.copy(
+                assign = outline.assign.entries.associate { it.key + sections to it.value + chapters },
+                highlights = outline.highlights.map { h -> h.copy(notes = h.notes.map { it + notes }) },
+                todos = outline.todos.entries.associate { it.key + actions to it.value })
+            sections += part.sections.size
+            notes += part.sections.sumOf { it.notes.size }
+            actions += part.actions.size
+            chapters += outline.chapters.size
+        }
+        if (outlines.isEmpty()) return null
+        return TopicOutline(outlines.firstOrNull { it.title.isNotBlank() }?.title.orEmpty(),
+            outlines.map { it.summary }.filter { it.isNotBlank() }.distinct().joinToString("\n"),
+            outlines.flatMap { it.chapters }, outlines.flatMap { it.assign.toList() }.toMap(),
+            outlines.flatMap { it.highlights }, outlines.flatMap { it.todos.toList() }.toMap())
+    }
+
     private suspend fun arrange(g: TopicGroup, parts: TopicExtract, session: TopicProcessingSession): TopicOutline {
         val system = outlineSystem(kind(g), TopicNotes.chapterCount(parts.sections.size), TopicNotes.highlightCount(parts.sections.sumOf { it.notes.size }))
         val user = buildString {

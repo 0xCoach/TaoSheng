@@ -224,6 +224,7 @@ class TopicRulesRepository(
                 sources = sources, retainedItemIds = JSONArray(retained).toString(), starred = p.starredEventCount > 0))
             dao.span(TopicSpanRow(topicId = id, startAt = p.startAt, endAt = p.endAt))
             dao.attachItems(retained, null)
+            dao.importOwnership(sources, released = false)
             dao.releaseEvents(events)
             dao.deleteEvents(events)
             dao.repairMergedItems()

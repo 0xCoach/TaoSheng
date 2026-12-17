@@ -150,6 +150,13 @@ abstract class TranscribeDao {
     @Query("SELECT * FROM asr_usage WHERE day >= :from AND day <= :to ORDER BY day")
     abstract fun usageBetween(from: String, to: String): Flow<List<AsrUsageEntity>>
     @Query("SELECT * FROM asr_usage") abstract fun observeUsage(): Flow<List<AsrUsageEntity>>
+    // 只重新转写不另发整理请求。已经在等整理的，换版本后再取新原话。
+    @Query("""UPDATE import_records SET revision=revision+1,
+        speakersReady=CASE WHEN summaryRequested=1 THEN 0 ELSE speakersReady END,
+        status=CASE WHEN summaryRequested=1 THEN 'Transcribing' ELSE status END
+        WHERE id=:id AND ${RecordingOrigin.FILE_RECORD}""")
+    abstract suspend fun invalidateImportSpeech(id: Long)
+
     @Query("SELECT ${RecordingOrigin.ID} FROM segments s WHERE s.id=:id")
     abstract suspend fun originId(id: Long): Long?
 

@@ -5,6 +5,7 @@ import app.resound.skills.core.SkillMergeRules
 
 import androidx.room.*
 import app.resound.data.MemoryEventEntity
+import app.resound.data.RecordingOrigin
 import app.resound.data.MemoryItemEntity
 import app.resound.data.ReviewEntity
 import app.resound.data.TranscriptLineEntity
@@ -74,23 +75,23 @@ abstract class SkillDao {
     @Query("DELETE FROM skill_runs WHERE at < :before AND id NOT IN (SELECT id FROM skill_runs ORDER BY id DESC LIMIT 500)")
     abstract suspend fun trimRuns(before: Long)
 
-    @Query("SELECT * FROM memory_events WHERE deleted = 0 AND startAt >= :start AND startAt < :end AND createdAt > :since AND createdAt <= :until ORDER BY startAt, id")
+    @Query("SELECT * FROM memory_events WHERE deleted = 0 AND $SKILL_EVENT AND startAt >= :start AND startAt < :end AND createdAt > :since AND createdAt <= :until ORDER BY startAt, id")
     abstract suspend fun events(start: Long, end: Long, since: Long, until: Long): List<MemoryEventEntity>
-    @Query("SELECT * FROM memory_events WHERE id = :id AND deleted = 0")
+    @Query("SELECT * FROM memory_events WHERE id = :id AND deleted = 0 AND $SKILL_EVENT")
     abstract suspend fun meetingEvent(id: Long): MemoryEventEntity?
 
-    @Query("SELECT DISTINCT startAt FROM memory_events WHERE deleted = 0 AND createdAt > :since AND createdAt <= :until")
+    @Query("SELECT DISTINCT startAt FROM memory_events WHERE deleted = 0 AND $SKILL_EVENT AND createdAt > :since AND createdAt <= :until")
     abstract suspend fun newEventStarts(since: Long, until: Long): List<Long>
-    @Query("""SELECT * FROM memory_events WHERE deleted = 0 AND starred = 1
+    @Query("""SELECT * FROM memory_events WHERE deleted = 0 AND $SKILL_EVENT AND starred = 1
         AND starredAt >= :start AND starredAt < :end AND starredAt <= :until ORDER BY starredAt, id""")
     abstract suspend fun starredEvents(start: Long, end: Long, until: Long): List<MemoryEventEntity>
     @Query("SELECT * FROM memory_items WHERE deleted = 0 AND mergedInto IS NULL AND eventId IN (:events) AND status != 'Ignored' ORDER BY createdAt, id")
     abstract suspend fun items(events: List<Long>): List<MemoryItemEntity>
     @Query("SELECT * FROM memory_items WHERE eventId IS NULL AND deleted = 0 AND mergedInto IS NULL AND status != 'Ignored' AND createdAt >= :start AND createdAt < :end ORDER BY createdAt, id")
     abstract suspend fun standaloneItems(start: Long, end: Long): List<MemoryItemEntity>
-    @Query("SELECT l.* FROM transcript_lines l INDEXED BY index_transcript_lines_startAt CROSS JOIN segments s ON s.id = l.segmentId LEFT JOIN memory_events e ON e.id = l.eventId WHERE s.status = 'Done' AND l.startAt >= :start AND l.startAt < :end AND (e.id IS NULL OR e.deleted = 0) ORDER BY l.startAt, l.id")
+    @Query("SELECT l.* FROM transcript_lines l INDEXED BY index_transcript_lines_startAt CROSS JOIN segments s ON s.id = l.segmentId LEFT JOIN memory_events e ON e.id = l.eventId WHERE s.status = 'Done' AND ${RecordingOrigin.ID} IS NULL AND l.startAt >= :start AND l.startAt < :end AND (e.id IS NULL OR e.deleted = 0) ORDER BY l.startAt, l.id")
     abstract suspend fun lines(start: Long, end: Long): List<TranscriptLineEntity>
-    @Query("SELECT * FROM transcript_lines WHERE eventId IN (:events) ORDER BY startAt, id")
+    @Query("SELECT l.* FROM transcript_lines l CROSS JOIN segments s ON s.id=l.segmentId WHERE l.eventId IN (:events) AND ${RecordingOrigin.ID} IS NULL ORDER BY l.startAt, l.id")
     abstract suspend fun eventLines(events: List<Long>): List<TranscriptLineEntity>
     @Query("SELECT * FROM reviews WHERE type = 'daily' AND startDate >= :start AND endDate <= :end ORDER BY startDate")
     abstract suspend fun reviews(start: String, end: String): List<ReviewEntity>
@@ -113,3 +114,7 @@ abstract class SkillDao {
         }
     }
 }
+
+// 按时段生成的技能不再读文件原话或文件事件。设备仍属于日常来源。
+private const val SKILL_EVENT = """NOT EXISTS (SELECT 1 FROM transcript_lines l CROSS JOIN segments s ON s.id=l.segmentId
+    WHERE l.eventId=memory_events.id AND ${RecordingOrigin.ID} IS NOT NULL)"""

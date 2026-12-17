@@ -40,6 +40,48 @@ class ResultEdits235MigrationTest {
         }
     }
 
+    @Test fun version51OnlyQueuesEligibleUnreadFilesOnUpgradeAndDayRestore() = runBlocking {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val name = "import325.db"
+        val work = File(context.cacheDir, "import325-" + System.nanoTime()).apply { mkdirs() }
+        context.deleteDatabase(name)
+        try {
+            createOld(context, name, 51) { old ->
+                for (i in 1..4) {
+                    old.execSQL("""INSERT INTO import_records(id,pendingId,fileName,kind,startAt,endAt,byChannel,status,
+                        ingestComplete,revision,summaryRequested,speakersReady) VALUES
+                        ($i,'import$i','合成','Normal',1000,2000,0,'Done',1,1,0,1)""")
+                    old.execSQL("""INSERT INTO segments(id,startAt,endAt,sourceId,path,sizeBytes,status,importRecordId,voiceprintProcessedAt)
+                        VALUES ($i,1000,2000,'import','test$i',1,'Done',$i,2000)""")
+                    old.execSQL("INSERT INTO transcript_lines(id,segmentId,startAt,endAt,text) VALUES ($i,$i,1000,1600,'合成句$i')")
+                }
+                old.execSQL("UPDATE transcript_lines SET digestedAt=2000 WHERE id=2")
+                old.execSQL("UPDATE segments SET playbackDigest=1 WHERE id=3")
+                old.execSQL("UPDATE transcript_lines SET voiceInputPendingUntil=9000 WHERE id=4")
+            }
+            val (version, files) = DayVolumeRows.write(context.getDatabasePath(name), File(work, "days"))
+            val copy = File(work, "restored.db")
+            DayVolumeRows.rebuild(context, copy, version, files.getValue("state"), files.filterKeys { it != "state" }.values.toList())
+            for (path in listOf(name, copy.path)) CaptureDatabase.open(context, path).use { db ->
+                assertEquals(listOf(1L), db.imports().pending().map { it.id })
+                assertTrue(db.imports().availableLines(3).isEmpty())
+                assertTrue(db.imports().availableLines(4).isEmpty())
+                var calls = 0
+                val worker = app.resound.importer.ImportKindEngine(db, app.resound.importer.ImportSummary({ error("普通类型") }, { _, user ->
+                    assertTrue(user.contains("合成句1"))
+                    calls++
+                    app.resound.digest.LlmReply("""{"sections":[{"title":"行程","notes":[{"text":"到站","lines":[1]}]}],
+                        "decisions":[],"actions":[]}""", 0, 0)
+                }))
+                worker.run()
+                worker.run()
+                assertEquals(1, calls)
+                assertEquals(1, db.imports().eventsOfImport(1).size)
+                assertEquals(2000L, db.imports().lines(2).single().digestedAt)
+            }
+        } finally { context.deleteDatabase(name); work.deleteRecursively() }
+    }
+
     @Test fun version51KeepsTopicSourcesAndRoundTripsNewFields() = runBlocking {
         val context: Context = RuntimeEnvironment.getApplication()
         val name = "source324.db"
@@ -53,7 +95,8 @@ class ResultEdits235MigrationTest {
                 old.execSQL("""INSERT INTO import_records(id,pendingId,fileName,kind,startAt,endAt,byChannel,status,
                     ingestComplete,revision,summaryRequested,speakersReady) VALUES
                     (7,'a','合成','Normal',10,40,0,'Done',1,1,0,1),
-                    (8,'$pending','合成','Normal',10,40,0,'Done',1,1,0,1)""")
+                    (8,'$pending','合成','Normal',10,40,0,'Done',1,1,0,1),
+                    (9,'old','旧导入','Meeting',10,40,0,'Summarizing',1,1,1,1)""")
                 old.execSQL("""INSERT INTO topics(id,kind,status,createdAt,revision,quietOverride,retainedItemIds,starred)
                     VALUES (1,'Normal','Ended',1,2,0,'[]',0)""")
                 old.execSQL("INSERT INTO topic_spans(topicId,startAt,endAt) VALUES(1,10,40)")
@@ -67,6 +110,8 @@ class ResultEdits235MigrationTest {
                 assertEquals(CaptureDatabase.VERSION, db.testSql.version)
                 assertFalse(db.readSql("SELECT 1 FROM sqlite_master WHERE name='index_device_transfers_phoneStart'") { it.step() })
                 assertTrue(db.imports().get(8)!!.deviceRecording)
+                assertFalse(db.imports().get(9)!!.summaryRequested)
+                assertTrue(db.imports().pending().isEmpty())
                 assertNull(db.transcribe().originId(3))
                 assertEquals(7L, db.transcribe().originId(2))
                 assertEquals(",0,7,", db.topics().get(1)!!.row.sources)

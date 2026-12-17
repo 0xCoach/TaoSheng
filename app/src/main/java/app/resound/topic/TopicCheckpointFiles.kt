@@ -18,7 +18,7 @@ import java.io.File
 import java.security.MessageDigest
 
 /** 存派生结果、指纹和冻结的待办上下文，不存整场原话；不进入备份。文件损坏时安全重新生成。 */
-internal class TopicCheckpointFiles(context: Context, private val currentRevision: (suspend (Long) -> Long?)? = null) : TopicCheckpointStore {
+internal class TopicCheckpointFiles(context: Context, directory: String = "topic-checkpoints", private val currentRevision: (suspend (Long) -> Long?)? = null) : TopicCheckpointStore {
     companion object {
         /**
          * 卡 226：问题记录里的专题进度。只列最近 [days] 天动过的专题的块状态和失败原因（固定文案），
@@ -53,7 +53,7 @@ internal class TopicCheckpointFiles(context: Context, private val currentRevisio
             }
         }
     }
-    private val dir = File(context.noBackupFilesDir, "topic-checkpoints")
+    private val dir = File(context.noBackupFilesDir, directory)
     private val mutex = Mutex()
     private val epochs = mutableMapOf<Long, Long>()
     private val changes = MutableStateFlow(0L)
@@ -101,7 +101,7 @@ internal fun topicFailure(e: Throwable): TopicFailure = when (e) {
     is TopicOutputCutOff -> TopicFailure(TopicFailureKind.Capacity, "模型输出未完成")
     is LlmInputLimitException -> TopicFailure(TopicFailureKind.Capacity, "本段内容超过模型容量，请换模型后继续")
     is LlmException -> when {
-        e.type == LlmError.TooSlow -> TopicFailure(TopicFailureKind.Capacity, e.detail)
+        e.type == LlmError.TooSlow -> TopicFailure(TopicFailureKind.Capacity, e.detail, timeout = true)
         e.type == LlmError.Truncated || e.truncated -> TopicFailure(TopicFailureKind.Capacity, "模型输出未完成")
         e.type == LlmError.Format -> TopicFailure(TopicFailureKind.Format, "模型回答格式或字段不符合要求")
         e.rejected -> TopicFailure(TopicFailureKind.Capacity, "模型拒收本段内容")

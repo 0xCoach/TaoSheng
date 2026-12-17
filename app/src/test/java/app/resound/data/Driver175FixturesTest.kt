@@ -62,7 +62,44 @@ class Driver175FixturesTest {
             assertEquals("$name 手写触发器集合（卡199增加删除关联回退）", expected + "folder_import_deleted" + HistoryBounds.intervals.keys.flatMap { listOf("bounds_${it}_insert", "bounds_${it}_update") }, observed)
         }
         assertTrue("缺少旧夹具 $name；第二段禁止重录标准答案", file.isFile)
-        Index183FixtureDelta.assertSame(name, file.readText(), actual)
+        val old = file.readText()
+        Index183FixtureDelta.assertSame(name, if (name == "queries.txt") withImportReads(old) else old, actual)
+    }
+
+    // 旧夹具没有导入文件。仅在指定案例、指定顺序增加读纪要的空结果，原 SQL、参数和返回值仍逐字核对。
+    private fun withImportReads(old: String): String {
+        fun byId(ids: String, slots: String) = listOf(
+            "SQL SELECT CAST(substr(c.entity, instr(c.entity, ':event:')+7) AS INTEGER) AS eventId, " +
+                "COALESCE(c.editedValuesJson,c.valuesJson) AS contents FROM import_records r CROSS JOIN skill_cards c ON c.id=r.cardId " +
+                "WHERE r.id IN (SELECT CASE WHEN s.importRecordId IS NOT NULL THEN (SELECT id FROM import_records WHERE id=s.importRecordId " +
+                "AND deviceRecording=0) END FROM transcript_lines l CROSS JOIN segments s ON s.id=l.segmentId WHERE l.eventId IN ($slots) " +
+                "AND s.importRecordId IS NOT NULL) AND c.entity GLOB 'import:[0-9]*:event:[0-9]*' AND c.deletedAt IS NULL",
+            "ARGS [$ids]", """columns=["eventId","contents"]""", "")
+        fun byWord(vararg words: String): List<String> {
+            val clause = words.joinToString(" OR ") { "instr(lower(COALESCE(c.editedValuesJson,c.valuesJson)),lower(?))>0" }
+            return listOf("SQL SELECT c.entity, COALESCE(c.editedValuesJson,c.valuesJson) FROM import_records r CROSS JOIN skill_cards c " +
+                "ON c.id=r.cardId WHERE r.cardId IS NOT NULL AND c.deletedAt IS NULL AND c.entity GLOB 'import:[0-9]*:event:[0-9]*' AND ($clause)",
+                "ARGS ${JSONArray(words.toList())}", """columns=["entity","COALESCE(c.editedValuesJson,c.valuesJson)"]""", "")
+        }
+        val expected = old.split('\n').toMutableList()
+        // 在原案例第 n 条查询之前插入。没有下一条时在下一个案例之前插入。
+        fun before(case: String, n: Int, lines: List<String>) {
+            val start = expected.indexOf("CASE $case")
+            check(start >= 0)
+            val end = (start + 1 until expected.size).first { expected[it].startsWith("CASE ") }
+            val positions = (start + 1 until end).filter { expected[it].startsWith("SQL ") } + end
+            expected.addAll(positions[n - 1], lines)
+        }
+        before("context.refresh.event", 2, byId("1", "?"))
+        before("context.record.event", 2, byId("1", "?"))
+        for (case in listOf("chinese", "multi", "punctuation"))
+            before("fts.search_events.$case", 2, byId("2,1", "?,?"))
+        before("fts.search_events.chinese", 1, byWord("发票"))
+        before("fts.search_events.multi", 1, byWord("发票", "中文报销"))
+        before("fts.search_events.punctuation", 1, byWord("中文，报销! A12"))
+        before("fts.search_events.none", 1, byWord("完全不存在"))
+        before("tools.semanticIds", 4, byId("2,1", "?,?"))
+        return expected.joinToString("\n")
     }
 
     /** 对象键排序、数组保序；文本不截断，整数不转 double，BLOB 使用十六进制。 */

@@ -4,10 +4,12 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.semantics
@@ -79,7 +81,7 @@ internal fun LedgerDays(days: List<LedgerDay>, products: List<Product>, today: L
     days.forEachIndexed { i, day ->
         key(day.date) {
             if (i > 0) Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.textTertiary.copy(alpha = 0.2f)))
-            Column(Modifier.fillMaxWidth().padding(top = if (i > 0) 8.dp else 0.dp, bottom = 8.dp)) {
+            Column(Modifier.fillMaxWidth().padding(top = if (i > 0) 14.dp else 0.dp, bottom = 12.dp)) {
                 Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.Bottom) {
                     val (name, date) = dayLabel(LocalDate.parse(day.date), today)
                     Text(name, style = RsType.headline, color = c.text, modifier = Modifier.alignByBaseline())
@@ -90,7 +92,7 @@ internal fun LedgerDays(days: List<LedgerDay>, products: List<Product>, today: L
                 }
                 day.usage.forEach { usage ->
                     val id = "${day.date}|${usage.category}|${usage.custom}|${usage.title}"
-                    UsageRow(usage, opened == id, { opened = if (opened == id) null else id }) { onCopy(day, usage) }
+                    UsageRow(usage, day.usedMillicredits, opened == id, { opened = if (opened == id) null else id }) { onCopy(day, usage) }
                 }
                 day.credits.forEach { CreditRow(it, products) }
             }
@@ -99,13 +101,16 @@ internal fun LedgerDays(days: List<LedgerDay>, products: List<Product>, today: L
 }
 
 @Composable
-private fun UsageRow(usage: LedgerUsage, open: Boolean, onToggle: () -> Unit, onCopy: () -> Unit) {
+private fun UsageRow(usage: LedgerUsage, dayTotal: Long, open: Boolean, onToggle: () -> Unit, onCopy: () -> Unit) {
     val c = Rs.colors
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().springClick(onToggle).semantics { stateDescription = if (open) "已展开" else "已收起" }
-            .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(usage.label(), style = RsType.body, color = c.text, modifier = Modifier.weight(1f).padding(end = 16.dp))
-            Text(shortPoints(-usage.charge.deltaMillicredits), style = RsType.body.copy(fontFeatureSettings = "tnum"), color = c.text)
+        Column(Modifier.fillMaxWidth().springClick(onToggle).semantics { stateDescription = if (open) "已展开" else "已收起" }
+            .padding(vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(usage.label(), style = RsType.body, color = c.text, modifier = Modifier.weight(1f).padding(end = 16.dp))
+                Text(shortPoints(-usage.charge.deltaMillicredits), style = RsType.body.copy(fontFeatureSettings = "tnum"), color = c.text)
+            }
+            ShareBar(-usage.charge.deltaMillicredits, dayTotal)
         }
         AnimatedVisibility(open) {
             Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -115,6 +120,16 @@ private fun UsageRow(usage: LedgerUsage, open: Boolean, onToggle: () -> Unit, on
                 Text("复制反馈信息", style = RsType.caption, color = c.accent, modifier = Modifier.springClick(onCopy).padding(top = 3.dp, bottom = 4.dp, end = 12.dp))
             }
         }
+    }
+}
+
+/** 占当天的比例。只用一种颜色：长短说明多少，名字说明是什么。 */
+@Composable
+private fun ShareBar(used: Long, total: Long) {
+    val c = Rs.colors
+    val share = if (total > 0) (used.toFloat() / total).coerceIn(0f, 1f) else 0f
+    Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(c.track)) {
+        Box(Modifier.fillMaxHeight().widthIn(min = 5.dp).fillMaxWidth(share).clip(CircleShape).background(c.accent))
     }
 }
 

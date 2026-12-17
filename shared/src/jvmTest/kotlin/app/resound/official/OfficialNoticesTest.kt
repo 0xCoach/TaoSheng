@@ -28,4 +28,10 @@ class OfficialNoticesTest {
         assertEquals(listOf("now", "paid"), ids(wallet(paid = 1000)))
         assertEquals(listOf("now", "paid"), ids(wallet(recovery = true)))
     }
+
+    @Test fun historyKeepsClosedAndUpcomingNewestFirst() {
+        val all = listOf(Notice("undated", "", null), Notice("old", "", 10), Notice("over", "", 0, endsAt = 50),
+            Notice("upcoming", "", 100), Notice("new", "", 40), Notice("paid", "", 45, audience = "paid"))
+        assertEquals(listOf("upcoming", "new", "old", "undated"), noticeHistory(all, 60, null).map { it.id })
+    }
 }

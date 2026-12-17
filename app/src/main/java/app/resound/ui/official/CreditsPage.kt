@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalContext
 import app.resound.official.Catalog
 import app.resound.official.DailyUsage
 import app.resound.official.LedgerEntry
+import app.resound.official.Notice
 import app.resound.official.OfficialError
 import app.resound.official.OfficialException
 import app.resound.official.OfficialFeature
@@ -41,6 +42,7 @@ import app.resound.official.Processors
 import app.resound.official.Product
 import app.resound.official.RecoveryCodeFile
 import app.resound.official.RecoveryCodeFormat
+import app.resound.official.UsageEstimate
 import app.resound.official.Wallet
 import app.resound.official.Storefront
 import app.resound.official.Membership
@@ -49,6 +51,7 @@ import app.resound.official.MemberTier
 import app.resound.official.ProductKind
 import app.resound.official.LedgerKind
 import app.resound.official.CreditSource
+import app.resound.official.noticeHistory
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
 import app.resound.ui.verify.ActionButton
@@ -89,6 +92,7 @@ fun CreditsPage(
     val consented by settings.consentedProcessorsRevision.collectAsStateWithLifecycle()
     var error by remember { mutableStateOf<String?>(null) }
     var usage by remember { mutableStateOf<List<DailyUsage>>(emptyList()) }
+    var estimate by remember { mutableStateOf<UsageEstimate?>(null) }
     var processors by remember { mutableStateOf<Processors?>(null) }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
 
@@ -113,6 +117,7 @@ fun CreditsPage(
         } catch (_: OfficialException) {
             // 今日用量暂不可用时，保留已有数据和流水入口。
         }
+        estimate = service.usageEstimate() ?: estimate
     }
     LaunchedEffect(service) { reload() }
     // 体验点预查：钱包里还没有点数时才查（查询会注册设备，打开这页说明用户对官方服务有兴趣）
@@ -151,7 +156,7 @@ fun CreditsPage(
             scope.launch { runCatching { service.dismissFoundRecovery() }.onFailure { error = describe(it) } }
         }
         if (issue == null && !available) Banner("官方服务暂时不可用。转写会用本机完成，整理稍后自动补做，录音不受影响。")
-        BalanceHero(wallet, catalog, trialOffer, claiming) {
+        BalanceHero(wallet, catalog, estimate, trialOffer, claiming) {
             claiming = true
             scope.launch {
                 try { service.claimTrialIfEligible(); trialOffer = null; reload() }
@@ -175,7 +180,7 @@ fun CreditsPage(
         UseCard(settings, onOpenTranscript)
         RecoveryCard(wallet, saved = saved.current != null, onRestore = { sheet = Sheet.Restore }, onView = { sheet = Sheet.ViewRecovery },
             onRegenerate = { sheet = if (wallet?.hasRecoveryCode == true) Sheet.ConfirmRegenerate else Sheet.SaveRecovery(null) })
-        RulesCard(catalog)
+        RulesCard(catalog, wallet)
     }
 
     when (val s = sheet) {
@@ -219,7 +224,7 @@ private sealed interface Sheet {
 // ---------- 余额 ----------
 
 @Composable
-private fun BalanceHero(wallet: Wallet?, catalog: Catalog?, trialOffer: Int?, claiming: Boolean, onClaim: () -> Unit) {
+internal fun BalanceHero(wallet: Wallet?, catalog: Catalog?, estimate: UsageEstimate?, trialOffer: Int?, claiming: Boolean, onClaim: () -> Unit) {
     val c = Rs.colors
     val m = wallet?.membership
     RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
@@ -257,9 +262,8 @@ private fun BalanceHero(wallet: Wallet?, catalog: Catalog?, trialOffer: Int?, cl
                 if (w.trialMillicredits > 0) add("体验 ${points(w.trialMillicredits)}")
             }
             if (parts.isNotEmpty()) Text(parts.joinToString(" · "), style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp))
-            val minutes = catalog?.minutesPerCredit?.get(OfficialFeature.Digest)
-            if (minutes != null && w.totalMillicredits > 0) {
-                Text("约够整理 ${minutesText(w.totalMillicredits / 1000.0 * minutes)}的说话", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 8.dp))
+            balanceLine(w.totalMillicredits, catalog, estimate)?.let {
+                Text(it, style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 8.dp))
             }
             if (w.totalMillicredits <= 0 && trialOffer == null) Text("额度用完了。整理会改用你自己的模型服务（如有），转写自动回到本机。",
                 style = RsType.subhead, color = c.warning, modifier = Modifier.padding(top = 8.dp))
@@ -867,22 +871,38 @@ internal fun RestoreSheet(service: OfficialService, onRestored: (String) -> Unit
 // ---------- 规则与处理方 ----------
 
 @Composable
-private fun RulesCard(catalog: Catalog?) {
+internal fun RulesCard(catalog: Catalog?, wallet: Wallet?) {
     val c = Rs.colors
+    val notices = remember(catalog, wallet) { noticeHistory(catalog?.notices.orEmpty(), System.currentTimeMillis(), wallet) }
+    var showOlder by remember { mutableStateOf(false) }
     val uri = LocalUriHandler.current
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
         Text("规则", style = RsType.headline, color = c.text)
-        val lines = listOf(
+        // 后台没下发或断网时用这几条
+        val lines = catalog?.storefront?.rules?.takeIf { it.isNotEmpty() } ?: listOf(
             "整理、问问、语音转写都按实际消耗扣点，每一笔都能在明细里看到。",
             "扣点标准公开；调整前会在这里提前公告，只影响之后的使用。",
             "服务出故障、或整理没写完被截断时不扣点。",
             "体验点可用于整理和问问，适用范围以额度页显示为准。数据处理方式见隐私政策。用你自己的密钥时不经过官方服务器。",
         )
         lines.forEach { Text("· $it", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp)) }
-        catalog?.notices?.forEach { n -> Text("公告：${n.text}", style = RsType.subhead, color = c.warning, modifier = Modifier.padding(top = 8.dp)) }
+        notices.firstOrNull()?.let { NoticeLine(it, c.warning) }
+        if (notices.size > 1) {
+            Text(if (showOlder) "收起历史公告" else "历史公告（${notices.size - 1}）", style = RsType.subhead, color = c.accent,
+                modifier = Modifier.padding(top = 4.dp).springClick { showOlder = !showOlder }.padding(vertical = 4.dp))
+            if (showOlder) notices.drop(1).forEach { NoticeLine(it, c.textSecondary) }
+        }
         catalog?.pricingUrl?.let { url ->
             Row(Modifier.padding(top = 10.dp)) { Pill("扣点标准", false) { runCatching { uri.openUri(url) } } }
         }
+    }
+}
+
+@Composable
+private fun NoticeLine(n: Notice, color: androidx.compose.ui.graphics.Color) {
+    Column(Modifier.padding(top = 8.dp)) {
+        Text("公告：${n.text}", style = RsType.subhead, color = color)
+        n.effectiveAt?.takeIf { it > 0 }?.let { Text(day(it), style = RsType.caption, color = Rs.colors.textTertiary, modifier = Modifier.padding(top = 2.dp)) }
     }
 }
 
@@ -948,6 +968,17 @@ internal fun points(milli: Long): String {
 }
 
 internal fun yuan(fen: Long) = if (fen % 100 == 0L) "¥${fen / 100}" else "¥%d.%02d".format(fen / 100, fen % 100)
+
+/** 余额大约够整理多少分钟：先按自己最近的用量，没有再用统一数字；都没有就不写 */
+internal fun balanceLine(milli: Long, catalog: Catalog?, estimate: UsageEstimate?): String? {
+    val store = catalog?.storefront
+    val rate = estimate?.minutesPerCredit ?: store?.digestMinutesPerCredit ?: catalog?.minutesPerCredit?.get(OfficialFeature.Digest)?.toDouble()
+    if (rate == null || milli <= 0) return null
+    val minutes = milli / 1000.0 * rate
+    if (minutes < 1) return "余额只够整理不到 1 分钟的说话"
+    val line = if (estimate != null) estimate.line ?: "按你最近的用法，约够整理 {minutes} 分钟的说话" else store?.balanceLine ?: "约够整理 {minutes} 分钟的说话"
+    return line.replace("{minutes}", minutesText(minutes).removeSuffix(" 分钟"))
+}
 
 /** 点数能用多久一律按分钟说（数字直观，和常见说法一致），不换算成小时 */
 /** 对外说的分钟数往下取整留余量：上千取整百，上百取整十 */

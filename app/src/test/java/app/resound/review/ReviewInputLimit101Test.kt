@@ -1,5 +1,7 @@
 package app.resound.review
 
+import app.resound.official.LedgerRun
+import kotlinx.coroutines.currentCoroutineContext
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
@@ -122,6 +124,8 @@ class ReviewInputLimit101Test {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val previous = AppGraph.strategyProvider
         val outcomes = mutableListOf<String>()
+        val runs = mutableListOf<LedgerRun?>()
+        var preparation: LedgerRun? = null
         AppGraph.strategyProvider = StrategyProvider({ StrategyValues() }, {
             mapOf("review" to StrategyVersion("review-v1", "rollout", StrategyValues(
                 mapOf("review" to "回顾 {{TODAY}}"), mapOf("maxEvents" to 1))))
@@ -133,7 +137,9 @@ class ReviewInputLimit101Test {
             object : Notifier {
                 override suspend fun send(title: String, body: String, deepLink: String?, topic: PushTopic?) = Unit
             }, {}, now = { at + 22 * 3600000 }, zone = { zone }, io = Dispatchers.IO, settings = settings,
+            beforeReview = { preparation = currentCoroutineContext()[LedgerRun]; true },
             modelRequest = { _, _, system, source ->
+                runs += currentCoroutineContext()[LedgerRun]
                 assertTrue(system.startsWith("回顾 $date"))
                 val input = JSONObject(source)
                 assertEquals(1L, input.getJSONArray("events").getJSONObject(0).getLong("id"))
@@ -148,6 +154,8 @@ class ReviewInputLimit101Test {
             assertFalse(repo.run(date, false))
             assertNull(repo.state.value.lastError)
             assertEquals(listOf("ok"), outcomes)
+            assertNull("准备阶段的转写和整理不能记成回顾", preparation)
+            assertTrue(runs.single()!!.wire().toString().endsWith(""""action":"manual"}"""))
             assertTrue(repo.recent().first().single().sections.flatMap { it.eventIds }.all { it == 1L })
         } finally {
             AppGraph.strategyProvider = previous

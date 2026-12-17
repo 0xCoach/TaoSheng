@@ -6,6 +6,7 @@ import app.resound.transcribe.AsrResult
 import app.resound.transcribe.AsrSentence
 import io.ktor.client.HttpClient
 import io.ktor.http.encodeURLParameter
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
@@ -118,7 +119,8 @@ class OfficialCloudAsr(
                     }
                     checkUpload()
                     beforeUpload()
-                    return client.recognizeAsr(OfficialAsrRequest(id, format, durationMillis), audio, revision, now(), ::checkUpload)
+                    return client.recognizeAsr(OfficialAsrRequest(id, format, durationMillis), audio, revision, now(),
+                        currentCoroutineContext()[LedgerRun] ?: LedgerRun.liveTranscription(day.first), ::checkUpload)
                 } catch (e: OfficialException) {
                     if (e.error == OfficialError.ProcessorsChanged && consentIssue.value == null)
                         consentIssue.value = ConsentIssue(revision)

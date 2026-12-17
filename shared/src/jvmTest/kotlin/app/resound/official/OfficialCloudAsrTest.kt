@@ -36,6 +36,7 @@ class OfficialCloudAsrTest {
         val settings = Settings()
         val paths = mutableListOf<String>()
         val uploads = mutableListOf<Pair<String, String>>()
+        val runs = mutableListOf<String?>()
         val bytes = byteArrayOf(0, 1, -128, -1)
         var entries = "[]"
         var processorsRevision = "p1"
@@ -85,6 +86,7 @@ class OfficialCloudAsrTest {
                     val random = headers["X-TS-Nonce"]!!
                     assertEquals(identity.sign(officialSigningBytes("POST", path, time, random, bytes, identity::sha256)), headers["X-TS-Signature"])
                     uploads += path to random
+                    runs += headers["X-TS-Run"]
                     if (clockSkew && uploads.size == 1) {
                         respond("""{"error":{"code":"CLOCK_SKEW","serverTime":89001000}}""", HttpStatusCode.Unauthorized)
                     } else if (error != null) {
@@ -154,6 +156,15 @@ class OfficialCloudAsrTest {
             server.error = OfficialError.InsufficientCredits
             assertEquals(server.local, server.recognize())
             server.assertFallback(OfficialAsrFallbackReason.InsufficientCredits)
+        }
+    }
+
+    @Test fun liveAudioIsGroupedByDayAndFilesKeepTheirOwnRun() = runTest {
+        FakeServer().use { server ->
+            server.recognize()
+            kotlinx.coroutines.withContext(LedgerRun("0123456789abcdef", "import_asr", RunAction.Manual)) { server.recognize() }
+            assertEquals(listOf("""{"id":"asr-day-0000082800000","action":"auto"}""",
+                """{"id":"0123456789abcdef","name":"import_asr","action":"manual"}"""), server.runs)
         }
     }
 

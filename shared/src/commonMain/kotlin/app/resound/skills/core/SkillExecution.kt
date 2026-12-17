@@ -2,6 +2,8 @@ package app.resound.skills.core
 
 import app.resound.diagnostics.FailureNotes
 import app.resound.skills.*
+import app.resound.official.LedgerRun
+import app.resound.official.RunAction
 import app.resound.platform.NowMillis
 import kotlinx.datetime.LocalDate
 import kotlinx.coroutines.*
@@ -95,9 +97,10 @@ class SkillExecution(
                             SkillRunResult.Nothing(if (skill.id == "mood_diary") "今天没有明显的情绪表达" else "今天记录太少")
                         } else {
                             var parsed: SkillOutput.Parsed? = null
+                            val ledgerRun = LedgerRun.skill(skill, RunAction.of(kind))
                             for (attempt in 0..1) {
                                 try {
-                                    val reply = model.request(system, SkillInputs.user(input, hotwords()))
+                                    val reply = withContext(ledgerRun) { model.request(system, SkillInputs.user(input, hotwords())) }
                                     tokens += reply.promptTokens + reply.completionTokens
                                     withContext(NonCancellable) { usage(SkillSchedule.date(started).toString(), reply) }
                                     parsed = try { SkillOutput.parse(reply.content, skill, date, input, now(), manual = !auto) } catch (

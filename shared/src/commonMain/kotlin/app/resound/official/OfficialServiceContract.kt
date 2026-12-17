@@ -92,7 +92,7 @@ data class CreditCharge(
     val wallet: Wallet,
 )
 
-/** 额度明细的一行（服务端流水）。 */
+/** 服务端逐笔流水，只用来核算当天云端转写扣了多少；给用户看的明细用 [LedgerRunRow]。 */
 data class LedgerEntry(
     val id: String,
     val at: Long,
@@ -375,7 +375,6 @@ interface OfficialService {
     /** 这台手机此刻能不能领体验点、能领多少（只查不发；未注册时会先注册）。查不到（网络等）返回 null */
     suspend fun trialStatus(): TrialStatus? = null
 
-    suspend fun ledger(beforeId: String?, limit: Int): List<LedgerEntry>
     /** 按一次运行合并的明细；[before] 传上一页的 [LedgerPage.next] */
     suspend fun ledgerRuns(before: String?, limit: Int): LedgerPage
     /** 一次运行里各分段和汇总各扣了多少 */

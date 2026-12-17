@@ -12,6 +12,8 @@ import app.resound.transcribe.*
 import app.resound.digest.snapshot
 import app.resound.official.strategy.FeatureAttempt
 import app.resound.official.BillingTask
+import app.resound.official.LedgerRun
+import app.resound.official.RunAction
 import app.resound.official.strategy.FeatureStrategy
 import app.resound.skills.*
 import app.resound.usage.UsagePurpose
@@ -197,8 +199,13 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
                 indexed.forEach { (id, l) -> appendLine("[$id] ${SkillInputs.time(l.startAt)} ${SkillInputs.speaker(l)}：${l.text}") }
             }, indexed)
             val (preset, key) = digestSettings.skillCredentials(skill.presetId)
-            val reply = digestSettings.failover.request(LlmUse.RedoSkill, db.memory(), llm::chatJson)(preset, key, SkillPrompt.system(skill, files.prompt(skill
-                .id), date), SkillInputs.user(input, hotwords()))
+            // 重新整理顺带重做的技能单独成行，用户才看得到是哪个技能扣的；同一次任务里同一技能合在一起
+            val outer = currentCoroutineContext()[LedgerRun]?.id ?: LedgerRun.newId()
+            val run = LedgerRun.skill(skill, RunAction.Redo, java.util.UUID.nameUUIDFromBytes("$outer:${skill.id}".encodeToByteArray()).toString())
+            val reply = withContext(run) {
+                digestSettings.failover.request(LlmUse.RedoSkill, db.memory(), llm::chatJson)(preset, key,
+                    SkillPrompt.system(skill, files.prompt(skill.id), date), SkillInputs.user(input, hotwords()))
+            }
             withContext(NonCancellable) { db.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens, UsagePurpose.Skill, reply.cachedTokens) }
             val rows = SkillOutput.parse(reply.content, skill, date, input, System.currentTimeMillis(), false).rows
             val timed = rows.map { row ->

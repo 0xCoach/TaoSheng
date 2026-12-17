@@ -21,6 +21,8 @@ import app.resound.data.SegmentPlayback
 import app.resound.official.OfficialFeature
 import app.resound.official.OfficialLlmRequest
 import app.resound.official.BillingTask
+import app.resound.official.LedgerRun
+import app.resound.official.RunAction
 import app.resound.official.OfficialError
 import app.resound.official.strategy.FeatureAttempt
 import app.resound.official.strategy.FeatureStrategy
@@ -150,7 +152,9 @@ class DigestRunner(
             }
             if (chunks.isEmpty() && activeIds.isEmpty() && key.value.isBlank() && !settings.canUseWithoutKey(preset) && !settings.failover.hasBackup(preset))
                 return needsUser("还没填写大模型密钥", null)
-            val result = runBatches(chunks, preset, key) { madeEvents = true }
+            val result = withContext(LedgerRun(LedgerRun.newId(), null, if (manual) RunAction.Manual else RunAction.Auto)) {
+                runBatches(chunks, preset, key) { madeEvents = true }
+            }
             currentCoroutineContext().ensureActive()
             if (result == DigestOutcome.Done || result == DigestOutcome.NothingToDo) {
                 limitFailure?.let { return needsUser(it.message.orEmpty()) }

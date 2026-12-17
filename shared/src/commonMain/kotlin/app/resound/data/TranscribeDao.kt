@@ -160,6 +160,10 @@ abstract class TranscribeDao {
     @Query("SELECT ${RecordingOrigin.ID} FROM segments s WHERE s.id=:id")
     abstract suspend fun originId(id: Long): Long?
 
+    /** 导入文件的唯一编号；记录 id 换机后会重新从 1 开始，不能用来区分文件。 */
+    @Query("SELECT pendingId FROM import_records WHERE id=:id")
+    abstract suspend fun importKey(id: Long): String?
+
     // 超时只影响本段：到期后排在其他候选后面，避免长段反复占住队首。
     @Query("SELECT s.* FROM segments s WHERE status = 'Pending' OR (status = 'Failed' AND attempts < 5 AND nextRetryAt <= :now) ORDER BY CASE WHEN EXISTS (SELECT 1 FROM topic_spans ts CROSS JOIN topics t ON t.id = ts.topicId WHERE ts.id IN (SELECT id FROM topic_spans WHERE startAt>=s.startAt-COALESCE((SELECT duration FROM history_bounds WHERE source='topic_spans'),1e25) AND startAt<=s.endAt             UNION ALL SELECT duration FROM history_bounds WHERE source GLOB 'topic_open:*') AND ${app.resound.topic.TopicSources.MATCH} AND t.status IN ('Running', 'Paused', 'Ended', 'Summarizing', 'Failed') AND s.startAt < COALESCE(ts.endAt, :now) AND s.endAt > ts.startAt) THEN 0 ELSE 1 END, CASE WHEN error = '转写超时，等待重试' THEN 1 ELSE 0 END, startAt, id")
     protected abstract suspend fun candidateRows(now: Long): List<SegmentEntity>

@@ -1,5 +1,9 @@
 package app.resound.official
 
+import app.resound.skills.Skill
+import app.resound.skills.SkillOrigin
+import app.resound.skills.SkillScope
+import app.resound.skills.SkillTrigger
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.*
@@ -21,6 +25,23 @@ class LedgerRunTest {
         assertEquals("""{"id":"0123456789abcdef","name":"custom","action":"after_digest","stage":"summary"}""", run.summary().wire().toString())
         assertEquals("我的私人技能", run.part(1, 6).localName)
         assertTrue(Regex("[A-Za-z0-9-]{16,64}").matches(LedgerRun.newId()))
+    }
+
+    @Test fun skillCodesCoverKnownBuiltinsOnly() {
+        val custom = Skill(id = "meeting", name = "\u202e 我的\n会议 ", summary = "", icon = "star", origin = SkillOrigin.Mine,
+            version = 1, enabled = true, trigger = SkillTrigger.Daily(0), scope = SkillScope(), fields = emptyList(),
+            maxCardsPerDay = 1, push = false, presetId = null, promptCustomized = false)
+        val run = LedgerRun.skill(custom, RunAction.of("daily"), "0123456789abcdef")
+        assertEquals("""{"id":"0123456789abcdef","name":"custom","action":"daily"}""", run.wire().toString())
+        assertEquals("我的会议", run.localName)
+        val builtin = LedgerRun.skill(custom.copy(name = "会议速记", origin = SkillOrigin.Builtin), RunAction.Redo, "0123456789abcdef")
+        assertEquals("""{"id":"0123456789abcdef","name":"meeting","action":"redo"}""", builtin.wire().toString())
+        assertNull(builtin.localName)
+    }
+
+    @Test fun liveTranscriptionSharesOneIdPerDay() {
+        assertEquals(LedgerRun.liveTranscription(0).id, LedgerRun.liveTranscription(0).id)
+        assertTrue(Regex("[A-Za-z0-9-]{16,64}").matches(LedgerRun.liveTranscription(0).id))
     }
 
     @Test fun customNameComesFromThisPhoneOnly() {

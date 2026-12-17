@@ -8,6 +8,8 @@ import androidx.room.Room
 import app.resound.backup.BackupArchive
 import app.resound.backup.DayVolumeRows
 import app.resound.data.*
+import app.resound.digest.LlmError
+import app.resound.digest.LlmException
 import app.resound.digest.LlmReply
 import app.resound.privacy.RoomPrivacyActions
 import app.resound.push.snapshot
@@ -61,7 +63,8 @@ class ImportKinds077Test {
         return LlmReply("""{"chapters":["安排"],"assign":[$assign],"title":"会议安排","summary":"会议定在周五",
             "highlights":["重点甲","重点乙","重点丙"],"todos":[]}""", 0, 0)
     }
-    private fun summary(request: suspend (String, String) -> LlmReply = { _, _ -> reply() }) = ImportSummary(::template, request)
+    private fun summary(checkpoints: app.resound.topic.TopicCheckpointStore = app.resound.topic.MemoryTopicCheckpoints(),
+        request: suspend (String, String) -> LlmReply = { _, _ -> reply() }) = ImportSummary(::template, request, checkpoints = checkpoints)
     private suspend fun record(kind: ImportKind = ImportKind.Meeting, complete: Boolean = true): ImportRecordRow {
         val row = ImportRecordRow(pendingId = "file-${db.imports().ids().size}", fileName = "测试录音", kind = kind.name,
             startAt = 1000, endAt = 6000, byChannel = false, ingestComplete = complete)
@@ -153,6 +156,38 @@ class ImportKinds077Test {
         val result = ImportSpeakerGroups.channelNames(lines)
         assertEquals(listOf(1L, 2L, 3L), result.map { it.id }); assertEquals(listOf("我", "对方", "我"), result.map { it.speakerName })
         assertEquals(listOf("左声道", "右声道", "左声道"), ImportSpeakerGroups.channelNames(lines.map { it.copy(speakerName = null) }).map { it.speakerName })
+    }
+
+    @Test fun importKeepsOneLedgerRunAcrossRestartAndNumbersPartsByTime() = runBlocking {
+        val length = app.resound.topic.core.TopicBlocks.MILLIS
+        val row = record().copy(endAt = 1000 + 2 * length)
+        val lines = (0..1).map { i -> TranscriptLineEntity(i + 1L, 1, 1000 + i * length, 2000 + i * length, "段落${i + 1}", "0", "我") }
+        val second = CompletableDeferred<Unit>()
+        val sent = mutableListOf<JSONObject>()
+        val store = app.resound.topic.MemoryTopicCheckpoints()
+        var broken = true
+        suspend fun attempt() = withTimeout(5000) {
+            summary(checkpoints = store) { system, user ->
+                val run = JSONObject(requireNotNull(currentCoroutineContext()[app.resound.official.LedgerRun]).wire().toString())
+                if ("排目录" in system) {
+                    sent += run
+                    if (broken) throw LlmException(LlmError.Auth)
+                    outline(user)
+                } else {
+                    // 让第 2 段先完成，编号仍按录音时间
+                    if ("段落2" in user) second.complete(Unit) else second.await()
+                    sent += run
+                    reply()
+                }
+            }.generate(row, lines)
+        }
+        assertTrue(runCatching { attempt() }.isFailure)
+        broken = false
+        attempt()
+        assertEquals(listOf(2, 1, 0), sent.take(3).map { it.optInt("part") })
+        assertEquals("summary", sent.last().getString("stage"))
+        assertEquals(setOf("import_meeting"), sent.map { it.getString("name") }.toSet())
+        assertEquals(1, sent.map { it.getString("id") }.distinct().size)
     }
 
     @Test fun longRecordingSummarizesEveryChunkAndPreservesBoundaryActions() = runBlocking {

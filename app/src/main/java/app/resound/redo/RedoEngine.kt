@@ -14,6 +14,8 @@ import app.resound.digest.*
 import app.resound.transcribe.*
 import app.resound.skills.SkillCardRow
 import app.resound.official.BillingTask
+import app.resound.official.LedgerRun
+import app.resound.official.RunAction
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -182,7 +184,13 @@ internal class RedoEngine(
         )
     }
 
-    suspend fun run(id: String, request: RedoRequest, checkpoint: () -> Unit, progress: suspend (String, Float) -> Unit) {
+    /** 用户点一次“重新整理”在额度明细里是一行；中断后接着跑仍是同一个任务编号。 */
+    suspend fun run(id: String, request: RedoRequest, checkpoint: () -> Unit, progress: suspend (String, Float) -> Unit) =
+        withContext(LedgerRun(java.util.UUID.nameUUIDFromBytes("redo:$id".encodeToByteArray()).toString(), null, RunAction.Redo)) {
+            redo(id, request, checkpoint, progress)
+        }
+
+    private suspend fun redo(id: String, request: RedoRequest, checkpoint: () -> Unit, progress: suspend (String, Float) -> Unit) {
         if (request.scope == RedoScope.Merge) { runMerge(id, request, checkpoint, progress); return }
         val existing = dao.fullSnapshot()?.takeIf { it.jobId == id }
         if (existing?.applied == true) return

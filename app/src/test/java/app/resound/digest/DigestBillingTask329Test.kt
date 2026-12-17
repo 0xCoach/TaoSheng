@@ -31,6 +31,7 @@ class DigestBillingTask329Test {
     private lateinit var settings: AndroidDigestSettings
     private val client = LlmClient()
     private val sent = mutableListOf<Pair<String, Int>>()
+    private val runs = mutableListOf<app.resound.official.LedgerRun?>()
     private val good = """{"events":[{"from":1,"to":2,"title":"合成事件"}],"items":[]}"""
     private var respond: suspend (Int) -> String = { good }
 
@@ -55,6 +56,7 @@ class DigestBillingTask329Test {
         readKey = { "" }, request = { _, _, _, _ ->
             val size = checkNotNull(state.getString("inflight-lines", null)).split(',').size
             sent += checkNotNull(currentCoroutineContext()[BillingTask]?.id) to size
+            runs += currentCoroutineContext()[app.resound.official.LedgerRun]
             LlmReply(respond(size), 0, 0)
         })
 
@@ -91,6 +93,9 @@ class DigestBillingTask329Test {
         assertEquals(DigestOutcome.Done, run())
         val root = sent.first().first
         assertEquals(listOf(root to 40, "$root.0" to 20, "$root.1" to 20, "$root.1" to 20), sent)
+        // 明细按轮合并：同一轮拆开的几份是一行，下一轮另起一行
+        assertEquals(1, runs.take(3).map { it!!.id }.distinct().size)
+        assertNotEquals(runs[0]!!.id, runs[3]!!.id)
     }
 
     @Test fun unusableReplyIsDroppedAfterLimitWithinOneTask() = runBlocking {

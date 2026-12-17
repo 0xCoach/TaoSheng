@@ -81,7 +81,7 @@ class NightShots {
         AppGraph.night = object : NightRepository {
             override val settings: StateFlow<NightSettings> = MutableStateFlow(NightSettings(enabled = enabledFake))
             override fun update(settings: NightSettings) { (this.settings as MutableStateFlow).value = settings }
-            override val quietConflict: StateFlow<QuietRule?> = MutableStateFlow(QuietRule("sleep", "睡眠", 23 * 60, 7 * 60).takeIf { hasNight })
+            override val quietOverlaps: StateFlow<List<QuietOverlap>> = MutableStateFlow(if (hasNight) listOf(QuietOverlap(QuietRule("sleep", "夜间停录", 23 * 60, 7 * 60), SleepWindows.fallback)) else emptyList())
             override val live: StateFlow<NightLive> = MutableStateFlow(if (eveningLive) NightLive(NightState.Active, NightMode.Full, at(0, 23, 30)) else NightLive(NightState.Ready, null, null))
             override fun nights(from: kotlinx.datetime.LocalDate, to: kotlinx.datetime.LocalDate): Flow<List<NightSummary>> = flowOf(listOf(summary))
             override fun night(date: kotlinx.datetime.LocalDate): Flow<NightDetail?> {

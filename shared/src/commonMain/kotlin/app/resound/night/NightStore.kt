@@ -54,9 +54,9 @@ class NightStore(val db: CaptureDatabase,private val scope: CoroutineScope,initi
             }
         })
     }.stateIn(scope, SharingStarted.Eagerly, SleepWindows.fallback)
-    override val quietConflict = combine(config, quiet, automaticWindow) { s, q, auto ->
-        NightRules.conflict(s, q, auto)
-    }.stateIn(scope, SharingStarted.Eagerly, NightRules.conflict(initial, quiet.value))
+    override val quietOverlaps = combine(config, quiet, automaticWindow) { s, q, auto ->
+        QuietOverlaps.find(s, q, auto)
+    }.stateIn(scope, SharingStarted.Eagerly, QuietOverlaps.find(initial, quiet.value))
     init { if(initial.enabled)scope.launch { download() } }
     override fun update(settings: NightSettings) {
         NightRules.validate(settings)
@@ -228,7 +228,7 @@ class NightStore(val db: CaptureDatabase,private val scope: CoroutineScope,initi
         val s=old.copy(state=NightState.Ready,times=sleep.times,sleepMillis=sleep.millis,awakeCount=sleep.count,awakeMillis=sleep.awake.sumOf { it.millis },
             snoreMillis=NightRules.merge(events.filter { it.kind==NightEventKind.Snore }.map { NightSpan(it.start,it.end) }).sumOf { it.millis },
             coughCount=events.count { it.kind==NightEventKind.Cough },talkCount=events.count { it.kind==NightEventKind.SleepTalk },
-            snoreBreaks=events.count { it.kind==NightEventKind.SnoreBreak },confidence=confidence,reasons=reasons+if(sound.isEmpty())listOf("没听到睡眠声音，确认手机放在床边") else emptyList())
+            snoreBreaks=events.count { it.kind==NightEventKind.SnoreBreak },confidence=confidence,reasons=reasons+if(sound.isEmpty() && !NightPresentation.quietedLong(session))listOf("没听到睡眠声音，确认手机放在床边") else emptyList())
         val questions=rows.filter { it.kind in setOf("Snore","Cough") && it.certainty<.8 }.sortedBy { it.certainty }.take(3).map { it.id }.toSet()
         rows.forEach { r->val e=json.decodeFromString<NightEvent>(r.payload);if(e.asked!=(r.id in questions))dao.updateEvent(r.copy(payload=json.encodeToString(e.copy(asked=r.id in questions)))) }
         dao.update(row.copy(state=s.state.name,payload=json.encodeToString(s.copy(sentence=NightPresentation.sentence(s,history,settings.value.sharedRoom))),signals=json.encodeToString(session.copy(originalTimes=session.originalTimes ?: sleep.times)),updatedAt=now()))

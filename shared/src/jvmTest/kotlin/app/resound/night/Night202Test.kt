@@ -39,8 +39,8 @@ class Night202Test {
         assertEquals("pickup",NightMotion.classify(31.0,0.0,0));assertEquals("turn",NightMotion.classify(10.0,.1,0))
     }
     @Test fun quietConflictCrossesMidnightAndSleepUsesElapsedTimeAcrossDst() {
-        assertNotNull(NightRules.conflict(config,listOf(QuietRule("s","睡眠",23*60,7*60))))
-        assertNull(NightRules.conflict(config,listOf(QuietRule("s","下午",13*60,15*60))))
+        assertEquals(1,QuietOverlaps.find(config,listOf(QuietRule("s","睡眠",23*60,7*60))).size)
+        assertEquals(0,QuietOverlaps.find(config,listOf(QuietRule("s","下午",13*60,15*60))).size)
         val t=NightTimes(0,0,7*3_600_000,true)
         assertEquals(7*3_600_000,NightRules.asleepMillis(t,emptyList()))
         val zones=ZoneHistory(emptyList(),"America/New_York")

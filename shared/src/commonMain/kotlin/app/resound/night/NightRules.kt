@@ -51,12 +51,6 @@ enum class NightTransition { Wait, Enter, Confirm, Cancel, Continue, Finish }
 object NightRules {
     fun inWindow(minute: Int, start: Int, end: Int): Boolean = if(start < end) minute in start until end else minute >= start || minute < end
     fun validate(s: NightSettings) { require(s.windowStartMinute in 0..1439 && s.windowEndMinute in 0..1439) }
-    fun conflict(s: NightSettings, rules: List<QuietRule>, auto: SleepWindow = SleepWindows.fallback): QuietRule? {
-        val windows = SleepWindows.resolved(s.windows, auto).filter { it.enabled }
-        return rules.firstOrNull { rule -> rule.enabled && rule.days.isNotEmpty() && windows.any {
-            it.contains(rule.startMinute) || inWindow(it.startMinute, rule.startMinute, rule.endMinute)
-        } }
-    }
     fun mode(s: NightSettings, battery: Int?, charging: Boolean, hot: Boolean): NightMode = when {
         !s.enabled || battery != null && battery < 10 -> NightMode.Off
         battery != null && battery < 15 -> NightMode.TimesOnly
@@ -240,11 +234,17 @@ object SleepEstimate {
     }
 }
 object NightPresentation {
+    /** 停录造成的缺口写这一句；早上的报告按它区分“自己设的停录”和意外中断 */
+    const val QUIET_GAP = "停录时段内没有记录"
+    private const val LONG_GAP = 1_800_000L
+    private fun gaps(session: NightSession) = session.signals.filter { it.kind=="gap" && it.end-it.start>=300_000 }
+    /** 停录占了半小时以上：没听到声音是因为没录，不该让人去检查手机位置 */
+    fun quietedLong(session: NightSession) = gaps(session).filter { it.text==QUIET_GAP }.sumOf { it.end-it.start }>=LONG_GAP
     fun confidence(session: NightSession,background: List<Int>): Pair<NightConfidence,List<String>> {
-        val gaps=session.signals.filter { it.kind=="gap" && it.end-it.start>=300_000 }
+        val gaps=gaps(session)
         val median=if(background.isEmpty())-96 else NightRules.median(background.map(Int::toLong)).toInt()
-        val rough=gaps.sumOf { it.end-it.start }>=1_800_000 || session.modes.any { it.mode==NightMode.TimesOnly || it.mode==NightMode.Off } || median>NightTuning.VERY_NOISY_DB || session.signals.count { it.kind=="turn" }>120 || session.candidateBytes>=NightTuning.CANDIDATE_LIMIT
-        val reasons=buildList { if(gaps.isNotEmpty())add("记录有中断");if(median>NightTuning.NOISY_DB)add("背景较吵");if(session.modes.any { it.mode==NightMode.Deferred })add("部分时段先存后认");if(session.modes.any { it.mode==NightMode.TimesOnly || it.mode==NightMode.Off })add("电量较低，部分时段只记时间");if(session.dropped>0)add("识别积压丢弃 ${session.dropped} 个窗口");if(session.candidateBytes>=NightTuning.CANDIDATE_LIMIT)add("候选片段达到容量上限") }
+        val rough=gaps.sumOf { it.end-it.start }>=LONG_GAP || session.modes.any { it.mode==NightMode.TimesOnly || it.mode==NightMode.Off } || median>NightTuning.VERY_NOISY_DB || session.signals.count { it.kind=="turn" }>120 || session.candidateBytes>=NightTuning.CANDIDATE_LIMIT
+        val reasons=buildList { if(gaps.any { it.text==QUIET_GAP })add("停录时段没有录音");if(gaps.any { it.text!=QUIET_GAP })add("记录有中断");if(median>NightTuning.NOISY_DB)add("背景较吵");if(session.modes.any { it.mode==NightMode.Deferred })add("部分时段先存后认");if(session.modes.any { it.mode==NightMode.TimesOnly || it.mode==NightMode.Off })add("电量较低，部分时段只记时间");if(session.dropped>0)add("识别积压丢弃 ${session.dropped} 个窗口");if(session.candidateBytes>=NightTuning.CANDIDATE_LIMIT)add("候选片段达到容量上限") }
         return (if(rough)NightConfidence.Rough else if(reasons.isEmpty())NightConfidence.Good else NightConfidence.Fair) to reasons
     }
     fun sentence(s: NightSummary,history: List<NightSummary>,sharedRoom: Boolean): String {

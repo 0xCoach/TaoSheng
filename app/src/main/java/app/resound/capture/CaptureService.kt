@@ -21,6 +21,7 @@ import app.resound.audio.*
 import app.resound.data.HeartbeatEntity
 import app.resound.data.AppPowerEntity
 import app.resound.screentime.PlaybackListenerService
+import app.resound.night.NightPresentation
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.combine
@@ -516,7 +517,7 @@ class CaptureService : Service() {
     private fun running(s: CaptureState) = s == CaptureState.Listening || s == CaptureState.Recording || s == CaptureState.MicBusy
     private suspend fun transition(next: CaptureState, until: Long? = null, detail: String? = null, quietName: String? = null) {
         if (initialized && running(state) != running(next)) beat()
-        nightCapture?.captureState(when(next) { CaptureState.Paused -> detail ?: if(quietName != null) "停录时段内没有记录" else "已暂停录音"; CaptureState.MicBusy -> "麦克风被占用"; else -> null })
+        nightCapture?.captureState(when(next) { CaptureState.Paused -> detail ?: if(quietName != null) NightPresentation.QUIET_GAP else "已暂停录音"; CaptureState.MicBusy -> "麦克风被占用"; else -> null })
         state = next; controller.update(next, until, busyDetail = detail, quietName = quietName)
         reportPlayback(System.currentTimeMillis())
     }

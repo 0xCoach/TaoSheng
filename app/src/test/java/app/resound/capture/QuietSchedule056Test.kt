@@ -84,7 +84,7 @@ class QuietSchedule056Test {
     @Test fun upgradeSeedsDisabledSleepOnceAndKeepsManualPause() {
         val prefs = prefs(); prefs.edit().putLong("pausedUntil", 1234).commit()
         val schedule = AndroidQuietSchedule(prefs())
-        assertEquals(sleep.copy(enabled = false), schedule.rules.value.single())
+        assertEquals(sleep.copy(name = QuietSchedule.SLEEP_NAME, enabled = false), schedule.rules.value.single())
         assertEquals(1234, prefs.getLong("manualPausedUntil", 0))
         schedule.delete("sleep")
         assertTrue(AndroidQuietSchedule(prefs).rules.value.isEmpty())

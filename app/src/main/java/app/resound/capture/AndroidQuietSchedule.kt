@@ -25,12 +25,15 @@ class AndroidQuietSchedule(
 ) : QuietSchedule {
     init {
         if (!prefs.contains("quietRules")) {
-            check(prefs.edit().putString("quietRules", encode(listOf(QuietRule(QuietSchedule.SLEEP_ID, "睡眠", 23 * 60, 7 * 60, enabled = false)))).commit())
+            check(prefs.edit().putString("quietRules", encode(listOf(QuietRule(QuietSchedule.SLEEP_ID, QuietSchedule.SLEEP_NAME, 23 * 60, 7 * 60, enabled = false)))).commit())
         }
         // 只在升级时迁移旧的手动暂停；之后 pausedUntil 是两种暂停的有效结束时间。
         if (!prefs.contains("manualPausedUntil")) check(prefs.edit().putLong("manualPausedUntil", prefs.getLong("pausedUntil", 0)).commit())
     }
-    private val currentRules = MutableStateFlow(decode(prefs.getString("quietRules", "[]")!!))
+    private val currentRules = MutableStateFlow(decode(prefs.getString("quietRules", "[]")!!).map {
+        // 卡 331：预置那条旧名“睡眠”，容易当成夜间睡眠记录。只换预置名，用户自己起的名字不动。
+        if (it.id == QuietSchedule.SLEEP_ID && it.name == "睡眠") it.copy(name = QuietSchedule.SLEEP_NAME) else it
+    })
     override val rules = currentRules.asStateFlow()
     private val currentActive = MutableStateFlow<QuietWindow?>(null)
     override val active = currentActive.asStateFlow()

@@ -35,6 +35,8 @@ import app.resound.AppGraph
 import app.resound.envsound.EnvModelState
 import app.resound.night.NightSettings
 import app.resound.night.PersonalKind
+import app.resound.night.QuietOverlap
+import app.resound.night.QuietOverlaps
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
 import app.resound.ui.topic.ChoicePill
@@ -51,7 +53,7 @@ fun nightSummary(): String? {
 }
 
 /**
- * 设置 → 夜里。上面是总开关和停录冲突，中间“怎么记”“早上”“推送”三组，底部说明数据去向。
+ * 设置 → 夜里。上面是总开关，中间“怎么记”“早上”“推送”三组，底部说明数据去向。
  * 时间段用胶囊点选，不弹时间选择器。
  */
 @Composable
@@ -59,8 +61,13 @@ fun NightSettingsPage(bottom: Dp) {
     val c = Rs.colors
     val repo = AppGraph.night
     val s by repo.settings.collectAsStateWithLifecycle()
-    val conflict by repo.quietConflict.collectAsStateWithLifecycle()
-    fun save(next: NightSettings) = repo.update(next)
+    // 卡 331：打开夜里记录、打开或改动睡眠时段，新撞上停录时问一次
+    var asking by remember { mutableStateOf<List<QuietOverlap>>(emptyList()) }
+    fun save(next: NightSettings) {
+        val before = currentOverlaps()
+        repo.update(next)
+        QuietOverlaps.added(before, currentOverlaps()).takeIf { it.isNotEmpty() }?.let { asking = it }
+    }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -85,20 +92,6 @@ fun NightSettingsPage(bottom: Dp) {
                 }
             }
         }
-        conflict?.let { rule ->
-            RsCard(color = c.accentSoft) {
-                Text("“${rule.name}”停录开着", style = RsType.headline, color = c.text)
-                Spacer(Modifier.height(4.dp))
-                Text("%d:%02d–%d:%02d 不录音，这段时间夜里什么也记不到。".format(rule.startMinute / 60, rule.startMinute % 60, rule.endMinute / 60, rule.endMinute % 60),
-                    style = RsType.subhead, color = c.textSecondary)
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    app.resound.ui.verify.Pill("关掉这条停录", filled = true) {
-                        if (AppGraph.isQuietScheduleReady) AppGraph.quietSchedule.save(rule.copy(enabled = false))
-                    }
-                }
-            }
-        }
         if (!s.enabled) {
             Foot()
             return@Column
@@ -107,7 +100,12 @@ fun NightSettingsPage(bottom: Dp) {
         RsCard {
             NightSwitch("整晚完整识别", "在充电或电量 30% 以上时，整晚每段都认，最准。关掉后夜里先存下声音，充电时再认", s.fullNight) { save(s.copy(fullNight = it)) }
             Line()
-            SleepWindowsEditor(s.windows)
+            SleepWindowsEditor(s.windows, onAsk = { asking = it }) { windows ->
+                val before = currentOverlaps()
+                repo.saveWindows(windows).also { error ->
+                    if (error == null) QuietOverlaps.added(before, currentOverlaps()).takeIf { it.isNotEmpty() }?.let { asking = it }
+                }
+            }
             Line()
             NightSwitch("同屋有人", "鼾声、咳嗽分不出是谁的，打开后写成“卧室里的鼾声”", s.sharedRoom) { save(s.copy(sharedRoom = it)) }
             Line()
@@ -170,9 +168,17 @@ fun NightSettingsPage(bottom: Dp) {
         }
         Foot()
     }
+    if (asking.isNotEmpty()) QuietOverlapDialog(asking, onKeepNight = {
+        asking.map { it.rule }.distinctBy { it.id }.forEach { AppGraph.quietSchedule.save(it.copy(enabled = false)) }
+        asking = emptyList()
+    }, onKeepQuiet = { asking = emptyList() }) { asking = emptyList() }
     // 设置页里也能打开趋势面板
     if (NightUi.trendOpen) NightTrendSheet { NightUi.trendOpen = false }
 }
+
+/** 按当前设置现算，不等状态流更新 */
+private fun currentOverlaps(): List<QuietOverlap> = if (!AppGraph.isQuietScheduleReady) emptyList() else
+    QuietOverlaps.find(AppGraph.night.settings.value, AppGraph.quietSchedule.rules.value, AppGraph.night.automaticWindow.value)
 
 @Composable
 private fun Foot() {
@@ -185,12 +191,13 @@ private fun Foot() {
  * 夜里可选“自动”（按最近两周作息）；午睡默认关；“再加一段”给夜班、补觉用，最多 3 条。
  */
 @Composable
-private fun SleepWindowsEditor(windows: List<SleepWindow>) {
+private fun SleepWindowsEditor(windows: List<SleepWindow>, onAsk: (List<QuietOverlap>) -> Unit, onSave: (List<SleepWindow>) -> String?) {
     val c = Rs.colors
+    val overlaps by AppGraph.night.quietOverlaps.collectAsStateWithLifecycle()
     val auto by AppGraph.night.automaticWindow.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    fun save(next: List<SleepWindow>) { error = AppGraph.night.saveWindows(next) }
+    fun save(next: List<SleepWindow>) { error = onSave(next) }
     Text("睡眠时段", style = RsType.body, color = c.text, modifier = Modifier.padding(top = 10.dp))
     Text("起床后会自动结束，起得早不用改", style = RsType.caption, color = c.textSecondary)
     windows.forEach { w ->
@@ -202,6 +209,9 @@ private fun SleepWindowsEditor(windows: List<SleepWindow>) {
                 Column(Modifier.weight(1f)) {
                     Text(w.name, style = RsType.body, color = if (w.enabled) c.text else c.textTertiary)
                     Text(if (w.kind == SleepWindowKind.Night && w.auto) "自动 · $range" else range, style = RsType.caption, color = c.textSecondary)
+                    val quieted = overlaps.filter { it.window.id == w.id }
+                    if (quieted.isNotEmpty()) Text(windowNote(quieted), style = RsType.caption, color = c.warning,
+                        modifier = Modifier.springClick { onAsk(quieted) }.padding(vertical = 4.dp))
                 }
                 app.resound.ui.verify.RsToggle(w.enabled) { on -> save(windows.map { if (it.id == w.id) it.copy(enabled = on) else it }) }
             }

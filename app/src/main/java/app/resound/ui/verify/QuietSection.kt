@@ -32,10 +32,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.resound.AppGraph
 import app.resound.capture.QuietRule
 import app.resound.capture.QuietSchedule
+import app.resound.night.QuietOverlap
+import app.resound.night.QuietOverlaps
 import app.resound.ui.items.Choice
 import app.resound.ui.items.Label
+import app.resound.ui.night.QUIET_ROW_NOTE
+import app.resound.ui.night.QuietOverlapDialog
 import app.resound.ui.skills.Toggle
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
@@ -50,6 +55,13 @@ internal fun QuietSection(schedule: QuietSchedule) {
     val active by schedule.active.collectAsStateWithLifecycle()
     var editing by remember { mutableStateOf<QuietRule?>(null) }
     var adding by remember { mutableStateOf(false) }
+    // 卡 331：会盖住夜间睡眠的停录，先问再生效；[close] 是选完后要收起的编辑面板
+    var asking by remember { mutableStateOf<QuietAsk?>(null) }
+    val overlaps = if (AppGraph.isNightReady) AppGraph.night.quietOverlaps.collectAsStateWithLifecycle().value else emptyList()
+    fun save(rule: QuietRule, close: () -> Unit = {}) {
+        val added = newOverlaps(rules, rule)
+        if (added.isEmpty()) { schedule.save(rule); close() } else asking = QuietAsk(rule, added, close)
+    }
     Section("停录时段", trailing = {
         val on = rules.count { it.enabled }
         Text(active?.let { a -> "${a.rule.name}中" + (resumeAt(a.endsAt)?.let { " · ${formatUpcoming(it)} 恢复" } ?: "") } ?: if (on > 0) "$on 条已开启" else "未开启",
@@ -57,7 +69,7 @@ internal fun QuietSection(schedule: QuietSchedule) {
     }) {
         RsCard(Modifier.animateContentSize(), padding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)) {
             rules.forEach { r ->
-                QuietRow(r, active?.rule?.id == r.id, onToggle = { schedule.save(r.copy(enabled = it)) }) { editing = r }
+                QuietRow(r, active?.rule?.id == r.id, overlaps.any { it.rule.id == r.id }, onToggle = { save(r.copy(enabled = it)) }) { editing = r }
                 Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.separator))
             }
             Row(Modifier.fillMaxWidth().springClick { adding = true }.padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -72,12 +84,27 @@ internal fun QuietSection(schedule: QuietSchedule) {
         Text("时段内不录音，到点自动恢复；时段内点“现在恢复”只对这一次有效。", style = RsType.caption, color = c.textTertiary,
             modifier = Modifier.padding(horizontal = 4.dp))
     }
-    editing?.let { r -> QuietRuleSheet(r, isNew = false, onSave = { schedule.save(it) }, onDelete = { schedule.delete(r.id) }) { editing = null } }
-    if (adding) QuietRuleSheet(null, isNew = true, onSave = { schedule.save(it) }, onDelete = {}) { adding = false }
+    editing?.let { r -> QuietRuleSheet(r, isNew = false, onSave = { save(it) { editing = null } }, onDelete = { schedule.delete(r.id) }) { editing = null } }
+    if (adding) QuietRuleSheet(null, isNew = true, onSave = { save(it) { adding = false } }, onDelete = {}) { adding = false }
+    asking?.let { ask ->
+        fun finish(rule: QuietRule) { schedule.save(rule); asking = null; ask.close() }
+        // 保留夜间睡眠：改好的时间照样存下，只是不打开
+        QuietOverlapDialog(ask.overlaps, onKeepNight = { finish(ask.rule.copy(enabled = false)) }, onKeepQuiet = { finish(ask.rule) }) { asking = null }
+    }
+}
+
+private class QuietAsk(val rule: QuietRule, val overlaps: List<QuietOverlap>, val close: () -> Unit)
+
+/** 存下 [rule] 会新盖住哪些睡眠时段 */
+private fun newOverlaps(rules: List<QuietRule>, rule: QuietRule): List<QuietOverlap> {
+    if (!AppGraph.isNightReady) return emptyList()
+    val settings = AppGraph.night.settings.value
+    val auto = AppGraph.night.automaticWindow.value
+    return QuietOverlaps.added(QuietOverlaps.find(settings, rules.filter { it.id == rule.id }, auto), QuietOverlaps.find(settings, listOf(rule), auto))
 }
 
 @Composable
-private fun QuietRow(rule: QuietRule, now: Boolean, onToggle: (Boolean) -> Unit, onOpen: () -> Unit) {
+private fun QuietRow(rule: QuietRule, now: Boolean, overlapsNight: Boolean, onToggle: (Boolean) -> Unit, onOpen: () -> Unit) {
     val c = Rs.colors
     Row(Modifier.fillMaxWidth().springClick(onOpen).padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -91,6 +118,7 @@ private fun QuietRow(rule: QuietRule, now: Boolean, onToggle: (Boolean) -> Unit,
             }
             Spacer(Modifier.height(2.dp))
             Text("${spanText(rule.startMinute, rule.endMinute)} · ${daysText(rule.days)}", style = RsType.caption, color = c.textSecondary)
+            if (overlapsNight) Text(QUIET_ROW_NOTE, style = RsType.caption, color = c.warning, modifier = Modifier.padding(top = 2.dp))
         }
         Spacer(Modifier.width(12.dp))
         Toggle(rule.enabled, onToggle)
@@ -155,7 +183,6 @@ private fun QuietRuleSheet(rule: QuietRule?, isNew: Boolean, onSave: (QuietRule)
         Spacer(Modifier.height(4.dp))
         ActionButton("保存", ActionKind.Primary, enabled = days.isNotEmpty()) {
             onSave(QuietRule(rule?.id ?: "q" + System.currentTimeMillis(), name.trim().ifBlank { "停录" }, start, end, days, rule?.enabled ?: true))
-            onDismiss()
         }
         if (!isNew) ActionButton(if (confirmDelete) "确认删除" else "删除这个时段", ActionKind.Danger) {
             if (confirmDelete) { onDelete(); onDismiss() } else confirmDelete = true
@@ -168,7 +195,7 @@ private val WORKDAYS = setOf(DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDN
 private val WEEKEND = setOf(DayOfWeek.SATURDAY, DayOfWeek.SUNDAY)
 private val PRESET_DAYS = listOf("每天" to DayOfWeek.entries.toSet(), "工作日" to WORKDAYS, "周末" to WEEKEND)
 private val TEMPLATES = listOf(
-    QuietRule("", "睡眠", 23 * 60, 7 * 60),
+    QuietRule("", QuietSchedule.SLEEP_NAME, 23 * 60, 7 * 60),
     QuietRule("", "午休", 12 * 60 + 30, 14 * 60, WORKDAYS),
     QuietRule("", "下班后", 18 * 60, 9 * 60, WORKDAYS),
     QuietRule("", "周末", 0, 0, WEEKEND),

@@ -21,6 +21,10 @@ import kotlinx.serialization.Serializable
 }
 
 object SleepWindows {
+    /** 自动时段在平时入睡前、起床后各留的余量（分钟） */
+    internal const val AUTO_BEFORE = 120
+    internal const val AUTO_AFTER = 240
+
     fun legacy(start: Int, end: Int) = listOf(
         SleepWindow("night", SleepWindowKind.Night, "夜里", true, start == 1260 && end == 720, start, end),
         SleepWindow("nap", SleepWindowKind.Nap, "午睡", false, false, 720, 900),
@@ -42,9 +46,9 @@ object SleepWindows {
         val onset = medianMinute(samples.map { it.first })
         val wake = medianMinute(samples.map { it.second })
         fun round(minute: Int) = (minute + 15) / 30 * 30
-        val start = round(onset + 1440 - 120)
+        val start = round(onset + 1440 - AUTO_BEFORE)
         val sleep = (wake - onset + 1440) % 1440
-        val end = round(onset + 1440 + sleep + 240)
+        val end = round(onset + 1440 + sleep + AUTO_AFTER)
         val duration = (end - start).coerceIn(480, 1080)
         return fallback.copy(startMinute = start % 1440, endMinute = (start + duration) % 1440)
     }

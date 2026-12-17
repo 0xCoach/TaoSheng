@@ -200,8 +200,8 @@ interface NightRepository {
     fun naps(date: LocalDate): Flow<List<NightSummary>> = kotlinx.coroutines.flow.flowOf(emptyList())
     fun nightById(id: Long): Flow<NightDetail?> = kotlinx.coroutines.flow.flowOf(null)
 
-    /** 启用的停录规则与夜里时间段重叠时非 null，界面据此询问要不要关掉那条停录 */
-    val quietConflict: StateFlow<QuietRule?>
+    /** 开着的停录盖住了哪些睡眠时段；夜里记录关着时为空 */
+    val quietOverlaps: StateFlow<List<QuietOverlap>>
 
     val live: StateFlow<NightLive>
 

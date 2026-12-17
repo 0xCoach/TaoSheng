@@ -11,7 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 /** 一条停录时段。[endMinute] 小于等于 [startMinute] 表示跨午夜（如 23:00–7:00）；[days] 按开始那天算。 */
 data class QuietRule(
     val id: String,
-    /** 给用户看的名字，如“睡眠” */
+    /** 给用户看的名字，如“夜间停录” */
     val name: String,
     /** 一天里的分钟数 0..1439 */
     val startMinute: Int,
@@ -28,7 +28,7 @@ data class QuietWindow(
 )
 
 interface QuietSchedule {
-    /** 全部规则；首次安装预置一条 id = [SLEEP_ID] 的“睡眠 23:00–7:00”，默认关闭 */
+    /** 全部规则；首次安装预置一条 id = [SLEEP_ID] 的“夜间停录 23:00–7:00”，默认关闭 */
     val rules: StateFlow<List<QuietRule>>
 
     /** 正处在哪一段；不在任何启用的时段、或本段已提前恢复，为 null */
@@ -41,5 +41,6 @@ interface QuietSchedule {
 
     companion object {
         const val SLEEP_ID = "sleep"
+        const val SLEEP_NAME = "夜间停录"
     }
 }

@@ -15,6 +15,10 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
         prefs?.edit()?.remove(notebookKey(channelId))?.apply()
     }
 
+    fun forgetPending(channelId: Long) {
+        prefs?.edit()?.remove(pendingKey(channelId))?.apply()
+    }
+
     fun send(values: Map<String, String>, format: PushFormat, message: PushMessage, channelId: Long?) {
         val http = http.context(PushKind.Ima, values)
         val clientId = values.getValue("clientId")
@@ -135,6 +139,36 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
             return null
         }
 
+        // 写入请求发出后没等到回复：记下写的是什么，下次先核对有没有写进去，再决定要不要重写。
+        val pendingKey = channelId?.let(::pendingKey)
+        fun clearPending() { if (pendingKey != null && prefs?.contains(pendingKey) == true) prefs.edit().remove(pendingKey).commit() }
+        fun <T> tracked(content: String, noteId: String?, write: () -> T): T = try {
+            write().also { clearPending() }
+        } catch (e: PushFailure) {
+            if (pendingKey != null && (e.reach == PushReach.Uncertain || e.responseProblem != null)) {
+                prefs?.edit()?.putString(pendingKey, JSONObject().put("account", sha256(clientId)).put("title", message.title)
+                    .put("note", noteId).put("stamp", ImaAppend.stamp(content)).put("hash", sha256(ImaAppend.unstamped(content))).toString())?.commit()
+            }
+            throw e
+        }
+
+        fun pending(): JSONObject? = pendingKey?.let { prefs?.getString(it, null) }?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?.takeIf { it.optString("account") == sha256(clientId) && it.optString("title") == message.title }
+
+        /** 上次追加没等到回复的那段，已经在笔记 [noteId] 里了 */
+        fun landed(row: JSONObject, noteId: String, append: String): Boolean {
+            if (row.optString("note") != noteId || row.optString("hash") != sha256(ImaAppend.unstamped(append))) return false
+            val text = try {
+                call(PushDocumentApi.ImaContent, JSONObject().put("note_id", noteId).put("target_content_format", 0)) {
+                    it.getJSONObject("data").optString("content")
+                }
+            } catch (e: PushFailure) {
+                if (e.reach != null) throw e // 网络还没恢复，留到下次再核对。
+                return false
+            }
+            return ImaAppend.landed(text, append, row.optString("stamp"))
+        }
+
         try {
             val daily = message.memory?.takeIf { it.optString("type") == "daily_memory" }
             if (daily == null) {
@@ -142,19 +176,33 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
                 return
             }
             val append = daily.optString("imaAppend").takeIf(String::isNotBlank)
+            val whole = daily.getString("markdown")
+            val pending = pending()
+            if (pending != null && !pending.has("note") && pending.optString("hash") == sha256(ImaAppend.unstamped(whole))) {
+                // 上次新建没等到回复。新建之前没有这篇，现在按标题找得到，就是那次建成的。
+                find(message.title)?.let {
+                    daily.put("imaNoteId", it)
+                    clearPending()
+                    return
+                }
+            }
             val known = daily.optString("imaNoteId").takeIf(String::isNotBlank) ?: find(message.title)
             if (known != null) {
                 daily.put("imaNoteId", known)
                 if (append == null) return
+                if (pending != null && landed(pending, known, append)) {
+                    clearPending()
+                    return
+                }
                 try {
-                    call(PushDocumentApi.ImaAppend, note(append).put("note_id", known)) {}
+                    tracked(append, known) { call(PushDocumentApi.ImaAppend, note(append).put("note_id", known)) {} }
                     return
                 } catch (e: PushFailure) {
-                    // 回复未读完或未读懂时追加可能已经生效，直接报出原错误。
-                    if (e.responseProblem != null || find(message.title) != null) throw e
+                    // 没连上、没等到回复或没读懂回复时，不能据此判断笔记没了，直接报出原错误。
+                    if (e.reach != null || e.responseProblem != null || find(message.title) != null) throw e
                 }
             }
-            daily.put("imaNoteId", create(daily.getString("markdown")) { it.getJSONObject("data").requiredId("note_id") })
+            daily.put("imaNoteId", tracked(whole, null) { create(whole) { it.getJSONObject("data").requiredId("note_id") } })
         } catch (e: NotebookGone) {
             throw e.failure
         }
@@ -203,6 +251,7 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
         const val AUTH = "ima 笔记：Client ID 或 API Key 不对或已过期，到 ima.qq.com/agent-interface 重新获取"
         val NOTEBOOK_GONE_CODES = setOf(210035, 310001)
         // push 设置只备份 channels 键，此处的编号缓存留在本机。
+        fun pendingKey(channelId: Long) = "ima-pending-$channelId"
         fun notebookKey(channelId: Long) = "ima-notebook-$channelId"
     }
 }

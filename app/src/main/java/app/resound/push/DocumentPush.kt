@@ -1,5 +1,6 @@
 package app.resound.push
 
+import android.content.SharedPreferences
 import app.resound.OutputTime
 
 import okhttp3.Credentials
@@ -19,18 +20,20 @@ internal enum class PushDocumentApi(val step: String, val subject: String) {
     ImaList("list_note", "ima 返回的笔记列表"),
     ImaSearch("search_note", "ima 返回的笔记搜索结果"),
     ImaAppend("append_doc", "ima 追加笔记后的回复"),
+    ImaContent("get_doc_content", "ima 返回的笔记正文"),
     ImaImport("import_doc", "ima 新建笔记后的回复"),
     NotionDatabase("get_database", "Notion 返回的数据库信息"),
     NotionQuery("query_database", "Notion 返回的数据库查询结果"),
     NotionCreate("create_page", "Notion 新建页面后的回复"),
+    NotionChildren("list_blocks", "Notion 返回的页面内容"),
     NotionAppend("append_blocks", "Notion 追加页面内容后的回复"),
     NotionArchive("archive_page", "Notion 归档页面后的回复"),
 }
 
-internal class NotionPush(private val http: PushHttp) {
+internal class NotionPush(private val http: PushHttp, private val prefs: SharedPreferences? = null) {
     // 按数据库和 token 隔离，避免更换账号后用到另一数据库的属性名。
     private val titles = java.util.concurrent.ConcurrentHashMap<String, String>()
-    @Synchronized fun send(values: Map<String, String>, format: PushFormat, message: PushMessage, archiveOnly: Boolean = false) {
+    @Synchronized fun send(values: Map<String, String>, format: PushFormat, message: PushMessage, archiveOnly: Boolean = false, channelId: Long? = null) {
         val http = http.context(PushKind.Notion, values)
         val database = PushFields.databaseId(values.getValue("databaseId"))
         fun <T> call(api: PushDocumentApi, path: String, method: String = "GET", json: JSONObject? = null, parse: (JSONObject) -> T): T {
@@ -69,16 +72,43 @@ internal class NotionPush(private val http: PushHttp) {
         fun archiveOldPages() = oldPages.forEach { call(PushDocumentApi.NotionArchive, "pages/$it", "PATCH", JSONObject().put("archived", true)) {} }
         if (archiveOnly) return archiveOldPages()
         val blocks = if (data != null) blocks(data.getString("markdown"), true) else blocks(message.rendered(if (format == PushFormat.Text) format else PushFormat.Markdown), false).take(90)
-        val id = call(PushDocumentApi.NotionCreate, "pages", "POST", JSONObject().put("parent", JSONObject().put("database_id", database))
+        /** 页面最外层已有几段 */
+        fun count(page: String): Int {
+            var total = 0
+            var cursor: String? = null
+            do {
+                val path = "blocks/$page/children?page_size=100" + cursor?.let { "&start_cursor=$it" }.orEmpty()
+                cursor = call(PushDocumentApi.NotionChildren, path) { result ->
+                    total += result.getJSONArray("results").length()
+                    if (!result.optBoolean("has_more")) null else result.getString("next_cursor")
+                        .takeIf { it.isNotBlank() && it != "null" && it != cursor } ?: throw JSONException("缺少有效的后续游标")
+                }
+            } while (cursor != null)
+            return total
+        }
+        // 没写完的页面：内容没变、页面还在，就数一下已有几段，从那里接着写。
+        val pendingKey = if (daily == null || channelId == null) null else pendingKey(channelId)
+        val digest = sha256("$key\n$title\n${data?.getString("markdown")}")
+        val pending = pendingKey?.let { prefs?.getString(it, null) }?.split(' ')?.takeIf { it.size == 2 && it[0] == digest && it[1] in oldPages }?.get(1)
+        val resume = pending?.let { page ->
+            // 段数对不上，说明页面被人改过，重新建一篇。
+            count(page).takeIf { it == blocks.size || it > 0 && it < blocks.size && it % 90 == 0 }?.let { page to it }
+        }
+        val id = resume?.first ?: call(PushDocumentApi.NotionCreate, "pages", "POST", JSONObject().put("parent", JSONObject().put("database_id", database))
             .put("properties", JSONObject().put(property, JSONObject().put("title", rich(title))))
-            .put("children", JSONArray(blocks.take(90)))) { if (blocks.size > 90) it.getString("id") else null }
-        if (id != null) {
-            blocks.drop(90).chunked(90).forEach {
+            .put("children", JSONArray(blocks.take(90)))) { if (blocks.size > 90) it.getString("id") else it.optString("id") }
+        if (resume == null && pendingKey != null && id.isNotEmpty()) prefs?.edit()?.putString(pendingKey, "$digest $id")?.commit()
+        oldPages -= id
+        if (blocks.size > 90) {
+            blocks.drop(resume?.second ?: 90).chunked(90).forEach {
                 call(PushDocumentApi.NotionAppend, "blocks/$id/children", "PATCH", JSONObject().put("children", JSONArray(it))) {}
             }
         }
         archiveOldPages() // 新页面的全部内容写入成功后，再替换上次的完整页面。
+        pendingKey?.let { prefs?.edit()?.remove(it)?.apply() }
     }
+    fun forgetPending(channelId: Long) { prefs?.edit()?.remove(pendingKey(channelId))?.apply() }
+    private fun pendingKey(channelId: Long) = "notion-pending-$channelId"
     companion object {
         private fun rich(text: String) = JSONArray().put(JSONObject().put("type", "text").put("text", JSONObject().put("content", text)))
         internal fun blocks(markdown: String, styled: Boolean): List<JSONObject> = markdown.lines().filter(String::isNotBlank).flatMap { line ->
@@ -140,6 +170,26 @@ internal fun imaBody(daily: String, transcript: String?): String = PushBodyRules
 /** ima 笔记只能往后追加：对比这一天已写入的记录指纹，只把新出现或有变化的记录排成一段。 */
 internal class ImaAppend(val hashes: Map<String, String>, val markdown: String?) {
     companion object {
+        private val stampLine = Regex("(?m)^\\*\\*(追加于 .+)\\*\\*$")
+        fun stamp(content: String): String = stampLine.find(content)?.groupValues?.get(1).orEmpty()
+        /** 去掉“追加于”时间，重新生成的同样内容才能认出来 */
+        fun unstamped(content: String): String = stampLine.replace(content, "")
+
+        /**
+         * 笔记纯文本 [text] 里有没有 [append] 这段。接口只还原纯文本，格式符号会变，所以只比文字；
+         * 时间相同还不够（同一分钟可能追加过别的），时间后面要能找到八成以上的行。
+         */
+        fun landed(text: String, append: String, stamp: String): Boolean {
+            fun plain(value: String) = value.filter(Char::isLetterOrDigit)
+            val mark = plain(stamp).ifEmpty { return false }
+            val note = plain(text)
+            val start = note.lastIndexOf(mark)
+            if (start < 0) return false
+            val tail = note.substring(start + mark.length)
+            val lines = unstamped(append).lines().map(::plain).filter(String::isNotEmpty)
+            return lines.isNotEmpty() && lines.count { it in tail } * 5 >= lines.size * 4
+        }
+
         suspend fun build(data: PushSnapshot, s: PushSubscription, records: Map<String, JSONObject>, previous: JSONObject?,
                           date: LocalDate, at: Long, zone: ZoneId): ImaAppend {
             val sent = previous?.optJSONObject("records") ?: JSONObject()

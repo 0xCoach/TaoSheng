@@ -25,6 +25,8 @@ internal class PushExceptionLocation(error: Throwable) {
 /** 每次推送独立，随协程切线程传播；仅收集类别和数量，不保存内容。 */
 internal class PushTrace {
     var stage = "打包本地数据"
+    /** 最后一次请求是哪一步，如 notion/create_page */
+    var step = ""
     var exception: PushExceptionLocation? = null
     var responseProblem: PushResponseProblem? = null
     val skipped = linkedSetOf<String>()
@@ -82,7 +84,7 @@ internal object PushDiagnostics {
         val failure = result.exceptionOrNull()
         val responseProblem = (failure as? PushFailure)?.responseProblem
         val error = failure?.message.orEmpty()
-        val fixed = (listOf(PushErrors.INVALID_URL, PushErrors.TIMEOUT, PushErrors.NETWORK) +
+        val fixed = (listOf(PushErrors.INVALID_URL, PushErrors.TIMEOUT, PushErrors.CONNECT_TIMEOUT, PushErrors.REPLY_TIMEOUT, PushErrors.NETWORK) +
             (300..599).map { PushErrors.status(it, channel.kind == PushKind.MarkdownFolder) })
             .firstOrNull { error == it || error.startsWith("$it；") }
         val safe = when {
@@ -96,7 +98,7 @@ internal object PushDiagnostics {
         }
         val entry = JSONObject().put("at", Instant.now().toString()).put("kind", channel.kind.name)
             .put("channelId", channel.id).put("topic", topic?.name ?: "Test").put("ok", result.isSuccess)
-            .put("result", safe).put("stage", trace.stage).put("exception", trace.exception?.type.orEmpty())
+            .put("result", safe).put("stage", trace.stage).put("step", trace.step).put("exception", trace.exception?.type.orEmpty())
             .put("stack", JSONArray(trace.exception?.stack.orEmpty().map { frame ->
                 JSONObject().put("class", frame.className).put("method", frame.methodName).put("line", frame.lineNumber)
             }))

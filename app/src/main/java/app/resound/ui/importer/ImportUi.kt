@@ -122,9 +122,9 @@ fun ImportBanner(modifier: Modifier = Modifier) {
 @Composable
 private fun ImportSheet(importer: AudioImporter, pending: List<PendingImport>) {
     val c = Rs.colors
-    // 每个文件选定的开始时间；默认用文件里读到的，读不到用“现在 − 时长”
+    // 每个文件选定的开始时间；默认用文件里读到或估出的。读不到就留空，显示“时间未知”等用户选
     val starts = remember { mutableStateMapOf<String, Long>() }
-    pending.forEach { p -> if (p.id !in starts) starts[p.id] = p.info.suggestedStartAt ?: (System.currentTimeMillis() - p.info.durationMillis) }
+    pending.forEach { p -> if (p.id !in starts) p.info.suggestedStartAt?.let { starts[p.id] = it } }
     var editing by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
 
@@ -134,8 +134,7 @@ private fun ImportSheet(importer: AudioImporter, pending: List<PendingImport>) {
         onDismiss = { pending.forEach { importer.discard(it.id) } },
     ) {
         pending.forEach { p ->
-            val start = starts[p.id] ?: 0L
-            PendingImportCard(p, start, editing == p.id, onEdit = { editing = if (editing == p.id) null else p.id },
+            PendingImportCard(p, starts[p.id], editing == p.id, onEdit = { editing = if (editing == p.id) null else p.id },
                 onStart = { at, done -> starts[p.id] = at; if (done) editing = null },
                 onDiscard = { importer.discard(p.id); starts.remove(p.id) },
                 onOpenOld = { old -> importer.discard(p.id); starts.remove(p.id); app.resound.ui.transcript.PlayerNav.openImport = old })
@@ -153,7 +152,8 @@ private fun ImportSheet(importer: AudioImporter, pending: List<PendingImport>) {
         var kind by remember { mutableStateOf<app.resound.importer.ImportKind?>(null) }
         var reason by remember { mutableStateOf<app.resound.importer.KindReason?>(null) }
         // 时间是估的就不替用户决定合不合：可能合错、排错先后
-        val unsure = pending.any { it.info.startEstimated && starts[it.id] == it.info.suggestedStartAt }
+        val unknown = pending.any { it.id !in starts }
+        val unsure = unknown || pending.any { it.info.startEstimated && starts[it.id] == it.info.suggestedStartAt }
         var mergeChoice by remember { mutableStateOf<Boolean?>(null) }
         val merge = mergeChoice ?: !unsure
         androidx.compose.runtime.LaunchedEffect(pending.map { it.id }) {
@@ -170,8 +170,8 @@ private fun ImportSheet(importer: AudioImporter, pending: List<PendingImport>) {
             KindChoice(kind) { kind = it; reason = null }
             Text(kind?.let { k -> k.hint + (reason?.let { r -> " · " + reasonText(r) } ?: "") } ?: "正在判断…", style = RsType.caption, color = c.textTertiary)
             // 多个文件：前后接得上（相差 5 分钟内）的合成一条
-            if (pending.size > 1) {
-                val groups = mergeGroups(pending.map { (starts[it.id] ?: 0L) to it.info.durationMillis })
+            if (pending.size > 1 && !unknown) {
+                val groups = mergeGroups(pending.map { starts.getValue(it.id) to it.info.durationMillis })
                 if (groups < pending.size) Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(if (groups == 1) "这 ${pending.size} 个文件将合成一条" else "将合成 $groups 条", style = RsType.body, color = c.text)
@@ -182,23 +182,28 @@ private fun ImportSheet(importer: AudioImporter, pending: List<PendingImport>) {
             }
         }
         Spacer(Modifier.height(4.dp))
-        ActionButton(if (pending.size == 1) "开始导入" else "全部开始导入", ActionKind.Primary, enabled = kinds == null || kind != null) {
+        // 卡 336：时间未知的不替用户猜，选好开始时间才能导入
+        if (unknown) Text(if (pending.size == 1) "先选好开始时间再导入" else "还有文件的开始时间未知，选好后才能导入",
+            style = RsType.caption, color = c.warning)
+        ActionButton(if (pending.size == 1) "开始导入" else "全部开始导入", ActionKind.Primary, enabled = !unknown && (kinds == null || kind != null)) {
+            if (pending.any { it.id !in starts }) return@ActionButton
+            val chosen = pending.map { starts.getValue(it.id) }
             asr?.let { chooser?.remember(it) }
             // 卡 333：不在今天的，告诉用户放到了哪天，免得在今天的时间线里找不到
-            ImportDayLabels.placed(pending.map { starts[it.id] ?: System.currentTimeMillis() }, LocalDate.now(), ZoneId.systemDefault())
+            ImportDayLabels.placed(chosen, LocalDate.now(), ZoneId.systemDefault())
                 ?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() }
             val k = kind
             if (kinds != null && k != null) {
-                if (pending.size == 1) kinds.start(pending[0].id, starts[pending[0].id] ?: System.currentTimeMillis(), asr, k)
-                else kinds.startBatch(pending.map { it.id }, pending.map { starts[it.id] ?: System.currentTimeMillis() }, asr, k, merge)
-            } else pending.forEach { p -> importer.start(p.id, starts[p.id] ?: System.currentTimeMillis(), asr) }
+                if (pending.size == 1) kinds.start(pending[0].id, chosen[0], asr, k)
+                else kinds.startBatch(pending.map { it.id }, chosen, asr, k, merge)
+            } else pending.forEachIndexed { i, p -> importer.start(p.id, chosen[i], asr) }
         }
     }
 }
 
 /** 一个待导入的文件：名字、时长、开始时间；时间是估的、或已经导入过就提醒 */
 @Composable
-internal fun PendingImportCard(p: PendingImport, start: Long, editing: Boolean, onEdit: () -> Unit, onStart: (Long, Boolean) -> Unit,
+internal fun PendingImportCard(p: PendingImport, start: Long?, editing: Boolean, onEdit: () -> Unit, onStart: (Long, Boolean) -> Unit,
                                onDiscard: () -> Unit, onOpenOld: (Long) -> Unit) {
     val c = Rs.colors
     RsCard(color = c.fill, padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
@@ -215,12 +220,15 @@ internal fun PendingImportCard(p: PendingImport, start: Long, editing: Boolean, 
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("开始于", style = RsType.caption, color = c.textTertiary)
             Spacer(Modifier.width(8.dp))
-            Text(when_(start), style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.accent,
-                modifier = Modifier.clip(CircleShape).background(c.accentSoft).springClick(onEdit)
+            Text(start?.let(::when_) ?: "时间未知", style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold),
+                color = if (start == null) c.warning else c.accent,
+                modifier = Modifier.clip(CircleShape).background(if (start == null) c.card else c.accentSoft).springClick(onEdit)
                     .padding(horizontal = 12.dp, vertical = 6.dp))
         }
+        if (start == null)
+            Text("文件里没有录制时间，也读不到保存时间，点上面选一下开始时间", style = RsType.caption, color = c.warning, modifier = Modifier.padding(top = 6.dp))
         // 改过时间的不再提醒
-        if (p.info.startEstimated && start == p.info.suggestedStartAt)
+        else if (p.info.startEstimated && start == p.info.suggestedStartAt)
             Text("文件里没有录制时间，这是估的，请确认", style = RsType.caption, color = c.warning, modifier = Modifier.padding(top = 6.dp))
         if (p.alreadyImported) Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("这个文件导入过了，再导会多出一份", style = RsType.caption, color = c.warning, modifier = Modifier.weight(1f))
@@ -229,7 +237,8 @@ internal fun PendingImportCard(p: PendingImport, start: Long, editing: Boolean, 
                     modifier = Modifier.clip(CircleShape).springClick { onOpenOld(old) }.padding(horizontal = 8.dp, vertical = 4.dp))
             }
         }
-        AnimatedVisibility(editing) { StartEditor(start, onDay = { onStart(it, false) }) { onStart(it, true) } }
+        // 时间未知时滚轮只是起点，点日期或“用这个时间”才算选定
+        AnimatedVisibility(editing) { StartEditor(start ?: (System.currentTimeMillis() - p.info.durationMillis), onDay = { onStart(it, false) }) { onStart(it, true) } }
     }
 }
 

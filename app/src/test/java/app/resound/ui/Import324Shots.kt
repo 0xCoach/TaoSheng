@@ -55,6 +55,22 @@ class Import324Shots {
         compose.onNodeWithText("用这个时间").assertExists()
     }
 
+    /** 卡 336：读不到时间就写“时间未知”，点开能选，滚轮只是起点 */
+    @Test fun unknownTimeAsksToPick() {
+        val info = ImportInfo("20261217_150010.123+0800_in.oga", 320_000, null)
+        var picked: Long? = null
+        show {
+            PendingImportCard(PendingImport("u", info), null, false, {}, { _, _ -> }, {}) {}
+            PendingImportCard(PendingImport("v", info.copy(displayName = "展开选时间.oga")), null, true, {}, { t, _ -> picked = t }, {}) {}
+        }
+        shoot("unknown")
+        compose.onAllNodesWithText("时间未知").assertCountEquals(2)
+        compose.onAllNodesWithText(warning).assertCountEquals(0)
+        assertNull(picked)
+        compose.onNodeWithText("用这个时间").performClick()
+        assertNotNull(picked)
+    }
+
     @Test fun recordTimeAndSourceLabel() {
         val r = ImportRecord(7, "微信语音通话.m4a", ImportKind.Call, at, at + 720_000, ImportRecordStatus.Done, null, null, listOf(1), false, startEstimated = true)
         show {

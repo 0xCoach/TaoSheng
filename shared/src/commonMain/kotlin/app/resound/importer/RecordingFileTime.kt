@@ -41,6 +41,6 @@ object RecordingFileTime {
             if (later != first && later.toLocalDateTime(zone) == local) return null
             first
         }
-        instant.toEpochMilliseconds()
+        instant.toEpochMilliseconds().takeUnless { it == 0L }
     }.getOrNull()
 }

@@ -36,7 +36,7 @@ class ImportFileTime336Test {
     }
 
     @Test fun incompleteInvalidOrAmbiguousNamesDoNotBecomeMidnight() {
-        for (file in listOf("2026-12-17", "2026年12月17日", "20261217_1500.123", "20261217_150010.1234",
+        for (file in listOf("19700101_000000Z", "2026-12-17", "2026年12月17日", "20261217_1500.123", "20261217_150010.1234",
             "20261217_150010+2400", "20260230_150010Z", "20261217_1500_20261217_1600",
             "+8613800138000", "1796999999000", "261217_150010")) {
             for (call in listOf(false, true)) {
@@ -46,6 +46,7 @@ class ImportFileTime336Test {
         val clock = at("2026-12-17T15:01:00Z")
         val estimate = importInfo("2026-12-17.oga", 60_000, null, clock, true)
         assertTrue(estimate.startEstimated)
+        assertFalse(estimate.atReception(clock + 1000).importTime)
         assertEquals(clock - 60_000, estimate.suggestedStartAt)
         assertEquals(at("2026-12-17T00:00:00Z"), fileStart("20261217_000000Z.oga", utc))
     }

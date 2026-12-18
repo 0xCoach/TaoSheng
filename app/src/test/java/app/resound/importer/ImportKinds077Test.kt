@@ -258,7 +258,7 @@ class ImportKinds077Test {
         val groups = ImportKindPolicy.batch(inputs, true)
         assertEquals(listOf(listOf("a", "c", "b"), listOf("d")), groups.map { it.map { it.id } })
         assertEquals(3000L, groups.first()[1].start); assertEquals(4, ImportKindPolicy.batch(inputs, false).size)
-        fun importer() = AndroidAudioImporter(context, scope, inspect = { AudioMetadata(1000, null) }, describe = { SharedAudio("音频", null) }, enqueue = {})
+        fun importer() = AndroidAudioImporter(context, scope, inspect = { AudioMetadata(1000, null) }, describe = { SharedAudio("音频", null) }, enqueue = {}, clock = { 1500L })
         val source = importer()
         val pending = source.receive((1..2).map { i -> Uri.parse("content://audio/$i").also {
             shadowOf(context.contentResolver).registerInputStream(it, ByteArrayInputStream(byteArrayOf(1)))
@@ -267,6 +267,9 @@ class ImportKinds077Test {
         withTimeout(3000) { source.progress.first { it.queued == 2 } }
         val restored = importer(); val next = restored.next()!!
         assertEquals(ImportKind.Training, next.kind); assertEquals(2000L, next.recordEnd)
+        assertEquals(500L, next.recordStart)
+        assertTrue(next.pending.info.importTime)
+        assertTrue(next.record(4000L).startEstimated)
         assertTrue(restored.groupRemaining(next.recordKey!!, next.pending.id))
     }
 

@@ -19,8 +19,13 @@ internal fun importInfo(name: String, duration: Long, recorded: Long?, modified:
             CallTimeSource.FileClock -> recording == null
             CallTimeSource.FileNameTimeOnly, CallTimeSource.Unknown -> true
         }
-        return ImportInfo(name, duration, parsed.startAt ?: saved, estimated)
+        return ImportInfo(name, duration, parsed.startAt?.takeUnless { it == 0L } ?: saved, estimated)
     }
     val exact = recording ?: fileStart(name, zone)
     return ImportInfo(name, duration, exact ?: saved ?: clock?.minus(duration), exact == null)
 }
+
+/** 在接收边界补一次建议值。单独解析原始时间时仍可返回空值。 */
+internal fun ImportInfo.atReception(receivedAt: Long): ImportInfo =
+    if (suggestedStartAt != null && suggestedStartAt != 0L) this
+    else copy(suggestedStartAt = importTimeStart(receivedAt, durationMillis), startEstimated = true, importTime = true)

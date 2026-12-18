@@ -94,7 +94,12 @@ internal class AndroidFolderRecordings(
             FolderQueueProbe(document.size,document.modified,documents.fingerprint(document))
         },{ row,id,fingerprint ->
             val document = documents.stat(Uri.parse(row.documentUri))
-            importer.receiveFolder(document,ImportKind.valueOf(row.kind),fingerprint,row.startAt,id,true,row.backfill) {
+            // 索引只有开始时间。排除建索引时的估算值，复制后再按实际时长计算。
+            val original = row.startAt.takeUnless {
+                row.modified <= 0 && it == importTimeStart(row.createdAt, row.durationMillis)
+            }
+            importer.receiveFolder(document,ImportKind.valueOf(row.kind),fingerprint,original,id,true,row.backfill,
+                receivedAt = row.createdAt.takeIf { it > 0 } ?: clock()) {
                 documents.stat(document.uri) == document && documents.granted(Uri.parse(row.folderId))
             }
         }, { folder, n ->

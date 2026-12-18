@@ -16,9 +16,11 @@ import kotlinx.coroutines.flow.StateFlow
 data class ImportInfo(
     val displayName: String,
     val durationMillis: Long,
-    /** 接收时给确认页的建议值。为空时显示“时间未知”，等用户选择。 */
+    /** 接收时给确认页的建议值。读不到原始时间时为“导入时间 − 时长”，并标 [importTime]。 */
     val suggestedStartAt: Long?,
     val startEstimated: Boolean = false,
+    /** 卡 336：文件里读不到原始时间（录制元数据、文件名、修改时间都没有），建议值按导入时间算。一定同时 [startEstimated]。 */
+    val importTime: Boolean = false,
 )
 
 /** 收到但还没开始的导入（等用户确认开始时间） */

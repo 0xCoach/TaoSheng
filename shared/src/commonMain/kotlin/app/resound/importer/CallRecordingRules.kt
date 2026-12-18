@@ -52,6 +52,10 @@ object CallFileNames {
      */
     fun parse(fileName: String, fileEndAt: Long?, recordedAt: Long?, durationMillis: Long?, zone: TimeZone): CallFileInfo = CallFileParser.parse(fileName, fileEndAt, recordedAt, durationMillis, zone)
 
+    /** 写入录音时间时只信完整日期和时分。旧格式仍可用于提取联系人。 */
+    fun forImport(fileName: String, fileEndAt: Long?, recordedAt: Long?, durationMillis: Long, zone: TimeZone): CallFileInfo =
+        CallFileParser.parse(fileName, fileEndAt, recordedAt, durationMillis, zone, importing = true)
+
     /** 搜索和备注用的号码规范化（与 [CallFileInfo.number] 同一规则）；不像号码返回 null */
     fun normalizeNumber(raw: String): String? = CallFileParser.number(raw)
 }

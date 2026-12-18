@@ -67,6 +67,7 @@ class AndroidImportKinds internal constructor(
     }
     override fun startBatch(pendingIds: List<String>, startAts: List<Long>, asr: TranscribeSource?, kind: ImportKind, merge: Boolean) {
         require(pendingIds.size == startAts.size && pendingIds.distinct().size == pendingIds.size)
+        if (startAts.any { it == 0L }) return importer.missingStart()
         val confirmed = mutableMapOf<String, ImportInfo>()
         val files = pendingIds.mapIndexed { index, id ->
             val entry = requireNotNull(importer.entry(id)) { "导入文件已不存在" }

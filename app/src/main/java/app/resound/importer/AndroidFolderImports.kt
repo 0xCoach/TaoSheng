@@ -105,7 +105,7 @@ internal class AndroidFolderImports(
         addFolder(tree,kind,false)
         val index = folders.indexOfFirst { it.folder.id == tree.toString() }
         folders[index] = folders[index].copy(folder=folders[index].folder.copy(history=history))
-        historyStore.history(tree.toString(),kind,files,history,clock())
+        listHistory(index, files, history)
         save(); recordings.pump(); updateListed()
     }
     override fun setHistory(id: String, history: FolderHistory) { commands.trySend {
@@ -115,12 +115,22 @@ internal class AndroidFolderImports(
             if (FolderHistoryPolicy.expands(setting.folder.history,history)) {
                 val baseline = db.folderImports().observations(id).filter { it.ignored }.map { it.documentId }.toSet()
                 val files = snapshot(Uri.parse(id)).filter { it.uri in baseline }
-                historyStore.history(id,setting.folder.kind,files,history,clock())
+                listHistory(index, files, history)
             }
-            folders[index] = setting.copy(folder=setting.folder.copy(history=history)); save()
+            folders[index] = folders[index].copy(folder=folders[index].folder.copy(history=history)); save()
             recordings.pump(); updateListed()
         }
     } }
+    private suspend fun listHistory(index: Int, files: List<FolderMediaSnapshot>, history: FolderHistory) {
+        if (history == FolderHistory.OnlyNew) return
+        val setting = folders[index]
+        val folder = setting.folder
+        historyStore.history(folder.id, folder.kind, files, history, clock())
+        if (folder.lastError == null && files.any { it.start(folder.kind) == null }) {
+            folders[index] = setting.copy(folder = folder.copy(lastError = UNKNOWN_TIME))
+        }
+    }
+
     override suspend fun preview(tree: Uri): FolderPreview {
         val files = snapshot(tree)
         val totals = FolderPreviewPolicy.count(files,clock())
@@ -147,7 +157,7 @@ internal class AndroidFolderImports(
     private fun inspect(file: FolderDocument): FolderMediaSnapshot {
         val audio = try { documents.metadata(file) } catch (e: CancellationException) { throw e } catch (_: Exception) { AudioMetadata(0,null) }
         val recorded = suggestedStart(audio.date, null, audio.duration, clock())
-        val call = CallFileNames.parse(file.name,file.modified.takeIf { it > 0 },recorded,audio.duration,kotlinx.datetime.TimeZone.currentSystemDefault())
+        val call = CallFileNames.forImport(file.name,file.modified.takeIf { it > 0 },recorded,audio.duration,kotlinx.datetime.TimeZone.currentSystemDefault())
         return FolderMediaSnapshot(file.uri.toString(),file.name,file.size,file.modified,audio.duration,recorded ?: fileStart(file.name),call)
     }
     private suspend fun updateListed() {
@@ -264,7 +274,9 @@ internal class AndroidFolderImports(
                         if (!dao.contains(key)) {
                             val media = inspect(file)
                             val pending = java.util.UUID.randomUUID().toString()
-                            val recording = historyStore.row(f.id,f.kind,media,now).copy(fingerprint=key,pendingId=pending,state="Queued")
+                            val recording = historyStore.row(f.id,f.kind,media,now)
+                                ?.copy(fingerprint=key,pendingId=pending,state="Queued")
+                                ?: throw ImportFailure(UNKNOWN_TIME)
                             val rowId = db.folderRecordings().insert(recording)
                             if (importer.receiveFolder(file, f.kind, key, recording.startAt, pending) { documents.stat(file.uri) == file && documents.granted(tree) }) {
                                 imported++
@@ -274,7 +286,10 @@ internal class AndroidFolderImports(
                         }
                         row = row.copy(fingerprint = key)
                     }
-                    if (!row.ignored && row.fingerprint == null && file.size > 0) pendingNewFiles = true
+                    if (!row.ignored && row.fingerprint == null && file.size > 0) {
+                        if (file.modified > 0) pendingNewFiles = true
+                        else if (error == null) error = "缺少文件修改时间，无法自动导入，请用“导入录音”选择文件"
+                    }
                     observations += row
                 } catch (e: CancellationException) { throw e }
                 catch (e: SecurityException) { throw e }
@@ -313,6 +328,7 @@ internal class AndroidFolderImports(
     }
     internal fun recordingChanged() { commands.trySend { schedule(hasEnabled()) } }
     companion object {
+        private const val UNKNOWN_TIME = "有录音时间未知，请用“导入录音”选择文件并设置时间"
         private const val BASELINE_MARKER = "" // SAF document URI 不会为空。
         const val PERMISSION_ERROR = "文件夹读取授权已失效或目录已删除，请重新选择文件夹" }
 }

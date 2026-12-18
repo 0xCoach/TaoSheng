@@ -15,13 +15,14 @@ internal object CallFileParser {
         val stripped = text.removePrefix("+86").let { if (it.length == 13 && it.startsWith("86")) it.drop(2) else it }
         return stripped.takeIf { Regex("1[3-9][0-9]{9}|0[0-9]{9,11}|[0-9]{5,6}").matches(it) }
     }
-    fun parse(fileName: String, end: Long?, recorded: Long?, duration: Long?, zone: TimeZone): CallFileInfo {
-        val reference = recorded ?: end?.let { if (duration != null && duration >= 0 && it >= Long.MIN_VALUE + duration) it - duration else it }
-        return runCatching { parseParts(fileName, reference, zone) }
+    fun parse(fileName: String, end: Long?, recorded: Long?, duration: Long?, zone: TimeZone, importing: Boolean = false): CallFileInfo {
+        val length = duration?.takeIf { it >= 0 } ?: 0L
+        val reference = recorded?.takeUnless { it == 0L } ?: end?.takeIf { it > length }?.minus(length)
+        return runCatching { parseParts(fileName, reference, zone, importing) }
             .getOrElse { CallFileInfo(null, null, reference, null, if (reference == null) CallTimeSource.Unknown else CallTimeSource.FileClock) }
     }
-    private fun parseParts(file: String, reference: Long?, zone: TimeZone): CallFileInfo {
-        var rest = file.replace(Regex("\\.[A-Za-z][A-Za-z0-9]{1,5}$"), "")
+    private fun parseParts(file: String, reference: Long?, zone: TimeZone, importing: Boolean): CallFileInfo {
+        var rest = RecordingFileTime.stem(file)
         fun erase(range: IntRange) { rest = rest.replaceRange(range, " ".repeat(range.count())) }
         val phone = mobile.find(rest) ?: land.find(rest)
         val serviceMatch = if (phone == null) service.find(rest) else null
@@ -29,6 +30,14 @@ internal object CallFileParser {
         if (phone != null) erase(phone.range)
         if (serviceMatch != null) erase(serviceMatch.range)
         val full = mutableListOf<Long>()
+        val matches = RecordingFileTime.matches(rest).toList()
+        for (match in matches) {
+            // 旧解析接口的纯 12 位数字有两种读法，仍按参照时间消歧。
+            if (!importing && match.value.length == 12 && match.value.all(Char::isDigit)) continue
+            RecordingFileTime.millis(match, zone)?.let { full += it }
+            erase(match.range)
+        }
+        val exact = full.singleOrNull()?.takeIf { matches.size == 1 }
         val times = mutableListOf<LocalTime>()
         val dateOnly = mutableListOf<Long>()
         fun instant(y: Int, mo: Int, d: Int, h: Int = 0, m: Int = 0, s: Int = 0): Long? =
@@ -91,11 +100,13 @@ internal object CallFileParser {
             .replace(Regex("通话录音|电话录音|录音|call recording|call_rec|callrecord|record|call|voice|rec|未知号码|unknown|私人号码", RegexOption.IGNORE_CASE), "")
             .replace(Regex("[_\\-.,，@＠()（）\\[\\]【】\\s:]+"), "").trim()
         val name = rest.takeIf { it.isNotEmpty() && !it.all(Char::isDigit) }
-        full += if (times.isEmpty()) dateOnly else dateOnly.flatMap { day ->
+        // 旧接口保留有参照时的日期识别。实际导入不能让孤立日期补成零点。
+        if (!importing && reference != null && times.isEmpty()) full += dateOnly
+        if (!importing) full += dateOnly.flatMap { day ->
             val date = Instant.fromEpochMilliseconds(day).toLocalDateTime(zone).date
             times.map { LocalDateTime(date,it).toInstant(zone).toEpochMilliseconds() }
         }
-        val candidates = full.distinct()
+        val candidates = if (importing) listOfNotNull(exact) else full.distinct()
         var at = reference
         var source = if (reference == null) CallTimeSource.Unknown else CallTimeSource.FileClock
         if (candidates.isNotEmpty()) {
@@ -103,7 +114,7 @@ internal object CallFileParser {
             if (candidates.size == 1 || (closest != null && reference != null && abs(closest.toDouble()-reference) <= 36*3600_000L)) {
                 at = closest; source = CallTimeSource.FileName
             }
-        } else if (times.isNotEmpty() && reference != null) {
+        } else if (times.isNotEmpty() && reference != null && matches.isEmpty() && dateOnly.isEmpty()) {
             val date = Instant.fromEpochMilliseconds(reference).toLocalDateTime(zone).date
             at = (-1..1).flatMap { offset -> times.map { LocalDateTime(date.plus(offset,DateTimeUnit.DAY),it).toInstant(zone).toEpochMilliseconds() } }
                 .minBy { abs(it.toDouble()-reference) }

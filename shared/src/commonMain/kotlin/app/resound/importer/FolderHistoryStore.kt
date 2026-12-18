@@ -2,7 +2,10 @@ package app.resound.importer
 
 /** 平台读取媒体后传入的快照，不含 Uri、文件对象或系统时钟。 */
 data class FolderMediaSnapshot(val uri: String, val name: String, val size: Long, val modified: Long,
-    val duration: Long, val recordedAt: Long?, val call: CallFileInfo)
+    val duration: Long, val recordedAt: Long?, val call: CallFileInfo) {
+    fun start(kind: ImportKind): Long? =
+        (if (kind == ImportKind.Call) call.startAt else recordedAt) ?: modified.takeIf { it > 0 }
+}
 data class FolderPreviewTotals(val total: Int, val millis: Long, val last7: Int, val millis7: Long,
     val last30: Int, val millis30: Long, val oldest: Long?, val callLike: Int)
 
@@ -20,19 +23,23 @@ class FolderHistoryStore(private val dao: FolderRecordingDao) {
     suspend fun history(folder: String, kind: ImportKind, files: List<FolderMediaSnapshot>, history: FolderHistory, now: Long) {
         if (history == FolderHistory.OnlyNew) return
         for (file in files) {
-            val start = if (kind == ImportKind.Call) file.call.startAt ?: file.recordedAt ?: file.modified else file.recordedAt ?: file.modified
-            val queued = FolderHistoryPolicy.queues(history, start, now)
+            // 日期索引只能存已知时间，未知文件留在原目录，用户可手动导入。
+            val recording = row(folder, kind, file, now) ?: continue
+            val queued = FolderHistoryPolicy.queues(history, recording.startAt, now)
             val old = dao.find(folder,file.uri)
-            if (old == null) dao.insert(row(folder,kind,file,now).copy(state=if (queued) "Queued" else "Listed",backfill=queued))
+            if (old == null) dao.insert(recording.copy(state=if (queued) "Queued" else "Listed",backfill=queued))
             else if (queued && old.state == "Listed" && old.pendingId == null && !old.notified) dao.update(old.copy(state="Queued",backfill=true,notified=false))
         }
     }
-    fun row(folder: String, kind: ImportKind, file: FolderMediaSnapshot, now: Long): FolderRecordingRow = FolderRecordingRow(
-        folderId=folder,documentUri=file.uri,fileName=file.name,size=file.size,modified=file.modified,
-        startAt=(if (kind == ImportKind.Call) file.call.startAt else file.recordedAt) ?: file.modified,
-        durationMillis=file.duration,number=file.call.number.takeIf { kind == ImportKind.Call },
-        partyName=file.call.name.takeIf { kind == ImportKind.Call },direction=file.call.direction?.name.takeIf { kind == ImportKind.Call },
-        createdAt=now,kind=kind.name)
+    fun row(folder: String, kind: ImportKind, file: FolderMediaSnapshot, now: Long): FolderRecordingRow? {
+        val start = file.start(kind) ?: return null
+        return FolderRecordingRow(
+            folderId=folder,documentUri=file.uri,fileName=file.name,size=file.size,modified=file.modified,
+            startAt=start,
+            durationMillis=file.duration,number=file.call.number.takeIf { kind == ImportKind.Call },
+            partyName=file.call.name.takeIf { kind == ImportKind.Call },direction=file.call.direction?.name.takeIf { kind == ImportKind.Call },
+            createdAt=now,kind=kind.name)
+    }
     suspend fun transcribe(ids: List<Long>) {
         for (id in ids.distinct()) dao.get(id)?.takeIf { it.state in setOf("Listed","Missing","Queued") && it.pendingId == null }?.let {
             dao.update(it.copy(state="Queued",backfill=false,notified=true))

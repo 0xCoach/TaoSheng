@@ -33,7 +33,7 @@ internal fun suggestedStart(date: String?, modified: Long?, duration: Long, now:
                 }.getOrNull()
             }
     }
-    return validRecordingTime(recorded, now) ?: modified?.takeIf { it > 0 }?.minus(duration)
+    return validRecordingTime(recorded, now) ?: modified?.takeIf { it > duration }?.minus(duration)
 }
 
 internal class ImportMedia(private val context: Context) {
@@ -41,7 +41,7 @@ internal class ImportMedia(private val context: Context) {
         // 最终仍用 MediaExtractor/MediaCodec 验证；扩展名兼容只返回 application/octet-stream 的文件应用。
         internal fun accepts(name: String, mime: String) = mime.startsWith("audio/") || mime.startsWith("video/") ||
             name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in
-                setOf("mp3", "m4a", "mp4", "aac", "wav", "ogg", "opus", "flac", "amr", "3gp", "3gpp", "mkv", "mka", "webm")
+                setOf("mp3", "m4a", "mp4", "aac", "wav", "ogg", "oga", "opus", "flac", "amr", "3gp", "3gpp", "mkv", "mka", "webm")
     }
 
     fun shared(uri: Uri): SharedAudio {
@@ -56,7 +56,7 @@ internal class ImportMedia(private val context: Context) {
                 cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED).takeIf { it >= 0 }?.let {
                     if (!cursor.isNull(it)) modified = cursor.getLong(it)
                 }
-                if (modified == null) cursor.getColumnIndex("date_modified").takeIf { it >= 0 }?.let {
+                if ((modified ?: 0) <= 0) cursor.getColumnIndex("date_modified").takeIf { it >= 0 }?.let {
                     if (!cursor.isNull(it)) modified = cursor.getLong(it) * 1000 // MediaStore 是秒。
                 }
             }

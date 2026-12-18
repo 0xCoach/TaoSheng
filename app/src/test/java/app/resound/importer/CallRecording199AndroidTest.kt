@@ -58,6 +58,58 @@ class CallRecording199AndroidTest {
         folders=AndroidFolderImports(context,db,scope,importer,docs,{now},{_,_,_->},{})
     }
     @After fun close()=runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin();db.close();File(context.cacheDir,"import").deleteRecursively();Unit }
+    @Test fun sameInstantForFilesCallsAndFolderPreview() = runBlocking {
+        val cases = mapOf(
+            "20261217_150010.123+0800_in_13800138000.oga" to "2026-12-17T07:00:10.123Z",
+            "20261217_150010.12-0500_out_2_+8613800138000_李四.oga" to "2026-12-17T20:00:10.120Z",
+            "20261217_150010.1Z.oga" to "2026-12-17T15:00:10.100Z",
+            "20261217_150010+08:00_张三.oga" to "2026-12-17T07:00:10Z"
+        )
+        for ((name, iso) in cases) {
+            docs.files.clear()
+            val file = docs.add(name, 1)
+            val expected = java.time.Instant.parse(iso).toEpochMilli()
+            for (call in listOf(false, true)) {
+                val info = importInfo(name, 60_000, null, file.modified, call)
+                assertEquals(name, expected, info.suggestedStartAt)
+                assertFalse(name, info.startEstimated)
+            }
+            assertEquals(name, expected, folders.preview(tree).oldestAt)
+        }
+        assertTrue(ImportMedia.accepts("录音.oga", "application/octet-stream"))
+    }
+
+    @Test fun unknownHistoryIsNeverIndexedAtEpochOrQueued() = runBlocking {
+        docs.add("2026-12-17.oga", 1)
+        docs.files[0] = docs.files.single().copy(modified = 0)
+        assertNull(folders.preview(tree).oldestAt)
+        for (kind in listOf(ImportKind.Call, ImportKind.Normal)) {
+            folders.addHistory(tree, kind, FolderHistory.ListAll)
+            assertTrue(folders.state.value.folders.single().lastError.orEmpty().contains("时间未知"))
+            assertTrue(db.folderRecordings().all().isEmpty())
+            assertNull(importer.next())
+        }
+    }
+
+    @Test fun unknownShareWaitsForChoiceAcrossRestart() = runBlocking {
+        val file = docs.add("通话.oga", 1)
+        fun open() = AndroidAudioImporter(context, scope, inspect = { AudioMetadata(60_000, null) },
+            describe = { SharedAudio(file.name, null) }, enqueue = {})
+        val entry = open().receive(listOf(file.uri)).single().getOrThrow()
+        assertNull(entry.info.suggestedStartAt)
+        val restored = open()
+        assertNull(restored.pending.value.single().info.suggestedStartAt)
+        assertNull(restored.next())
+        restored.startKind(entry.id, 0L, null, ImportKind.Call)
+        assertEquals("时间未知，请选择开始时间", restored.progress.value.error)
+        assertNull(restored.next())
+        restored.startKind(entry.id, now, null, ImportKind.Call)
+        withTimeout(3000) { restored.progress.first { it.queued == 1 } }
+        val record = open().next()!!.record(now)
+        assertEquals(now, record.startAt)
+        assertFalse(record.startEstimated)
+    }
+
     @Test fun placeholderClockIgnoredByPreviewAndCallHistory()=runBlocking {
         docs.date = "19040101T000000Z"
         val file = docs.add("通话.m4a", 1)

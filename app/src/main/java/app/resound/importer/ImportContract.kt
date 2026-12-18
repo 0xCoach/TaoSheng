@@ -16,7 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 data class ImportInfo(
     val displayName: String,
     val durationMillis: Long,
-    /** 接收时给确认页的建议值。新文件无时间线索时为接收时间减时长，旧队列可能为空。 */
+    /** 接收时给确认页的建议值。为空时显示“时间未知”，等用户选择。 */
     val suggestedStartAt: Long?,
     val startEstimated: Boolean = false,
 )

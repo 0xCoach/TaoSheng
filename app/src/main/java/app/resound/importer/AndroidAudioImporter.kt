@@ -20,20 +20,30 @@ import java.util.UUID
 internal data class ImportEntry(val pending: PendingImport, val startAt: Long? = null, val cancelled: Boolean = false, val asr: TranscribeSource? = null,
     val kind: ImportKind? = null, val source: String = "", val dual: Boolean? = null, val channels: Int = 1, val recordKey: String? = null,
     val recordName: String? = null, val recordStart: Long? = null, val recordEnd: Long? = null, val fingerprint: String? = null, val backfill: Boolean = false,
-    val recorded: Long? = null, val modified: Long? = null, val unknownTime: Boolean = false) {
-    /** 确认页可能换了类型。用户手调的时间始终优先，未改时按最终类型取值。 */
+    val recorded: Long? = null, val modified: Long? = null) {
+    /** 已固定的建议和手选值直接沿用。旧队列没有可用建议时，优先用缓存副本的接收时间。 */
+    fun restored(receivedAt: () -> Long): ImportEntry {
+        val info = pending.info
+        val row = if (recordStart == 0L) copy(recordStart = null, recordEnd = null) else this
+        if (startAt != null && startAt != 0L) return row
+        if (info.suggestedStartAt != null && info.suggestedStartAt != 0L &&
+            (info.importTime || recorded == null || validRecordingTime(recorded) != null))
+            return if (startAt == 0L) row.copy(startAt = info.suggestedStartAt) else row
+        val call = kind == ImportKind.Call || (kind == null &&
+            ImportKindPolicy.suggest(info.displayName, source, false, null).kind == ImportKind.Call)
+        val parsed = importInfo(info.displayName, info.durationMillis, recorded, modified, call)
+        val fixed = if (parsed.suggestedStartAt != null) parsed else parsed.atReception(receivedAt())
+        return row.copy(pending = pending.copy(info = fixed), startAt = if (startAt == 0L) fixed.suggestedStartAt else null)
+    }
+
+    /** 0 不能作为手选时间。按接收时间估算的建议一旦确定，切换类型也不重算。 */
     fun confirmed(kind: ImportKind, start: Long): ImportInfo {
         val info = pending.info
-        if (info.suggestedStartAt != start) return info.copy(suggestedStartAt = start, startEstimated = false)
+        if (start != 0L && info.suggestedStartAt != start)
+            return info.copy(suggestedStartAt = start, startEstimated = false, importTime = false)
+        if (info.importTime) return info
         return importInfo(info.displayName, info.durationMillis, recorded, modified, kind == ImportKind.Call)
-            .let {
-                when {
-                    it.suggestedStartAt != null -> it
-                    recorded != null && validRecordingTime(recorded) == null ->
-                        it.copy(suggestedStartAt = System.currentTimeMillis() - info.durationMillis)
-                    else -> info
-                }
-            }
+            .takeIf { it.suggestedStartAt != null } ?: info
     }
 
     fun record(now: Long) = ImportRecordRow(importedAt = now, pendingId = recordKey ?: pending.id,
@@ -51,6 +61,7 @@ class AndroidAudioImporter internal constructor(
     private val describe: (Uri) -> SharedAudio = ImportMedia(context)::shared,
     private val enqueue: () -> Unit = { enqueue(context) },
     private val fingerprints: FolderImportDao? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) : AudioImporter {
     private val root = File(context.cacheDir, "import").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("imports", Context.MODE_PRIVATE)
@@ -58,8 +69,10 @@ class AndroidAudioImporter internal constructor(
         val json = JSONArray(prefs.getString("entries", "[]"))
         (0 until json.length()).map { i ->
             val item = json.getJSONObject(i)
+            // 更早的队列用 unknownTime 标记接收时间估算，手选后可能仍保留旧标记。
+            val importTime = item.optBoolean("importTime", item.optBoolean("unknownTime") && item.optBoolean("estimated"))
             ImportEntry(PendingImport(item.getString("id"), ImportInfo(item.getString("name"), item.getLong("duration"),
-                if (item.isNull("suggested")) null else item.getLong("suggested"), item.optBoolean("estimated")),
+                if (item.isNull("suggested")) null else item.getLong("suggested"), item.optBoolean("estimated") || importTime, importTime),
                 if (item.isNull("existingRecordId")) null else item.getLong("existingRecordId"), item.optBoolean("alreadyImported")),
                 if (item.isNull("start")) null else item.getLong("start"), item.optBoolean("cancelled"), item.optString("asr").takeIf { it.isNotBlank() }?.let { TranscribeSource.valueOf(it) },
                 item.optString("kind").takeIf { it.isNotBlank() }?.let(ImportKind::valueOf), item.optString("source"),
@@ -67,7 +80,7 @@ class AndroidAudioImporter internal constructor(
                 item.optString("recordName").takeIf { it.isNotBlank() }, if (item.isNull("recordStart")) null else item.getLong("recordStart"),
                 if (item.isNull("recordEnd")) null else item.getLong("recordEnd"), item.optString("fingerprint").takeIf { it.isNotBlank() }, item.optBoolean("backfill"),
                 if (item.isNull("recorded")) null else item.getLong("recorded"),
-                if (item.isNull("modified")) null else item.getLong("modified"), item.optBoolean("unknownTime"))
+                if (item.isNull("modified")) null else item.getLong("modified"))
         }.filter { runCatching { UUID.fromString(it.pending.id) }.onFailure {
             FailureNotes.record("importer/AndroidAudioImporter.kt:44", it)
         }.isSuccess }.toMutableList()
@@ -82,6 +95,15 @@ class AndroidAudioImporter internal constructor(
     private val admission = Mutex()
     private val commands = kotlinx.coroutines.channels.Channel<suspend () -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
     init {
+        var repaired = false
+        for ((index, entry) in entries.withIndex()) {
+            val fixed = entry.restored { file(entry.pending.id).lastModified().takeIf { it > 0 } ?: clock() }
+            if (fixed != entry) {
+                entries[index] = fixed
+                repaired = true
+            }
+        }
+        if (repaired) save()
         scope.launch(Dispatchers.IO) {
             for (command in commands) try { command() }
             catch (caught: Exception) {
@@ -98,7 +120,7 @@ class AndroidAudioImporter internal constructor(
         val array = JSONArray(entries.map { row -> JSONObject().apply {
             put("id", row.pending.id); put("name", row.pending.info.displayName); put("duration", row.pending.info.durationMillis)
             put("suggested", row.pending.info.suggestedStartAt ?: JSONObject.NULL)
-            put("estimated", row.pending.info.startEstimated); put("unknownTime", row.unknownTime)
+            put("estimated", row.pending.info.startEstimated); put("importTime", row.pending.info.importTime)
             put("recorded", row.recorded); put("modified", row.modified)
             put("existingRecordId", row.pending.existingRecordId); put("alreadyImported", row.pending.alreadyImported)
             put("fingerprint", row.fingerprint ?: ""); put("backfill",row.backfill)
@@ -112,6 +134,7 @@ class AndroidAudioImporter internal constructor(
     }
     override suspend fun receive(uris: List<Uri>): List<Result<PendingImport>> = withContext(Dispatchers.IO) {
         uris.map { uri ->
+            val receivedAt = clock()
             val id = UUID.randomUUID().toString()
             val target = file(id)
             try {
@@ -129,18 +152,16 @@ class AndroidAudioImporter internal constructor(
                 val audio = inspect(target)
                 val recorded = suggestedStart(audio.date, null, audio.duration)
                 val call = ImportKindPolicy.suggest(source.name, source.source, false, null).kind == ImportKind.Call
-                val info = importInfo(source.name, audio.duration, recorded, source.modified, call)
-                // 固定“现在减时长”，才能区分接受默认值和手动修改，也能跨进程恢复。
-                val shown = if (info.suggestedStartAt != null) info else info.copy(suggestedStartAt = System.currentTimeMillis() - audio.duration)
+                val info = importInfo(source.name, audio.duration, recorded, source.modified, call).atReception(receivedAt)
                 val fingerprint = audioFingerprint(target)
                 admission.withLock {
                     val existing = fingerprints?.existingRecord(fingerprint)
                     val known = existing != null || fingerprints?.previouslyImported(fingerprint) == true
                     synchronized(this@AndroidAudioImporter) {
                         val duplicate = known || entries.any { !it.cancelled && it.fingerprint == fingerprint }
-                        val item = PendingImport(id, shown, existing, duplicate)
+                        val item = PendingImport(id, info, existing, duplicate)
                         entries += ImportEntry(item, source = source.source, channels = audio.channels, fingerprint = fingerprint,
-                            recorded = recorded, modified = source.modified, unknownTime = info.suggestedStartAt == null)
+                            recorded = recorded, modified = source.modified)
                         try { save() } catch (e: Exception) { entries.removeAll { it.pending.id == id }; throw e }
                         Result.success(item)
                     }
@@ -157,7 +178,8 @@ class AndroidAudioImporter internal constructor(
         }
     }
     /** 自动导入只提交已确认条目，不经过 pending，和分享共用一个持久队列。 */
-    internal suspend fun receiveFolder(document: FolderDocument, kind: ImportKind, expected: String, startOverride: Long? = null, pendingId: String? = null, allowSeen: Boolean = false, backfill: Boolean = false, unchanged: () -> Boolean = { true }): Boolean =
+    internal suspend fun receiveFolder(document: FolderDocument, kind: ImportKind, expected: String, startOverride: Long? = null, pendingId: String? = null, allowSeen: Boolean = false, backfill: Boolean = false,
+                                       receivedAt: Long = clock(), unchanged: () -> Boolean = { true }): Boolean =
         withContext(Dispatchers.IO) { admission.withLock {
             if ((!allowSeen && fingerprints?.contains(expected) == true) || queuedFingerprint(expected)) return@withLock false
             val id = pendingId ?: UUID.randomUUID().toString()
@@ -178,10 +200,13 @@ class AndroidAudioImporter internal constructor(
                 if (target.length() != document.size || audioFingerprint(target) != expected || !unchanged())
                     throw ImportFailure("文件仍在写入，稍后重试")
                 val metadata = inspect(target)
+                // 有些提供方只在读取原件时能取到录制时间。无修改时间时，调用方只传原件时间。
                 val recorded = suggestedStart(metadata.date, null, metadata.duration)
+                    ?: startOverride.takeIf { document.modified <= 0 }
+                val fallback = document.modified.takeIf { it > 0 }?.let { startOverride ?: it }
                 val info = importInfo(document.name, metadata.duration, recorded, document.modified, kind == ImportKind.Call,
-                    startOverride ?: document.modified.takeIf { it > 0 })
-                val start = info.suggestedStartAt ?: (System.currentTimeMillis() - metadata.duration)
+                    fallback).atReception(receivedAt)
+                val start = requireNotNull(info.suggestedStartAt)
                 val item = PendingImport(id, info)
                 synchronized(this@AndroidAudioImporter) {
                     if (queuedFingerprint(expected)) return@withLock false
@@ -219,6 +244,7 @@ class AndroidAudioImporter internal constructor(
 
     override fun start(id: String, startAt: Long) = start(id, startAt, null)
     override fun start(id: String, startAt: Long, asr: TranscribeSource?) = startKind(id, startAt, asr, ImportKind.Normal)
+
     internal fun startKind(id: String, startAt: Long, asr: TranscribeSource?, kind: ImportKind) {
         commands.trySend command@{
             try {
@@ -243,15 +269,22 @@ class AndroidAudioImporter internal constructor(
         commands.trySend command@{
             synchronized(this@AndroidAudioImporter) {
                 if (groups.flatten().any { f -> entries.none { it.pending.id == f.id && it.startAt == null } }) return@command
-                for (group in groups) {
+                for (batch in groups) {
+                    val group = batch.map { file ->
+                        if (file.start != 0L) file else {
+                            val entry = entries.first { it.pending.id == file.id }
+                            file.copy(start = requireNotNull(entry.pending.info.suggestedStartAt))
+                        }
+                    }
                     val key = group.first().id
                     val name = group.joinToString("、") { f -> entries.first { it.pending.id == f.id }.pending.info.displayName }
                     val first = entries.first { it.pending.id == key }
                     val estimated = (confirmed[key] ?: first.confirmed(kind, group.first().start)).startEstimated
                     for (file in group) {
                         val entry = entries.first { it.pending.id == file.id }; entries.remove(entry)
+                        val info = confirmed[file.id] ?: entry.confirmed(kind, file.start)
                         entries += entry.copy(startAt = file.start, asr = asr, kind = kind, recordKey = key, recordName = name,
-                            pending = entry.pending.copy(info = entry.pending.info.copy(startEstimated = estimated)),
+                            pending = entry.pending.copy(info = info.copy(startEstimated = estimated, importTime = estimated && info.importTime)),
                             recordStart = group.minOf { it.start }, recordEnd = group.maxOf { it.start + it.duration })
                     }
                 }

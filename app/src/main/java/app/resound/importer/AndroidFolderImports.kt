@@ -147,7 +147,7 @@ internal class AndroidFolderImports(
     private fun inspect(file: FolderDocument): FolderMediaSnapshot {
         val audio = try { documents.metadata(file) } catch (e: CancellationException) { throw e } catch (_: Exception) { AudioMetadata(0,null) }
         val recorded = suggestedStart(audio.date, null, audio.duration, clock())
-        val call = CallFileNames.parse(file.name,file.modified.takeIf { it > 0 },recorded,audio.duration,kotlinx.datetime.TimeZone.currentSystemDefault())
+        val call = CallFileNames.forImport(file.name,file.modified.takeIf { it > 0 },recorded,audio.duration,kotlinx.datetime.TimeZone.currentSystemDefault())
         return FolderMediaSnapshot(file.uri.toString(),file.name,file.size,file.modified,audio.duration,recorded ?: fileStart(file.name),call)
     }
     private suspend fun updateListed() {
@@ -251,22 +251,29 @@ internal class AndroidFolderImports(
                 currentCoroutineContext().ensureActive()
                 val old = previous[file.uri.toString()]
                 val same = old != null && old.size == file.size && old.modified == file.modified
+                // 没有修改时间时用两次扫描的非零大小判断，复制前后仍会复查状态和指纹。
+                val stable = same && file.size > 0 && (file.modified <= 0 || file.modified < now - 120_000)
                 var row = FolderObservation(f.id, file.uri.toString(), file.size, file.modified,
                     old?.ignored == true, if (same) old?.fingerprint else null)
                 try {
                     if (row.ignored && file.size > 0 && row.fingerprint == null) {
                         val key = documents.fingerprint(file)
                         dao.remember(ImportFingerprint(key, now)); row = row.copy(fingerprint = key)
-                    } else if (!row.ignored && same && file.size > 0 && file.modified > 0 && file.modified < now - 120_000 && row.fingerprint == null) {
+                    } else if (!row.ignored && stable && row.fingerprint == null) {
                         val key = documents.fingerprint(file)
                         if (!documents.granted(tree)) throw SecurityException(PERMISSION_ERROR)
                         if (documents.stat(file.uri) != file) throw ImportFailure("文件仍在写入，稍后重试")
                         if (!dao.contains(key)) {
                             val media = inspect(file)
                             val pending = java.util.UUID.randomUUID().toString()
-                            val recording = historyStore.row(f.id,f.kind,media,now).copy(fingerprint=key,pendingId=pending,state="Queued")
+                            val receivedAt = clock()
+                            val recording = historyStore.row(f.id,f.kind,media,receivedAt)
+                                .copy(fingerprint=key,pendingId=pending,state="Queued")
                             val rowId = db.folderRecordings().insert(recording)
-                            if (importer.receiveFolder(file, f.kind, key, recording.startAt, pending) { documents.stat(file.uri) == file && documents.granted(tree) }) {
+                            val original = if (file.modified > 0) recording.startAt else media.recordedAt
+                            if (importer.receiveFolder(file, f.kind, key, original, pending, receivedAt = receivedAt) {
+                                    documents.stat(file.uri) == file && documents.granted(tree)
+                                }) {
                                 imported++
                                 if (rowId > 0) db.folderRecordings().get(rowId)?.let { db.folderRecordings().update(it.copy(state="Imported", startAt=importer.entry(pending)?.startAt ?: it.startAt,
                                     durationMillis=importer.entry(pending)?.pending?.info?.durationMillis ?: it.durationMillis)) }

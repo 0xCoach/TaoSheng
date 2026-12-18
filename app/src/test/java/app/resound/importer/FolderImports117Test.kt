@@ -90,6 +90,27 @@ class FolderImports117Test {
         assertArrayEquals(source.bytes.getValue(original.uri), source.bytes.values.first())
     }
 
+    @Test fun missingModificationTimeRequiresStableSizeAndUsesActualDuration() = runBlocking {
+        folders.addHistory(tree, ImportKind.Normal, FolderHistory.OnlyNew)
+        source.file(modified = 0)
+        folders.scan()
+        assertNull(importer.next())
+        source.file(content = ByteArray(160_000) { 2 }, modified = 0)
+        folders.scan()
+        assertNull(importer.next())
+        now += 10_000
+        folders.scan()
+        val entry = requireNotNull(importer.next())
+        assertEquals(now - 3000, entry.startAt)
+        assertTrue(entry.pending.info.importTime)
+        assertTrue(entry.record(now).startEstimated)
+        assertEquals(entry.startAt, db.folderRecordings().all().single().startAt)
+        assertNull(folders.state.value.folders.single().lastError)
+        folders.scan()
+        assertEquals(1, importer.progress.value.queued)
+        assertEquals(1, wakeups)
+    }
+
     @Test fun newCallEntersQueueAfterTwoManualRefreshes209() = runBlocking {
         folders.addHistory(tree, ImportKind.Call, FolderHistory.OnlyNew)
         val call = source.file("通话.wav")

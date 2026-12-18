@@ -44,7 +44,14 @@ class FolderBackfillRunner(
         var admissionId: String? = null
         try {
             val file = probe(row)
-            if (file.size <= 0 || file.size != row.size || file.modified != row.modified || file.modified >= now()-120_000) return@withLock
+            if (file.size <= 0 || file.modified != row.modified) return@withLock
+            if (file.size != row.size) {
+                // 无修改时间的文件可能还在增长。以新大小再观察一轮，避免一直和旧快照比较。
+                if (file.modified <= 0 && row.fingerprint == null && row.importRecordId == null)
+                    dao.update(row.copy(size = file.size))
+                return@withLock
+            }
+            if (file.modified > 0 && file.modified >= now() - 120_000) return@withLock
             val duplicate = current.firstOrNull { it.id != row.id && it.fingerprint == file.fingerprint && (it.importRecordId != null || it.pendingId != null) }
             if (duplicate != null) {
                 dao.update(row.copy(fingerprint=file.fingerprint,pendingId=duplicate.pendingId,importRecordId=duplicate.importRecordId,

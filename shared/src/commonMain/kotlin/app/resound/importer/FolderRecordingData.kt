@@ -37,7 +37,12 @@ interface FolderRecordingDao {
     @Insert(onConflict=OnConflictStrategy.IGNORE) suspend fun insert(row: FolderRecordingRow): Long
     @Update suspend fun update(row: FolderRecordingRow)
     @Query("DELETE FROM folder_recordings WHERE folderId = :id AND state != 'Imported'") suspend fun removeFolder(id: String)
-    @Query("UPDATE folder_recordings SET importRecordId = :record, state = 'Imported' WHERE pendingId = :pending") suspend fun attached(pending: String, record: Long)
+    // 预览可能读不到时长。关联正式记录时同步复制后核实的时间，补转和中断恢复也走这里。
+    @Query("""UPDATE folder_recordings SET importRecordId = :record, state = 'Imported',
+        startAt = (SELECT startAt FROM import_records WHERE id = :record),
+        durationMillis = (SELECT endAt - startAt FROM import_records WHERE id = :record)
+        WHERE pendingId = :pending""")
+    suspend fun attached(pending: String, record: Long)
     @Query("UPDATE folder_recordings SET notified = 1 WHERE folderId = :folder AND backfill = 1") suspend fun notified(folder: String)
     @Query("SELECT l.id FROM transcript_lines l JOIN segments s ON s.id = l.segmentId JOIN folder_recordings f ON f.importRecordId = s.importRecordId WHERE l.id IN (:ids) AND f.backfill = 1 AND f.startAt < :today")
     suspend fun quietLines(today: Long, ids:List<Long>): List<Long>

@@ -73,7 +73,7 @@ class AndroidImportKinds internal constructor(
             require(entry.startAt == null) { "文件已经开始导入" }
             val info = entry.confirmed(kind, startAts[index])
             confirmed[id] = info
-            ImportKindPolicy.BatchFile(id, requireNotNull(info.suggestedStartAt), info.durationMillis, !entry.unknownTime || !info.startEstimated)
+            ImportKindPolicy.BatchFile(id, requireNotNull(info.suggestedStartAt), info.durationMillis, !info.importTime)
         }
         check(prefs.edit().putString("last", kind.name).commit()); last.value = kind
         importer.startBatch(ImportKindPolicy.batch(files, merge), asr, kind, confirmed)

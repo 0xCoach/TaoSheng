@@ -1,6 +1,10 @@
 package app.resound.importer
 
-/** 时间单位为 Unix 毫秒；未知时间不会自动消耗转写额度。 */
+/** 缺少原始时间时，接收时刻视作录音结束时刻。异常时长不能把开始时间推到零值。 */
+fun importTimeStart(receivedAt: Long, duration: Long): Long =
+    if (duration > 0 && duration < receivedAt) receivedAt - duration else receivedAt
+
+/** 时间单位为 Unix 毫秒。 */
 object FolderHistoryPolicy {
     fun expands(old: FolderHistory, new: FolderHistory): Boolean {
         fun rank(h: FolderHistory) = when (h) { FolderHistory.OnlyNew -> 0; FolderHistory.ListAll -> 1; FolderHistory.Days7 -> 2; FolderHistory.Days30 -> 3 }

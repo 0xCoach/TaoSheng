@@ -58,6 +58,106 @@ class CallRecording199AndroidTest {
         folders=AndroidFolderImports(context,db,scope,importer,docs,{now},{_,_,_->},{})
     }
     @After fun close()=runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin();db.close();File(context.cacheDir,"import").deleteRecursively();Unit }
+    @Test fun sameInstantForFilesCallsAndFolderPreview() = runBlocking {
+        val cases = mapOf(
+            "20261217_150010.123+0800_in_13800138000.oga" to "2026-12-17T07:00:10.123Z",
+            "20261217_150010.12-0500_out_2_+8613800138000_李四.oga" to "2026-12-17T20:00:10.120Z",
+            "20261217_150010.1Z.oga" to "2026-12-17T15:00:10.100Z",
+            "20261217_150010+08:00_张三.oga" to "2026-12-17T07:00:10Z"
+        )
+        for ((name, iso) in cases) {
+            docs.files.clear()
+            val file = docs.add(name, 1)
+            val expected = java.time.Instant.parse(iso).toEpochMilli()
+            for (call in listOf(false, true)) {
+                val info = importInfo(name, 60_000, null, file.modified, call)
+                assertEquals(name, expected, info.suggestedStartAt)
+                assertFalse(name, info.startEstimated)
+            }
+            assertEquals(name, expected, folders.preview(tree).oldestAt)
+        }
+        assertTrue(ImportMedia.accepts("录音.oga", "application/octet-stream"))
+    }
+
+    @Test fun missingOriginalTimeCountsInPreviewAndQueuesAsEstimatedBackfill() = runBlocking {
+        docs.add("2026-12-17.oga", 1)
+        docs.files[0] = docs.files.single().copy(modified = 0)
+        val preview = folders.preview(tree)
+        assertEquals(now - 60_000, preview.oldestAt)
+        assertEquals(1, preview.last7)
+        folders.addHistory(tree, ImportKind.Call, FolderHistory.Days7)
+        assertNull(folders.state.value.folders.single().lastError)
+        val queued = requireNotNull(importer.next())
+        assertTrue(queued.backfill)
+        assertTrue(queued.pending.info.importTime)
+        assertTrue(queued.record(now).startEstimated)
+        assertEquals(now - 60_000, queued.startAt)
+        assertEquals(queued.startAt, db.folderRecordings().all().single().startAt)
+    }
+
+    @Test fun growingBackfillWithoutModificationTimeWaitsForNewStableSize() = runBlocking {
+        val file = docs.add("旧录音.oga", 1).copy(modified = 0)
+        docs.files[0] = file
+        folders.addHistory(tree, ImportKind.Call, FolderHistory.OnlyNew)
+        val snapshot = FolderMediaSnapshot(file.uri.toString(), file.name, file.size - 1, 0, 60_000, null,
+            CallFileInfo(null, null, null, null, CallTimeSource.Unknown))
+        FolderHistoryStore(db.folderRecordings()).history(tree.toString(), ImportKind.Call, listOf(snapshot), FolderHistory.Days7, now)
+        folders.recordings.pump()
+        assertNull(importer.next())
+        assertEquals(file.size, db.folderRecordings().all().single().size)
+        folders.recordings.pump()
+        assertEquals(now - 60_000, requireNotNull(importer.next()).startAt)
+    }
+
+    @Test fun missingModificationDoesNotOverrideOriginalMetadataInHistory() = runBlocking {
+        docs.date = "20261024T080000Z"
+        docs.add("录音.oga", 1)
+        docs.files[0] = docs.files.single().copy(modified = 0)
+        folders.addHistory(tree, ImportKind.Normal, FolderHistory.Days30)
+        val entry = requireNotNull(importer.next())
+        assertEquals(java.time.Instant.parse("2026-10-24T08:00:00Z").toEpochMilli(), entry.startAt)
+        assertFalse(entry.pending.info.importTime)
+        assertFalse(entry.record(now).startEstimated)
+    }
+
+    @Test fun receiptEstimateSurvivesRestartAndConfirmation() = runBlocking {
+        val file = docs.add("通话.oga", 1)
+        var time = now
+        fun open() = AndroidAudioImporter(context, scope, inspect = { AudioMetadata(60_000, null) },
+            describe = { SharedAudio(file.name, null) }, enqueue = {}, clock = { time })
+        val item = open().receive(listOf(file.uri)).single().getOrThrow()
+        assertEquals(now - 60_000, item.info.suggestedStartAt)
+        assertTrue(item.info.importTime && item.info.startEstimated)
+        time += 86_400_000
+        val restored = open()
+        assertEquals(item, restored.pending.value.single())
+        val entry = requireNotNull(restored.entry(item.id))
+        assertEquals(item.info, entry.confirmed(ImportKind.Call, 0L))
+        val edited = entry.confirmed(ImportKind.Normal, now - 120_000)
+        assertFalse(edited.importTime)
+        assertFalse(edited.startEstimated)
+        assertEquals(now - 120_000, edited.suggestedStartAt)
+        restored.startKind(item.id, requireNotNull(item.info.suggestedStartAt), null, ImportKind.Normal)
+        withTimeout(3000) { restored.progress.first { it.queued == 1 } }
+        val queued = requireNotNull(open().next())
+        assertTrue(queued.pending.info.importTime)
+        assertTrue(queued.record(time).startEstimated)
+        assertEquals(now - 60_000, queued.record(time).startAt)
+    }
+
+    @Test fun legacyPendingWithNoSuggestionIsRepairedOnce() {
+        val id = java.util.UUID.randomUUID().toString()
+        val old = JSONObject().put("id", id).put("name", "录音.oga").put("duration", 60_000)
+            .put("suggested", JSONObject.NULL).put("unknownTime", true).put("estimated", true)
+        context.getSharedPreferences("imports", 0).edit().putString("entries", "[$old]").commit()
+        fun reopen(time: Long) = AndroidAudioImporter(context, scope, enqueue = {}, clock = { time })
+            .pending.value.single().info
+        val first = reopen(now)
+        assertEquals(now - 60_000, first.suggestedStartAt)
+        assertTrue(first.importTime && first.startEstimated)
+        assertEquals(first, reopen(now + 86_400_000))
+    }
+
     @Test fun placeholderClockIgnoredByPreviewAndCallHistory()=runBlocking {
         docs.date = "19040101T000000Z"
         val file = docs.add("通话.m4a", 1)

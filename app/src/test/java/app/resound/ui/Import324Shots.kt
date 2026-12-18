@@ -55,6 +55,18 @@ class Import324Shots {
         compose.onNodeWithText("用这个时间").assertExists()
     }
 
+    /** 卡 336：读不到原始时间就按导入时间算，写明白；改过就不再提醒 */
+    @Test fun importTimeIsSaidPlainly() {
+        val info = ImportInfo("20261217_150010.oga", 320_000, at, startEstimated = true, importTime = true)
+        show {
+            PendingImportCard(PendingImport("u", info), at, false, {}, { _, _ -> }, {}) {}
+            PendingImportCard(PendingImport("v", info.copy(displayName = "改过时间.oga")), at - 3_600_000, false, {}, { _, _ -> }, {}) {}
+        }
+        shoot("importTime")
+        compose.onAllNodesWithText("读不到原始时间，按导入时间算").assertCountEquals(1)
+        compose.onAllNodesWithText(warning).assertCountEquals(0)
+    }
+
     @Test fun recordTimeAndSourceLabel() {
         val r = ImportRecord(7, "微信语音通话.m4a", ImportKind.Call, at, at + 720_000, ImportRecordStatus.Done, null, null, listOf(1), false, startEstimated = true)
         show {
@@ -64,7 +76,7 @@ class Import324Shots {
             SegmentCard(seg(2, 90_000, null), Modifier, false, {})
         }
         shoot("record")
-        compose.onNodeWithText("文件里没有录制时间，这是按保存时间估的").assertExists()
+        compose.onNodeWithText("文件里读不到录制时间，这是估算的").assertExists()
         compose.onNodeWithText("处理完再改时间").assertExists()
         compose.onNodeWithText("导入 · 微信语音通话").performClick()
         assertEquals(7L, PlayerNav.openImport)

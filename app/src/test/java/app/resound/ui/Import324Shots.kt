@@ -55,20 +55,16 @@ class Import324Shots {
         compose.onNodeWithText("用这个时间").assertExists()
     }
 
-    /** 卡 336：读不到时间就写“时间未知”，点开能选，滚轮只是起点 */
-    @Test fun unknownTimeAsksToPick() {
-        val info = ImportInfo("20261217_150010.123+0800_in.oga", 320_000, null)
-        var picked: Long? = null
+    /** 卡 336：读不到原始时间就按导入时间算，写明白；改过就不再提醒 */
+    @Test fun importTimeIsSaidPlainly() {
+        val info = ImportInfo("20261217_150010.oga", 320_000, at, startEstimated = true, importTime = true)
         show {
-            PendingImportCard(PendingImport("u", info), null, false, {}, { _, _ -> }, {}) {}
-            PendingImportCard(PendingImport("v", info.copy(displayName = "展开选时间.oga")), null, true, {}, { t, _ -> picked = t }, {}) {}
+            PendingImportCard(PendingImport("u", info), at, false, {}, { _, _ -> }, {}) {}
+            PendingImportCard(PendingImport("v", info.copy(displayName = "改过时间.oga")), at - 3_600_000, false, {}, { _, _ -> }, {}) {}
         }
-        shoot("unknown")
-        compose.onAllNodesWithText("时间未知").assertCountEquals(2)
+        shoot("importTime")
+        compose.onAllNodesWithText("读不到原始时间，按导入时间算").assertCountEquals(1)
         compose.onAllNodesWithText(warning).assertCountEquals(0)
-        assertNull(picked)
-        compose.onNodeWithText("用这个时间").performClick()
-        assertNotNull(picked)
     }
 
     @Test fun recordTimeAndSourceLabel() {
@@ -80,7 +76,7 @@ class Import324Shots {
             SegmentCard(seg(2, 90_000, null), Modifier, false, {})
         }
         shoot("record")
-        compose.onNodeWithText("文件里没有录制时间，这是按保存时间估的").assertExists()
+        compose.onNodeWithText("文件里读不到录制时间，这是估算的").assertExists()
         compose.onNodeWithText("处理完再改时间").assertExists()
         compose.onNodeWithText("导入 · 微信语音通话").performClick()
         assertEquals(7L, PlayerNav.openImport)

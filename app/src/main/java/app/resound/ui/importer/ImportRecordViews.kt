@@ -231,7 +231,7 @@ internal fun StartTimeRow(r: ImportRecord) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("录于 ${startLabel(r.startAt)}", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.text)
-                if (r.startEstimated) Text("文件里没有录制时间，这是按保存时间估的", style = RsType.caption, color = c.warning)
+                if (r.startEstimated) Text("文件里读不到录制时间，这是估算的", style = RsType.caption, color = c.warning)
             }
             Text(when { saving -> "正在保存…"; editing -> "收起"; else -> "修改" }, style = RsType.subhead.copy(fontWeight = FontWeight.Medium),
                 color = if (busy || saving) c.textTertiary else c.accent,

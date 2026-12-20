@@ -92,7 +92,7 @@ fun CreditsPage(
     var estimate by remember { mutableStateOf<UsageEstimate?>(null) }
     var processors by remember { mutableStateOf<Processors?>(null) }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
-    // 涛声工具箱（小程序）入口只在服务端为这台设备开启时出现
+    // 钱包信息带 miniProgramStore 时才显示涛声工具箱（小程序）入口
     val toolbox = wallet?.miniProgramStore == true
     val removed by service.removed.collectAsStateWithLifecycle()
     val toolboxOwner by rememberToolboxOwner(service, if (toolbox) wallet?.supportId else null)

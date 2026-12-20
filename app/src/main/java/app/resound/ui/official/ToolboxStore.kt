@@ -39,7 +39,7 @@ import app.resound.ui.verify.springClick
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** 涛声工具箱（微信小程序）：绑定后点数两边通用，在小程序里购买，换手机用微信找回。只在服务端开启该功能的设备上出现。 */
+/** 涛声工具箱（微信小程序）：绑定后点数两边通用，在小程序里购买，换手机用微信找回。钱包信息带 miniProgramStore 时才出现。 */
 internal const val TOOLBOX = "涛声工具箱"
 
 /** 这台手机所在钱包绑定的微信（脱敏）；没绑或查不到为 null。 */

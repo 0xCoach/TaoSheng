@@ -62,6 +62,7 @@ import app.resound.ui.theme.RsType
 import app.resound.ui.verify.RsCard
 
 const val HOMEPAGE_URL = "https://github.com/0xCoach/TaoSheng"
+const val WEBSITE_URL = "https://taosheng.app"
 
 /** README 的摘要；内容写在 App 里，没网也能看 */
 private val HIGHLIGHTS = listOf(
@@ -80,9 +81,6 @@ private val HIGHLIGHTS = listOf(
 fun AboutPage(version: String?, bottom: Dp) {
     val c = Rs.colors
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("ui", Context.MODE_PRIVATE) }
-    var devUnlocked by remember { mutableStateOf(prefs.getBoolean(DEV_UNLOCKED, false)) }
-    var taps by remember { mutableIntStateOf(0) }
     Column(
         Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottom + 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -99,21 +97,10 @@ fun AboutPage(version: String?, bottom: Dp) {
             Text("替你听，替你记，替你想。", style = RsType.subhead, color = c.textSecondary)
             if (version != null) {
                 Spacer(Modifier.height(4.dp))
-                // 连点 7 下打开开发者选项（预览版开关）；普通用户看不到
-                Text("版本 ${displayVersion(version)}", style = RsType.caption, color = c.textTertiary,
-                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(interactionSource = null, indication = null) {
-                        if (devUnlocked) return@clickable
-                        taps++
-                        when {
-                            taps >= 7 -> { devUnlocked = true; prefs.edit().putBoolean(DEV_UNLOCKED, true).apply()
-                                Toast.makeText(context, "已打开开发者选项", Toast.LENGTH_SHORT).show() }
-                            taps >= 4 -> Toast.makeText(context, "再点 ${7 - taps} 下打开开发者选项", Toast.LENGTH_SHORT).show()
-                        }
-                    }.padding(horizontal = 6.dp, vertical = 2.dp))
+                Text("版本 ${displayVersion(version)}", style = RsType.caption, color = c.textTertiary)
             }
         }
 
-        if (devUnlocked && AppGraph.isUpdaterReady && AppGraph.channel.selfUpdateEnabled) PreviewCard()
 
         AboutCard("涛声是什么") {
             Text("一部安卓手机就够：全天收音 → 自动转写 → 认出谁在说 → AI 整理成待办、约定和记忆。",
@@ -133,7 +120,7 @@ fun AboutPage(version: String?, bottom: Dp) {
         }
 
         AboutCard("隐私") {
-            Text("不用注册账号；用自己的密钥时，数据直接发给你选的服务商，不经过我们的服务器；使用官方服务时，涛声服务器不保存转发给服务商的录音和原文，只会回报匿名的成功或失败类别，用于改进服务，不含问题、原话或任何内容。具体处理方式见隐私政策。密钥存在系统安全区；原录音默认保留 3 天后自动删除。",
+            Text("不用注册账号；用自己的密钥时，数据直接发给你选的服务商，不经过我们的服务器；使用官方服务时，涛声服务器不保存转发给服务商的录音和原文，只会回报匿名的成功或失败类别，用于改进服务，不含问题、原话或任何内容。具体处理方式见隐私政策。密钥存在系统安全区；原录音默认保留 3 天后自动删除。你主动提交问题反馈时，会发送你写的内容、选择的截图和问题记录，用于排查问题，截图和问题记录 90 天后删除。",
                 style = RsType.body, color = c.text)
             RelatedSetting("改原录音保留几天", SettingsPage.Capture, "audio-retention")
         }
@@ -146,48 +133,19 @@ fun AboutPage(version: String?, bottom: Dp) {
             } else ChangelogCard(version ?: "")
         }
 
-        ProblemFeedbackCard(version ?: BuildConfig.VERSION_NAME)
+        AboutCard("问题反馈") {
+            Text("遇到闪退或功能不对，在 App 里直接留言，可以附截图和问题记录，回复也在 App 里看。", style = RsType.body, color = c.textSecondary)
+            RelatedSetting("遇到问题？", SettingsPage.Feedback, "feedback-new")
+        }
 
         AboutCard("源码公开") {
-            Text("涛声源码公开（FSL-1.1-MIT），每个版本发布两年后自动转为 MIT。代码、更新记录和问题反馈都在项目主页。", style = RsType.body, color = c.textSecondary)
+            Text("涛声源码公开（FSL-1.1-MIT），每个版本发布两年后自动转为 MIT。代码和更新记录都在项目主页。", style = RsType.body, color = c.textSecondary)
             Spacer(Modifier.height(12.dp))
-            HomepageLink()
-        }
-    }
-}
-
-@Composable
-private fun ProblemFeedbackCard(version: String) {
-    val c = Rs.colors
-    val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val id = AppGraph.officialSupportId?.collectAsStateWithLifecycle()?.value
-    AboutCard("问题反馈") {
-        if (id == null) {
-            Text(NO_OFFICIAL_SUPPORT, style = RsType.body, color = c.textSecondary)
-        } else {
-            Text("支持编号 $id", style = RsType.body, color = c.accent,
-                modifier = Modifier.clickable(onClickLabel = "复制支持编号") {
-                    clipboard.setText(AnnotatedString(id))
-                    Toast.makeText(context, "已复制支持编号", Toast.LENGTH_SHORT).show()
-                }.padding(vertical = 8.dp))
-        }
-        Spacer(Modifier.height(6.dp))
-        Text("一般问题点「联系客服」，闪退或复杂问题再导出问题记录。", style = RsType.body, color = c.textSecondary)
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Pill("联系客服", filled = true) {
-                val digest = digestSupportType(if (AppGraph.isLlmProvidersReady) AppGraph.llmProviders else null)
-                val settings = if (AppGraph.isTranscribeReady) AppGraph.transcribeSettings as? AndroidTranscribeSettings else null
-                val source = settings?.source?.value
-                val device = if (Build.MODEL.startsWith(Build.MANUFACTURER, ignoreCase = true)) Build.MODEL
-                    else "${Build.MANUFACTURER} ${Build.MODEL}"
-                val text = supportContactText(id, version, device, Build.VERSION.RELEASE, digest,
-                    transcribeSupportType(source), LlmDiagnostics(context).supportProblems())
-                clipboard.setText(AnnotatedString(text))
-                Toast.makeText(context, "已复制，发给客服就行", Toast.LENGTH_SHORT).show()
-            }
-            Pill("去高级诊断", filled = false) { app.resound.ui.ShellNav.openSettings(SettingsPage.Advanced) }
+            HomepageLink("项目主页", HOMEPAGE_URL)
+            Spacer(Modifier.height(8.dp))
+            HomepageLink("官网", WEBSITE_URL)
+            Spacer(Modifier.height(4.dp))
+            Text("长按可复制链接", style = RsType.caption, color = c.textTertiary)
         }
     }
 }
@@ -205,39 +163,37 @@ private fun AboutCard(title: String, content: @Composable () -> Unit) {
 /** 点一下用浏览器打开；长按复制（国内打不开时方便发到电脑上） */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun HomepageLink() {
+private fun HomepageLink(title: String, url: String) {
     val c = Rs.colors
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).combinedClickable(
-            onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(HOMEPAGE_URL))) } },
+            onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } },
             onLongClick = {
-                clipboard.setText(AnnotatedString(HOMEPAGE_URL))
+                clipboard.setText(AnnotatedString(url))
                 Toast.makeText(context, "已复制链接", Toast.LENGTH_SHORT).show()
             },
         ).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text("项目主页", style = RsType.body, color = c.text)
-            Text(HOMEPAGE_URL.removePrefix("https://"), style = RsType.subhead, color = c.accent)
+            Text(title, style = RsType.body, color = c.text)
+            Text(url.removePrefix("https://"), style = RsType.subhead, color = c.accent)
         }
         Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary, textAlign = TextAlign.End)
     }
-    Spacer(Modifier.height(4.dp))
-    Text("长按可复制链接", style = RsType.caption, color = c.textTertiary)
 }
 
-private const val DEV_UNLOCKED = "devOptionsUnlocked"
+internal const val DEV_UNLOCKED = "devOptionsUnlocked"
 
 /** “0.2.12-preview.1” 显示成“0.2.12 预览版 1”；正式版原样 */
 fun displayVersion(version: String): String =
     Regex("""^(.+)-preview\.(\d+)$""").matchEntire(version)?.let { "${it.groupValues[1]} 预览版 ${it.groupValues[2]}" } ?: version
 
-/** 开发者选项：接收预览版 */
+/** 开发者选项：接收预览版（在版本更新页连点版本号打开） */
 @Composable
-private fun PreviewCard() {
+internal fun PreviewCard() {
     val c = Rs.colors
     val updater = AppGraph.updater
     val on by updater.previewChannel.collectAsStateWithLifecycle()
@@ -284,7 +240,7 @@ internal fun ExportProblemPill(label: String = "导出问题记录", onDone: () 
     }
 }
 
-/** 今天页顶部：上次闪退了，提示一次导出问题记录 */
+/** 今天页顶部：上次闪退了，提示一次去反馈（问题记录自动附上） */
 @Composable
 fun CrashNotice(topGap: Dp = 0.dp) {
     if (!AppGraph.isProblemReportsReady) return
@@ -295,10 +251,17 @@ fun CrashNotice(topGap: Dp = 0.dp) {
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
         Text("涛声上次意外退出了", style = RsType.body, color = c.text)
         Spacer(Modifier.height(2.dp))
-        Text("导出问题记录发给开发，方便查原因。", style = RsType.caption, color = c.textSecondary)
+        Text("反馈给开发者，问题记录会自动附上，方便查原因。", style = RsType.caption, color = c.textSecondary)
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            ExportProblemPill()
+            if (AppGraph.feedback != null) Pill("反馈这个问题", filled = true) {
+                AppGraph.problemReports.dismissCrashNotice()
+                FeedbackNav.open("crash")
+            } else ExportProblemPill()
+            if (AppGraph.feedback != null) Text("导出记录", style = RsType.subhead, color = c.textSecondary,
+                modifier = Modifier.clip(RoundedCornerShape(50)).clickable {
+                    app.resound.ui.ShellNav.openSettings(SettingsPage.Advanced)
+                }.padding(horizontal = 10.dp, vertical = 8.dp))
             Text("知道了", style = RsType.subhead, color = c.textSecondary,
                 modifier = Modifier.clip(RoundedCornerShape(50)).clickable { AppGraph.problemReports.dismissCrashNotice() }
                     .padding(horizontal = 12.dp, vertical = 8.dp))

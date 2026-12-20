@@ -380,6 +380,14 @@ private fun ColumnScope.LiveCard(
             if (hasKey) {
                 // 整理出错或暂停时，转写等后台处理中也能重试整理；正常处理中仍显示进度。
                 val retry = err != null && !digest.running
+                // 整理出错（不是额度或密钥这类自己能处理的）时，旁边给个“反馈”，错误编号若有一并带上
+                if (retry && !quotaOrAuth && AppGraph.feedback != null) {
+                    if (!stacked) Spacer(Modifier.width(6.dp))
+                    Text("反馈", style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = ink.soft, maxLines = 1,
+                        modifier = Modifier.clip(CircleShape).springClick {
+                            app.resound.ui.settings.FeedbackNav.open("digest", Regex("E-[0-9A-Z]{8}|L-[0-9A-HJKMNP-TV-Z]{6}").find(err.orEmpty())?.value)
+                        }.padding(horizontal = 6.dp, vertical = 5.dp))
+                }
                 if (!stacked) Spacer(Modifier.width(8.dp))
                 Row(
                     Modifier.clip(CircleShape).background(ink.primary).springClick {

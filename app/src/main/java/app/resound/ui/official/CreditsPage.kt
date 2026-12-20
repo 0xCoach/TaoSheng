@@ -641,7 +641,7 @@ internal fun IdentityCard(issue: OfficialError, hasCode: Boolean, onRetry: () ->
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
         Text(if (lost) "这台手机的额度凭证失效了" else "暂时读不到这台手机的额度凭证", style = RsType.headline, color = c.text)
         Text(if (lost && hasCode) "额度还在服务器上，这台手机记着恢复码，可以直接转回来。这期间录音和本机转写不受影响。"
-            else if (lost) "额度还在服务器上，用恢复码就能转回来。没有恢复码但充过值，请联系客服核实。这期间录音和本机转写不受影响。"
+            else if (lost) "额度还在服务器上，用恢复码就能转回来。没有恢复码但充过值，请到“问题反馈”留言核实。这期间录音和本机转写不受影响。"
             else "额度没有丢。请先重启手机再试。如果一直这样，先重新开通，再用恢复码把额度转回来。",
             style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp))
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -656,7 +656,7 @@ private fun StartNewSheet(service: OfficialService, offerRestore: Boolean, onDon
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    RsSheet("重新开通官方服务", "会新建一个空的额度账户，原来的额度不会自动转过来。以后找到恢复码，还可以再转入。充过值又没有恢复码的，建议先联系客服。",
+    RsSheet("重新开通官方服务", "会新建一个空的额度账户，原来的额度不会自动转过来。以后找到恢复码，还可以再转入。充过值又没有恢复码的，建议先到“问题反馈”留言。",
         onDismiss = { if (!busy) onDismiss() }) {
         error?.let { Text(it, style = RsType.subhead, color = Rs.colors.critical) }
         // 凭证只是暂时读不到时，要先重新开通才能转入，不给这个捷径
@@ -692,7 +692,7 @@ internal fun RecoveryCard(wallet: Wallet?, saved: Boolean, onRestore: () -> Unit
             wallet?.hasRecoveryCode == true -> "恢复码没有记在这台手机里，备份里也没有。以前存好的可以继续用；找不到了，或想让备份自动带上，就重新生成一个，旧的会作废。"
             paid -> "你已经充值了，生成一个恢复码存好：换手机、重装时用它把额度转过来。"
             canCreate -> "想在换手机或重装后接着用现在的额度，可以先生成一个恢复码存好。"
-            else -> "以前用过官方服务的，用恢复码把额度转过来。没有恢复码但充过值，请联系客服核实。"
+            else -> "以前用过官方服务的，用恢复码把额度转过来。没有恢复码但充过值，请到“问题反馈”留言核实。"
         },
             style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp))
         Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -981,7 +981,7 @@ internal fun describe(e: Throwable): String = when ((e as? OfficialException)?.e
     OfficialError.InsufficientCredits -> "额度不够了"
     OfficialError.DailyLimit -> "今天的用量到上限了，明天恢复"
     OfficialError.WalletMoved -> "额度已经转到另一台手机上了"
-    OfficialError.IdentityLost -> "这台手机的额度凭证失效了，请到“官方服务”页用恢复码找回，或联系客服"
+    OfficialError.IdentityLost -> "这台手机的额度凭证失效了，请到“官方服务”页用恢复码找回，或到“问题反馈”留言"
     OfficialError.IdentityUnavailable -> "暂时读不到这台手机的额度凭证，请重启手机后再试"
     OfficialError.TrialUnavailable -> "现在领不到体验点。以前领过或充过值的，可以用恢复码把额度转过来"
     OfficialError.WalletFrozen -> "官方服务暂时无法处理这台手机的请求，我们正在核对用量，一般会在 24 小时内恢复。这期间可以先用自己的密钥，点数不受影响。"

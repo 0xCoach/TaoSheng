@@ -71,7 +71,7 @@ private object Tints {
     // 数据：绿
     val backup = Color(0xFF34A853)
     // 通用：灰系
-    val look = Color(0xFF8E8E93); val update = Color(0xFF7A8794); val about = Color(0xFF9A8F86); val advanced = Color(0xFF636366)
+    val look = Color(0xFF8E8E93); val update = Color(0xFF7A8794); val about = Color(0xFF9A8F86); val advanced = Color(0xFF636366); val feedback = Color(0xFF6F8F86)
 }
 
 @Composable
@@ -292,7 +292,17 @@ internal fun SettingsList(
                     Divider()
                     SRow(SettingsGlyph.Up, Tints.update, SettingsPage.Update.title, summary, alert = if (fresh) c.accent else null) { onOpen(SettingsPage.Update) }
                 }
-                Divider()
+            }
+        }
+        // ---------- 帮助与关于 ----------
+        item {
+            GroupSection("帮助与关于") {
+                val unread = AppGraph.feedback?.state?.collectAsStateWithLifecycle()?.value?.unread == true
+                if (AppGraph.feedback != null) {
+                    SRow(SettingsGlyph.Chat, Tints.feedback, SettingsPage.Feedback.title, if (unread) "有新回复" else "",
+                        alert = if (unread) c.accent else null) { onOpen(SettingsPage.Feedback) }
+                    Divider()
+                }
                 SRow(SettingsGlyph.Tool, Tints.advanced, SettingsPage.Advanced.title, "运行记录 · 问题记录") { onOpen(SettingsPage.Advanced) }
                 Divider()
                 SRow(SettingsGlyph.Info, Tints.about, SettingsPage.About.title, "") { onOpen(SettingsPage.About) }

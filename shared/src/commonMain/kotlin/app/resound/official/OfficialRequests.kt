@@ -11,6 +11,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.*
@@ -51,7 +53,8 @@ class OfficialHttpTransport(
 ) : OfficialTransport {
     override suspend fun send(url: String, headers: List<Pair<String, String>>, body: ByteArray?) =
         client().consume(url, headers, body) {
-            OfficialResponse(it.status.value, it.limitedText(1024 * 1024, "官方响应过大"), it.headers[REF_HEADER])
+            val limit = if (url.endsWith("/v1/bind/start") || url.endsWith("/v1/store/code")) 1536 * 1024 else 1024 * 1024
+            OfficialResponse(it.status.value, it.limitedText(limit, "官方响应过大"), it.headers[REF_HEADER])
         }
 
     override suspend fun <T> consume(url: String, headers: List<Pair<String, String>>, body: ByteArray?,
@@ -68,6 +71,7 @@ class OfficialRequests(
     /** 界面语言（BCP 47），服务端据此下发对应语言的商品名与文案；不参与签名 */
     private val language: () -> String? = { null },
     private val onFailure: (OfficialOperation, Exception, String?) -> Unit = { _, _, _ -> },
+    internal val bindingStore: OfficialBindingStore? = null,
 ) {
     /** 本机是否已注册过（只读本地，不发请求） */
     val registered: Boolean get() = identity.registered
@@ -81,6 +85,29 @@ class OfficialRequests(
     /** 最近一次取本机身份的结果：[OfficialError.IdentityLost]、[OfficialError.IdentityUnavailable] 或 null（正常） */
     val identityIssue = issue.asStateFlow()
     private val offset = MutableStateFlow(0L)
+    private val removalLock = Mutex()
+    private class Removal(val deviceId: String?)
+    private val removal = MutableStateFlow(Removal(bindingStore?.removedDevice()))
+    internal val removedDevice get() = removal.value.deviceId
+    private val removedState = MutableStateFlow(removedDevice != null)
+    internal val removed = removedState.asStateFlow()
+
+    private suspend fun markRemoved(expected: Removal, id: String) = removalLock.withLock {
+        if (removal.value === expected && expected.deviceId != id) {
+            bindingStore?.saveRemovedDevice(id)
+            removal.value = Removal(id)
+            removedState.value = true
+        }
+    }
+
+    internal suspend fun clearRemoved() = removalLock.withLock {
+        if (removedDevice != null) {
+            bindingStore?.saveRemovedDevice(null)
+        }
+        // 已切换钱包时，丢弃此前在途请求上的移除结果。
+        removal.value = Removal(null)
+        removedState.value = false
+    }
 
     internal suspend fun <T> observe(operation: OfficialOperation, call: suspend (OfficialResponseTrace) -> T): T {
         val trace = OfficialResponseTrace()
@@ -113,12 +140,14 @@ class OfficialRequests(
     }
 
     // 等待者共享失败和成功。发起者被取消时，仍在运行的请求从磁盘记录接续。
-    internal suspend fun device(api: String, trace: OfficialResponseTrace, onArchived: (() -> Unit)? = null): OfficialDevice {
+    internal suspend fun device(api: String, trace: OfficialResponseTrace, onArchived: (() -> Unit)? = null,
+                                replacedDeviceId: String? = null): OfficialDevice {
         val mine = Flight(onArchived != null)
         while (!registration.compareAndSet(null, mine)) {
             val active = registration.value ?: continue
             try {
-                return active.result.await()
+                val device = active.result.await()
+                if (device.id != replacedDeviceId) return device
             } catch (e: CancellationException) {
                 currentCoroutineContext().ensureActive()
             } catch (e: OfficialException) {
@@ -127,7 +156,7 @@ class OfficialRequests(
         }
         val registrar = OfficialRegistrar({ path, body ->
             exchange("$api/v1/$path", emptyList(), body.toString().encodeToByteArray(), trace)
-        }, trace, onArchived ?: {})
+        }, trace, onArchived ?: {}, replacedDeviceId)
         val result = runCatching { identity.resolve(registrar, mine.startNew) }
         // 断网等其他失败说明不了密钥好坏，保留原来的判断。
         val error = (result.exceptionOrNull() as? OfficialException)?.error
@@ -268,6 +297,7 @@ class OfficialRequests(
     private suspend fun <T> signed(api: String, path: String, body: ByteArray?, extra: List<Pair<String, String>>,
                                    trace: OfficialResponseTrace,
                                    send: suspend (String, List<Pair<String, String>>) -> T): T {
+        val before = removal.value
         val device = device(api, trace)
         val rawPath = api.substringAfter("://").substringAfter('/', "").let { if (it.isEmpty()) path else "/$it$path" }
         suspend fun attempt(): T {
@@ -285,6 +315,7 @@ class OfficialRequests(
                 "X-TS-Nonce" to nonce, "X-TS-Signature" to signature)
             return try { send(device.id, headers) } catch (e: OfficialException) {
                 if (e.error == OfficialError.WalletMoved) recovery?.moved(device.id)
+                if (e.error == OfficialError.DeviceRemoved) markRemoved(before, device.id)
                 throw e
             }
         }

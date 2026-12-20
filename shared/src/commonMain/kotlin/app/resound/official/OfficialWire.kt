@@ -72,7 +72,7 @@ internal fun parseCommunity(o: JsonObject?): Community? {
 /** 服务端图片资源路径：/v1/assets/ 加 32 位十六进制 */
 internal val ASSET_PATH = Regex("/v1/assets/[0-9a-f]{32}")
 
-internal fun parseWallet(o: JsonObject, previous: Wallet? = null): Wallet {
+internal fun parseWallet(o: JsonObject, previous: Wallet? = null, previousFeatures: Set<String> = previous?.features.orEmpty()): Wallet {
     val w = o["wallet"]?.jsonObject ?: o
     val entitlements = "trialTokensRemaining" in w
     val membership = parseMembership(w)
@@ -85,6 +85,9 @@ internal fun parseWallet(o: JsonObject, previous: Wallet? = null): Wallet {
         w["hasRecoveryCode"]?.jsonPrimitive?.boolean ?: previous?.hasRecoveryCode ?: false,
         membership,
         validSupportId((w["supportId"] as? JsonPrimitive)?.contentOrNull) ?: previous?.supportId,
+        (w["features"] as? JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
+        }?.toSet() ?: previousFeatures,
     )
 }
 

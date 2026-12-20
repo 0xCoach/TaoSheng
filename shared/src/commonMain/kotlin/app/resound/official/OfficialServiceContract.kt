@@ -49,8 +49,10 @@ data class Wallet(
     /** 会员状态；没有会员时为 null */
     val membership: Membership? = null,
     val supportId: String? = null,
+    val features: Set<String> = emptySet(),
 ) {
     val totalMillicredits: Long get() = trialMillicredits + paidMillicredits + (subscriptionMillicredits ?: 0)
+    val miniProgramStore: Boolean get() = "miniProgramStore" in features
 }
 
 /** 会员（Plus / Pro）。每期 30 天，期初发满 [periodTotalMillicredits]，期末清零。 */
@@ -287,6 +289,13 @@ enum class OfficialError(val wire: String, val needsUser: Boolean, val retryable
     /** 多次用量异常后暂停 24 小时，到期自动恢复，点数不受影响（与 iOS 同名，HTTP 403）。对用户不说“冻结” */
     WalletFrozen("WALLET_FROZEN", false, true),
     WalletMoved("WALLET_MOVED", true, false),
+    DeviceRemoved("DEVICE_REMOVED", true, false),
+    NotFound("NOT_FOUND", false, false),
+    BindExpired("BIND_EXPIRED", false, false),
+    BindCancelled("BIND_CANCELLED", false, false),
+    WechatCodeFailed("WX_CODE_FAILED", false, true),
+    WechatCodeTimeout("WX_CODE_TIMEOUT", false, true),
+    WechatRateLimit("WX_RATE_LIMIT", false, true),
     ProcessorsChanged("PROCESSORS_CHANGED", true, false),
     FeatureDisabled("FEATURE_DISABLED", false, true),
     ServiceBusy("MONTHLY_BUDGET_EXCEEDED", false, true),
@@ -368,8 +377,17 @@ interface OfficialService {
     /** 用户选择不转回，忘掉找到的码。 */
     suspend fun dismissFoundRecovery()
 
-    /** 仅在用户确认后调用。旧密钥仍缺失或不可用才归档重开，已恢复或已重开则复用。 */
+    /** 仅在用户确认后调用。设备已被移除或密钥不可用时归档重开，已恢复或已重开则复用。 */
     suspend fun startNewIdentity()
+    val removed: StateFlow<Boolean>
+    val binding: StateFlow<BindingState>
+    suspend fun bindStart(deviceName: String): BindStart
+    suspend fun bindStatus(bindId: String? = null): BindStatus
+    suspend fun storeCode(): MiniProgramCode
+    /** 回到前台时查询一次本机保存的绑定。 */
+    suspend fun resumeBinding()
+    /** 由页面的协程调用，页面离开时取消。 */
+    suspend fun pollBinding()
     suspend fun refreshCatalog(): Catalog
     suspend fun refreshWallet(): Wallet
     suspend fun processors(): Processors

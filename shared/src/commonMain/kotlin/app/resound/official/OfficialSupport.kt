@@ -11,7 +11,7 @@ fun validSupportId(value: String?): String? = value?.takeIf(supportIdPattern::ma
 fun validOfficialRef(value: String?): String? = value?.takeIf(refPattern::matches)
 
 enum class OfficialOperation {
-    Digest, Ask, Asr, Review, Skill, Draft, Topic, Todo, Things, Wallet, Trial, Redeem, Recovery, Order, Catalog, Processors, Asset, Other;
+    Digest, Ask, Asr, Review, Skill, Draft, Topic, Todo, Things, Wallet, Trial, Redeem, Recovery, Order, Catalog, Processors, Asset, Binding, Store, Other;
 
     internal companion object {
         fun forPath(path: String): OfficialOperation = when (path.substringBefore('?').substringBefore('/')) {
@@ -22,6 +22,8 @@ enum class OfficialOperation {
             "orders" -> Order
             "catalog" -> Catalog
             "processors" -> Processors
+            "bind" -> Binding
+            "store" -> Store
             else -> Other
         }
     }

@@ -81,7 +81,8 @@ internal fun ResoundApp.installOfficialModule() {
         identity, System::currentTimeMillis, { settings.consentedProcessorsRevision.value },
         audioTransport = OfficialAudioHttpTransport { androidNetwork(audioHttp) },
         language = { java.util.Locale.getDefault().toLanguageTag() },
-        onFailure = { operation, error, ref -> diagnostics.problem(SupportFeature.official(operation), error, ref) })
+        onFailure = { operation, error, ref -> diagnostics.problem(SupportFeature.official(operation), error, ref) },
+        bindingStore = settings)
     val service = OfficialClient(discovery, requests, Dispatchers.IO, BuildConfig.VERSION_CODE,
         runNames = AndroidRunNames(getSharedPreferences("official-run-names", Context.MODE_PRIVATE))) {
         val end = System.currentTimeMillis()

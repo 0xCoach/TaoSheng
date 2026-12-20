@@ -21,6 +21,8 @@ class OfficialRegistrar internal constructor(
     private val post: suspend (String, JsonObject) -> OfficialResponse,
     private val trace: OfficialResponseTrace,
     val onArchived: () -> Unit,
+    /** 仅当本机仍持有已被服务端移除的设备身份时，确认后归档。 */
+    val replacedDeviceId: String? = null,
 ) {
     private fun JsonObject.stringField(name: String): String =
         (get(name) as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.content

@@ -124,10 +124,11 @@ class OfficialClient(
         Unit
     }
 
-    override suspend fun bindStart(deviceName: String): BindStart = operation {
+    override suspend fun bindStart(deviceName: String, forPurchase: Boolean): BindStart = operation {
         recoveryLock.withLock {
             try {
-                val start = call("bind/start", fields("deviceName" to deviceName)) { json, _ -> json.jsonObject.bindStart() }
+                val body = if (forPurchase) fields("deviceName" to deviceName, "intent" to "buy") else fields("deviceName" to deviceName)
+                val start = call("bind/start", body) { json, _ -> json.jsonObject.bindStart() }
                 saveBinding(PendingBinding(start.bindId, start.expiresAt))
                 bindingState.value = BindingState.Waiting(start.bindId, start.checkCode, start.expiresAt, start.image)
                 start

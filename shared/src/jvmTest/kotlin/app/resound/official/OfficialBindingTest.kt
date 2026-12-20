@@ -76,13 +76,14 @@ class OfficialBindingTest {
         val store = Store()
         var polls = 0
         var walletReads = 0
+        val starts = mutableListOf<String>()
         val client = service(store) { path, headers, body ->
             assertEquals("${if (body == null) "GET" else "POST"} $path", headers.toMap().getValue("X-TS-Signature"))
             OfficialResponse(200, when (path) {
                 "/v1/wallet" -> if (++walletReads == 1) wallet else
                     wallet.replace("TS-AAAA-BBBB", "TS-CCCC-DDDD").replace("revision\":1", "revision\":2")
                 "/v1/bind/start" -> {
-                    assertEquals("""{"deviceName":"Test Phone"}""", body?.decodeToString())
+                    starts += body?.decodeToString().orEmpty()
                     ticket
                 }
                 "/v1/bind/status?bindId=ticket%2B1" -> if (++polls == 1) """{"status":"pending"}""" else
@@ -96,7 +97,9 @@ class OfficialBindingTest {
         }
         client.refreshWallet()
         assertArrayEquals(byteArrayOf(1, 2, 3), client.storeCode().bytes)
+        client.bindStart("Test Phone", forPurchase = true)
         client.bindStart("Test Phone")
+        assertEquals(listOf("""{"deviceName":"Test Phone","intent":"buy"}""", """{"deviceName":"Test Phone"}"""), starts)
         val waiting = client.binding.value as BindingState.Waiting
         assertEquals("0123", waiting.checkCode)
         assertEquals(bindId, store.pendingBinding()?.bindId)
@@ -179,4 +182,10 @@ class OfficialBindingTest {
     }
 
     private fun Result<*>.officialError() = (exceptionOrNull() as? OfficialException)?.error
+
+    @Test fun readsGiftOnlyWhenServerOffersIt() {
+        fun gift(json: String) = kotlinx.serialization.json.Json.parseToJsonElement(json).let { it as kotlinx.serialization.json.JsonObject }.bindStatus().giftCredits
+        assertEquals(100, gift("""{"status":"cancelled","giftCredits":100}"""))
+        assertEquals(null, gift("""{"status":"cancelled"}"""))
+    }
 }

@@ -37,6 +37,11 @@ import java.io.File
 class FeedbackShots {
     @get:Rule val compose = createAndroidComposeRule<androidx.activity.ComponentActivity>()
 
+    @org.junit.Before fun supportId() {
+        app.resound.AppGraph.officialSettings = app.resound.official.AndroidOfficialSettings(
+            androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>().getSharedPreferences("shots", 0)).also { it.rememberSupportId("TS-ABCD-2345") }
+    }
+
     private val now = System.currentTimeMillis()
     private fun state() = """{"serverTime":$now,"checkedAt":0,"pending":{},"tickets":[
       {"id":"FB-7KQ2MZ4P","status":"open","createdAt":${now - 7_200_000},"updatedAt":${now - 600_000},"readCount":0,"messages":[

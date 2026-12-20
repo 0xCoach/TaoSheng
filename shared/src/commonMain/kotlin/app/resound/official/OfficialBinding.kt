@@ -17,6 +17,8 @@ data class BindStatus(
     val maskedOpenid: String?,
     val deviceCount: Int?,
     val grantedCredits: Int?,
+    /** 没绑定时，这台手机首次绑定能领的点数；不送时为 null */
+    val giftCredits: Int? = null,
 )
 
 sealed interface BindingState {
@@ -59,6 +61,7 @@ internal fun JsonObject.bindStatus() = BindStatus(
     get("maskedOpenid")?.jsonPrimitive?.contentOrNull,
     get("deviceCount")?.jsonPrimitive?.intOrNull,
     get("grantedCredits")?.jsonPrimitive?.intOrNull,
+    get("giftCredits")?.jsonPrimitive?.intOrNull,
 )
 
 fun OfficialError.bindingMessage(): String = when (this) {

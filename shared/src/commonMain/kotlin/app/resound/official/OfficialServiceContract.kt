@@ -381,7 +381,8 @@ interface OfficialService {
     suspend fun startNewIdentity()
     val removed: StateFlow<Boolean>
     val binding: StateFlow<BindingState>
-    suspend fun bindStart(deviceName: String): BindStart
+    /** [forPurchase]：为了购买才来绑定，小程序确认后直接进购买页。旧服务端忽略它。 */
+    suspend fun bindStart(deviceName: String, forPurchase: Boolean = false): BindStart
     suspend fun bindStatus(bindId: String? = null): BindStatus
     suspend fun storeCode(): MiniProgramCode
     /** 回到前台时查询一次本机保存的绑定。 */

@@ -7,6 +7,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -21,6 +22,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.resound.AppGraph
 import app.resound.official.BindingState
 import app.resound.official.MiniProgramCode
 import app.resound.official.OfficialException
@@ -42,33 +44,43 @@ import kotlinx.coroutines.launch
 /** 涛声工具箱（微信小程序）：绑定后点数两边通用，在小程序里购买，换手机用微信找回。钱包信息带 miniProgramStore 时才出现。 */
 internal const val TOOLBOX = "涛声工具箱"
 
-/** 这台手机所在钱包绑定的微信（脱敏）；没绑或查不到为 null。 */
+/** 这台手机的绑定情况；还没查到为 null，此时不显示绑定入口，避免闪一下。 */
 @Composable
-internal fun rememberToolboxOwner(service: OfficialService, key: Any?): State<String?> {
-    val owner = remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(key) { runCatching { service.bindStatus(null) }.onSuccess { owner.value = it.maskedOpenid } }
-    return owner
+internal fun rememberToolboxBinding(service: OfficialService, key: Any?): State<app.resound.official.BindStatus?> {
+    val binding = remember { mutableStateOf<app.resound.official.BindStatus?>(null) }
+    LaunchedEffect(key) { runCatching { service.bindStatus(null) }.onSuccess { binding.value = it } }
+    return binding
 }
 
+/** 余额下面的绑定入口，只给没绑定的人看。点数由服务端给，不送时只说明用处。 */
 @Composable
-internal fun ToolboxCard(owner: String?, onBind: () -> Unit) {
+internal fun BindRow(gift: Int?, onBind: () -> Unit) {
+    val c = Rs.colors
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(if (gift != null) "首次绑定微信，送 $gift 点" else "绑定微信", style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.text)
+            Text("在小程序里购买，换手机也能找回", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 2.dp))
+        }
+        Text("绑定", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.onAccent,
+            modifier = Modifier.padding(start = 12.dp).clip(RoundedCornerShape(50)).background(c.accent).springClick(onBind)
+                .padding(horizontal = 16.dp, vertical = 7.dp))
+    }
+}
+
+/** 已绑定时的状态说明；没绑定的入口在余额下面。 */
+@Composable
+internal fun ToolboxCard() {
     val c = Rs.colors
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(TOOLBOX, style = RsType.headline, color = c.text)
-                Spacer(Modifier.height(2.dp))
-                Text(if (owner != null) "已绑定微信 $owner" else "未绑定", style = RsType.caption,
-                    color = if (owner != null) c.good else c.textTertiary)
-            }
-            if (owner == null) Text("绑定", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.onAccent,
-                modifier = Modifier.clip(RoundedCornerShape(50)).background(c.accent).springClick(onBind)
-                    .padding(horizontal = 16.dp, vertical = 7.dp))
+            Text(TOOLBOX, style = RsType.headline, color = c.text, modifier = Modifier.weight(1f))
+            Text("已绑定微信", style = RsType.caption, color = c.good)
         }
-        Spacer(Modifier.height(10.dp))
-        Text(if (owner != null) "点数在涛声和${TOOLBOX}里通用。设备在小程序「我的 → 已绑定设备」里管理，换手机时用微信确认就能回到这个钱包。"
-            else "绑定微信后，点数在涛声和${TOOLBOX}里通用，可以在小程序里购买；换手机时用微信确认就能找回。首次绑定送点数。",
-            style = RsType.caption, color = c.textSecondary)
+        // 微信不提供微信号和昵称，用两边相同的支持编号让用户认出绑的是哪个微信
+        AppGraph.officialSupportId?.collectAsStateWithLifecycle()?.value?.let {
+            Text("支持编号 $it，小程序里也是这个。", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 8.dp))
+        }
+        Text("点数两边通用，可在小程序「我的」里管理设备。", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp))
     }
 }
 
@@ -90,13 +102,16 @@ internal fun RemovedCard(onRebind: () -> Unit, onStartNew: () -> Unit) {
 }
 
 /**
- * 绑定或购买面板。[buy] 为 true 时：已绑定直接给购买页小程序码；没绑定先绑定，绑好再给购买码。
+ * 绑定或购买面板。[buy] 为 true 时：已绑定直接给购买页小程序码；没绑定只扫一次码，在小程序里绑好就接着购买。
  * 回到 App 时刷新余额，买完的点数自动显示。
  */
 @Composable
 internal fun ToolboxSheet(service: OfficialService, buy: Boolean, onDismiss: () -> Unit) {
     val c = Rs.colors
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // 绑定时会切到微信，涛声可能被系统回收，所以要能恢复
+    val numberBefore by rememberSaveable { mutableStateOf(AppGraph.officialSupportId?.value) }
     val binding by service.binding.collectAsStateWithLifecycle()
     var storeCode by remember { mutableStateOf<MiniProgramCode?>(null) }
     var loading by remember { mutableStateOf(true) }
@@ -107,7 +122,7 @@ internal fun ToolboxSheet(service: OfficialService, buy: Boolean, onDismiss: () 
     fun fail(e: Throwable) { error = (e as? OfficialException)?.error?.bindingMessage() ?: "暂时失败，请稍后再试" }
     suspend fun startBind() {
         error = null; loading = true
-        runCatching { service.bindStart(miniProgramDeviceName()) }.onFailure(::fail)
+        runCatching { service.bindStart(miniProgramDeviceName(), forPurchase = buy) }.onFailure(::fail)
         loading = false
     }
     suspend fun loadStore() {
@@ -129,12 +144,13 @@ internal fun ToolboxSheet(service: OfficialService, buy: Boolean, onDismiss: () 
         if (b is BindingState.Bound && justBound == null && storeCode == null) { justBound = b; loading = false }
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        scope.launch { if (storeCode != null) runCatching { service.refreshWallet() } else service.resumeBinding() }
+        scope.launch { if (storeCode != null || justBound != null) runCatching { service.refreshWallet() } else service.resumeBinding() }
     }
 
     val title = when {
         storeCode != null -> "去${TOOLBOX}购买"
         justBound != null -> "绑定成功"
+        buy -> "绑定微信并购买"
         else -> "绑定${TOOLBOX}"
     }
     RsSheet(title, null, onDismiss = onDismiss) {
@@ -149,18 +165,23 @@ internal fun ToolboxSheet(service: OfficialService, buy: Boolean, onDismiss: () 
                 SaveAndOpen(code)
             }
             bound != null -> {
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("已绑定微信" + (bound.maskedOpenid?.let { " $it" } ?: ""), style = RsType.headline, color = c.text)
-                    bound.grantedCredits?.takeIf { it > 0 }?.let {
-                        Spacer(Modifier.height(6.dp))
-                        Text("送你 $it 点，已到账", style = RsType.subhead, color = c.good)
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text("点数在涛声和${TOOLBOX}里通用。", style = RsType.caption, color = c.textSecondary)
+                val number = AppGraph.officialSupportId?.collectAsStateWithLifecycle()?.value
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    bound.grantedCredits?.takeIf { it > 0 }?.let { Text("送你 $it 点，已到账", style = RsType.headline, color = c.good) }
+                    Text(if (buy) "购买页已在小程序里打开，回微信接着选就行。买完回到涛声，余额会自动刷新。"
+                        else "点数在涛声和${TOOLBOX}里通用。", style = RsType.subhead, color = c.textSecondary)
+                    // 加入已有账号时编号会变，只在这时说明
+                    if (numberBefore != null && number != null && number != numberBefore)
+                        Text("支持编号已换成 $number，原来的编号仍然有效。", style = RsType.subhead, color = c.textSecondary)
                 }
-                if (buy) ActionButton(if (loading) "正在获取…" else "去购买", ActionKind.Primary, Modifier.fillMaxWidth(), enabled = !loading) {
-                    scope.launch { loadStore() }
+                if (buy) {
+                    ActionButton("回微信继续购买", ActionKind.Primary, Modifier.fillMaxWidth()) {
+                        if (!openWechat(context)) error = "没能打开微信，请手动切回微信"
+                    }
+                    ActionButton("已经买好了", ActionKind.Secondary, Modifier.fillMaxWidth(), onClick = onDismiss)
                 } else ActionButton("好的", ActionKind.Primary, Modifier.fillMaxWidth(), onClick = onDismiss)
+                if (buy) Text(if (loading) "正在获取…" else "小程序已经关了？重新获取购买码", style = RsType.caption, color = c.textTertiary,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).springClick { if (!loading) scope.launch { loadStore() } }.padding(6.dp))
             }
             waiting != null -> {
                 val image = waiting.image
@@ -169,7 +190,7 @@ internal fun ToolboxSheet(service: OfficialService, buy: Boolean, onDismiss: () 
                 waiting.checkCode?.let { CheckCode(it) }
                 Countdown(waiting.expiresAt)
                 Steps(listOf("点下面的按钮，小程序码会存进相册并打开微信", "微信里点右上角＋ → 扫一扫 → 相册，选这张图",
-                    "在小程序里核对数字和上面一致，点“确认绑定”"))
+                    if (buy) "核对数字和上面一致，点“确认绑定”，接着就能选点数购买" else "在小程序里核对数字和上面一致，点“确认绑定”"))
                 Text("也可以用另一台手机的微信直接扫这个码。别人发来的码不要确认。", style = RsType.caption, color = c.textTertiary)
                 if (image != null) SaveAndOpen(image)
                 Text("重新获取", style = RsType.subhead, color = c.textSecondary,

@@ -191,6 +191,15 @@ internal class FeedbackRepository(
         if (ticketId.orEmpty() in old.pending) save(old.copy(pending = old.pending - ticketId.orEmpty()))
     }
 
+    /** 服务端删完才删本机；没成功就原样保留，可以再试。 */
+    suspend fun delete(id: String) = serialized {
+        call("/v1/feedback/$id/delete", "{}")
+        val old = current.value
+        val next = old.copy(tickets = old.tickets.filter { it.id != id }, pending = old.pending - id)
+        save(next)
+        runCatching { schedule(next.needsWork(System.currentTimeMillis())) }
+    }
+
     suspend fun submit(ticketId: String?, draft: FeedbackDraft): String = serialized {
         require(draft.canSubmit)
         val key = ticketId.orEmpty()

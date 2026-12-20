@@ -11,12 +11,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+/** 编辑区正在做的事，界面据此显示对应的文字 */
+internal enum class FeedbackTask { Images, Record, Send, Discard }
+
 internal data class FeedbackInput(
     val draft: FeedbackDraft,
     val attach: Boolean,
-    val busy: Boolean = false,
+    val task: FeedbackTask? = null,
     val hint: String? = null,
 ) {
+    val busy get() = task != null
     val canSubmit get() = !busy && draft.canSubmit
 }
 
@@ -53,21 +57,21 @@ internal class FeedbackEditor(
             replace(draft.copy(screenshots = draft.screenshots.filterIndexed { i, _ -> i != index }))
     }
 
-    private suspend fun <T> perform(failure: String, action: suspend () -> T): T? {
+    private suspend fun <T> perform(task: FeedbackTask, failure: String, action: suspend () -> T): T? {
         if (!lock.tryLock()) return null
-        input.value = input.value.copy(busy = true, hint = null)
+        input.value = input.value.copy(task = task, hint = null)
         return try { action() }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             input.value = input.value.copy(hint = (e as? FeedbackFailure)?.hint ?: failure)
             null
         } finally {
-            input.value = input.value.copy(busy = false)
+            input.value = input.value.copy(task = null)
             lock.unlock()
         }
     }
 
-    suspend fun addImages(resolver: ContentResolver, uris: List<Uri>) = perform("截图读取失败，请重新选择") {
+    suspend fun addImages(resolver: ContentResolver, uris: List<Uri>) = perform(FeedbackTask.Images, "截图读取失败，请重新选择") {
         val draft = input.value.draft
         val images = withContext(Dispatchers.IO) {
             uris.take(3 - draft.screenshots.size).map { feedbackImage(resolver, it) }
@@ -79,11 +83,11 @@ internal class FeedbackEditor(
         input.value = input.value.copy(draft = input.value.draft.copy(diagnostics = it))
     }
 
-    suspend fun preview() = perform("没能生成问题记录，请稍后再试") { snapshot() }
+    suspend fun preview() = perform(FeedbackTask.Record, "没能生成问题记录，请稍后再试") { snapshot() }
 
     suspend fun submit(): String? {
         if (!input.value.canSubmit) return null
-        return perform(SEND_FAILED) {
+        return perform(FeedbackTask.Send, SEND_FAILED) {
             val record = if (input.value.attach) snapshot() else null
             val id = repository.submit(ticketId, input.value.draft.copy(diagnostics = record))
             input.value = FeedbackInput(FeedbackDraft(), ticketId == null,
@@ -92,7 +96,7 @@ internal class FeedbackEditor(
         }
     }
 
-    suspend fun discard() = perform("没能清除草稿，请稍后再试") {
+    suspend fun discard() = perform(FeedbackTask.Discard, "没能清除草稿，请稍后再试") {
         repository.discard(ticketId)
         replace(initial, ticketId == null)
     }

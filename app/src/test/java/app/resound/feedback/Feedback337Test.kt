@@ -102,6 +102,39 @@ class Feedback337Test {
         assertFalse(FeedbackState(listOf(closed)).needsWork(130 + 30 * 86_400_000L))
     }
 
+    @Test fun deleteKeepsTicketUntilServerConfirms() = runBlocking {
+        var online = false
+        val scheduled = mutableListOf<Boolean>()
+        val repository = FeedbackRepository(file, { scheduled += it }, {}) { path, body ->
+            if (path == "/v1/feedback") created else {
+                assertEquals("/v1/feedback/FB-12345678/delete", path)
+                assertEquals("{}", body)
+                if (online) OfficialResponse(200, """{"ok":true}""") else throw java.io.IOException()
+            }
+        }
+        val id = repository.submit(null, FeedbackDraft(text = "测试"))
+        assertTrue(runCatching { repository.delete(id) }.isFailure)
+        assertEquals(1, repository.state.value.tickets.size)
+        online = true
+        repository.delete(id)
+        assertTrue(repository.state.value.tickets.isEmpty())
+        assertFalse(scheduled.last())
+        assertFalse(id in file.readText())
+    }
+
+    @Test fun previewShowsRecordTaskAndOnlySubmitShowsSending() = runBlocking {
+        val seen = mutableListOf<FeedbackTask?>()
+        lateinit var editor: FeedbackEditor
+        val repository = FeedbackRepository(file, {}, {}) { _, _ -> seen += editor.state.value.task; created }
+        editor = FeedbackEditor(repository) { seen += editor.state.value.task; "记录" }
+        editor.text("测试")
+        editor.preview()
+        assertNull(editor.state.value.task)
+        editor.submit()
+        assertEquals(listOf(FeedbackTask.Record, FeedbackTask.Send), seen)
+        assertNull(editor.state.value.task)
+    }
+
     @Test fun previewAndRetryShareSnapshotAndEditsGetNewId() = runBlocking {
         var count = 0
         val bodies = mutableListOf<JSONObject>()

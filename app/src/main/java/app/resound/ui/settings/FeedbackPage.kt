@@ -63,14 +63,18 @@ import app.resound.AppGraph
 import app.resound.feedback.FeedbackEditor
 import app.resound.feedback.FeedbackRepository
 import app.resound.feedback.FeedbackSource
+import app.resound.feedback.FeedbackTask
 import app.resound.feedback.FeedbackTicket
 import app.resound.feedback.SEND_FAILED
 import app.resound.ui.ShellNav
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
+import app.resound.ui.verify.ActionButton
+import app.resound.ui.verify.ActionKind
 import app.resound.ui.verify.Dot
 import app.resound.ui.verify.Pill
 import app.resound.ui.verify.RsCard
+import app.resound.ui.verify.RsSheet
 import app.resound.ui.verify.RsToggle
 import app.resound.ui.verify.springClick
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -145,7 +149,7 @@ internal fun FeedbackPage(repository: FeedbackRepository, bottom: Dp) {
         val shown = state.tickets.find { it.id == id }
         when {
             showing -> RecordView(record.orEmpty(), bottom)
-            id != null && shown != null -> TicketView(repository, shown, bottom) { record = it }
+            id != null && shown != null -> TicketView(repository, shown, bottom, onDeleted = { openId = null }) { record = it }
             else -> HomeView(repository, state.tickets, source, errorRef, bottom, onOpen = { openId = it }, onRecord = { record = it })
         }
     }
@@ -242,7 +246,7 @@ private fun Composer(repository: FeedbackRepository, ticketId: String?, source: 
                 contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("＋", style = RsType.headline, color = c.textSecondary)
-                    Text("截图", style = RsType.caption, color = c.textTertiary)
+                    Text(if (input.task == FeedbackTask.Images) "读取中" else "截图", style = RsType.caption, color = c.textTertiary)
                 }
             }
         }
@@ -251,7 +255,7 @@ private fun Composer(repository: FeedbackRepository, ticketId: String?, source: 
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("附带问题记录", style = RsType.body, color = c.text)
-            Text("查看内容", style = RsType.caption, color = c.accent, modifier = Modifier.clip(RoundedCornerShape(6.dp))
+            Text(if (input.task == FeedbackTask.Record) "正在生成…" else "查看内容", style = RsType.caption, color = c.accent, modifier = Modifier.clip(RoundedCornerShape(6.dp))
                 .clickable { scope.launch { e.preview()?.let(onRecord) } }.padding(vertical = 2.dp))
         }
         RsToggle(input.attach) { e.attach(it) }
@@ -263,7 +267,7 @@ private fun Composer(repository: FeedbackRepository, ticketId: String?, source: 
             style = RsType.caption, color = if (hint != null && hint != SEND_FAILED && !hint.startsWith("已")) c.critical
                 else if (hint != null) c.textSecondary else c.textTertiary,
             modifier = Modifier.weight(1f).padding(end = 12.dp))
-        Pill(if (input.busy) "正在发送…" else if (ticketId == null) "提交" else "发送", filled = true,
+        Pill(if (input.task == FeedbackTask.Send) "正在发送…" else if (ticketId == null) "提交" else "发送", filled = true,
             modifier = Modifier.alpha(if (input.canSubmit) 1f else 0.4f)) {
             if (input.canSubmit) scope.launch { e.submit() }
         }
@@ -293,7 +297,7 @@ private fun Thumb(base64: String, onRemove: () -> Unit) {
     }
 }
 
-/** 支持编号小字，点按复制；没有编号（未用官方服务）不显示 */
+/** 支持编号，整行点按复制；没有编号（未用官方服务）不显示 */
 @Composable
 private fun SupportLine() {
     val c = Rs.colors
@@ -301,18 +305,23 @@ private fun SupportLine() {
     val clipboard = LocalClipboardManager.current
     val id = AppGraph.officialSupportId?.collectAsStateWithLifecycle()?.value ?: return
     Spacer(Modifier.height(14.dp))
-    Box(Modifier.fillMaxWidth().height(0.5.dp).background(c.separator))
-    Spacer(Modifier.height(10.dp))
-    Text("支持编号 $id · 点按复制", style = RsType.caption, color = c.textTertiary,
-        modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable {
-            clipboard.setText(AnnotatedString(id))
-            Toast.makeText(context, "已复制支持编号", Toast.LENGTH_SHORT).show()
-        }.padding(vertical = 2.dp))
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.fill).clickable {
+        clipboard.setText(AnnotatedString(id))
+        Toast.makeText(context, "已复制支持编号", Toast.LENGTH_SHORT).show()
+    }.padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("支持编号", style = RsType.caption, color = c.textSecondary)
+            Spacer(Modifier.height(2.dp))
+            Text(id, style = RsType.headline.copy(fontFamily = FontFamily.Monospace), color = c.text)
+        }
+        Text("复制", style = RsType.subhead, color = c.accent)
+    }
 }
 
 @Composable
-private fun TicketView(repository: FeedbackRepository, ticket: FeedbackTicket, bottom: Dp, onRecord: (String) -> Unit) {
+private fun TicketView(repository: FeedbackRepository, ticket: FeedbackTicket, bottom: Dp, onDeleted: () -> Unit, onRecord: (String) -> Unit) {
     val c = Rs.colors
+    var deleting by remember { mutableStateOf(false) }
     LaunchedEffect(ticket.id, ticket.replies) { repository.read(ticket.id) }
     val scroll = rememberScrollState()
     LaunchedEffect(ticket.messages.size) { scroll.animateScrollTo(scroll.maxValue) }
@@ -342,6 +351,29 @@ private fun TicketView(repository: FeedbackRepository, ticket: FeedbackTicket, b
         }
         Spacer(Modifier.height(4.dp))
         RsCard(Modifier.animateContentSize()) { Composer(repository, ticket.id, FeedbackSource.settings, null, onRecord) }
+        Text("删除这条反馈", style = RsType.subhead, color = c.critical,
+            modifier = Modifier.align(Alignment.CenterHorizontally).springClick { deleting = true }.padding(horizontal = 12.dp, vertical = 8.dp))
+    }
+    if (deleting) DeleteTicketSheet({ repository.delete(ticket.id); onDeleted() }) { deleting = false }
+}
+
+@Composable
+private fun DeleteTicketSheet(onConfirm: suspend () -> Unit, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var failure by remember { mutableStateOf<String?>(null) }
+    RsSheet("删除这条反馈？", "对话、截图和问题记录会从手机和服务器上一起删除，也不会再收到回复；删除后无法恢复", onDismiss = { if (!busy) onDismiss() }) {
+        ActionButton(if (busy) "正在删除…" else "删除", ActionKind.Danger, enabled = !busy) {
+            busy = true; failure = null
+            scope.launch {
+                try { onConfirm() }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { failure = "没能删除，请检查网络后再试" }
+                finally { busy = false }
+            }
+        }
+        failure?.let { Text(it, color = Rs.colors.critical, style = RsType.subhead) }
+        ActionButton("取消", ActionKind.Secondary, enabled = !busy) { onDismiss() }
     }
 }
 

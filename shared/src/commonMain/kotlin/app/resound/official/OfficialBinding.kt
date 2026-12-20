@@ -61,7 +61,7 @@ internal fun JsonObject.bindStatus() = BindStatus(
     get("grantedCredits")?.jsonPrimitive?.intOrNull,
 )
 
-internal fun OfficialError.bindingMessage(): String = when (this) {
+fun OfficialError.bindingMessage(): String = when (this) {
     OfficialError.BindCancelled -> "绑定已取消，请重新获取小程序码"
     OfficialError.BindExpired -> "小程序码已过期，请重新获取"
     OfficialError.NotFound, OfficialError.FeatureDisabled -> "绑定暂不可用"

@@ -92,6 +92,13 @@ fun CreditsPage(
     var estimate by remember { mutableStateOf<UsageEstimate?>(null) }
     var processors by remember { mutableStateOf<Processors?>(null) }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
+    // 涛声工具箱（小程序）入口只在服务端为这台设备开启时出现
+    val toolbox = wallet?.miniProgramStore == true
+    val removed by service.removed.collectAsStateWithLifecycle()
+    val toolboxOwner by rememberToolboxOwner(service, if (toolbox) wallet?.supportId else null)
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        if (toolbox) scope.launch { runCatching { service.resumeBinding() } }
+    }
 
     suspend fun reload() {
         error = try {
@@ -152,6 +159,7 @@ fun CreditsPage(
         else if (saved.found != null) FoundRecoveryCard(onRestore = { sheet = Sheet.Restore }) {
             scope.launch { runCatching { service.dismissFoundRecovery() }.onFailure { error = describe(it) } }
         }
+        if (removed) RemovedCard(onRebind = { sheet = Sheet.Toolbox(buy = false) }, onStartNew = { sheet = Sheet.StartNew })
         if (issue == null && !available) Banner("官方服务暂时不可用。转写会用本机完成，整理稍后自动补做，录音不受影响。")
         BalanceHero(wallet, catalog, estimate, trialOffer, claiming) {
             claiming = true
@@ -169,12 +177,14 @@ fun CreditsPage(
         TopUpCard(catalog, payments - PaymentKind.Redeem, launchers.keys, wallet?.membership, service,
             member = wallet?.let { w -> w.membership != null || w.paidMillicredits > 0 } == true,
             onBuy = { product, kind -> requireConsent(Sheet.Pay(product, kind)) },
-            onRedeem = if (PaymentKind.Redeem in payments) ({ requireConsent(Sheet.Redeem) }) else null)
+            onRedeem = if (PaymentKind.Redeem in payments) ({ requireConsent(Sheet.Redeem) }) else null,
+            onToolbox = if (toolbox) ({ requireConsent(Sheet.Toolbox(buy = true)) }) else null)
 
         if (usage.any { d -> d.byFeature.values.any { it > 0 } }) UsageCard(usage) { sheet = Sheet.Ledger }
         else if (wallet != null) Link("额度明细") { sheet = Sheet.Ledger }
 
         UseCard(settings, onOpenTranscript)
+        if (toolbox) ToolboxCard(toolboxOwner) { requireConsent(Sheet.Toolbox(buy = false)) }
         RecoveryCard(wallet, saved = saved.current != null, onRestore = { sheet = Sheet.Restore }, onView = { sheet = Sheet.ViewRecovery },
             onRegenerate = { sheet = if (wallet?.hasRecoveryCode == true) Sheet.ConfirmRegenerate else Sheet.SaveRecovery(null) })
         RulesCard(catalog, wallet)
@@ -200,6 +210,7 @@ fun CreditsPage(
         }
         Sheet.Restore -> RestoreSheet(service, onRestored = { newCode -> sheet = Sheet.SaveRecovery(newCode); scope.launch { reload() } }, onDismiss = { sheet = null })
         Sheet.Ledger -> LedgerSheet(service) { sheet = null }
+        is Sheet.Toolbox -> ToolboxSheet(service, s.buy) { sheet = null; scope.launch { reload() } }
         Sheet.StartNew -> StartNewSheet(service, offerRestore = identityIssue == OfficialError.IdentityLost, onDone = { sheet = null; scope.launch { reload() } },
             onRestore = { sheet = Sheet.Restore }, onDismiss = { sheet = null })
     }
@@ -216,6 +227,7 @@ private sealed interface Sheet {
     data object StartNew : Sheet
     data object ViewRecovery : Sheet
     data object ConfirmRegenerate : Sheet
+    data class Toolbox(val buy: Boolean) : Sheet
 }
 
 // ---------- 余额 ----------
@@ -293,13 +305,14 @@ private fun day(at: Long): String = java.time.Instant.ofEpochMilli(at).atZone(ja
 @Composable
 internal fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<PaymentKind>, membership: Membership?,
                       service: OfficialService, member: Boolean,
-                      onBuy: (Product, PaymentKind) -> Unit, onRedeem: (() -> Unit)?) {
+                      onBuy: (Product, PaymentKind) -> Unit, onRedeem: (() -> Unit)?, onToolbox: (() -> Unit)? = null) {
     val c = Rs.colors
     val store = cat?.storefront
     // 显示什么由后台决定：内测期不显示价格、角标、月卡季卡和购买按钮
-    val display = store?.display ?: app.resound.official.StoreDisplay()
+    // 开了涛声工具箱的设备：价格、角标、期数都显示，购买去小程序
+    val display = if (onToolbox != null) app.resound.official.StoreDisplay() else store?.display ?: app.resound.official.StoreDisplay()
     // 微信、支付宝：后台开了购买、服务端目录开放、渠道包允许、本机接好 SDK 都满足才显示
-    val payable = if (cat?.products.isNullOrEmpty() || !display.showPurchase) emptyList() else online.filter { it in wired }
+    val payable = if (onToolbox != null || cat?.products.isNullOrEmpty() || !display.showPurchase) emptyList() else online.filter { it in wired }
     val selectable = payable.isNotEmpty()
     val plans = cat?.products.orEmpty().filter { it.kind == ProductKind.Plan && it.tier != null }
     val packs = cat?.products.orEmpty().filter { it.kind == ProductKind.Pack }
@@ -308,7 +321,7 @@ internal fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Payme
     var period by remember(cat) { mutableStateOf(plans.firstOrNull { it.featured }?.periods ?: periodOptions.firstOrNull() ?: 1) }
     var picked by remember(cat) { mutableStateOf<Product?>(null) }
     var kind by remember(payable) { mutableStateOf(payable.firstOrNull()) }
-    if (payable.isEmpty() && onRedeem == null) return
+    if (payable.isEmpty() && onRedeem == null && onToolbox == null) return
     // 不分月卡季卡时，每档只展示一张（每期内容都一样，取期数最少的那张）
     val shownPlans = if (display.showPeriods) plans.filter { it.periods == period }
         else plans.groupBy { it.tier }.values.map { group -> group.minBy { it.periods } }.sortedBy { it.tierRank }
@@ -355,7 +368,14 @@ internal fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Payme
             ActionButton(if (p != null && k != null) "${payName(k)} ${yuan(p.priceFen)}" else "选择档位", ActionKind.Primary,
                 enabled = p != null && k != null) { if (p != null && k != null) onBuy(p, k) }
         }
-        if (!display.showPurchase) {
+        if (onToolbox != null) {
+            Spacer(Modifier.height(14.dp))
+            ActionButton("去${TOOLBOX}购买", ActionKind.Primary, Modifier.fillMaxWidth(), onClick = onToolbox)
+            Text("点数在涛声和${TOOLBOX}里通用", style = RsType.caption, color = c.textTertiary, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+            onRedeem?.let { Text("使用兑换码", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent,
+                modifier = Modifier.padding(top = 8.dp).align(Alignment.CenterHorizontally).springClick(it).padding(6.dp)) }
+        } else if (!display.showPurchase) {
             // 内测期：商品下面两行普通入口，不提购买；加群信息默认折叠
             Spacer(Modifier.height(8.dp))
             onRedeem?.let { QuietRow(store?.redeemLabel ?: "有兑换码？去兑换", onClick = it) }

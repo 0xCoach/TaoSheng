@@ -92,6 +92,27 @@ class ToolboxShots {
         shootSheet("7-单纯绑定成功", BindingState.Bound("o6x***Kq", null), false, ThemeMode.Light)
     @Test @Config(qualifiers = "w393dp-h852dp-xhdpi") fun buy() = shootSheet("6-去购买", BindingState.Idle, true, ThemeMode.Light, owner = "o6x***Kq")
 
+    @Test @Config(qualifiers = "w393dp-h1000dp-xhdpi") fun web() = shootWeb("8-网页购买", ThemeMode.Light)
+    @Test @Config(qualifiers = "w393dp-h1000dp-xhdpi") fun webDark() = shootWeb("9-网页购买-暗色", ThemeMode.Dark)
+
+    private fun shootWeb(name: String, theme: ThemeMode) {
+        val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
+        val community = Community(true, false, "加入交流群", "", "", "", "", null)
+        val web = cat.copy(storefront = cat.storefront!!.copy(purchase = StorePurchase.Web("https://shop.example", null), community = community))
+        compose.setContent {
+            ResoundTheme(theme) {
+                Box(Modifier.fillMaxSize().background(Rs.colors.background).padding(16.dp)) {
+                    TopUpCard(web, emptySet(), emptySet(), null, service(BindingState.Idle, null), false, { _, _ -> }, {}, transcribeHint = { app.resound.ui.official.TranscribeHint(false) {} })
+                }
+            }
+        }
+        compose.waitForIdle()
+        save(dir, name, compose.runOnUiThread {
+            val view = compose.activity.window.decorView
+            Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(android.graphics.Canvas(it)) }
+        })
+    }
+
     private fun shootPage(name: String, theme: ThemeMode) {
         val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
         val s = service(BindingState.Idle, null)

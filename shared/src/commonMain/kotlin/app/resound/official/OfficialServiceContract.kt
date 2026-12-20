@@ -184,7 +184,17 @@ data class Storefront(
     val balanceLine: String? = null,
     /** 官方服务页的规则；没有时用 App 自带的 */
     val rules: List<String> = emptyList(),
+    /** 点购买去哪，由服务端下发 */
+    val purchase: StorePurchase = StorePurchase.MiniProgram,
 )
+
+sealed interface StorePurchase {
+    /** 打开网页；[note] 是按钮下面的说明，没有时用 App 自带的 */
+    data class Web(val url: String, val note: String?) : StorePurchase
+    /** 去小程序，只对开放了小程序的用户显示；旧服务端也按这个 */
+    data object MiniProgram : StorePurchase
+    data object None : StorePurchase
+}
 
 /** 按这个用户自己最近的用量估算 1 点能整理几分钟；[line] 是对应的说明，含 {minutes} */
 data class UsageEstimate(val minutesPerCredit: Double, val line: String?)

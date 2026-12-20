@@ -44,6 +44,7 @@ import app.resound.official.RecoveryCodeFile
 import app.resound.official.RecoveryCodeFormat
 import app.resound.official.UsageEstimate
 import app.resound.official.Wallet
+import app.resound.official.StorePurchase
 import app.resound.official.Storefront
 import app.resound.official.Membership
 import app.resound.official.MemberReminder
@@ -183,7 +184,7 @@ fun CreditsPage(
             member = wallet?.let { w -> w.membership != null || w.paidMillicredits > 0 } == true,
             onBuy = { product, kind -> requireConsent(Sheet.Pay(product, kind)) },
             onRedeem = if (PaymentKind.Redeem in payments) ({ requireConsent(Sheet.Redeem) }) else null,
-            onToolbox = if (toolbox) ({ requireConsent(Sheet.Toolbox(buy = true)) }) else null,
+            onToolbox = if (toolbox && (catalog?.storefront?.purchase ?: StorePurchase.MiniProgram) == StorePurchase.MiniProgram) ({ requireConsent(Sheet.Toolbox(buy = true)) }) else null,
             transcribeHint = { TranscribeHint(settings.cloudAsrEnabled.collectAsStateWithLifecycle().value, onOpenTranscript) })
 
         if (usage.any { d -> d.byFeature.values.any { it > 0 } }) UsageCard(usage) { sheet = Sheet.Ledger }
@@ -326,6 +327,8 @@ internal fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Payme
     // 微信、支付宝：后台开了购买、服务端目录开放、渠道包允许、本机接好 SDK 都满足才显示
     val payable = if (onToolbox != null || cat?.products.isNullOrEmpty() || !display.showPurchase) emptyList() else online.filter { it in wired }
     val selectable = payable.isNotEmpty()
+    // 在网页上买到的是兑换码，所以能兑换时才给；能直接支付时不需要
+    val webPurchase = (store?.purchase as? StorePurchase.Web)?.takeIf { onToolbox == null && payable.isEmpty() && onRedeem != null }
     val plans = cat?.products.orEmpty().filter { it.kind == ProductKind.Plan && it.tier != null }
     val packs = cat?.products.orEmpty().filter { it.kind == ProductKind.Pack }
     // 期数选项与默认选中都按后台配置：默认停在 featured 会员所在的期数
@@ -382,13 +385,16 @@ internal fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Payme
                 enabled = p != null && k != null) { if (p != null && k != null) onBuy(p, k) }
         }
         if (onToolbox != null) {
-            Spacer(Modifier.height(14.dp))
-            Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                onRedeem?.let { StoreButton("使用兑换码", app.resound.R.drawable.ic_redeem, Modifier.weight(1f), it) }
-                StoreButton("购买", app.resound.R.drawable.ic_buy, Modifier.weight(1f), onToolbox)
-            }
-            Text("在微信小程序「${TOOLBOX}」里购买，点数自动到账", style = RsType.caption, color = c.textTertiary, textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+            StoreButtons(onRedeem, onToolbox, "在微信小程序「${TOOLBOX}」里购买，点数自动到账")
+        } else if (webPurchase != null) {
+            val uri = LocalUriHandler.current
+            val context = LocalContext.current
+            StoreButtons(onRedeem, {
+                runCatching { uri.openUri(webPurchase.url) }.onFailure {
+                    android.widget.Toast.makeText(context, "没能打开网页，请检查手机上有没有浏览器", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }, webPurchase.note ?: "在网页付款后会拿到兑换码，回到这里点「使用兑换码」")
+            store.community?.takeIf { !(it.hideForMembers && member) }?.let { Spacer(Modifier.height(4.dp)); CommunityEntry(it, service) }
         } else if (!display.showPurchase) {
             // 内测期：商品下面两行普通入口，不提购买；加群信息默认折叠
             Spacer(Modifier.height(8.dp))
@@ -421,7 +427,19 @@ internal fun TranscribeHint(cloud: Boolean, onSwitch: () -> Unit) {
     }
 }
 
-/** 兑换与购买并排的按钮，两个同样式、等宽等高 */
+/** 兑换与购买并排一行，下面一句说明怎么到账 */
+@Composable
+private fun StoreButtons(onRedeem: (() -> Unit)?, onBuy: () -> Unit, note: String) {
+    Spacer(Modifier.height(14.dp))
+    Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        onRedeem?.let { StoreButton("使用兑换码", app.resound.R.drawable.ic_redeem, Modifier.weight(1f), it) }
+        StoreButton("购买", app.resound.R.drawable.ic_buy, Modifier.weight(1f), onBuy)
+    }
+    Text(note, style = RsType.caption, color = Rs.colors.textTertiary, textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
+}
+
+/** 两个按钮同样式、等宽等高 */
 @Composable
 private fun StoreButton(text: String, icon: Int, modifier: Modifier, onClick: () -> Unit) {
     val c = Rs.colors

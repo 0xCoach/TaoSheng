@@ -56,6 +56,7 @@ internal fun OfficialError.toLlmException(): LlmException {
         OfficialError.IdentityLost -> "找不到本机的官方服务密钥，请用恢复码找回或重新开通"
         OfficialError.IdentityUnavailable -> "暂时无法读取或保存本机官方服务身份，请稍后再试"
         OfficialError.WalletMoved -> "官方整理服务钱包已转移到其他设备"
+        OfficialError.DeviceRemoved -> "这台手机已从微信钱包移除"
         OfficialError.ProcessorsChanged -> "请确认官方整理服务的处理方名单"
         OfficialError.UpdateRequired -> "请更新涛声后再使用官方服务"
         OfficialError.WalletFrozen -> "官方整理服务钱包暂时暂停使用，请稍后再试"

@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,6 +68,9 @@ fun UpdatePage(updater: AppUpdater, bottom: Dp) {
     LifecycleResumeEffect(Unit) { resumed++; onPauseOrDispose {} }
     val canInstall = remember(resumed, state) { updater.canInstall() }
     LaunchedEffect(Unit) { if (state is UpdateState.Idle || state is UpdateState.UpToDate) updater.check(manual = false) }
+    val prefs = remember { context.getSharedPreferences("ui", android.content.Context.MODE_PRIVATE) }
+    var devUnlocked by remember { mutableStateOf(prefs.getBoolean(DEV_UNLOCKED, false)) }
+    var taps by remember { mutableIntStateOf(0) }
 
     Column(
         Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottom + 24.dp),
@@ -74,7 +78,17 @@ fun UpdatePage(updater: AppUpdater, bottom: Dp) {
     ) {
         RsCard(Modifier.animateContentSize()) {
             Text("当前版本", style = RsType.subhead, color = c.textSecondary)
-            Text("涛声 ${displayVersion(updater.currentVersion)}", style = RsType.title, color = c.text)
+            // 连点版本号 7 下打开开发者选项（接收预览版）；普通用户看不到
+            Text("涛声 ${displayVersion(updater.currentVersion)}", style = RsType.title, color = c.text,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(interactionSource = null, indication = null) {
+                    if (devUnlocked) return@clickable
+                    taps++
+                    when {
+                        taps >= 7 -> { devUnlocked = true; prefs.edit().putBoolean(DEV_UNLOCKED, true).apply()
+                            android.widget.Toast.makeText(context, "已打开开发者选项", android.widget.Toast.LENGTH_SHORT).show() }
+                        taps >= 4 -> android.widget.Toast.makeText(context, "再点 ${7 - taps} 下打开开发者选项", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                })
             Spacer(Modifier.height(4.dp))
             Text(
                 when (val s = state) {
@@ -116,6 +130,7 @@ fun UpdatePage(updater: AppUpdater, bottom: Dp) {
 
         // 更新日志：装好以后也能回看每一版改了什么（读安装包里的 CHANGELOG.md，不用联网）
         ChangelogCard(updater.currentVersion)
+        if (devUnlocked && app.resound.AppGraph.channel.selfUpdateEnabled) Box(Modifier.settingsAnchor("preview")) { PreviewCard() }
     }
 }
 

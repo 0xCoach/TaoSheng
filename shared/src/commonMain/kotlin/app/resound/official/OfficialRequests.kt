@@ -222,6 +222,22 @@ class OfficialRequests(
             send(api + path, headers, body, trace, audioTransport)
         }
 
+    /** 反馈只需设备签名。保留 HTTP 状态供客户端区分限流和请求过大。 */
+    suspend fun feedback(api: String, path: String, payload: String?): OfficialResponse {
+        require(if (payload == null) path.matches(Regex("/v1/feedback[?]since=[0-9]+"))
+            else path == "/v1/feedback" || path.matches(Regex("/v1/feedback/FB-[A-Za-z0-9_-]+/messages")))
+        val body = payload?.encodeToByteArray()
+        val trace = OfficialResponseTrace()
+        return signed(api, path, body, emptyList(), trace) { _, headers ->
+            val response = exchange(api + path, headers, body, trace)
+            if (response.status !in 200..299) {
+                val failure = runCatching { parseError(Json.parseToJsonElement(response.body).jsonObject) }.getOrNull()
+                if (failure?.error == OfficialError.ClockSkew) throw failure
+            }
+            response
+        }
+    }
+
     /** 策略清单和模块须保留 HTTP 解码后的原始字节，沿用设备签名、校时与 nonce。 */
     suspend fun strategy(http: HttpClient, api: String, path: String, etag: String? = null,
                          payload: ByteArray? = null): StrategyResponse {

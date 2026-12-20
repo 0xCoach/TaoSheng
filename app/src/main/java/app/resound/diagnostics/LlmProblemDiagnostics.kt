@@ -87,7 +87,7 @@ internal class LlmProblemDiagnostics(
 internal fun safeServiceAddress(value: String): String = runCatching {
     val uri = URI(value)
     if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank()) "暂无"
-    else URI(uri.scheme, null, uri.host, -1, uri.path, null, null).toASCIIString()
+    else URI(uri.scheme, null, uri.host, -1, uri.path?.takeIf { it.matches(Regex("/v[0-9]+/?")) }, null, null).toASCIIString()
 }.onFailure {
     FailureNotes.record("diagnostics/LlmProblemDiagnostics.kt:74", it)
 }.getOrDefault("暂无")

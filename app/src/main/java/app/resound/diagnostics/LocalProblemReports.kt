@@ -78,14 +78,48 @@ internal class LocalProblemReports(
         val directory = File(context.cacheDir, "problem-reports").apply { check(isDirectory || mkdirs()) }
         val stamp = DateTimeFormatter.ofPattern("MMdd-HHmmss-SSS").withZone(ZoneId.systemDefault()).format(at)
         val file = File(directory, "涛声问题记录-${updater.currentVersion}-$stamp.txt")
-        file.writeText(scrubProblemReport(content))
+        val device = context.getSharedPreferences("official-device", Context.MODE_PRIVATE).getString("id", null)
+        val safe = if (device.isNullOrBlank()) content else content.replace(device, "[设备号已隐藏]")
+        file.writeText(limitProblemReport(scrubProblemReport(safe)))
         file
     }
 }
 
 /** 宁可遮掉看似凭证的长标识，也不把密钥交给分享目标。 */
 internal fun scrubProblemReport(text: String): String = app.resound.official.RecoveryCodeFile.redact(text)
+    .replace(Regex("""(?i)\bBearer\s+[^\s,;]+"""), "[令牌已隐藏]")
+    .replace(Regex("""(?i)(?:\b(?:api[_-]?key|key|secret|password|(?:access[_-]?|refresh[_-]?)?token|authorization|cookie|device[_-]?id|android[_-]?id|x-ts-device|transcript|todo|memory|audioPath)\b|密钥|令牌|设备号|原话|转写文字|待办内容|记忆内容|录音文件)["']?\s*[:=：]\s*[^\r\n]*"""), "[敏感字段已隐藏]")
     .replace(Regex("sk-[A-Za-z0-9_-]+"), "[密钥已隐藏]")
     .replace(Regex("[A-Za-z0-9+/_-]{32,}={0,2}")) {
         if (it.value.trimEnd('=') == app.resound.onboarding.LocalOnboarding.ELAPSED) it.value else "[长串已隐藏]"
     }
+
+/** 不同日志按模块拼接，不能直接截文件头。先移除时间最早的整行，再按写入顺序裁剪无时间的行。 */
+internal fun limitProblemReport(text: String): String {
+    val limit = 64 * 1024
+    if (text.toByteArray().size <= limit) return text
+    val marker = "（较早的记录已省略）\n"
+    val lines = text.lines()
+    val sizes = lines.map { it.toByteArray().size + 1 }
+    var total = sizes.sum() + marker.toByteArray().size
+    val stamp = Regex("""(?<![0-9])[12][0-9]{12}(?![0-9])""")
+    val times = lines.map { stamp.find(it)?.value?.toLongOrNull() ?: Long.MAX_VALUE }
+    val omit = BooleanArray(lines.size)
+    // 头部为应用固定格式。即使某台设备上报异常长的型号，字节上限也要成立。
+    var remaining = limit - marker.toByteArray().size
+    val header = minOf(6, lines.size)
+    for (index in (header until lines.size).sortedBy { times[it] }) {
+        if (total <= limit) break
+        omit[index] = true
+        total -= sizes[index]
+    }
+    return buildString {
+        lines.forEachIndexed { i, line ->
+            if (!omit[i] && sizes[i] <= remaining) {
+                appendLine(line)
+                remaining -= sizes[i]
+            }
+        }
+        append(marker)
+    }
+}

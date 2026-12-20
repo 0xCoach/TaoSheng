@@ -4,6 +4,7 @@ import android.content.Context
 import android.provider.Settings
 import app.resound.diagnostics.ServiceDiagnostics
 import app.resound.AppGraph
+import app.resound.feedback.installFeedback
 import app.resound.BuildConfig
 import app.resound.ResoundApp
 import app.resound.diagnostics.LlmDiagnostics
@@ -94,6 +95,7 @@ internal fun ResoundApp.installOfficialModule() {
     officialStrategies.start(this)
     AppGraph.officialSettings = settings
     AppGraph.official = service
+    installFeedback { path, payload -> requests.feedback(discovery.resolve().api, path, payload) }
     scope.launch {
         service.wallet.mapNotNull { it?.supportId }.distinctUntilChanged().collect(settings::rememberSupportId)
     }

@@ -172,6 +172,7 @@ object AppGraph {
     lateinit var quietSchedule: app.resound.capture.QuietSchedule
     val isQuietScheduleReady: Boolean get() = ::quietSchedule.isInitialized
 
+    internal var feedback: app.resound.feedback.FeedbackRepository? = null
     lateinit var problemReports: app.resound.diagnostics.ProblemReports
     val isProblemReportsReady: Boolean get() = ::problemReports.isInitialized
 

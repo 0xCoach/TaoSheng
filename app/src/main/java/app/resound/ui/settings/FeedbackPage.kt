@@ -221,7 +221,7 @@ private fun Composer(repository: FeedbackRepository, ticketId: String?, source: 
     }
 
     BasicTextField(
-        value = input.draft.text, onValueChange = e::text, enabled = !input.busy,
+        value = input.draft.text, onValueChange = { e.text(it.take(4000)) }, enabled = !input.busy,
         textStyle = RsType.body.copy(color = c.text), cursorBrush = SolidColor(c.accent),
         modifier = Modifier.fillMaxWidth(),
         decorationBox = { inner ->

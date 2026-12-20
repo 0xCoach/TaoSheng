@@ -47,7 +47,7 @@ internal fun ListedLine(r: FolderRecording) {
                 color = if (r.state == ListedState.Missing) c.warning else c.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         // 卡 210：失败（授权丢了的除外，要先去重新授权）也能直接重试
-        val retry = r.state == ListedState.Missing && r.problem != null && r.problem != "文件夹需要重新授权" && r.problem != "原文件不在了"
+        val retry = r.state == ListedState.Missing && r.problem != null && r.problem != "文件夹需要重新授权"
         if (r.state == ListedState.Listed || retry) {
             Spacer(Modifier.width(8.dp))
             Text(if (retry) "重试" else "转写", style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.accent,

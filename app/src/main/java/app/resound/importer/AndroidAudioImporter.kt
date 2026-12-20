@@ -63,7 +63,8 @@ class AndroidAudioImporter internal constructor(
     private val fingerprints: FolderImportDao? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) : AudioImporter {
-    private val root = File(context.cacheDir, "import").apply { mkdirs() }
+    // 排队的副本可能是唯一一份（分享授权是一次性的），不能放系统随时会清的缓存目录。
+    private val root = directory(context).apply { mkdirs() }
     private val prefs = context.getSharedPreferences("imports", Context.MODE_PRIVATE)
     private val entries = runCatching {
         val json = JSONArray(prefs.getString("entries", "[]"))
@@ -95,6 +96,7 @@ class AndroidAudioImporter internal constructor(
     private val admission = Mutex()
     private val commands = kotlinx.coroutines.channels.Channel<suspend () -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
     init {
+        adoptCached()
         var repaired = false
         for ((index, entry) in entries.withIndex()) {
             val fixed = entry.restored { file(entry.pending.id).lastModified().takeIf { it > 0 } ?: clock() }
@@ -116,6 +118,38 @@ class AndroidAudioImporter internal constructor(
         if (entries.any { it.startAt != null }) enqueue()
     }
     internal fun file(id: String) = File(root, id)
+    /** 旧版把排队的录音放在缓存目录；升级后搬过来，没搬成的由 worker 报错。 */
+    private fun adoptCached() {
+        val old = File(context.cacheDir, "import")
+        old.listFiles()?.forEach { source ->
+            if (entries.any { it.pending.id == source.name } && !file(source.name).exists()) {
+                val time = source.lastModified()
+                if (source.renameTo(file(source.name))) file(source.name).setLastModified(time)
+                else FailureNotes.note("importer/AndroidAudioImporter.kt:adoptCached")
+            }
+        }
+        old.deleteRecursively()
+    }
+    /** 读原录音和写副本分开报错：写不进去不能说成原文件不在了。 */
+    private suspend fun copy(uri: Uri, target: File) {
+        val input = context.contentResolver.openInputStream(uri) ?: throw ImportFailure("无法读取录音，请重新分享")
+        input.use {
+            val output = storing { root.mkdirs(); target.outputStream() }
+            try {
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    storing { output.write(buffer, 0, count) }
+                }
+            } finally { storing { output.close() } }
+        }
+    }
+    private inline fun <T> storing(block: () -> T): T = try { block() } catch (e: java.io.IOException) {
+        FailureNotes.record("importer/AndroidAudioImporter.kt:storing", e)
+        throw ImportFailure(FolderImportProblems.storage(e), e)
+    }
     @Synchronized private fun save() {
         val array = JSONArray(entries.map { row -> JSONObject().apply {
             put("id", row.pending.id); put("name", row.pending.info.displayName); put("duration", row.pending.info.durationMillis)
@@ -139,15 +173,7 @@ class AndroidAudioImporter internal constructor(
             val target = file(id)
             try {
                 if (uri.scheme != "content") throw ImportFailure("请从录音机或文件应用分享音频")
-                context.contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { output ->
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        output.write(buffer, 0, count)
-                    }
-                } } ?: throw ImportFailure("无法读取录音，请重新分享")
+                copy(uri, target)
                 val source = describe(uri)
                 val audio = inspect(target)
                 val recorded = suggestedStart(audio.date, null, audio.duration)
@@ -169,11 +195,13 @@ class AndroidAudioImporter internal constructor(
             } catch (e: Exception) {
                 target.delete()
                 if (e is CancellationException) throw e
+                if (e !is ImportFailure) FailureNotes.record("importer/AndroidAudioImporter.kt:receive", e)
                 Result.failure(ImportFailure(when (e) {
                     is ImportFailure -> e.message!!
                     is SecurityException -> "读取权限已失效，请重新分享"
-                    else -> "无法读取或保存录音，请检查可用空间后重新分享"
-                }))
+                    is java.io.FileNotFoundException -> FolderImportProblems.reason(e)
+                    else -> "读取录音失败，请重试"
+                }, e))
             }
         }
     }
@@ -186,17 +214,7 @@ class AndroidAudioImporter internal constructor(
             val target = file(id)
             var saved = false
             try {
-                context.contentResolver.openInputStream(document.uri)?.use { input ->
-                    target.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            output.write(buffer, 0, n)
-                        }
-                    }
-                } ?: throw ImportFailure("无法读取录音")
+                copy(document.uri, target)
                 if (target.length() != document.size || audioFingerprint(target) != expected || !unchanged())
                     throw ImportFailure("文件仍在写入，稍后重试")
                 val metadata = inspect(target)
@@ -222,7 +240,7 @@ class AndroidAudioImporter internal constructor(
 
     internal suspend fun receiveDevice(source: File, id: String, name: String, start: Long, duration: Long, key: String) = admission.withLock {
         if (entry(id) != null) return@withLock
-        source.copyTo(file(id), overwrite = true)
+        storing { root.mkdirs(); source.copyTo(file(id), overwrite = true) }
         synchronized(this) {
             entries += ImportEntry(PendingImport(id, ImportInfo(name, duration, start)), startAt = start,
                 kind = ImportKind.Normal, fingerprint = key)
@@ -342,6 +360,7 @@ class AndroidAudioImporter internal constructor(
     }
     @Synchronized private fun reportError(error: String) { _progress.value = _progress.value.copy(error = error) }
     companion object {
+        internal fun directory(context: Context) = File(context.noBackupFilesDir, "import")
         internal fun enqueue(context: Context) {
             // 每次确认追加一个唤醒任务，避免 drain 即将结束时 KEEP 吞掉新文件；实际文件顺序以持久化列表为准。
             WorkManager.getInstance(context).enqueueUniqueWork("audio-import", ExistingWorkPolicy.APPEND_OR_REPLACE,

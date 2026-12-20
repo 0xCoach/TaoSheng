@@ -41,7 +41,7 @@ class FolderProblem210Test {
     }
     @Before fun setup() {
         listOf("folder-imports","imports","folder-import-problems").forEach { context.getSharedPreferences(it,0).edit().clear().commit() }
-        File(context.cacheDir,"import").deleteRecursively()
+        AndroidAudioImporter.directory(context).deleteRecursively()
         db=Room.inMemoryDatabaseBuilder(context,CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).addCallback(ImportRecordSchema.callback).build()
         scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
         shadowOf(context.contentResolver).registerInputStreamSupplier(file.uri) { ByteArrayInputStream(ByteArray(100) { it.toByte() }) }

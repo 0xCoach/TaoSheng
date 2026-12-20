@@ -269,7 +269,7 @@ internal class AndroidFolderImports(
                             val receivedAt = clock()
                             val recording = historyStore.row(f.id,f.kind,media,receivedAt)
                                 .copy(fingerprint=key,pendingId=pending,state="Queued")
-                            val rowId = db.folderRecordings().insert(recording)
+                            val rowId = queueRow(recording)
                             val original = if (file.modified > 0) recording.startAt else media.recordedAt
                             if (importer.receiveFolder(file, f.kind, key, original, pending, receivedAt = receivedAt) {
                                     documents.stat(file.uri) == file && documents.granted(tree)
@@ -308,6 +308,16 @@ internal class AndroidFolderImports(
                 FailureNotes.record("importer/AndroidFolderImports.kt:186", it)
             }
         }
+    }
+    /** 上次没导成的录音已有一行；沿用它重新排队，否则导入成功后那一行仍显示“未转写”。 */
+    private suspend fun queueRow(recording: FolderRecordingRow): Long {
+        val dao = db.folderRecordings()
+        val inserted = dao.insert(recording)
+        if (inserted > 0) return inserted
+        val old = dao.find(recording.folderId, recording.documentUri) ?: return -1
+        if (old.state == "Imported" || old.importRecordId != null || old.pendingId?.let(importer::entry) != null) return -1
+        dao.update(recording.copy(id = old.id))
+        return old.id
     }
     /** 复用录音服务现有心跳，不创建计时器/闹钟/额外唤醒锁。 */
     internal fun heartbeat(now: Long) {

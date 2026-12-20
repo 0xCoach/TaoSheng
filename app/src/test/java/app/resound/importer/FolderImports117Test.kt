@@ -61,7 +61,7 @@ class FolderImports117Test {
     @Before fun setup() {
         context = RuntimeEnvironment.getApplication()
         listOf("imports", "folder-imports").forEach { context.getSharedPreferences(it, 0).edit().clear().commit() }
-        File(context.cacheDir, "import").deleteRecursively()
+        AndroidAudioImporter.directory(context).deleteRecursively()
         db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).allowMainThreadQueries().build()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         source = FakeDocuments()
@@ -70,7 +70,7 @@ class FolderImports117Test {
         folders = repository()
     }
     private fun repository() = AndroidFolderImports(context, db, scope, importer, source, { now }, { _, _, count -> notifications += count }, {})
-    @After fun close() = runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin(); db.close(); File(context.cacheDir, "import").deleteRecursively(); Unit }
+    @After fun close() = runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin(); db.close(); AndroidAudioImporter.directory(context).deleteRecursively(); Unit }
 
     @Test fun stableFileImportsOnceEvenAfterRenameAndRepositoryRestart() = runBlocking {
         val original = source.file()
@@ -188,7 +188,7 @@ class FolderImports117Test {
         val key = source.fingerprint(file)
         val result = runCatching { importer.receiveFolder(file, ImportKind.Normal, key) { false } }
         assertTrue(result.isFailure); assertNull(importer.next()); assertTrue(importer.pending.value.isEmpty())
-        assertEquals(0, File(context.cacheDir, "import").listFiles()!!.size)
+        assertEquals(0, AndroidAudioImporter.directory(context).listFiles()!!.size)
     }
 
     @Test fun fingerprintUsesSizeHeadAndTailAndSettingsAreBackedUp() = runBlocking {

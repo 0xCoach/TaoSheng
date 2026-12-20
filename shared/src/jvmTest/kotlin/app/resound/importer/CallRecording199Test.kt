@@ -25,6 +25,8 @@ class CallRecording199Test {
             Case("张总@138-0013-8000 15-30.amr","13800138000","张总",at("2026-11-17T15:30:00"),CallTimeSource.FileNameTimeOnly),
             Case("来电 李四 下午3点30分.mp3",null,"李四",at("2026-11-17T15:30:00"),CallTimeSource.FileNameTimeOnly,CallDirection.Incoming),
             Case("021-12345678_1731828612000.mp3","02112345678",null,1731828612000L),
+            Case("通话张三_20261117153012.mp3",null,"张三",date),
+            Case("通话_20261117153012.mp3",null,null,date),
             Case("未知号码_20261117153012.mp3",null,null,date),
             Case("录音 001.mp3",null,null,now-3000,CallTimeSource.FileClock))
         cases.forEach { c -> val r=parse(c.file,duration=if (c.file=="录音 001.mp3") 3000 else null)

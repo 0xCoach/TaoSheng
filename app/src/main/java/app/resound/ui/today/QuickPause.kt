@@ -63,9 +63,8 @@ internal fun PauseEndPicker(at: LocalDateTime, onChange: (LocalDateTime) -> Unit
 /** 不限时：就是停止。单独一行，不和时长混在一起；不会自己恢复，所以给一次撤销 */
 @Composable
 internal fun StopListeningRow(capture: CaptureController, onStopped: () -> Unit) {
-    Box(Modifier.fillMaxWidth().springClick { stopListening(capture); onStopped() }.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
-        Text("停止聆听，直到我手动开启", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = Rs.colors.textSecondary)
-    }
+    // 红色按钮：不会自动恢复，要让人看得到，也和上面的“暂停”分得开
+    ActionButton("停止聆听，直到我手动开启", ActionKind.Danger) { stopListening(capture); onStopped() }
 }
 
 internal fun stopListening(capture: CaptureController) {

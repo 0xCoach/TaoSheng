@@ -23,7 +23,7 @@
 ![On-device](https://img.shields.io/badge/声纹%20%2F%20人声检测-本机运行-F07B2E)
 [![Stars](https://img.shields.io/github/stars/0xCoach/TaoSheng?style=social)](https://github.com/0xCoach/TaoSheng/stargazers)
 
-[![下载 APK](https://img.shields.io/badge/下载安装包-v0.8.13-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.13/TaoSheng-v0.8.13-arm64.apk)
+[![下载 APK](https://img.shields.io/badge/下载安装包-v0.8.14-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.14/TaoSheng-v0.8.14-arm64.apk)
 
 简体中文 | [English](README_EN.md)
 
@@ -258,7 +258,8 @@ PushPlus · 企业微信机器人 · Server 酱 · 飞书 · 钉钉 · Telegram 
 
 | 版本 | 发布日期 | 下载 | 说明 |
 | --- | --- | --- | --- |
-| **v0.8.13**（最新） | 2026-12-20 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.13/TaoSheng-v0.8.13-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.8.13-arm64.apk) | 新增应用内问题反馈，可附截图，回复直接显示在涛声里；修复导入录音误报“原文件不在了”，失败原因分开说明；官方服务页更简洁，兑换码可一键粘贴。可直接覆盖安装。[详细更新日志](CHANGELOG.md#0813--2026-12-20) |
+| **v0.8.14**（最新） | 2026-12-21 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.14/TaoSheng-v0.8.14-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.8.14-arm64.apk) | 鸿蒙手机在卓易通里导入录音，可以直接选录音文件，并说明去哪里找到手机里的录音；不再自动打开空文件夹。可直接覆盖安装。[详细更新日志](CHANGELOG.md#0814--2026-12-21) |
+| **v0.8.13** | 2026-12-20 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.13/TaoSheng-v0.8.13-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.8.13-arm64.apk) | 新增应用内问题反馈，可附截图，回复直接显示在涛声里；修复导入录音误报“原文件不在了”，失败原因分开说明；官方服务页更简洁，兑换码可一键粘贴。可直接覆盖安装。[详细更新日志](CHANGELOG.md#0813--2026-12-20) |
 | **v0.8.12** | 2026-12-18 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.12/TaoSheng-v0.8.12-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.8.12-arm64.apk) | 修复部分新款手机开着环境声音时后台内存持续上涨、被系统关闭（#103）；邮件和 Telegram 选“只发改了什么”时只发改动，不再重发整天（#114）；导入录音读对文件名里带毫秒和时区的时间，读不到时按导入时间算并写明（#115）。可直接覆盖安装。[详细更新日志](CHANGELOG.md#0812--2026-12-18) |
 | **v0.8.11** | 2026-12-17 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.11/TaoSheng-v0.8.11-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.8.11-arm64.apk) | 找导入的老录音更方便：只选时间段也能列出记录，导入日期带年份并提示放到了哪天；整理中断后自己接着做；额度明细每天每类一行；停录和夜间睡眠撞上时当场提醒；自定义转写测试连接不再误报（#113）。可直接覆盖安装。 [详细更新日志](CHANGELOG.md#0811--2026-12-17) |
 | **v0.8.10** | 2026-12-17 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.10/TaoSheng-v0.8.10-arm64.apk) | 导入的录音整理成一件事，不再和手机录音混在一起，可改开始时间；推送多等一会儿、断了接着写，减少失败和重复；修复兑换成功后页面点不动、午休结束后通知不更新；回顾写不出来会说明原因，看前几天也能直接整理。可直接覆盖安装。[详细更新日志](CHANGELOG.md#0810--2026-12-17) |

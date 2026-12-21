@@ -48,6 +48,7 @@ class Harmony342Shots {
         compose.onNodeWithText("直接选录音文件").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("我的设备（鸿蒙）", substring = true).assertExists()
+        compose.onNodeWithText("兼容应用数据", substring = true).assertExists()
         shoot("2-怎么选")
     }
     @Test fun containerCallGuide() {
@@ -55,6 +56,7 @@ class Harmony342Shots {
         compose.onNodeWithText("通话录音", substring = false).performClick()
         compose.waitForIdle()
         compose.onNodeWithText("我的设备（鸿蒙）", substring = true).assertExists()
+        compose.onNodeWithText("兼容应用数据", substring = true).assertExists()
         shoot("3-通话录音")
     }
     @Test fun ordinaryAndroidUnchanged() {

@@ -198,6 +198,7 @@ private fun CallGuideSheet(guide: CallFolderGuide, container: Boolean, onDismiss
                  else if (guide.folders.isEmpty()) "在打开的页面里找到通话录音所在的文件夹（常叫“通话录音”“Call”“CallRecord”），点“使用此文件夹”。"
                  else "会直接打开到这款手机存通话录音的位置，点底部的“使用此文件夹”就行。", style = RsType.subhead, color = c.textSecondary)
         }
+        if (container) Text(app.resound.ui.importer.HARMONY_COPY, style = RsType.caption, color = c.textSecondary)
         guide.note?.let { Text(it, style = RsType.caption, color = c.textTertiary) }
         ActionButton("选择通话录音文件夹", ActionKind.Primary) { onPick() }
         Text(if (others) "收起其他品牌" else "不是这个品牌？看看其他手机怎么开", style = RsType.caption, color = c.accent,
@@ -288,6 +289,7 @@ private fun AddFolderSheet(uri: android.net.Uri, source: Source, imports: Folder
         if (container && (error != null || p?.total == 0)) {
             Text("可能选到了卓易通自己的存储，手机里的录音不在这里。重新选时${app.resound.ui.importer.HARMONY_ENTRY}",
                 style = RsType.subhead, color = c.textSecondary)
+            Text(app.resound.ui.importer.HARMONY_COPY, style = RsType.subhead, color = c.textSecondary)
             ActionButton("直接选录音文件", ActionKind.Primary) { onFiles() }
             ActionButton("重新选择文件夹", ActionKind.Secondary) { onRepick() }
             return@RsSheet

@@ -113,6 +113,9 @@ fun inHarmonyContainer(): Boolean = (LocalContext.current.applicationContext as?
 /** 卓易通有自己的一套存储，手机里的录音在“我的设备（鸿蒙）”下面 */
 const val HARMONY_ENTRY = "点左上角的菜单，进入“我的设备（鸿蒙）”，也可能叫 MyHarmonyDevice。"
 
+/** 卡 344：有的手机菜单里没有上面那一项，只能先复制到卓易通读得到的地方 */
+const val HARMONY_COPY = "菜单里没有这一项时，先用手机自带的文件管理，把录音复制到“兼容应用数据”里的文件夹，再回来，从菜单里以手机型号命名的那一项进去选。"
+
 @Composable
 fun HarmonyPickSheet(onDismiss: () -> Unit, onPick: () -> Unit) {
     val c = Rs.colors
@@ -123,6 +126,7 @@ fun HarmonyPickSheet(onDismiss: () -> Unit, onPick: () -> Unit) {
                 Text(step, style = RsType.body, color = c.text, modifier = Modifier.weight(1f))
             }
         }
+        Text(HARMONY_COPY, style = RsType.subhead, color = c.textSecondary)
         ActionButton("去选录音", ActionKind.Primary) { onPick() }
     }
 }

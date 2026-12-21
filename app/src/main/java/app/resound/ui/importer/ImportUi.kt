@@ -75,20 +75,56 @@ fun ImportHost() {
     if (pending.isNotEmpty()) ImportSheet(importer, pending)
 }
 
-/** 原话与转写页里的“导入录音”按钮：打开系统文件选择器，可多选 */
+/** 选录音文件（可多选），选完进确认面板。返回打开选择器的函数 */
 @Composable
-fun ImportButton() {
-    if (!AppGraph.isImporterReady) return
+fun rememberAudioPicker(onPicked: () -> Unit = {}): () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        onPicked()
         scope.launch {
             val failed = AppGraph.importer.receive(uris).mapNotNull { it.exceptionOrNull()?.message }
             if (failed.isNotEmpty()) Toast.makeText(context, failed.first(), Toast.LENGTH_SHORT).show()
         }
     }
-    Pill("导入录音", filled = false) { pick.launch(arrayOf("audio/*")) }
+    return { pick.launch(arrayOf("audio/*")) }
+}
+
+/** 原话与转写页里的“导入录音”按钮：打开系统文件选择器，可多选 */
+@Composable
+fun ImportButton() {
+    if (!AppGraph.isImporterReady) return
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("harmony-import", 0) }
+    val pick = rememberAudioPicker { prefs.edit().putBoolean("picked", true).apply() }
+    val container = inHarmonyContainer()
+    var guide by remember { mutableStateOf(false) }
+    // 卡 342：卓易通里要先找对入口；选成功过一次就不再打断
+    Pill("导入录音", filled = false) { if (container && !prefs.getBoolean("picked", false)) guide = true else pick() }
+    if (guide) HarmonyPickSheet(onDismiss = { guide = false }) { guide = false; pick() }
+}
+
+/** 卡 342：涛声是不是装在鸿蒙的卓易通里 */
+@Composable
+fun inHarmonyContainer(): Boolean = (LocalContext.current.applicationContext as? app.resound.ResoundApp)?.pipelineDiagnostics?.system ==
+    app.resound.scheduling.BackgroundSystem.Type.Container
+
+/** 卓易通有自己的一套存储，手机里的录音在“我的设备（鸿蒙）”下面 */
+const val HARMONY_ENTRY = "点左上角的菜单，进入“我的设备（鸿蒙）”，也可能叫 MyHarmonyDevice。"
+
+@Composable
+fun HarmonyPickSheet(onDismiss: () -> Unit, onPick: () -> Unit) {
+    val c = Rs.colors
+    RsSheet("从鸿蒙手机里选录音", "你在卓易通里用涛声，打开后先看到的可能是卓易通自己的存储，里面没有手机的录音。", onDismiss = onDismiss) {
+        listOf(HARMONY_ENTRY, "找到放录音的文件夹。通话录音一般在 Sounds 里的 CallRecord。", "选中录音，可以一次选多个。").forEachIndexed { i, step ->
+            Row {
+                Text("${i + 1}", style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.accent, modifier = Modifier.width(24.dp))
+                Text(step, style = RsType.body, color = c.text, modifier = Modifier.weight(1f))
+            }
+        }
+        ActionButton("去选录音", ActionKind.Primary) { onPick() }
+    }
 }
 
 /** 正在导入时的小横条：文件名、进度、排队数 */

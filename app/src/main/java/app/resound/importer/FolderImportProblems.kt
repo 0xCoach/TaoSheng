@@ -35,6 +35,25 @@ internal object FolderImportProblems {
         }
     }
 
+    /** 卡 342：选文件夹这一步读不了时给用户看的话；系统异常文字可能带路径，不直接显示 */
+    fun folderReason(e: Throwable): String = when {
+        e.message == AndroidFolderImports.PERMISSION_ERROR || e is SecurityException -> "手机不允许读取这个文件夹，换一个试试"
+        e.message in OWN -> e.message!!
+        else -> "读不了这个文件夹，换一个试试"
+    }
+
+    /** 选文件夹失败或选到空文件夹：只记文件来自哪个系统组件、是不是内部存储，不记文件夹名 */
+    @Synchronized fun recordFolder(context: Context, tree: android.net.Uri, e: Exception?) {
+        runCatching {
+            val prefs = context.getSharedPreferences("folder-import-problems", Context.MODE_PRIVATE)
+            val lines = prefs.getString("lines", "").orEmpty().lines().filter { it.isNotBlank() }
+            val internal = runCatching { android.provider.DocumentsContract.getTreeDocumentId(tree).startsWith("primary:") }.getOrDefault(false)
+            val line = "${System.currentTimeMillis()} folder from=${tree.authority} internal=$internal " +
+                if (e == null) "result=empty" else "reason=${folderReason(e)} error=${e.javaClass.simpleName}" + (e.cause?.let { " cause=${it.javaClass.simpleName}" } ?: "")
+            prefs.edit().putString("lines", (lines + line).takeLast(30).joinToString("\n")).commit()
+        }
+    }
+
     fun dump(context: Context): String = context.getSharedPreferences("folder-import-problems", Context.MODE_PRIVATE)
         .getString("lines", "").orEmpty().ifBlank { "无" }
 }

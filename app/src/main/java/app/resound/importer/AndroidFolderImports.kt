@@ -123,12 +123,16 @@ internal class AndroidFolderImports(
     } }
     override suspend fun preview(tree: Uri): FolderPreview {
         val files = snapshot(tree)
+        if (files.isEmpty()) FolderImportProblems.recordFolder(context, tree, null)
         val totals = FolderPreviewPolicy.count(files,clock())
         val name = withContext(Dispatchers.IO) { documents.root(tree).name }
         return FolderPreview(name,totals.total,totals.millis,totals.last7,totals.millis7,totals.last30,totals.millis30,
             totals.oldest,totals.callLike,CallRecordingFolders.looksLikeCallFolder(Uri.decode(tree.toString())) || (totals.callLike >= 1 && totals.callLike * 2 >= totals.total))
     }
-    private suspend fun snapshot(tree: Uri): List<FolderMediaSnapshot> = withContext(Dispatchers.IO) { previewLock.withLock {
+    private suspend fun snapshot(tree: Uri): List<FolderMediaSnapshot> = try { readFolder(tree) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { FolderImportProblems.recordFolder(context, tree, e); throw e }
+    private suspend fun readFolder(tree: Uri): List<FolderMediaSnapshot> = withContext(Dispatchers.IO) { previewLock.withLock {
         documents.acquire(tree)
         check(documents.granted(tree)) { PERMISSION_ERROR }
         val files = documents.files(tree).filter { it.size > 0 }

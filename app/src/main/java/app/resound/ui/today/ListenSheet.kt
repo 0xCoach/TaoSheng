@@ -51,7 +51,8 @@ fun ListenSheet(capture: CaptureController, startOnForget: Boolean = false, onDi
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val status by capture.status.collectAsStateWithLifecycle()
-    var pauseFor by remember { mutableIntStateOf(if (AppGraph.isQuickPrefsReady) AppGraph.quickPrefs.lastPauseMinutes.value else 30) }
+    var pauseFor by remember { mutableIntStateOf((if (AppGraph.isQuickPrefsReady) AppGraph.quickPrefs.lastPauseMinutes.value else 30).takeIf { it in PAUSE_CHOICES } ?: 30) }
+    var pauseEnd by remember { mutableStateOf<java.time.LocalDateTime?>(null) }
     var forgetFor by remember { mutableIntStateOf(10) }
     var confirm by remember { mutableStateOf(startOnForget) }
     var busy by remember { mutableStateOf(false) }
@@ -83,11 +84,21 @@ fun ListenSheet(capture: CaptureController, startOnForget: Boolean = false, onDi
             listening -> {
                 Label("暂停多久")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PAUSE_CHOICES.forEach { m -> Choice(if (m < 60) "$m 分钟" else "${m / 60} 小时", m == pauseFor, Modifier.weight(1f)) { pauseFor = m } }
+                    PAUSE_CHOICES.forEach { m -> Choice(if (m < 60) "$m 分钟" else "${m / 60} 小时", pauseEnd == null && m == pauseFor, Modifier.weight(1f)) { pauseFor = m; pauseEnd = null } }
+                    Choice("自定义", pauseEnd != null, Modifier.weight(1f)) { if (pauseEnd == null) pauseEnd = PauseEnd.initial(java.time.LocalDateTime.now()) }
                 }
-                ActionButton("暂停", ActionKind.Primary) { capture.pause(pauseFor); rememberPauseMinutes(pauseFor); onDismiss() }
+                pauseEnd?.let { at -> PauseEndPicker(at) { pauseEnd = it } }
+                ActionButton("暂停", ActionKind.Primary) {
+                    val at = pauseEnd?.let { PauseEnd.millis(it, java.time.ZoneId.systemDefault()) }
+                    if (at == null) { capture.pause(pauseFor); rememberPauseMinutes(pauseFor); onDismiss() }
+                    else if (at > System.currentTimeMillis()) { capture.pauseUntil(at); onDismiss() }
+                }
+                StopListeningRow(capture, onDismiss)
             }
-            status.state == CaptureState.Paused -> ActionButton("现在恢复", ActionKind.Primary) { capture.resume(); onDismiss() }
+            status.state == CaptureState.Paused -> {
+                ActionButton("现在恢复", ActionKind.Primary) { capture.resume(); onDismiss() }
+                StopListeningRow(capture, onDismiss)
+            }
             else -> ActionButton("开始聆听", ActionKind.Primary) { capture.start(); onDismiss() }
         }
 
@@ -153,7 +164,7 @@ private fun Label(text: String) {
 }
 
 @Composable
-private fun Choice(text: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+internal fun Choice(text: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val c = Rs.colors
     val bg by animateColorAsState(if (on) c.selected else c.fill, spring(stiffness = Spring.StiffnessMediumLow), label = "listenChoice")
     val fg by animateColorAsState(if (on) c.onSelected else c.textSecondary, label = "listenChoiceFg")

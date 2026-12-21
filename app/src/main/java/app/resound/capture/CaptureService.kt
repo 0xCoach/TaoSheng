@@ -264,7 +264,7 @@ class CaptureService : Service() {
         NotificationManagerCompat.from(this).cancel(CaptureNotifications.INTERRUPTED)
         when (intent.action) {
             PAUSE -> {
-                val until = System.currentTimeMillis() + intent.getIntExtra("minutes", 60).coerceIn(1, 10080).toLong() * 60_000
+                val until = manualPauseEnd(System.currentTimeMillis(), intent.getIntExtra("minutes", 60), intent.getLongExtra("until", 0))
                 store.prefs.edit().putLong("manualPausedUntil", until).commit()
                 reconcilePause()
             }

@@ -35,19 +35,20 @@ class AndroidCaptureController(private val context: Context, private val store: 
     override fun start() = dispatch(CaptureService.START)
     override fun resume() = dispatch(CaptureService.RESUME)
     override fun pause(minutes: Int) { require(minutes > 0); dispatch(CaptureService.PAUSE, minutes) }
+    override fun pauseUntil(at: Long) { require(at > System.currentTimeMillis()); dispatch(CaptureService.PAUSE, until = at) }
     override fun stop() {
         store.prefs.edit().putBoolean("enabled", false).putLong("pausedUntil", 0).putLong("manualPausedUntil", 0).remove("quietName").commit()
         // 服务在运行时由它负责收尾，未运行时绝不为 stop 新建麦克风服务。
         if (CaptureService.alive) context.startService(Intent(context, CaptureService::class.java).setAction(CaptureService.STOP))
         else update(CaptureState.Stopped)
     }
-    private fun dispatch(action: String, minutes: Int = 60) {
+    private fun dispatch(action: String, minutes: Int = 60, until: Long = 0) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED || !CaptureNotifications.permitted(context)) {
             update(CaptureState.NoPermission); return
         }
         try {
             ContextCompat.startForegroundService(context, Intent(context, CaptureService::class.java).setAction(action)
-                .putExtra("minutes", minutes).putExtra("route", "controller"))
+                .putExtra("minutes", minutes).putExtra("until", until).putExtra("route", "controller"))
         } catch (caught: RuntimeException) {
             FailureNotes.record("capture/AndroidCaptureController.kt:46", caught)
 

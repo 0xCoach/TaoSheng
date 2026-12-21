@@ -41,6 +41,9 @@ interface CaptureController {
     /** 暂停若干分钟，到点自动恢复 */
     fun pause(minutes: Int)
 
+    /** 卡 343：暂停到指定时刻（毫秒时间戳，最长 7 天），到点自动恢复 */
+    fun pauseUntil(at: Long) = pause(((at - System.currentTimeMillis() + 59_999) / 60_000).coerceIn(1, 10080).toInt())
+
     fun resume()
 }
 

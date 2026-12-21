@@ -393,7 +393,7 @@ internal fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Payme
                 runCatching { uri.openUri(webPurchase.url) }.onFailure {
                     android.widget.Toast.makeText(context, "没能打开网页，请检查手机上有没有浏览器", android.widget.Toast.LENGTH_SHORT).show()
                 }
-            }, webPurchase.note ?: "在网页付款后会拿到兑换码，回到这里点「使用兑换码」")
+            }, webPurchase.note)
             store.community?.takeIf { !(it.hideForMembers && member) }?.let { Spacer(Modifier.height(4.dp)); CommunityEntry(it, service) }
         } else if (!display.showPurchase) {
             // 内测期：商品下面两行普通入口，不提购买；加群信息默认折叠
@@ -427,15 +427,15 @@ internal fun TranscribeHint(cloud: Boolean, onSwitch: () -> Unit) {
     }
 }
 
-/** 兑换与购买并排一行，下面一句说明怎么到账 */
+/** 兑换与购买并排一行；有说明才在下面写一句 */
 @Composable
-private fun StoreButtons(onRedeem: (() -> Unit)?, onBuy: () -> Unit, note: String) {
+private fun StoreButtons(onRedeem: (() -> Unit)?, onBuy: () -> Unit, note: String?) {
     Spacer(Modifier.height(14.dp))
     Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         onRedeem?.let { StoreButton("使用兑换码", app.resound.R.drawable.ic_redeem, Modifier.weight(1f), it) }
         StoreButton("购买", app.resound.R.drawable.ic_buy, Modifier.weight(1f), onBuy)
     }
-    Text(note, style = RsType.caption, color = Rs.colors.textTertiary, textAlign = TextAlign.Center,
+    if (note != null) Text(note, style = RsType.caption, color = Rs.colors.textTertiary, textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
 }
 

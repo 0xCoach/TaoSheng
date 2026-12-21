@@ -66,6 +66,7 @@ object PreferenceBackupPolicy {
         "backup-diagnostics" to "本机备份诊断",
         "nutstore-requests" to "坚果云请求额度和冷却时间，属于本机运行状态",
         "folder-import-problems" to "卡 210：文件夹录音转写失败的诊断行（不含文件名），只进问题记录，不备份",
+        "harmony-import" to "卡 342：在卓易通里是否成功选过录音，只决定要不要再提示入口，换手机应重新提示，不备份",
         "diary-sync" to "日记上传失败状态",
         "digest-state" to "进行中整理和防重复付费状态，不属于用户设置",
         "export-jobs" to "导出任务队列及进度",

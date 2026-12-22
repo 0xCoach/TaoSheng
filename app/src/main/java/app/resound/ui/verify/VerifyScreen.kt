@@ -49,7 +49,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -517,7 +516,7 @@ private fun compactEvents(events: List<WatchdogEvent>): List<WatchdogEvent> {
 @Composable
 private fun AllEventsSheet(events: List<WatchdogEvent>, onClose: () -> Unit) {
     val c = Rs.colors
-    ModalBottomSheet(
+    StableBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.background,

@@ -1,0 +1,95 @@
+package app.resound.ui.link
+
+import app.resound.link.AgentLinkState
+import app.resound.link.LinkAccess
+import app.resound.link.LinkError
+import app.resound.link.LinkException
+import app.resound.link.LinkSync
+import app.resound.link.WeekStage
+import app.resound.link.WeekSync
+import app.resound.official.Wallet
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+
+/** 还没向官方查过时，先按本机钱包里的会员状态显示；钱包也没有才算“未知” */
+internal fun AgentLinkState.withWallet(wallet: Wallet?): AgentLinkState =
+    if (access != LinkAccess.Unknown || wallet == null) this
+    else copy(access = if (wallet.membership != null) LinkAccess.Member else LinkAccess.NonMember)
+
+/** 智能体连接的文案规则（卡 349），与界面分开便于测试。 */
+internal object AgentLinkText {
+    const val TITLE = "智能体连接"
+    const val PITCH = "一键复制提示词，让你的智能体助手(Agent)也能访问你的记忆"
+
+    enum class Tone { Quiet, Live, Alert }
+    data class Status(val text: String, val tone: Tone = Tone.Quiet)
+
+    /** 官方服务页那张卡片右上角的状态 */
+    fun status(s: AgentLinkState, now: Long): Status? = when {
+        !s.loaded -> null
+        s.access == LinkAccess.Expired && s.links.isNotEmpty() -> Status("已暂停", Tone.Alert)
+        s.access == LinkAccess.NonMember || s.access == LinkAccess.Expired -> Status("会员", Tone.Live)
+        s.request != null -> Status("${s.request.name} 想更新", Tone.Alert)
+        // 等待连接时通道已经对它开放，先说等待
+        s.pending != null && s.pending.expiresAt > now -> Status("等待连接", Tone.Live)
+        s.opening != null && s.opening.until > now -> Status("正在开放 · ${minutesLeft(s.opening.until, now)} 分钟", Tone.Live)
+        s.links.isNotEmpty() -> Status("已连接 ${s.links.size} 个")
+        s.access == LinkAccess.Unknown -> null
+        else -> Status("未连接")
+    }
+
+    /** 不满一分钟也算一分钟，避免显示“还剩 0 分钟” */
+    fun minutesLeft(until: Long, now: Long): Int = (((until - now).coerceAtLeast(0) + 59_999) / 60_000).toInt()
+
+    fun week(w: WeekSync) = "${w.month}月第${w.index}周"
+
+    /** 首次同步的一行标题 */
+    fun syncTitle(sync: LinkSync): String {
+        val sending = sync.weeks.firstOrNull { it.stage == WeekStage.Sending }
+        return when {
+            sync.paused -> "已暂停"
+            sync.weeks.isEmpty() -> "正在准备第一次同步"
+            sending != null -> "正在同步 ${week(sending)}"
+            sync.weeks.any { it.stage == WeekStage.Waiting } -> "正在准备下一周"
+            sync.transcriptsLeft > 0 -> "正在补充原话，还剩 ${sync.transcriptsLeft} 周"
+            else -> "同步完成"
+        }
+    }
+
+    fun ago(at: Long, now: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+        val minutes = (now - at).coerceAtLeast(0) / 60_000
+        if (minutes < 1) return "刚刚"
+        if (minutes < 60) return "$minutes 分钟前"
+        val then = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val days = ChronoUnit.DAYS.between(then, today)
+        return when {
+            days <= 0 -> "${minutes / 60} 小时前"
+            days == 1L -> "昨天"
+            days < 30 -> "$days 天前"
+            days < 365 -> "${days / 30} 个月前"
+            else -> "一年多以前"
+        }
+    }
+
+    /** “今天 14:20”“昨天 9:05”“12月3日” */
+    fun moment(at: Long, now: Long, zone: ZoneId = ZoneId.systemDefault()): String {
+        val then = Instant.ofEpochMilli(at).atZone(zone)
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val clock = "%d:%02d".format(then.hour, then.minute)
+        return when (ChronoUnit.DAYS.between(then.toLocalDate(), today)) {
+            0L -> "今天 $clock"
+            1L -> "昨天 $clock"
+            else -> "${then.monthValue}月${then.dayOfMonth}日"
+        }
+    }
+
+    fun error(e: Throwable): String = when ((e as? LinkException)?.error) {
+        LinkError.Offline -> "现在没有网络，联网后再试。"
+        LinkError.NotMember -> "这是涛声会员功能，开通后就能用。"
+        LinkError.TooMany -> "最多连接 5 个，先断开一个不用的。"
+        LinkError.StorageFull -> "手机空间不够打包，清理一些空间后再试。"
+        LinkError.Unavailable, null -> "官方通道暂时连不上，稍后再试。"
+    }
+}

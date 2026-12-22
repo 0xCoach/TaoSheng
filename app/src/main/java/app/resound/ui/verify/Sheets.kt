@@ -19,6 +19,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -73,6 +78,32 @@ private val KeepUpwardScroll = object : androidx.compose.ui.input.nestedscroll.N
         if (available.y < 0f) available.copy(x = 0f) else androidx.compose.ui.unit.Velocity.Zero
 }
 
+/**
+ * 底部弹出的面板都用它，不直接用系统的 ModalBottomSheet。
+ *
+ * 系统组件把状态栏留白放在面板里面，并随面板离顶部的距离增减。内容接近满屏时，面板往上冲一点，留白就变，高度和停靠点跟着变，
+ * 动画会带着最初的甩动速度从头再来，于是一直弹到手指碰它为止。把留白移到面板外面，高度不再随位置变，这个循环就不存在了；
+ * 拖动和下拉关闭都是系统原来的。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun StableBottomSheet(
+    onDismissRequest: () -> Unit,
+    sheetState: androidx.compose.material3.SheetState,
+    containerColor: Color,
+    dragHandle: @Composable () -> Unit,
+    insets: WindowInsets = BottomSheetDefaults.windowInsets,
+    content: @Composable ColumnScope.() -> Unit,
+) = ModalBottomSheet(
+    onDismissRequest = onDismissRequest,
+    modifier = Modifier.windowInsetsPadding(insets.only(WindowInsetsSides.Top)),
+    sheetState = sheetState,
+    containerColor = containerColor,
+    dragHandle = dragHandle,
+    contentWindowInsets = { insets.only(WindowInsetsSides.Bottom) },
+    content = content,
+)
+
 /** 关闭被拒绝后多久把面板升回来：留出调用方移除面板的时间 */
 private const val SHEET_RETURN_MS = 120L
 
@@ -91,7 +122,7 @@ fun RsSheet(title: String, subtitle: String? = null, onDismiss: () -> Unit,
     val scope = rememberCoroutineScope()
     // 系统组件会记住第一次传入的关闭动作；内容切换后要按最新的来
     val latestDismiss by rememberUpdatedState(onDismiss)
-    ModalBottomSheet(
+    StableBottomSheet(
         // 系统是先把面板滑走、再来问能不能关。调用方不同意关（正在保存、必须先确认）时面板还在，只是看不见，
         // 透明窗口会挡住整页点击，像卡死一样（327）。所以没关掉就把面板升回来；真关掉了，这个协程随面板一起取消。
         onDismissRequest = { latestDismiss(); scope.launch { delay(SHEET_RETURN_MS); sheetState.show() } },

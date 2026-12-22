@@ -36,6 +36,17 @@ private class ServiceSlot<T : Any> {
  * 底层实现完成前，界面用 ui/preview 里的假数据开发。
  */
 object AppGraph {
+    internal lateinit var linkProvider: Lazy<app.resound.link.AndroidAgentLink>
+    val agentLink: app.resound.link.AgentLinkService get() = linkProvider.value
+    /** 智能体连接页用；官方服务没装配时为 null */
+    val agentLinkOrNull: app.resound.link.AgentLinkService? get() = if (::linkProvider.isInitialized) linkProvider.value else null
+    /** 用过智能体连接的才有值；没用过的不为它初始化任何东西 */
+    val activeAgentLink: app.resound.link.AgentLinkService? get() =
+        if (::linkProvider.isInitialized && linkProvider.isInitialized()) linkProvider.value else null
+    internal fun handoffLink() {
+        if (::linkProvider.isInitialized && linkProvider.isInitialized()) linkProvider.value.handoff()
+    }
+
     val channel: AppChannel = AppChannel.fromId(BuildConfig.APP_CHANNEL)
 
     lateinit var searchHistory: app.resound.search.SearchHistory

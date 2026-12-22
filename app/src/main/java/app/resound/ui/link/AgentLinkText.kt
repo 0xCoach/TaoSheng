@@ -44,6 +44,12 @@ internal object AgentLinkText {
 
     fun week(w: WeekSync) = "${w.month}月第${w.index}周"
 
+    /** 一格里的日期：“14–20”；头尾不在这一行的月份时带上月份，如“11/30–6”“28–1/3” */
+    fun days(w: WeekSync): String {
+        fun day(d: java.time.LocalDate) = if (d.monthValue == w.month) "${d.dayOfMonth}" else "${d.monthValue}/${d.dayOfMonth}"
+        return "${day(w.from)}–${day(w.to)}"
+    }
+
     /** 首次同步的一行标题 */
     fun syncTitle(sync: LinkSync): String {
         val sending = sync.weeks.firstOrNull { it.stage == WeekStage.Sending }

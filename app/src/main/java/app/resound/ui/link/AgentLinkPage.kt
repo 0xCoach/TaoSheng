@@ -353,7 +353,7 @@ private fun ShareCard(shares: Map<LinkShare, LinkShareState>, onShare: (LinkShar
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)) {
         Column(Modifier.padding(vertical = 11.dp)) {
             Text("它能读到什么", style = RsType.headline, color = c.text)
-            Text("事件、待办、专题和每周回顾，最近 3 个月。下面几项可以单独关掉。", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
+            Text("事件、待办、专题和每周回顾，最近 3 个月。下面几项可以单独开关。", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
         }
         LinkShare.entries.forEach { share ->
             val s = shares[share] ?: LinkShareState()

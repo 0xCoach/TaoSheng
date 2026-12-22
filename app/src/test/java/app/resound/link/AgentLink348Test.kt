@@ -30,7 +30,8 @@ internal fun verified(bytes: ByteArray): ByteArray {
 class AgentLink348Test {
     @get:Rule val temp = TemporaryFolder()
     private val link = AgentLink("a", "助手", 1, null, null)
-    private val state = AgentLinkState(links = listOf(link), opening = opening(0, null))
+    private val state = AgentLinkState(links = listOf(link), opening = opening(0, null),
+        shares = LinkShare.entries.associateWith { LinkShareState() })
     private val shares = ShareSelection(state.shares)
 
     @Test fun knownVectorAndTampering() {
@@ -74,6 +75,12 @@ class AgentLink348Test {
         val next = weekOf(LocalDate.parse("2026-11-30"))
         assertEquals(12, next.month)
         assertEquals(1, next.index)
+    }
+
+    @Test fun transcriptStaysOffUntilTheUserTurnsItOn() {
+        assertEquals(setOf(LinkShare.Transcript), LocalLinks().off)
+        assertEquals(LinkShare.entries.toSet() - LinkShare.Transcript, ShareSelection(AgentLinkState().shares).enabled)
+        assertEquals("2026年12月第5周", PackSpec("digest", LocalDate.parse("2026-12-28"), LocalDate.parse("2027-01-03")).describe().getString("label"))
     }
 
     @Test fun switchesRevokeOldSelection() {

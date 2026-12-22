@@ -16,7 +16,7 @@ internal class LocalLinks(
     val keys: Map<String, LinkKeys> = emptyMap(),
     val links: List<AgentLink> = emptyList(),
     val removed: Set<String> = emptySet(),
-    val off: Set<LinkShare> = emptySet(),
+    val off: Set<LinkShare> = LinkShare.offByDefault,
     val dismissed: Map<String, Long> = emptyMap(),
     val completed: Map<String, Set<String>> = emptyMap(),
     val opening: LinkOpening? = null,

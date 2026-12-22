@@ -32,6 +32,14 @@ class AgentLinkTextTest {
         assertEquals("昨天 18:00", AgentLinkText.moment(now - 20 * 3_600_000L, now, zone))
     }
 
+    @Test fun weekCellShowsItsDates() {
+        fun days(day: String) = AgentLinkText.days(app.resound.link.weekOf(LocalDate.parse(day)))
+        assertEquals("14–20", days("2026-12-16"))
+        assertEquals("11/30–6", days("2026-12-01"))
+        assertEquals("28–1/3", days("2027-01-01"))
+        assertEquals(2026, app.resound.link.weekOf(LocalDate.parse("2027-01-01")).year)
+    }
+
     @Test fun syncTitleFollowsTheOrder() {
         fun w(i: Int, stage: WeekStage) = LocalDate.of(2026, 12, 7).plusWeeks(i - 2L).let { WeekSync(12, i, it, it.plusDays(6), stage) }
         assertEquals("正在同步 12月第2周", AgentLinkText.syncTitle(LinkSync(listOf(w(3, WeekStage.Done), w(2, WeekStage.Sending)))))

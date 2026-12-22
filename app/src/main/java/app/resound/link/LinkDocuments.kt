@@ -23,7 +23,7 @@ internal fun weekOf(date: LocalDate): WeekSync {
 
 internal data class PackSpec(val kind: String, val from: LocalDate, val to: LocalDate) {
     fun describe() = JSONObject().put("kind", kind).put("from", from.toString()).put("to", to.toString())
-        .put("label", if (kind == "library") "专题、每周回顾与待办" else weekOf(from).let { "${it.month}月第${it.index}周" })
+        .put("label", if (kind == "library") "专题、每周回顾与待办" else weekOf(from).let { "${it.year}年${it.month}月第${it.index}周" })
 }
 
 internal fun packSpecs(today: LocalDate, shares: Set<LinkShare>): List<PackSpec> {

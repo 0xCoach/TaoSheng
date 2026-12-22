@@ -212,7 +212,7 @@ internal fun TimeRing(minutes: Int, fraction: Float, size: Dp = 62.dp) {
     }
 }
 
-/** 同步进度：一行一个月，一格一个自然周，传完一格亮一格 */
+/** 同步进度：按年分段，一行一个月，一格一个自然周，传完一格亮一格 */
 @Composable
 internal fun WeekGrid(sync: LinkSync, name: String) {
     val c = Rs.colors
@@ -227,9 +227,11 @@ internal fun WeekGrid(sync: LinkSync, name: String) {
         }
         if (sync.weeks.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
-            val months = remember(sync.weeks.map { it.from }) { sync.weeks.map { it.month }.distinct() }
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.clearAndSetSemantics {}) {
-                months.forEach { month -> MonthRow(month, sync.weeks.filter { it.month == month }) }
+                sync.weeks.groupBy { it.year }.forEach { (year, weeks) ->
+                    Text("${year}年", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textTertiary)
+                    weeks.groupBy { it.month }.forEach { (month, row) -> MonthRow(month, row) }
+                }
             }
         }
         if (sync.paused) Text("$name 停下了。对它说“继续同步”，会从这里接着传。", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 10.dp))
@@ -247,7 +249,7 @@ private fun MonthRow(month: Int, weeks: List<WeekSync>) {
             Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 for (i in 1..5) {
                     val w = weeks.firstOrNull { it.index == i }
-                    if (w == null) Spacer(Modifier.weight(1f).height(26.dp)) else WeekCell(w, Modifier.weight(1f))
+                    if (w == null) Spacer(Modifier.weight(1f).height(38.dp)) else WeekCell(w, Modifier.weight(1f))
                 }
             }
         }
@@ -260,10 +262,14 @@ private fun WeekCell(w: WeekSync, modifier: Modifier) {
     val fill by animateFloatAsState(when (w.stage) { WeekStage.Done -> 1f; WeekStage.Sending -> w.progress.coerceIn(0.06f, 1f); WeekStage.Waiting -> 0f },
         spring(stiffness = Spring.StiffnessLow), label = "weekFill")
     val fg by animateColorAsState(when (w.stage) { WeekStage.Done -> c.onAccent; WeekStage.Sending -> c.text; WeekStage.Waiting -> c.textTertiary }, label = "weekText")
-    Box(modifier.height(26.dp).clip(RoundedCornerShape(8.dp)).background(c.fill).drawBehind {
+    Box(modifier.height(38.dp).clip(RoundedCornerShape(8.dp)).background(c.fill).drawBehind {
         if (fill > 0f) drawRect(c.accent.copy(alpha = if (w.stage == WeekStage.Done) 1f else 0.45f), size = Size(size.width * fill, size.height))
     }, contentAlignment = Alignment.Center) {
-        Text("第${w.index}周", style = RsType.caption.copy(fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium), color = fg, maxLines = 1, softWrap = false)
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("第${w.index}周", style = RsType.caption.copy(fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium), color = fg, maxLines = 1, softWrap = false)
+            Text(AgentLinkText.days(w), style = RsType.caption.copy(fontSize = 9.sp, lineHeight = 12.sp),
+                color = fg.copy(alpha = 0.85f), maxLines = 1, softWrap = false)
+        }
     }
 }
 

@@ -21,6 +21,7 @@ private class QDao : ScreenTimeDao {
     override suspend fun names() = names.values.sortedBy { it.pkg }
     override suspend fun state(source: String) = states[source]
     override suspend fun gaps(source: String, from: Long, until: Long) = gaps.filter { it.source == source && it.fromAt < until && it.untilAt > from }.sortedBy { it.fromAt }
+    override suspend fun appendEvents(events: List<ScreenEventRow>) { rows += events }
     override suspend fun insertEvents(events: List<ScreenEventRow>) { for (e in events) rows += e }
     override suspend fun upsertNames(names: List<ScreenAppNameRow>) { names.forEach { this.names[it.pkg] = it } }
     override suspend fun insertStateRow(row: ScreenPullStateRow) = if (states.containsKey(row.source)) -1L else { states[row.source] = row; 1L }
@@ -90,6 +91,7 @@ private class StrictDao : ScreenTimeDao {
     override suspend fun names(): List<ScreenAppNameRow> = die()
     override suspend fun state(source: String): ScreenPullStateRow? = die()
     override suspend fun gaps(source: String, from: Long, until: Long): List<ScreenCoverageGapRow> = die()
+    override suspend fun appendEvents(events: List<ScreenEventRow>) = die()
     override suspend fun insertEvents(events: List<ScreenEventRow>) = die()
     override suspend fun upsertNames(names: List<ScreenAppNameRow>) = die()
     override suspend fun insertStateRow(row: ScreenPullStateRow): Long = die()

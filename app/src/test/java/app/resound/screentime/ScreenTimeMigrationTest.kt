@@ -55,20 +55,26 @@ class ScreenTimeMigrationTest {
 
     @After fun close() { db.close(); context.deleteDatabase("screen-time-migration.db") }
 
-    @Test fun migrate34CreatesFourTablesAndUniqueIndex() = runBlocking(Dispatchers.IO) {
+    @Test fun migrate34CreatesFourTablesAndSkipsRepeatedEvents() = runBlocking(Dispatchers.IO) {
         assertEquals(CaptureDatabase.VERSION, db.testSql.version)
         val tables = db.testSql.query("SELECT name FROM sqlite_master WHERE type='table'").use { rows ->
             buildList { if (rows.moveToFirst()) do { add(rows.getString(0)) } while (rows.moveToNext()) }
         }
         for (table in listOf("screen_events", "screen_app_names", "screen_pull_state", "screen_coverage_gaps"))
             assertTrue("缺表 $table", table in tables)
-        val index = db.testSql.query("SELECT sql FROM sqlite_master WHERE type='index' AND name='index_screen_events_at_pkg_type_cls'").use { rows ->
-            if (rows.moveToFirst()) rows.getString(0) else ""
+        val indexes = db.testSql.query("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='screen_events'").use { rows ->
+            buildList { if (rows.moveToFirst()) do { add(rows.getString(0)) } while (rows.moveToNext()) }
         }
-        assertTrue("唯一索引缺失", index.contains("UNIQUE") && index.contains("screen_events"))
-        // 冲突忽略：同一（at,pkg,type,cls）只落一行
-        db.screenTime().insertEvents(listOf(ScreenEventRow(at = 5, pkg = "a", cls = "", type = 1),
-            ScreenEventRow(at = 5, pkg = "a", cls = "", type = 1)))
+        assertEquals(listOf("index_screen_events_at"), indexes)
+        // 同一（at,pkg,type,cls）只落一行：同一批里重复、和库里已有的重复都跳过，任一字段不同则保留
+        val row = ScreenEventRow(at = 5, pkg = "a", cls = "", type = 1)
+        db.screenTime().insertEvents(listOf(row, row))
+        db.screenTime().insertEvents(listOf(row, row.copy(type = 2), row.copy(cls = "A"), row.copy(pkg = "b"), row.copy(at = 6)))
+        assertEquals(5, db.screenTime().events(0, 10).size)
+        db.screenTime().insertEvents(db.screenTime().events(0, 10))
+        assertEquals(5, db.screenTime().events(0, 10).size)
+        db.testSql.execSQL("DELETE FROM screen_events")
+        db.screenTime().insertEvents(listOf(row))
         assertEquals(1, db.screenTime().events(0, 10).size)
         // 覆盖指针只增不减；floor 只升不降
         db.screenTime().advanceCoveredUntil(SCREEN_SOURCE, 1_000)

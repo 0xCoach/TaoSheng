@@ -58,6 +58,7 @@ import app.resound.push.PushKind
 import app.resound.push.FolderLayout
 import app.resound.push.LinesMode
 import app.resound.push.keeping
+import app.resound.push.pushingAudio
 import app.resound.push.keepsText
 import app.resound.push.RecordTrigger
 import app.resound.push.RecordKind
@@ -635,9 +636,10 @@ internal fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, f
             SubLabel2("文件")
             Group {
                 ContentRow(SettingsGlyph.Mic, PushTints.audio, "录音",
-                    if (sub.audio == app.resound.push.AudioPush.All) "全部录音" else "只推人声",
+                    (if (sub.audio == app.resound.push.AudioPush.All) "全部录音" else "只推人声") +
+                        if (sub.audio != app.resound.push.AudioPush.Off && sub.audioLayout == app.resound.push.AudioLayout.Bundled) "，每 2 小时一个" else "",
                     sub.audio != app.resound.push.AudioPush.Off, onOpen = { onOpen(PushDetail.Audio) }) {
-                    edit(sub.copy(audio = if (it) app.resound.push.AudioPush.Speech else app.resound.push.AudioPush.Off))
+                    edit(sub.pushingAudio(it))
                 }
             }
         }
@@ -893,7 +895,7 @@ private fun timingText(t: app.resound.push.PushTiming): String = when (t) {
 }
 
 private fun audioWhen(s: PushSubscription, kind: PushKind) = buildList {
-    add(if (s.audio == app.resound.push.AudioPush.Speech) "转写好后传" else "录好就传")
+    add(if (s.audioLayout == app.resound.push.AudioLayout.Bundled) "每 2 小时传一次" else if (s.audio == app.resound.push.AudioPush.Speech) "转写好后传" else "录好就传")
     if (s.audioWifiOnly && kind != PushKind.LocalFolder) add("连 WiFi 时")
     if (s.audioChargingOnly) add("充电时")
 }.joinToString(" · ")
@@ -1003,12 +1005,26 @@ private fun SleepTiming(at: Int?, onChange: (Int?) -> Unit) {
 /** 录音的细项 */
 @Composable
 private fun AudioDetail(sub: PushSubscription, kind: PushKind, onChange: (PushSubscription) -> Unit) {
-    QuestionCard("推哪些录音", "原始录音放进文件夹的“录音/日期/”下") {
+    val bundled = sub.audioLayout == app.resound.push.AudioLayout.Bundled
+    QuestionCard("录音怎么放", "放进文件夹的“录音/日期/”下") {
         Group {
-            CheckRow("只推人声", "转写好后再传；没人说话的、媒体、转写为空的不传", sub.audio != app.resound.push.AudioPush.All) {
+            CheckRow("每 2 小时一个", "拼成一个能直接播放的录音，声音不重新压缩；文件少，好找", bundled) {
+                onChange(sub.copy(audioLayout = app.resound.push.AudioLayout.Bundled)) }
+            RowDivider(16.dp)
+            CheckRow("每段一个", "保留每段原文件，说话多时一天有几百个", !bundled) {
+                onChange(sub.copy(audioLayout = app.resound.push.AudioLayout.PerSegment)) }
+        }
+        if (bundled) {
+            Note("例：2026-12-23 08.00-10.00 UTC+8 讨论招聘排期 等3件事.ogg", Rs.colors.textSecondary)
+            Note("这 2 小时结束并转写好后生成，标题取说得最久的那件事。换放法只影响之后的录音，已经推出去的不变。")
+        }
+    }
+    QuestionCard("推哪些录音") {
+        Group {
+            CheckRow("只推人声", "没人说话的、媒体、转写为空的不传", sub.audio != app.resound.push.AudioPush.All) {
                 onChange(sub.copy(audio = app.resound.push.AudioPush.Speech)) }
             RowDivider(16.dp)
-            CheckRow("全部录音", "录下就传，包括没人说话的片段；一天几十 MB", sub.audio == app.resound.push.AudioPush.All) {
+            CheckRow("全部录音", if (bundled) "包括没人说话的片段；一天几十 MB" else "录下就传，包括没人说话的片段；一天几十 MB", sub.audio == app.resound.push.AudioPush.All) {
                 onChange(sub.copy(audio = app.resound.push.AudioPush.All)) }
             RowDivider(16.dp)
             SwitchRow2("也推通话录音", "系统通话录音手机里本来就有，一般不用推", sub.audioCalls) { onChange(sub.copy(audioCalls = it)) }
@@ -1018,7 +1034,10 @@ private fun AudioDetail(sub: PushSubscription, kind: PushKind, onChange: (PushSu
         if (kind != PushKind.LocalFolder) Note("坚果云免费版每月只能上传约 1 GB，建议只推人声，或把录音推到 S3、手机文件夹。", Rs.colors.warning)
     }
     QuestionCard("配不配文字") {
-        Group {
+        if (bundled) Group {
+            SwitchRow2("附逐字稿", "每个录音配一个同名 txt，标出每句在第几分几秒；每天另有一份目录", sub.audioText != app.resound.push.AudioText.None) {
+                onChange(sub.copy(audioText = if (it) app.resound.push.AudioText.Daily else app.resound.push.AudioText.None)) }
+        } else Group {
             val texts = listOf(
                 Triple(app.resound.push.AudioText.Daily, "每天一份逐字稿", "标出每句对应哪个录音文件；文件少，好翻"),
                 Triple(app.resound.push.AudioText.PerSegment, "每段一份", "每段录音配一个同名 txt"),

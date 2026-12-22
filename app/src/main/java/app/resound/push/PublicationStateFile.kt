@@ -111,7 +111,7 @@ internal class PublicationStateFile(
         try {
             val batch=newArchive(db,destination)
             db.execSQL("INSERT INTO archive_record SELECT k,?,data FROM receipt WHERE section='records'",arrayOf(batch))
-            db.execSQL("DELETE FROM receipt WHERE section IN ('records','dailyHash')")
+            db.execSQL("DELETE FROM receipt WHERE section IN ('records','dailyHash','bundles')")
             db.execSQL("UPDATE total SET n=0")
             json.put("destination",newDestination)
             for (key in listOf("since","statusCursor","audioCursor","statusSegmentCursor","audioSegmentCursor",
@@ -120,11 +120,11 @@ internal class PublicationStateFile(
             db.execSQL("UPDATE meta SET value=?",arrayOf(meta))
             db.setTransactionSuccessful()
             lastMeta=meta
-            for(section in listOf("records","dailyHash")) {
-                val group=json.getJSONObject(section)
+            for(section in listOf("records","dailyHash","bundles")) {
+                val group=json.optJSONObject(section) ?: continue
                 group.keys().asSequence().toList().forEach(group::remove)
             }
-            original.keys.removeAll { it.first=="records" || it.first=="dailyHash" }
+            original.keys.removeAll { it.first=="records" || it.first=="dailyHash" || it.first=="bundles" }
         } finally { db.endTransaction() }
     }
 
@@ -293,6 +293,8 @@ internal class PublicationStateFile(
     fun ids(ids: List<Long>) {
         for(batch in ids.chunked(200)) load("section='records' AND k IN (${batch.joinToString { "?" }})",batch.map(Long::toString).toTypedArray())
     }
+    /** 键以 [prefix] 开头的全部条目 */
+    fun prefix(section: String, prefix: String) = load("section=? AND substr(k,1,?)=?", arrayOf(section, prefix.length.toString(), prefix))
     fun month(month: String) = load("section='daily' AND day>=? AND day<?",arrayOf(month,"$month:"))
     fun dirty(): Set<String> = use { db -> db.rawQuery("SELECT k FROM receipt WHERE section='dirtyDays'",null).use { c ->
         buildSet { while(c.moveToNext())add(c.getString(0)) }

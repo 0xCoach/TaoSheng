@@ -80,6 +80,8 @@ internal class RecordingSources(private val database: CaptureDatabase, private v
     suspend fun metadata(exclusions: Boolean, range: RecordingRange? = null) =
         queries.metadata(range?.startMillis() ?: Long.MIN_VALUE, range?.endMillis() ?: Long.MAX_VALUE, exclusions)
             .map { RecordingSource(it.row, it.excluded, it.eventTitle) }
+    suspend fun titles(ids: Set<Long>): Map<Long, String> =
+        ids.chunked(400).flatMap { database.transcribe().recordingEventsByIds(it) }.associate { it.id to it.title }
     suspend fun days(): List<LocalDate> {
         val dao = database.transcribe()
         app.resound.transcribe.checkOriginalFiles(dao)

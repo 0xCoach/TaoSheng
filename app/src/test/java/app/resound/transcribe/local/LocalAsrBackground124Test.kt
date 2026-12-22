@@ -30,6 +30,22 @@ class LocalAsrBackground124Test {
         assertEquals(0, LocalAsrConnection.BIND_FLAGS and Context.BIND_INCLUDE_CAPABILITIES)
     }
 
+    /** 卡 355：锁屏攒批转完一分钟就退出；亮屏时留满原时长，途中锁屏则在下一分钟退出。 */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun engineLeavesSoonOnlyWhenNextWorkIsBatched355() = kotlinx.coroutines.test.runTest {
+        suspend fun stay(batching: () -> Boolean): Long {
+            val from = testScheduler.currentTime
+            localAsrIdle(batching)
+            return testScheduler.currentTime - from
+        }
+        assertEquals(60_000L, stay { true })
+        assertEquals(LocalAsrConnection.IDLE_MILLIS, stay { false })
+        val lockedAt = testScheduler.currentTime + 90_000
+        assertEquals(120_000L, stay { testScheduler.currentTime >= lockedAt })
+        // 留得比攒批间隔短才有意义；攒批间隔改短时须一起重新考虑
+        assertTrue(60_000L < app.resound.capture.CaptureTuning.BATCH_DELAY_MS)
+    }
+
     @Test fun successfulInferenceReleasesLock() = runBlocking {
         val lock = lock()
         assertFalse(lock.isHeld)

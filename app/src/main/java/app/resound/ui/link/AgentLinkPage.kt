@@ -196,7 +196,7 @@ private fun RotatingQuestion(modifier: Modifier = Modifier) {
 }
 
 private const val QUESTION_MS = 3_200L
-private val QUESTIONS = listOf("我的时间都去哪了？", "在 AI 眼里，我是什么样的人？", "我最近的睡眠怎么样？")
+private val QUESTIONS = listOf("我的时间都去哪了？", "最近都在忙些啥？", "在 AI 眼里，我是什么样的人？", "最近手机上都看了点啥？", "我最近的睡眠怎么样？")
 
 @Composable
 private fun MemberCard(onSubscribe: () -> Unit) {

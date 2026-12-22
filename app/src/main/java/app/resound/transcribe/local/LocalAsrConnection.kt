@@ -10,7 +10,7 @@ import app.resound.transcribe.*
 import kotlinx.coroutines.*
 import java.util.UUID
 
-/** 应用进程持有一个共享连接，最后一个请求结束后空闲 [IDLE_MILLIS] 释放绑定（转写进程随之退出）。 */
+/** 应用进程持有一个共享连接，最后一个请求结束后按 [localAsrIdle] 释放绑定（转写进程随之退出）。 */
 internal class LocalAsrConnection(private val context:Context) {
     data class Metrics(val pid:Int,val modelLoads:Int,val timedChunks:Int,val chunks:Int,val language:String="auto",val detectedLanguages:List<String> = emptyList())
     private data class Pending(val started:CompletableDeferred<Unit>,val result:CompletableDeferred<AsrResult>,val progress:(String)->Unit,val backend:LocalBackend,val timings:SegmentTimings?)
@@ -146,15 +146,27 @@ internal class LocalAsrConnection(private val context:Context) {
                 // 仅释放/清除临时资源；失败不改变已确定的业务结果，可忽略。
                 messenger?.send(Message.obtain(null,7).apply{data=Bundle().apply{putString("id",id)}})}
             pending.remove(id)
-            if(pending.isEmpty())idle=scope.launch{delay(IDLE_MILLIS);if(pending.isEmpty())disconnect()}
+            if(pending.isEmpty())idle=scope.launch{localAsrIdle(::batching);if(pending.isEmpty())disconnect()}
         }
     }
+    private fun batching()=EarlyTranscribe.shouldBatch(context.getSystemService(PowerManager::class.java).isInteractive,
+        context.getSystemService(BatteryManager::class.java).isCharging,mayRunLocally=true)
     companion object {
         // API 14 起支持；继承主进程（包括录音前台服务）的优先级，不额外申请传感器能力。
         internal const val BIND_FLAGS = Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
-        /** 比一段录音最长 5 分钟多 1 分钟：一直有人说话时模型常驻、录完就转不用反复加载；安静下来才退出省内存 */
+        /** 比一段录音最长 5 分钟多 1 分钟：一直有人说话时模型常驻、录完就转不用反复加载；安静下来才退出省内存。
+         *  再延长省不了几次启动，缩短则启动次数成倍增加。 */
         val IDLE_MILLIS = CaptureTuning.MAX_SEGMENT_SAMPLES * 1000L / CaptureTuning.SAMPLE_RATE + 60_000L
         private val instances=mutableMapOf<String,LocalAsrConnection>()
         @Synchronized fun get(context:Context)=instances.getOrPut(context.packageName){LocalAsrConnection(context.applicationContext)}
+    }
+}
+
+/** 引擎转完后留多久。锁屏攒批时下一批至少 10 分钟后才来，多留也等不到，转完一分钟就退；其余情况留满 [LocalAsrConnection.IDLE_MILLIS]。 */
+internal suspend fun localAsrIdle(batching:()->Boolean) {
+    var waited=0L
+    while(waited<LocalAsrConnection.IDLE_MILLIS) {
+        delay(60_000L);waited+=60_000L
+        if(batching())return
     }
 }

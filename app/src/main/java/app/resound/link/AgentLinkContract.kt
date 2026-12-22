@@ -13,20 +13,35 @@ import java.time.LocalDate
 /** 能不能用。[Unknown] 是还没查到（如没网），界面不能当成非会员 */
 enum class LinkAccess { Unknown, Member, NonMember, Expired }
 
-/** 用户可以关掉的内容；默认都打开 */
-enum class LinkShare { Transcript, Places, Sleep, ScreenTime }
+/** 用户可以开关的内容。[default] 是没动过时的状态：原话含身边的人说的话，由用户自己打开 */
+enum class LinkShare(val default: Boolean = true) {
+    Transcript(false), Places, Sleep, ScreenTime;
+    companion object { val offByDefault = entries.filterNot { it.default }.toSet() }
+}
 
 /** [available] 为 false：App 里没启用这项功能，没有数据可给 */
 data class LinkShareState(val on: Boolean = true, val available: Boolean = true)
 
+/** [weeks] 含当前这一周；[All]、[Since] 没有固定周数 */
+enum class LinkSpan(val weeks: Int?) { Month(5), Quarter(14), HalfYear(27), All(null), Since(null) }
+
+/** 从什么时候开始给，结束总是今天。[since] 只在 [LinkSpan.Since] 时有值，当天之前的内容不给 */
+data class LinkRange(val span: LinkSpan = LinkSpan.Quarter, val since: LocalDate? = null)
+
+/** 预计要传多少字节 */
+data class LinkSize(val digest: Long, val transcript: Long)
+
 enum class WeekStage { Waiting, Sending, Done }
 
-/** 一个自然周（周一到周日）。[month]、[index] 即“12月第3周”，跨月的周归周四所在的月份 */
+/** 一个自然周（周一到周日）。[month]、[index] 即“12月第3周”，跨月、跨年的周归周四所在的月份 */
 data class WeekSync(
     val month: Int, val index: Int, val from: LocalDate, val to: LocalDate, val stage: WeekStage,
     /** 0～1，只在 [WeekStage.Sending] 时有意义 */
     val progress: Float = 0f,
-)
+) {
+    /** 开头可能不是周一（用户选了从某天开始），按周日往回推到周四 */
+    val year: Int get() = to.minusDays(3).year
+}
 
 /** 首次同步或补传的进度。[weeks] 从近到远；整理结果全部传完后才传原话 */
 data class LinkSync(
@@ -74,7 +89,8 @@ data class AgentLinkState(
     val pending: PendingLink? = null,
     val opening: LinkOpening? = null,
     val request: LinkRequest? = null,
-    val shares: Map<LinkShare, LinkShareState> = LinkShare.entries.associateWith { LinkShareState() },
+    val shares: Map<LinkShare, LinkShareState> = LinkShare.entries.associateWith { LinkShareState(it.default) },
+    val range: LinkRange = LinkRange(),
 )
 
 enum class LinkError { Offline, NotMember, TooMany, StorageFull, Unavailable }
@@ -102,4 +118,8 @@ interface AgentLinkService {
     /** 断开。本机立即生效，没网也算成功，联网后再通知官方 */
     suspend fun disconnect(linkId: String)
     fun setShare(share: LinkShare, on: Boolean)
+    /** 调大只补更早的；调小后，对方已经下载的收不回来 */
+    fun setRange(range: LinkRange)
+    /** 各个范围大约要传多少，按本机记录估算 */
+    suspend fun measure(ranges: List<LinkRange>): List<LinkSize>
 }

@@ -30,7 +30,7 @@ import java.time.temporal.TemporalAdjusters
 class AgentLinkShots {
     @get:Rule val compose = createAndroidComposeRule<androidx.activity.ComponentActivity>()
     private val now = System.currentTimeMillis()
-    private val member = AgentLinkState(true, LinkAccess.Member, shares = LinkShare.entries.associateWith { LinkShareState(available = it != LinkShare.Sleep) })
+    private val member = AgentLinkState(true, LinkAccess.Member, shares = LinkShare.entries.associateWith { LinkShareState(it.default, available = it != LinkShare.Sleep) })
     private val weeks = (0 until 14).map { i ->
         val from = LocalDate.of(2026, 12, 21).minusWeeks(i.toLong()); val thursday = from.plusDays(3)
         val first = thursday.withDayOfMonth(1).with(TemporalAdjusters.nextOrSame(java.time.DayOfWeek.THURSDAY))
@@ -46,6 +46,21 @@ class AgentLinkShots {
     @Test @Config(qualifiers = "w320dp-h1200dp-xhdpi") fun firstBigFont() = shoot("1c-small-bigfont", member, scale = 1.4f, advance = 5_000)
     @Test fun waiting() = shoot("2-waiting", member.copy(pending = PendingLink("p", "x", now + 29 * 60_000)))
     @Test fun syncing() = shoot("3-syncing", member.copy(links = listOf(muse.copy(sync = LinkSync(weeks, 14)), codex), opening = opening.copy(linkId = "a")))
+    @Test @Config(qualifiers = "w320dp-h1200dp-xhdpi") fun weeksSmallBigFont() =
+        shoot("3d-weeks-small-bigfont", member.copy(links = listOf(muse.copy(syncedUntil = null, sync = LinkSync(weeks, 0))), opening = opening.copy(linkId = "a")), scale = 1.4f)
+    @Test fun acrossYears() = shoot("3c-years", member.copy(links = listOf(muse.copy(syncedUntil = null, sync = LinkSync(weeks.map { w -> app.resound.link.weekOf(w.from.plusWeeks(5)).copy(stage = w.stage, progress = w.progress) }, 0))), opening = opening.copy(linkId = "a")))
+    @Test fun ranges() = capture("10-range", ThemeMode.Light, 1f) {
+        val sizes = LinkSpan.entries.dropLast(1).associate { LinkRange(it) to LinkSize(700_000L * (it.weeks ?: 60), 3_000_000L * (it.weeks ?: 60)) }
+        Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            app.resound.ui.link.RangeOptions(LinkRange(), sizes, false, true) {}
+            app.resound.ui.link.RangeOptions(LinkRange(LinkSpan.Since, LocalDate.of(2026, 11, 4)), sizes, true, false) {}
+        }
+    }
+    @Test fun longRange() {
+        val many = (0L until 60).map { i -> app.resound.link.weekOf(LocalDate.of(2026, 12, 21).minusWeeks(i)).copy(stage = if (i < 30) WeekStage.Done else if (i == 30L) WeekStage.Sending else WeekStage.Waiting, progress = 0.4f) }
+        assert(app.resound.ui.link.shownWeeks(many).any { it.stage == WeekStage.Sending })
+        shoot("3e-long", member.copy(range = LinkRange(LinkSpan.All), links = listOf(muse.copy(syncedUntil = null, sync = LinkSync(many, 0))), opening = opening.copy(linkId = "a")))
+    }
     @Test fun paused() = shoot("3b-paused", member.copy(links = listOf(codex.copy(syncedUntil = null, sync = LinkSync(weeks, 14, paused = true))), opening = opening.copy(linkId = "b")))
     @Test fun closed() = shoot("4-closed", member.copy(links = listOf(muse, codex)))
     @Test fun nonMember() = shoot("5-nonmember", member.copy(access = LinkAccess.NonMember))

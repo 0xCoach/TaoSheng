@@ -28,7 +28,7 @@ internal class LinkChannel(
         }
         if (warm != null) warmup = scope.launch {
             val keys = owner.key(this@LinkChannel, warm) ?: return@launch
-            runCatching { packs.prepare(warm, keys, ShareSelection(owner.state.value.shares), true) }
+            runCatching { packs.prepare(warm, keys, owner.state.value.selection, true) }
         }
         listen(true)
     }
@@ -116,7 +116,7 @@ internal class LinkChannel(
         relay.post(ticket(false), "/jobs/$job/fail", JSONObject().put("code", code))
 
     private suspend fun serve(job: String, link: String, data: JSONObject) {
-        val shares = ShareSelection(owner.state.value.shares)
+        val shares = owner.state.value.selection
         val keys = owner.key(this, link)
         owner.touch()
         fun valid() = owner.key(this, link) === keys && owner.state.value.permits(link, System.currentTimeMillis(), shares)

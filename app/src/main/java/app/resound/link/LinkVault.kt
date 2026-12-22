@@ -16,11 +16,18 @@ internal class LocalLinks(
     val keys: Map<String, LinkKeys> = emptyMap(),
     val links: List<AgentLink> = emptyList(),
     val removed: Set<String> = emptySet(),
-    val off: Set<LinkShare> = emptySet(),
+    val off: Set<LinkShare> = LinkShare.offByDefault,
     val dismissed: Map<String, Long> = emptyMap(),
     val completed: Map<String, Set<String>> = emptyMap(),
     val opening: LinkOpening? = null,
+    val range: LinkRange = LinkRange(),
 )
+
+internal fun LinkRange.json(): JSONObject = JSONObject().put("span", span.name).put("since", since?.toString())
+internal fun linkRange(json: JSONObject?): LinkRange = runCatching {
+    val span = LinkSpan.valueOf(json!!.getString("span"))
+    LinkRange(span, if (span == LinkSpan.Since) java.time.LocalDate.parse(json.getString("since")) else null)
+}.getOrDefault(LinkRange())
 
 internal fun LinkOpening.json(): JSONObject = JSONObject().put("until", until).put("latest", latest).put("link", linkId)
 /** 有效期内应用重启不用再问一次；过期、指向已断开的连接都不恢复 */
@@ -67,7 +74,7 @@ internal class LinkVault(path: File) {
         }
         return LocalLinks(keys, links, json.getJSONArray("removed").strings(),
             json.getJSONArray("off").strings().mapTo(mutableSetOf(), LinkShare::valueOf), dismissed, completed,
-            restorable(json.optJSONObject("opening"), links, System.currentTimeMillis()))
+            restorable(json.optJSONObject("opening"), links, System.currentTimeMillis()), linkRange(json.optJSONObject("range")))
     }
 
     private fun JSONArray.strings() = (0 until length()).mapTo(mutableSetOf(), ::getString)
@@ -83,7 +90,7 @@ internal class LinkVault(path: File) {
             rows.put(row)
         }
         val payload = JSONObject().put("keys", rows).put("removed", JSONArray(local.removed))
-            .put("off", JSONArray(local.off.map { it.name })).put("opening", local.opening?.json()).toString().toByteArray()
+            .put("off", JSONArray(local.off.map { it.name })).put("opening", local.opening?.json()).put("range", local.range.json()).toString().toByteArray()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key)
         val output = file.startWrite()

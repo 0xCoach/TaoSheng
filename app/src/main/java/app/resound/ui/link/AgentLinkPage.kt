@@ -39,6 +39,9 @@ import app.resound.link.AgentLink
 import app.resound.link.AgentLinkService
 import app.resound.link.AgentLinkState
 import app.resound.link.LinkAccess
+import app.resound.link.LinkRange
+import app.resound.link.LinkSize
+import app.resound.link.LinkSpan
 import app.resound.link.LinkShare
 import app.resound.link.LinkShareState
 import app.resound.link.PendingLink
@@ -65,7 +68,7 @@ import kotlinx.coroutines.launch
 internal class AgentLinkActions(
     val copy: () -> Unit = {}, val copyAgain: (PendingLink) -> Unit = {}, val cancel: () -> Unit = {},
     val open: (String?) -> Unit = {}, val close: () -> Unit = {}, val share: (LinkShare, Boolean) -> Unit = { _, _ -> },
-    val manage: (AgentLink) -> Unit = {}, val subscribe: () -> Unit = {}, val retry: () -> Unit = {},
+    val range: () -> Unit = {}, val manage: (AgentLink) -> Unit = {}, val subscribe: () -> Unit = {}, val retry: () -> Unit = {},
 )
 
 /** 智能体连接（卡 349）。[onSubscribe] 回到官方服务页的充值处。 */
@@ -81,6 +84,14 @@ fun AgentLinkPage(service: AgentLinkService, bottom: Dp, onSubscribe: () -> Unit
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var managing by remember { mutableStateOf<String?>(null) }
+    var ranging by remember { mutableStateOf(false) }
+    // 只为显示大小，算不出来就不显示
+    var sizes by remember { mutableStateOf<Map<LinkRange, LinkSize>>(emptyMap()) }
+    LaunchedEffect(state.loaded, state.range) {
+        if (!state.loaded) return@LaunchedEffect
+        val ranges = (PRESETS + state.range).distinct()
+        try { sizes = ranges.zip(service.measure(ranges)).toMap() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+    }
 
     fun run(block: suspend () -> Unit) {
         if (busy) return
@@ -109,9 +120,11 @@ fun AgentLinkPage(service: AgentLinkService, bottom: Dp, onSubscribe: () -> Unit
         copyAgain = { copyPrompt(context, it.prompt); haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
         cancel = service::cancelPending,
         open = { id -> run { service.open(id) } }, close = service::close, share = service::setShare,
-        manage = { managing = it.id }, subscribe = onSubscribe,
+        range = { ranging = true }, manage = { managing = it.id }, subscribe = onSubscribe,
         retry = { run { service.refresh() } },
-    ) })
+    ) }, size = sizes[state.range])
+    if (ranging) RangeSheet(state.range, sizes, state.shares[LinkShare.Transcript]?.on == true, state.links.isNotEmpty(),
+        { ranging = false; service.setRange(it) }) { ranging = false }
     managing?.let { id ->
         val link = state.links.firstOrNull { it.id == id }
         if (link == null) managing = null
@@ -130,7 +143,8 @@ private fun copyPrompt(context: Context, prompt: String) {
 
 @Composable
 internal fun AgentLinkContent(state: AgentLinkState, busy: Boolean, error: String?, bottom: Dp, actions: AgentLinkActions,
-                              now: Long = rememberNow(state.opening != null || state.pending != null || state.links.isNotEmpty())) {
+                              now: Long = rememberNow(state.opening != null || state.pending != null || state.links.isNotEmpty()),
+                              size: LinkSize? = null) {
     val c = Rs.colors
     if (!state.loaded) return
     val member = state.access == LinkAccess.Member
@@ -146,9 +160,9 @@ internal fun AgentLinkContent(state: AgentLinkState, busy: Boolean, error: Strin
         when {
             !member && !linked && state.access != LinkAccess.Unknown -> MemberCard(actions.subscribe)
             state.access == LinkAccess.Unknown && !linked -> RetryCard(busy, actions.retry)
-            linked -> ShareCard(state.shares, actions.share)
+            linked -> ShareCard(state, size, actions)
             else -> {
-                if (pending == null) ShareCard(state.shares, actions.share)
+                if (pending == null) ShareCard(state, size, actions)
                 AnimatedContent(pending, contentKey = { it != null }, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "connect") { p ->
                     if (p != null) WaitingCard(p, now, actions)
                     else ActionButton(if (busy) "正在生成…" else "一键复制提示词", ActionKind.Primary, enabled = !busy, onClick = actions.copy)
@@ -210,7 +224,7 @@ private fun MemberCard(onSubscribe: () -> Unit) {
     val c = Rs.colors
     RsCard {
         Text("这是涛声会员功能", style = RsType.headline, color = c.text)
-        Text("会员可以完整使用，不另外扣点。同步最近 3 个月的记录，之后每天更新。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+        Text("会员可以完整使用，不另外扣点。默认同步最近 3 个月的记录，范围可以自己改，之后每天更新。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
         ActionButton("开通会员", ActionKind.Primary, onClick = onSubscribe)
     }
 }
@@ -348,24 +362,67 @@ private fun ManageSheet(link: AgentLink, canOpen: Boolean, onOpen: () -> Unit, o
 // ---------- 内容 ----------
 
 @Composable
-private fun ShareCard(shares: Map<LinkShare, LinkShareState>, onShare: (LinkShare, Boolean) -> Unit) {
+private fun ShareCard(state: AgentLinkState, size: LinkSize?, actions: AgentLinkActions) {
     val c = Rs.colors
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)) {
         Column(Modifier.padding(vertical = 11.dp)) {
             Text("它能读到什么", style = RsType.headline, color = c.text)
-            Text("事件、待办、专题和每周回顾，最近 3 个月。下面几项可以单独关掉。", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
+            Text("事件、待办、专题和每周回顾，另外几项可以单独开关。", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
+        }
+        Line(start = 0.dp)
+        Row(Modifier.fillMaxWidth().springClick(actions.range).heightIn(min = 48.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("时间范围", style = RsType.body, color = c.text, maxLines = 1, softWrap = false)
+            Text(AgentLinkText.range(state.range) + " ›", style = RsType.subhead, color = c.textSecondary, textAlign = TextAlign.End, modifier = Modifier.weight(1f).padding(start = 10.dp))
         }
         LinkShare.entries.forEach { share ->
-            val s = shares[share] ?: LinkShareState()
+            val s = state.shares[share] ?: LinkShareState()
             Line(start = 0.dp)
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 val (title, note) = share.words()
                 Text(title, style = RsType.body, color = if (s.available) c.text else c.textTertiary, maxLines = 1, softWrap = false)
-                Text(note, style = RsType.caption, color = c.textTertiary, modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
-                if (s.available) RsToggle(s.on) { onShare(share, it) }
+                Text(if (share == LinkShare.Transcript && size != null) "$note，${AgentLinkText.size(size.transcript)}" else note, style = RsType.caption, color = c.textTertiary, modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
+                if (s.available) RsToggle(s.on) { actions.share(share, it) }
                 else Text("未启用", style = RsType.caption, color = c.textTertiary)
             }
         }
+    }
+}
+
+private val PRESETS = listOf(LinkSpan.Month, LinkSpan.Quarter, LinkSpan.HalfYear, LinkSpan.All).map { LinkRange(it) }
+
+@Composable
+private fun RangeSheet(range: LinkRange, sizes: Map<LinkRange, LinkSize>, transcript: Boolean, linked: Boolean, onPick: (LinkRange) -> Unit, onDismiss: () -> Unit) =
+    RsSheet("时间范围", "从什么时候的记录开始给，之后每天的都会更新。", onDismiss) { RangeOptions(range, sizes, transcript, linked, onPick) }
+
+@Composable
+internal fun RangeOptions(range: LinkRange, sizes: Map<LinkRange, LinkSize>, transcript: Boolean, linked: Boolean, onPick: (LinkRange) -> Unit) {
+    val c = Rs.colors
+    val context = LocalContext.current
+    fun sizeOf(r: LinkRange) = sizes[r]?.let { AgentLinkText.size(it.digest + if (transcript) it.transcript else 0) }
+    Column {
+        PRESETS.forEachIndexed { i, preset ->
+            if (i > 0) Line(start = 0.dp)
+            RangeRow(AgentLinkText.range(preset), sizeOf(preset), range == preset) { onPick(preset) }
+        }
+        Line(start = 0.dp)
+        val custom = range.span == LinkSpan.Since
+        RangeRow(if (custom) AgentLinkText.range(range) else "从某天开始…", if (custom) sizeOf(range) else null, custom) {
+            val day = range.since ?: java.time.LocalDate.now().minusMonths(1)
+            android.app.DatePickerDialog(context, { _, y, m, d -> onPick(LinkRange(LinkSpan.Since, java.time.LocalDate.of(y, m + 1, d))) },
+                day.year, day.monthValue - 1, day.dayOfMonth).apply { datePicker.maxDate = System.currentTimeMillis() }.show()
+        }
+    }
+    Text(if (linked) "改好后，对智能体说“更新涛声的记录”。调大只补更早的；调小后，它已经下载的内容要让它自己删除。"
+        else "以后随时能改。调大只补更早的；调小后，智能体已经下载的内容要让它自己删除。", style = RsType.caption, color = c.textTertiary)
+}
+
+@Composable
+private fun RangeRow(title: String, size: String?, on: Boolean, onClick: () -> Unit) {
+    val c = Rs.colors
+    Row(Modifier.fillMaxWidth().springClick(onClick).heightIn(min = 50.dp).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, style = RsType.body.copy(fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal), color = if (on) c.accent else c.text, modifier = Modifier.weight(1f))
+        size?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(start = 10.dp)) }
+        Text(if (on) "✓" else "", style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.accent, textAlign = TextAlign.End, modifier = Modifier.width(26.dp))
     }
 }
 

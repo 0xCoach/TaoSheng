@@ -4,6 +4,8 @@ import app.resound.link.AgentLinkState
 import app.resound.link.LinkAccess
 import app.resound.link.LinkError
 import app.resound.link.LinkException
+import app.resound.link.LinkRange
+import app.resound.link.LinkSpan
 import app.resound.link.LinkSync
 import app.resound.link.WeekStage
 import app.resound.link.WeekSync
@@ -43,6 +45,26 @@ internal object AgentLinkText {
     fun minutesLeft(until: Long, now: Long): Int = (((until - now).coerceAtLeast(0) + 59_999) / 60_000).toInt()
 
     fun week(w: WeekSync) = "${w.month}月第${w.index}周"
+
+    fun range(r: LinkRange) = when (r.span) {
+        LinkSpan.Month -> "最近 1 个月"
+        LinkSpan.Quarter -> "最近 3 个月"
+        LinkSpan.HalfYear -> "最近半年"
+        LinkSpan.All -> "全部"
+        LinkSpan.Since -> r.since?.let { "${it.year}年${it.monthValue}月${it.dayOfMonth}日起" } ?: "从某天开始"
+    }
+
+    /** 估算值，只给个量级 */
+    fun size(bytes: Long): String {
+        val mb = bytes / 1_048_576.0
+        return when { mb < 1 -> "不到 1 MB"; mb < 10 -> "约 ${Math.round(mb)} MB"; else -> "约 ${Math.round(mb / 5) * 5} MB" }
+    }
+
+    /** 一格里的日期：“14–20”；头尾不在这一行的月份时带上月份，如“11/30–6”“28–1/3” */
+    fun days(w: WeekSync): String {
+        fun day(d: java.time.LocalDate) = if (d.monthValue == w.month) "${d.dayOfMonth}" else "${d.monthValue}/${d.dayOfMonth}"
+        return "${day(w.from)}–${day(w.to)}"
+    }
 
     /** 首次同步的一行标题 */
     fun syncTitle(sync: LinkSync): String {

@@ -30,7 +30,8 @@ internal fun verified(bytes: ByteArray): ByteArray {
 class AgentLink348Test {
     @get:Rule val temp = TemporaryFolder()
     private val link = AgentLink("a", "助手", 1, null, null)
-    private val state = AgentLinkState(links = listOf(link), opening = opening(0, null))
+    private val state = AgentLinkState(links = listOf(link), opening = opening(0, null),
+        shares = LinkShare.entries.associateWith { LinkShareState() })
     private val shares = ShareSelection(state.shares)
 
     @Test fun knownVectorAndTampering() {
@@ -74,6 +75,33 @@ class AgentLink348Test {
         val next = weekOf(LocalDate.parse("2026-11-30"))
         assertEquals(12, next.month)
         assertEquals(1, next.index)
+    }
+
+    @Test fun transcriptStaysOffUntilTheUserTurnsItOn() {
+        assertEquals(setOf(LinkShare.Transcript), LocalLinks().off)
+        assertEquals(LinkShare.entries.toSet() - LinkShare.Transcript, ShareSelection(AgentLinkState().shares).enabled)
+        assertEquals("2026年12月第5周", PackSpec("digest", LocalDate.parse("2026-12-28"), LocalDate.parse("2027-01-03")).describe().getString("label"))
+    }
+
+    @Test fun changingTheRangeRevokesTheOldOne() {
+        assertTrue(state.permits("a", 1, state.selection))
+        assertFalse(state.copy(range = LinkRange(LinkSpan.Month)).permits("a", 1, state.selection))
+        for (range in LinkSpan.entries.map { LinkRange(it, if (it == LinkSpan.Since) LocalDate.parse("2026-11-04") else null) })
+            assertEquals(range, linkRange(org.json.JSONObject(range.json().toString())))
+        assertEquals(LinkRange(), linkRange(null))
+    }
+
+    @Test fun rangeStartsWhereTheUserExpects() {
+        val today = LocalDate.parse("2026-12-23")
+        fun start(span: LinkSpan, earliest: String? = null, since: String? = null) =
+            LinkRange(span, since?.let(LocalDate::parse)).start(today, earliest?.let(LocalDate::parse)).toString()
+        assertEquals("2026-09-21", start(LinkSpan.Quarter))
+        assertEquals("2026-11-23", start(LinkSpan.Month, "2025-01-01"))
+        assertEquals("2026-12-14", start(LinkSpan.Quarter, "2026-12-16")) // 刚用两周，不列空的几个月
+        assertEquals("2024-12-30", start(LinkSpan.All, "2025-01-01"))
+        assertEquals("2026-11-04", start(LinkSpan.Since, "2025-01-01", "2026-11-04"))
+        val first = packSpecs(today, emptySet(), LocalDate.parse("2026-11-04")).last { it.kind == "digest" }
+        assertEquals("2026-11-04", first.from.toString()); assertEquals("2026-11-08", first.to.toString())
     }
 
     @Test fun switchesRevokeOldSelection() {

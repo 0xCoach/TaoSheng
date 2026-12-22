@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.resound.AppGraph
 import app.resound.link.AgentLink
 import app.resound.link.AgentLinkService
 import app.resound.link.AgentLinkState
@@ -62,7 +63,10 @@ internal class AgentLinkActions(
 /** 智能体连接（卡 349）。[onSubscribe] 回到官方服务页的充值处。 */
 @Composable
 fun AgentLinkPage(service: AgentLinkService, bottom: Dp, onSubscribe: () -> Unit) {
-    val state by service.state.collectAsStateWithLifecycle()
+    val raw by service.state.collectAsStateWithLifecycle()
+    val wallet = AppGraph.official?.wallet?.collectAsStateWithLifecycle()?.value
+    val state = raw.withWallet(wallet)
+    var checked by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -77,7 +81,10 @@ fun AgentLinkPage(service: AgentLinkService, bottom: Dp, onSubscribe: () -> Unit
             try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = AgentLinkText.error(e) } finally { busy = false }
         }
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { try { service.refresh() } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch {
+        try { service.refresh() } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+        checked = true
+    } }
     // 智能体连上的那一刻轻震一下：用户多半正拿着手机等
     var known by remember { mutableStateOf<Set<String>?>(null) }
     LaunchedEffect(state.loaded, state.links.map { it.id }) {
@@ -87,6 +94,8 @@ fun AgentLinkPage(service: AgentLinkService, bottom: Dp, onSubscribe: () -> Unit
         known = ids
     }
 
+    // 第一次查询还没回来时不显示“无法确认”
+    if (state.access == LinkAccess.Unknown && state.links.isEmpty() && !checked) return
     AgentLinkContent(state, busy, error, bottom, remember(service) { AgentLinkActions(
         copy = { run { copyPrompt(context, service.prepare().prompt); haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) } },
         copyAgain = { copyPrompt(context, it.prompt); haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
@@ -262,11 +271,11 @@ private fun LinksCard(state: AgentLinkState, now: Long, busy: Boolean, member: B
                     AgentAvatar(link.name)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(link.name, style = RsType.headline, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(linkLine(link, now), style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 1.dp))
+                        Text(linkLine(link, now, state.opening?.let { it.linkId == null || it.linkId == link.id } == true), style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 1.dp))
                     }
                     Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary)
                 }
-                AnimatedVisibility(link.sync != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+                AnimatedVisibility(link.sync != null && link.syncedUntil == null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
                     link.sync?.let { Box(Modifier.padding(bottom = 14.dp)) { WeekGrid(it) } }
                 }
             }
@@ -284,8 +293,9 @@ private fun LinksCard(state: AgentLinkState, now: Long, busy: Boolean, member: B
     }
 }
 
-internal fun linkLine(link: AgentLink, now: Long): String {
-    if (link.sync != null) return "第一次同步"
+internal fun linkLine(link: AgentLink, now: Long, opened: Boolean = false): String {
+    if (link.sync != null) return if (link.syncedUntil == null) "第一次同步" else "正在更新"
+    if (link.syncedUntil == null) return if (opened) "正在准备第一次同步，可能要一两分钟" else "第一次同步还没完成，开放后会接着传"
     val read = link.lastReadAt?.let { "上次读取 " + AgentLinkText.ago(it, now) } ?: "还没读取过"
     return listOfNotNull(link.syncedUntil?.let { "记录到" + AgentLinkText.moment(it, now) }, read).joinToString(" · ")
 }
@@ -345,14 +355,20 @@ private fun Line(start: Dp) = Box(Modifier.padding(start = start).fillMaxWidth()
 
 // ---------- 智能体想更新 ----------
 
-/** 挂在外壳上：打开涛声时，如果有智能体想更新就问一次 */
+/** 挂在外壳上：打开涛声时，如果有智能体想更新就问一次。没用过这个功能的人什么都不做 */
 @Composable
-fun AgentLinkHost(service: AgentLinkService) {
+fun AgentLinkHost() {
+    var service by remember { mutableStateOf(AppGraph.activeAgentLink) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { service = AppGraph.activeAgentLink }
+    service?.let { RequestHost(it) }
+}
+
+@Composable
+private fun RequestHost(service: AgentLinkService) {
     val state by service.state.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { try { service.refresh() } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
     val request = state.request?.takeIf { state.access == LinkAccess.Member } ?: return
     RsSheet("${request.name} 想更新你的记忆", "允许后开放 30 分钟，它会读取上次之后的新记录。", onDismiss = { service.dismissRequest(request.linkId) }) {
         RequestButtons(busy, error, onLater = { service.dismissRequest(request.linkId) }) {

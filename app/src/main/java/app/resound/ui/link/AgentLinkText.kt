@@ -7,9 +7,15 @@ import app.resound.link.LinkException
 import app.resound.link.LinkSync
 import app.resound.link.WeekStage
 import app.resound.link.WeekSync
+import app.resound.official.Wallet
 import java.time.Instant
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+
+/** 还没向官方查过时，先按本机钱包里的会员状态显示；钱包也没有才算“未知” */
+internal fun AgentLinkState.withWallet(wallet: Wallet?): AgentLinkState =
+    if (access != LinkAccess.Unknown || wallet == null) this
+    else copy(access = if (wallet.membership != null) LinkAccess.Member else LinkAccess.NonMember)
 
 /** 智能体连接的文案规则（卡 349），与界面分开便于测试。 */
 internal object AgentLinkText {

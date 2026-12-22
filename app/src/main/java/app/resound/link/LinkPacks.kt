@@ -65,6 +65,12 @@ internal class LinkPacks(private val db: CaptureDatabase, private val cache: Fil
         if (forget != null) File(metadata, forget).delete()
     }
 
+    private fun forget(link: String, spec: PackSpec) {
+        val file = File(metadata, link)
+        runCatching { file.writeText(JSONObject(file.readText()).apply { remove(spec.kind + spec.from) }.toString()) }
+            .onFailure { file.delete() }
+    }
+
     fun checkSpace() {
         if ((!cache.isDirectory && !cache.mkdirs()) || cache.usableSpace < 1024 * 1024)
             throw LinkException(LinkError.StorageFull)
@@ -99,7 +105,8 @@ internal class LinkPacks(private val db: CaptureDatabase, private val cache: Fil
                     val key = spec.kind + spec.from
                     val cached = old?.optJSONObject(key)?.takeIf {
                         spec.kind != "library" && changed != null && changed.none { it in spec.from..spec.to } &&
-                            (spec.to < today && old.optString("today") >= spec.to.toString() ||
+                            // 那一周过完以后才打的包才算定稿，最后一天当天打的还会变
+                            (spec.to < today && old.optString("today") > spec.to.toString() ||
                                 old.optString("today") == today.toString())
                     }
                     val pack = when {
@@ -132,7 +139,10 @@ internal class LinkPacks(private val db: CaptureDatabase, private val cache: Fil
                 if (file.isFile && file.length() == pack.size) return@withLock file
                 val docs = LinkDocuments(db, index.zone, index.covered, index.shares.enabled)
                 val rebuilt = sealPack(cache, keys, pack.spec.kind, pack.spec.from.toString()) { docs.write(this, link, pack.spec) }
-                rebuilt.file.takeIf { rebuilt.id == pack.id && it.length() == pack.size }
+                if (rebuilt.id == pack.id) return@withLock rebuilt.file
+                // 内容变了但没进变更记录（如地名、睡眠重算）：作废旧编号，下次取列表时给新的，否则会一直说“已更新”
+                forget(link, pack.spec)
+                null
             }
         }
 

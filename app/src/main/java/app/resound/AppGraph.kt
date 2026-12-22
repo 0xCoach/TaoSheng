@@ -38,6 +38,11 @@ private class ServiceSlot<T : Any> {
 object AppGraph {
     internal lateinit var linkProvider: Lazy<app.resound.link.AndroidAgentLink>
     val agentLink: app.resound.link.AgentLinkService get() = linkProvider.value
+    /** 智能体连接页用；官方服务没装配时为 null */
+    val agentLinkOrNull: app.resound.link.AgentLinkService? get() = if (::linkProvider.isInitialized) linkProvider.value else null
+    /** 用过智能体连接的才有值；没用过的不为它初始化任何东西 */
+    val activeAgentLink: app.resound.link.AgentLinkService? get() =
+        if (::linkProvider.isInitialized && linkProvider.isInitialized()) linkProvider.value else null
     internal fun handoffLink() {
         if (::linkProvider.isInitialized && linkProvider.isInitialized()) linkProvider.value.handoff()
     }
@@ -94,9 +99,6 @@ object AppGraph {
     }
     val isLlmBalanceReady: Boolean get() = ::llmBalance.isInitialized
     val isAsrSpeedReady: Boolean get() = ::asrSpeed.isInitialized
-
-    /** 智能体连接；没装配时界面不显示入口 */
-    var agentLink: app.resound.link.AgentLinkService? = null
 
     var officialCloudAsr: app.resound.official.OfficialCloudAsr? = null
         internal set

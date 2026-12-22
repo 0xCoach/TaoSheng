@@ -165,6 +165,9 @@ internal class AndroidAgentLink(
             if (current.opening?.linkId in stale || current.links.isEmpty() && current.pending == null) close()
             if (removed.isNotEmpty()) queueRemoval()
         }
+        // 没连成又没来得及清理的提示词（如等待时应用被系统结束）
+        val known = rows.mapTo(mutableSetOf()) { it.optString("id") }
+        keys.keys.removeAll { id -> id !in known && id != current.pending?.id && current.links.none { it.id == id } }
         val list = rows.filter { it.optLong("pairedAt") > 0 && it.optString("id") in keys }
         for (row in list) paired(row.getString("id"), row.optString("name"), row.getLong("pairedAt"))
         val links = current.links.map { link ->
@@ -188,7 +191,7 @@ internal class AndroidAgentLink(
 
     @Synchronized internal fun paired(id: String, name: String, at: Long = System.currentTimeMillis()) {
         if (id !in keys || current.links.any { it.id == id }) return
-        val link = AgentLink(id, name.filterNot(Char::isISOControl).take(24), at, null, null)
+        val link = AgentLink(id, name.filterNot(Char::isISOControl).trim().take(24).ifEmpty { "智能体" }, at, null, null)
         mutable.value = current.copy(links = current.links + link, pending = current.pending?.takeUnless { it.id == id })
         persist()
     }
@@ -208,7 +211,9 @@ internal class AndroidAgentLink(
         val pending = PendingLink(id, AgentLinkPrompt.build("${t.public}/$id", code,
             pair.encryption.toHexString(), pair.authentication.toHexString()), gate.until)
         try {
-            relay.post(t, "/links", JSONObject().put("id", id).put("pairHash", hash))
+            try { relay.post(t, "/links", JSONObject().put("id", id).put("pairHash", hash)) }
+        // 同一会员的其他手机也占名额，本机数不出来
+        catch (e: RelayFailure) { throw if (e.status == 429) LinkException(LinkError.TooMany) else e }
             synchronized(this) {
                 if (revision != generation) throw LinkException(LinkError.Unavailable)
                 stopLocal()

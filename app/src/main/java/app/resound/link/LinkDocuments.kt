@@ -82,7 +82,8 @@ internal class LinkDocuments(
         val selected = push.snapshot(start, false, archived = date, end = end).select(subscription, null, today, zone)
         val data = selected.copy(reviews = selected.reviews.filter { it.type == "daily" },
             items = selected.items.map { it.copy(sourceText = null) }, cards = selected.cards.filterNot { it.skillId == "weekly" }.map { it.digestCard() })
-        val (media, events) = data.events.filter { zones.documentDate(it.startAt) == date }.partition { it.scene == "媒体" }
+        // 关掉足迹后，事件上的地点也不给
+        val (media, events) = data.events.map { if (LinkShare.Places in shares) it else it.copy(place = null) }.filter { zones.documentDate(it.startAt) == date }.partition { it.scene == "媒体" }
         val records = RecordDelta.selectedRecords(data, subscription, events)
         val json = JSONObject().put("date", date.toString())
         for (kind in listOf("event", "item", "review", "card")) {

@@ -239,7 +239,7 @@ class MainActivity : ComponentActivity() {
                                     SettingsPage.Credits -> { val svc = AppGraph.official; val st = AppGraph.officialSettings
                                         if (svc != null && st != null) app.resound.ui.official.CreditsPage(svc, st, AppGraph.paymentLaunchers, AppGraph.channelPayments, bottom,
                                             onOpenTranscript = { app.resound.ui.ShellNav.openSettings(SettingsPage.Transcript) }) }
-                                    SettingsPage.AgentLink -> AppGraph.agentLink?.let {
+                                    SettingsPage.AgentLink -> AppGraph.agentLinkOrNull?.let {
                                         app.resound.ui.link.AgentLinkPage(it, bottom) { app.resound.ui.ShellNav.openSettings(SettingsPage.Credits) }
                                     }
                                     SettingsPage.Review -> if (AppGraph.isReviewReady) ReviewSettingsPage(AppGraph.review, bottom)

@@ -120,7 +120,7 @@ fun AppShell(tabs: List<Pair<String, @Composable () -> Unit>>, request: Pair<Int
         // 专题录音的详情、预约、事后补面板
         app.resound.ui.topic.TopicHost()
         // 有智能体想更新记忆时问一次
-        app.resound.AppGraph.agentLink?.let { app.resound.ui.link.AgentLinkHost(it) }
+        app.resound.ui.link.AgentLinkHost()
         app.resound.ui.today.UndoBar.Host(ShellBottomPadding)
         app.resound.ui.redo.RedoUi.openJob?.let { id -> app.resound.ui.redo.RedoJobSheet(id) { app.resound.ui.redo.RedoUi.openJob = null } }
         androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) { app.resound.ui.transcript.LinePlayer.stop() }

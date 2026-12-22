@@ -231,6 +231,7 @@ class CaptureService : Service() {
             heartbeat?.cancel()
             releaseWakeLock()
             stopLocation()
+            AppGraph.handoffLink()
             stopForeground(STOP_FOREGROUND_REMOVE)
             NotificationManagerCompat.from(this).cancel(CaptureNotifications.INTERRUPTED)
             NotificationManagerCompat.from(this).cancel(CaptureNotifications.SILENT_MIC)
@@ -539,6 +540,7 @@ class CaptureService : Service() {
         if (state != CaptureState.NoPermission) { state = CaptureState.Stopped; controller.update(state) }
         releaseWakeLock(); heartbeat?.cancel()
         CaptureNotifications.interrupted(this)
+        AppGraph.handoffLink()
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
     }
     private fun plannedPause() = capturePausePlan(System.currentTimeMillis(), store.prefs.getLong("manualPausedUntil", 0), app.quietSchedule.refresh().takeUnless { AppGraph.isTopicsReady && TopicPolicy.overridesQuiet(AppGraph.topics.current.value, System.currentTimeMillis()) }) != null

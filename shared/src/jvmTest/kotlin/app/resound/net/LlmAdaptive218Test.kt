@@ -28,7 +28,7 @@ class LlmAdaptive218Test {
         val reports = mutableListOf<Pair<Int, Int>>()
         val client = HttpClient(mock { request ->
             val body = Obj(request.body.toByteArray().decodeToString())
-            assertTrue(body.optBoolean("stream")); assertEquals(8192, body.getInt("max_tokens"))
+            assertTrue(body.optBoolean("stream")); assertEquals(NetLlmClient.MAX_JSON_OUTPUT_TOKENS, body.getInt("max_tokens"))
             respond(event("""{"reasoning_content":"思考"}""") + event("""{"reasoning":"继续","content":"{"}""") +
                 event("""{"content":"}"}""") + event("{}", "\"stop\"") +
                 "data: {\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":7},\"choices\":[]}\n\ndata: [DONE]\n\n", headers = sseHeaders)
@@ -167,6 +167,26 @@ class LlmAdaptive218Test {
         val full = Obj(); applyNetOptions(p, full, true); assertFalse(full.has("reasoning_effort"))
         val other = Obj(); applyNetOptions(p.copy(baseUrl = preset.baseUrl), other, false); assertFalse(other.has("reasoning_effort"))
         val ask = Obj().put("stream", true); applyNetOptions(p, ask, adaptiveJson = false); assertFalse(ask.has("reasoning_effort"))
+    }
+
+    @Test fun customServiceThinkingRaisesDefaultBudgetOnlyForOrganizeRequests() {
+        fun body() = Obj().put("stream", true).put("max_tokens", NetLlmClient.MAX_JSON_OUTPUT_TOKENS)
+        val off = body(); applyNetOptions(preset, off, false)
+        assertEquals(NetLlmClient.MAX_JSON_OUTPUT_TOKENS, off.getInt("max_tokens"))
+        val on = body(); applyNetOptions(preset, on, true)
+        assertEquals(NetLlmClient.THINKING_JSON_OUTPUT_TOKENS, on.getInt("max_tokens"))
+        val probe = body(); applyNetOptions(preset, probe, true, adaptiveJson = false)
+        assertEquals(NetLlmClient.MAX_JSON_OUTPUT_TOKENS, probe.getInt("max_tokens"))
+        val custom = Obj().put("stream", true).put("max_tokens", 16_384)
+        applyNetOptions(preset, custom, true)
+        assertEquals(16_384, custom.getInt("max_tokens"))
+        val known = preset.copy(baseUrl = "https://ark.cn-beijing.volces.com/v3")
+        val knownOn = body(); applyNetOptions(known, knownOn, true)
+        assertEquals(NetLlmClient.THINKING_JSON_OUTPUT_TOKENS, knownOn.getInt("max_tokens"))
+        assertEquals("enabled", knownOn.getJSONObject("thinking").getString("type"))
+        val knownOff = body(); applyNetOptions(known, knownOff, false)
+        assertEquals(NetLlmClient.MAX_JSON_OUTPUT_TOKENS, knownOff.getInt("max_tokens"))
+        assertEquals("disabled", knownOff.getJSONObject("thinking").getString("type"))
     }
 
     @Test fun speedCheckAndProgressTextUseOnlySyntheticDataAndMeasuredCounts() = runTest {

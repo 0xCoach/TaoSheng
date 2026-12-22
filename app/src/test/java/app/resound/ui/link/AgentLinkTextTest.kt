@@ -35,6 +35,7 @@ class AgentLinkTextTest {
     @Test fun syncTitleFollowsTheOrder() {
         fun w(i: Int, stage: WeekStage) = LocalDate.of(2026, 12, 7).plusWeeks(i - 2L).let { WeekSync(12, i, it, it.plusDays(6), stage) }
         assertEquals("正在同步 12月第2周", AgentLinkText.syncTitle(LinkSync(listOf(w(3, WeekStage.Done), w(2, WeekStage.Sending)))))
+        assertEquals("已暂停", AgentLinkText.syncTitle(LinkSync(listOf(w(3, WeekStage.Done), w(2, WeekStage.Sending)), paused = true)))
         assertEquals("正在补充原话，还剩 5 周", AgentLinkText.syncTitle(LinkSync(listOf(w(3, WeekStage.Done)), 5)))
     }
 }

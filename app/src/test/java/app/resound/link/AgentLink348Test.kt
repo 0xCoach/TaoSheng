@@ -57,7 +57,7 @@ class AgentLink348Test {
         val offset = original.size / 2
         val joined = ByteArrayOutputStream()
         joined.write(original, 0, offset)
-        copyRange(next.file, offset.toLong(), next.file.length(), { _, _ -> }) { b, n -> joined.write(b, 0, n) }
+        copyRange(next.file, offset.toLong(), next.file.length()) { b, n -> joined.write(b, 0, n) }
         assertArrayEquals(original, next.file.readBytes())
         assertArrayEquals(original, joined.toByteArray())
         ZipInputStream(ByteArrayInputStream(verified(original))).use {
@@ -93,6 +93,17 @@ class AgentLink348Test {
         val extended = gate.download(25 * MINUTE)
         assertEquals(55 * MINUTE, extended.until)
         assertEquals(120 * MINUTE, extended.download(50 * MINUTE).download(75 * MINUTE).download(100 * MINUTE).until)
+    }
+
+    @Test fun openingSurvivesRestartOnlyWhileValid() {
+        val gate = opening(0, "a")
+        val saved = org.json.JSONObject(gate.json().toString())
+        assertEquals(gate, restorable(saved, listOf(link), 29 * MINUTE))
+        assertNull("过期要重新问", restorable(saved, listOf(link), 30 * MINUTE))
+        assertNull("连接已断开", restorable(saved, emptyList(), 1))
+        assertNull(restorable(org.json.JSONObject(gate.copy(until = 500 * MINUTE).json().toString()), listOf(link), 1))
+        assertEquals(null, restorable(org.json.JSONObject(opening(0, null).json().toString()), listOf(link), 1)!!.linkId)
+        assertNull(restorable(null, listOf(link), 1))
     }
 
     @Test fun revokedOrOtherLinkNeverGetsOldJob() {

@@ -214,7 +214,7 @@ internal fun TimeRing(minutes: Int, fraction: Float, size: Dp = 62.dp) {
 
 /** 同步进度：一行一个月，一格一个自然周，传完一格亮一格 */
 @Composable
-internal fun WeekGrid(sync: LinkSync) {
+internal fun WeekGrid(sync: LinkSync, name: String) {
     val c = Rs.colors
     val done = sync.weeks.count { it.stage == WeekStage.Done }
     Column(Modifier.fillMaxWidth()) {
@@ -232,7 +232,8 @@ internal fun WeekGrid(sync: LinkSync) {
                 months.forEach { month -> MonthRow(month, sync.weeks.filter { it.month == month }) }
             }
         }
-        if (sync.usable) Text("最近两周已经同步，现在就可以去提问了。", style = RsType.caption, color = c.accent, modifier = Modifier.padding(top = 10.dp))
+        if (sync.paused) Text("$name 停下了。对它说“继续同步”，会从这里接着传。", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 10.dp))
+        else if (sync.usable) Text("最近两周已经同步，现在就可以去提问了。", style = RsType.caption, color = c.accent, modifier = Modifier.padding(top = 10.dp))
         else Text("先传最近的，两周传完就能提问。请让手机保持联网。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 10.dp))
     }
 }

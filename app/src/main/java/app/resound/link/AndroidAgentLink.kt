@@ -3,6 +3,7 @@ package app.resound.link
 import android.os.SystemClock
 import app.resound.AppGraph
 import app.resound.ResoundApp
+import app.resound.capture.CaptureService
 import app.resound.official.OfficialError
 import app.resound.official.OfficialException
 import kotlinx.coroutines.*
@@ -49,6 +50,8 @@ internal class AndroidAgentLink(
     private var lastForeground: Long? = null
     private var revision = 0L
     private var requestTimer: Job? = null
+    internal val inFront = MutableStateFlow(false)
+    @Volatile private var activity = 0L
     private val ready = scope.async {
         cleanup.join()
         val local = try { vault.read() } catch (_: Exception) { LocalLinks() }
@@ -60,9 +63,41 @@ internal class AndroidAgentLink(
             mutable.value = current.copy(loaded = true, links = local.links, shares = availability(local.off))
         }
         if (local.removed.isNotEmpty()) LinkRemovalWork.schedule(app)
+        local.opening?.let(::restore)
+    }
+    init { app.registerActivityLifecycleCallbacks(LinkForegroundChecks(this)) }
+
+    /** 有效期内应用被系统结束又起来：不用再问，接着开放 */
+    private fun restore(gate: LinkOpening) = scope.launch {
+        // 录音服务或界面起来以后才允许在后台保持开放
+        withTimeoutOrNull(30000) { while (!CaptureService.alive && !inFront.value) delay(500) }
+        runCatching {
+            action {
+                val generation = synchronized(this@AndroidAgentLink) { if (session != null) return@action else revision }
+                if (official.wallet.value == null) official.refreshWallet()
+                begin(ticket(), gate, null, generation)
+            }
+        }
     }
 
-    init { app.registerActivityLifecycleCallbacks(LinkForegroundChecks(this)) }
+    /** 通道关着时看看有没有智能体在等，只在打开涛声时查一次 */
+    private suspend fun checkRequests() {
+        val idle = synchronized(this) {
+            current.loaded && current.links.isNotEmpty() && current.opening == null && current.pending == null &&
+                current.access in setOf(LinkAccess.Member, LinkAccess.Unknown)
+        }
+        if (!idle) return
+        runCatching {
+            action {
+                if (official.wallet.value == null) official.refreshWallet()
+                val t = ticket()
+                val pendingAtStart = current.pending?.id
+                merge(relay.links(t), pendingAtStart)
+            }
+        }
+    }
+
+    internal fun touch() { activity = SystemClock.elapsedRealtime() }
 
     private fun availability(off: Set<LinkShare>) = LinkShare.entries.associateWith { share ->
         LinkShareState(share !in off, when (share) {
@@ -77,7 +112,8 @@ internal class AndroidAgentLink(
 
     private suspend fun save() = disk.withLock {
         val local = synchronized(this) {
-            LocalLinks(keys.toMap(), current.links, removed.toSet(), off(), dismissed.toMap(), completed.toMap())
+            LocalLinks(keys.toMap(), current.links, removed.toSet(), off(), dismissed.toMap(), completed.toMap(),
+                current.opening?.takeIf { gate -> current.links.any { gate.linkId == null || gate.linkId == it.id } })
         }
         try { vault.write(local) } catch (_: IOException) { throw LinkException(LinkError.StorageFull) }
     }
@@ -120,12 +156,13 @@ internal class AndroidAgentLink(
     fun foreground() {
         scope.launch {
             ready.await()
-            synchronized(this@AndroidAgentLink) {
+            val recent = synchronized(this@AndroidAgentLink) {
                 if (keys.isEmpty()) return@launch
                 val now = SystemClock.elapsedRealtime()
-                if (lastForeground?.let { now - it < MINUTE } == true) return@launch
-                lastForeground = now
+                (lastForeground?.let { now - it < MINUTE } == true).also { if (!it) lastForeground = now }
             }
+            // 一分钟内反复切回来：会员状态不用重查，但可能正是智能体让他打开的，请求要查
+            if (recent) return@launch checkRequests()
             runCatching {
                 if (official.wallet.value == null) official.refreshWallet()
                 refresh()
@@ -144,7 +181,7 @@ internal class AndroidAgentLink(
             }
         } catch (e: LinkException) {
             if (e.error != LinkError.NotMember) mutable.update { it.copy(access = LinkAccess.Unknown) }
-            if (e.error == LinkError.NotMember || !enabled()) close()
+            if (e.error == LinkError.NotMember || !enabled()) shut()
         }
     }
 
@@ -162,7 +199,7 @@ internal class AndroidAgentLink(
         }
         if (stale.isNotEmpty()) {
             mutable.value = current.copy(links = current.links.filterNot { it.id in stale })
-            if (current.opening?.linkId in stale || current.links.isEmpty() && current.pending == null) close()
+            if (current.opening?.linkId in stale || current.links.isEmpty() && current.pending == null) shut()
             if (removed.isNotEmpty()) queueRemoval()
         }
         // 没连成又没来得及清理的提示词（如等待时应用被系统结束）
@@ -266,10 +303,12 @@ internal class AndroidAgentLink(
             announce(channel, t)
             synchronized(this) {
                 if (session !== channel) throw LinkException(LinkError.Unavailable)
+                touch()
                 channel.start(warm)
             }
+            persist()
         } catch (e: Exception) {
-            synchronized(this) { if (session === channel) close() }
+            synchronized(this) { if (session === channel) shut() }
             throw e
         }
     }
@@ -286,11 +325,15 @@ internal class AndroidAgentLink(
 
     @Synchronized internal fun tick(channel: LinkChannel, reconnecting: Boolean? = null) {
         val gate = gate(channel) ?: return
-        if (gate.until <= System.currentTimeMillis() || !enabled() || current.access in setOf(LinkAccess.NonMember, LinkAccess.Expired)) { close(); return }
+        if (gate.until <= System.currentTimeMillis() || !enabled() || current.access in setOf(LinkAccess.NonMember, LinkAccess.Expired)) { shut(); return }
         updateAvailability()
         val next = gate.copy(reconnecting = reconnecting ?: gate.reconnecting)
-        mutable.value = current.copy(opening = next)
-        runCatching { background.show(next) }.onFailure { close() }
+        // 对方不再来取：如实说停了，不要一直显示“正在同步”
+        val quiet = SystemClock.elapsedRealtime() - activity > 40000
+        mutable.value = current.copy(opening = next, links = if (!quiet) current.links else current.links.map { link ->
+            if (link.sync == null || link.sync.paused) link else link.copy(sync = link.sync.copy(paused = true))
+        })
+        runCatching { background.show(next) }.onFailure { shut() }
     }
 
     @Synchronized private fun updateAvailability() {
@@ -303,6 +346,7 @@ internal class AndroidAgentLink(
         val gate = gate(channel) ?: return false
         val now = System.currentTimeMillis()
         if (!current.permits(id, now, index.shares)) return false
+        touch()
         val done = completed[id].orEmpty().intersect(index.packs.map { it.id }.toSet()).let {
             if (success && pack != null) it + pack else it
         }
@@ -320,14 +364,14 @@ internal class AndroidAgentLink(
     }
 
     @Synchronized internal fun handoff() {
-        current.opening?.let { runCatching { background.show(it, true) }.onFailure { close() } }
+        current.opening?.let { runCatching { background.show(it, true) }.onFailure { shut() } }
     }
 
     @Synchronized internal fun reconnect() { session?.restart() }
 
     @Synchronized override fun cancelPending() {
         revision++
-        if (current.pending != null) close()
+        if (current.pending != null) shut()
     }
 
     private fun stopLocal() {
@@ -342,12 +386,22 @@ internal class AndroidAgentLink(
         }
         mutable.value = current.copy(opening = null, pending = null, links = current.links.map { it.copy(sync = null) })
         if (old != null) {
+            persist()
             runCatching { background.hide() }
             scope.launch { packs.clear(pending) }
         }
     }
 
     @Synchronized override fun close() {
+        // 智能体可能还在重试，刚结束就又弹一次很烦
+        val until = System.currentTimeMillis() + 2 * MINUTE
+        current.opening?.let { gate ->
+            for (link in current.links) if (gate.linkId == null || gate.linkId == link.id) dismissed[link.id] = maxOf(until, dismissed[link.id] ?: 0L)
+        }
+        shut()
+    }
+
+    @Synchronized private fun shut() {
         revision++
         val active = session != null
         stopLocal()
@@ -376,7 +430,7 @@ internal class AndroidAgentLink(
             dismissed.remove(linkId)
             mutable.value = current.copy(links = current.links.filterNot { it.id == linkId },
                 request = current.request?.takeUnless { it.linkId == linkId })
-            if (current.opening?.linkId == linkId || current.links.isEmpty() && current.pending == null) close()
+            if (current.opening?.linkId == linkId || current.links.isEmpty() && current.pending == null) shut()
             else session?.invalidate()
         }
         withContext(NonCancellable + Dispatchers.IO) {

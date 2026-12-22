@@ -29,7 +29,11 @@ data class WeekSync(
 )
 
 /** 首次同步或补传的进度。[weeks] 从近到远；整理结果全部传完后才传原话 */
-data class LinkSync(val weeks: List<WeekSync>, val transcriptsLeft: Int = 0) {
+data class LinkSync(
+    val weeks: List<WeekSync>, val transcriptsLeft: Int = 0,
+    /** 通道还开着，但智能体有一会儿没来取了 */
+    val paused: Boolean = false,
+) {
     /** 本周和上周已经传完，可以开始提问 */
     val usable: Boolean get() = weeks.isNotEmpty() && weeks.take(2).all { it.stage == WeekStage.Done }
 }
@@ -89,6 +93,7 @@ interface AgentLinkService {
 
     /** 开放 30 分钟；[linkId] 为 null 时对全部已连接的智能体。失败抛 [LinkException] */
     suspend fun open(linkId: String? = null)
+    /** 用户主动结束。没停下来的智能体两分钟内再来请求也不提示 */
     fun close()
 
     /** 对方点了“这次不用”：同一个智能体 30 分钟内不再提示 */

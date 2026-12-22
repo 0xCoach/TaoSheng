@@ -46,6 +46,7 @@ class AgentLinkShots {
     @Test @Config(qualifiers = "w320dp-h1200dp-xhdpi") fun firstBigFont() = shoot("1c-small-bigfont", member, scale = 1.4f, advance = 5_000)
     @Test fun waiting() = shoot("2-waiting", member.copy(pending = PendingLink("p", "x", now + 29 * 60_000)))
     @Test fun syncing() = shoot("3-syncing", member.copy(links = listOf(muse.copy(sync = LinkSync(weeks, 14)), codex), opening = opening.copy(linkId = "a")))
+    @Test fun paused() = shoot("3b-paused", member.copy(links = listOf(codex.copy(syncedUntil = null, sync = LinkSync(weeks, 14, paused = true))), opening = opening.copy(linkId = "b")))
     @Test fun closed() = shoot("4-closed", member.copy(links = listOf(muse, codex)))
     @Test fun nonMember() = shoot("5-nonmember", member.copy(access = LinkAccess.NonMember))
     @Test fun expired() = shoot("6-expired", member.copy(access = LinkAccess.Expired, links = listOf(muse)))

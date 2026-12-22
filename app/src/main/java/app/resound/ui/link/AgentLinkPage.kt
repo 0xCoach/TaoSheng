@@ -258,7 +258,7 @@ private fun Step(n: Int, text: String) {
 private fun ChannelCard(state: AgentLinkState, now: Long, busy: Boolean, actions: AgentLinkActions) {
     val c = Rs.colors
     val opening = state.opening?.takeIf { it.until > now }
-    val syncing = opening != null && state.links.any { it.sync != null }
+    val syncing = opening != null && state.links.any { it.sync?.paused == false }
     RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
         LinkFlow(when { opening == null || opening.reconnecting -> FlowMode.Still; syncing -> FlowMode.Live; else -> FlowMode.Waiting })
         Spacer(Modifier.height(8.dp))
@@ -285,7 +285,7 @@ private fun ChannelCard(state: AgentLinkState, now: Long, busy: Boolean, actions
             }
             else -> {
                 Text("让智能体读取最新记录", style = RsType.headline, color = c.text)
-                Text("平时通道是关着的。它想更新时，打开涛声就会问你。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+                Text("平时通道是关着的。它想读取时，打开涛声就会问你，点一次“允许”就行。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
                 ActionButton(if (busy) "正在开放…" else "开放 30 分钟", ActionKind.Primary, enabled = !busy) { actions.open(null) }
             }
         }
@@ -308,7 +308,7 @@ private fun LinksCard(state: AgentLinkState, now: Long, busy: Boolean, member: B
                     Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary)
                 }
                 AnimatedVisibility(link.sync != null && link.syncedUntil == null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-                    link.sync?.let { Box(Modifier.padding(bottom = 14.dp)) { WeekGrid(it) } }
+                    link.sync?.let { Box(Modifier.padding(bottom = 14.dp)) { WeekGrid(it, link.name) } }
                 }
             }
         }
@@ -326,8 +326,8 @@ private fun LinksCard(state: AgentLinkState, now: Long, busy: Boolean, member: B
 }
 
 internal fun linkLine(link: AgentLink, now: Long, opened: Boolean = false): String {
-    if (link.sync != null) return if (link.syncedUntil == null) "第一次同步" else "正在更新"
-    if (link.syncedUntil == null) return if (opened) "正在准备第一次同步，可能要一两分钟" else "第一次同步还没完成，开放后会接着传"
+    if (link.sync != null) return if (link.syncedUntil == null) "第一次同步" else if (link.sync.paused) "更新暂停了" else "正在更新"
+    if (link.syncedUntil == null) return if (opened) "正在准备第一次同步，可能要一两分钟" else "第一次同步还没完成，允许后会接着传"
     val read = link.lastReadAt?.let { "上次读取 " + AgentLinkText.ago(it, now) } ?: "还没读取过"
     return listOfNotNull(link.syncedUntil?.let { "记录到" + AgentLinkText.moment(it, now) }, read).joinToString(" · ")
 }
@@ -402,7 +402,8 @@ private fun RequestHost(service: AgentLinkService) {
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val request = state.request?.takeIf { state.access == LinkAccess.Member } ?: return
-    RsSheet("${request.name} 想更新你的记忆", "允许后开放 30 分钟，它会读取上次之后的新记录。", onDismiss = { service.dismissRequest(request.linkId) }) {
+    val unfinished = state.links.firstOrNull { it.id == request.linkId }?.syncedUntil == null
+    RsSheet(if (unfinished) "${request.name} 想继续同步你的记忆" else "${request.name} 想读取你的新记录", (if (unfinished) "会从上次停下的地方接着传。" else "它会读取上次之后的新记录。") + "允许后 30 分钟内不用再确认。", onDismiss = { service.dismissRequest(request.linkId) }) {
         RequestButtons(busy, error, onLater = { service.dismissRequest(request.linkId) }) {
             busy = true; error = null
             scope.launch {

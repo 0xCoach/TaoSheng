@@ -118,6 +118,7 @@ internal class LinkChannel(
     private suspend fun serve(job: String, link: String, data: JSONObject) {
         val shares = ShareSelection(owner.state.value.shares)
         val keys = owner.key(this, link)
+        owner.touch()
         fun valid() = owner.key(this, link) === keys && owner.state.value.permits(link, System.currentTimeMillis(), shares)
         if (keys == null || !valid()) return fail(job, "gone")
         val updates = data.optString("kind") == "updates"

@@ -47,7 +47,7 @@ class AgentLinkLocalRun {
                         repeat(12) { n -> db.memory().insertEvent(MemoryEventEntity(0, start + n * 180_000L, start + n * 180_000L + 120_000, if (n == 0) "媒体" else "讨论",
                             "合成事件$day-$n", "合成摘要$day-$n", "[]", "[]", "咖啡馆", null, null, false, createdAt = start, model = "test")) }
                         db.transcribe().insertLines(List(600) { n -> TranscriptLineEntity(segmentId = day + 1L, startAt = start + n * 5_000L, endAt = start + n * 5_000L + 4_000,
-                            text = "合成原话 $day-$n " + Integer.toHexString((day * 7919 + n) * 104729), speakerTag = "甲") })
+                            text = "合成原话 $day-$n " + (1..14).joinToString("") { Integer.toHexString((day * 7919 + n * 31 + it) * 104729 xor it * 0x5bd1e995.toInt()) }, speakerTag = "甲") })
                     }
                 }
                 val id = newLinkId(); val code = randomBytes(16).toHexString()

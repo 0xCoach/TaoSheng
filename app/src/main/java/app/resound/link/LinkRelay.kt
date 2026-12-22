@@ -1,6 +1,7 @@
 package app.resound.link
 
 import app.resound.net.defaultAndroidHttp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -43,11 +44,20 @@ internal class LinkRelay(client: OkHttpClient = defaultAndroidHttp) {
     private val http = client.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).readTimeout(60, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).build()
 
+    /** 控制类请求很小，卡住就尽早放弃，别拖住后面的 */
+    private val control = http.newBuilder().callTimeout(15, TimeUnit.SECONDS).build()
+    /**
+     * 正文走单独的 HTTP/1.1 连接：超时或取消会把这条连接一起关掉，重试一定换新的。
+     * 共用 HTTP/2 连接时，线路卡住后每次重试都还在同一条坏连接上。
+     */
+    private val uploads = http.newBuilder().protocols(listOf(Protocol.HTTP_1_1))
+        .connectionPool(ConnectionPool(1, 30, TimeUnit.SECONDS)).callTimeout(SEGMENT_TIMEOUT, TimeUnit.MILLISECONDS).build()
+
     private fun request(ticket: LinkTicket, path: String) = Request.Builder().url(ticket.relay + path)
         .header("Authorization", "Bearer " + ticket.token).header("Cache-Control", "no-store")
 
-    private suspend fun <T> execute(request: Request, read: (Response) -> T): T = suspendCancellableCoroutine { cont ->
-        val call = http.newCall(request)
+    private suspend fun <T> execute(request: Request, client: OkHttpClient = control, read: (Response) -> T): T = suspendCancellableCoroutine { cont ->
+        val call = client.newCall(request)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = cont.resumeWith(Result.failure(e))
@@ -77,7 +87,7 @@ internal class LinkRelay(client: OkHttpClient = defaultAndroidHttp) {
     }
 
     suspend fun stream(ticket: LinkTicket, connected: () -> Unit, event: (String, JSONObject) -> Unit) {
-        execute(request(ticket, "/stream").header("Accept", "text/event-stream").build()) { response ->
+        execute(request(ticket, "/stream").header("Accept", "text/event-stream").build(), http) { response ->
             val source = response.body!!.source()
             connected()
             var type = ""
@@ -100,32 +110,74 @@ internal class LinkRelay(client: OkHttpClient = defaultAndroidHttp) {
         }
     }
 
+    /**
+     * 分段上传。官方入口前面的网络会先收齐整个请求再转交，一次传整包时线路稍慢就等过时限，下次又从头来。
+     * 分成几秒能传完的小段，传到哪算哪；线路快时自动加大。
+     */
     suspend fun upload(ticket: LinkTicket, job: String, file: File, offset: Long, progress: (Long, Long) -> Unit) {
         val total = file.length()
         require(offset in 0 until total)
+        var at = offset
+        var size = SEGMENT_FIRST
+        var failures = 0
+        progress(at, total)
+        while (at < total) {
+            val end = minOf(total, at + size)
+            val started = System.nanoTime()
+            val next = try { segment(ticket, job, file, at, end, total) }
+            catch (e: RelayFailure) {
+                // 最后一段其实已经收下、只是回复没回来：任务已结束，不算失败
+                if (e.status == 401 && failures > 0 && end == total) { progress(total, total); return }
+                // 上一次尝试还在对方那里收尾
+                if (e.status != 429 || ++failures > 20) throw e
+                delay(400)
+                continue
+            } catch (e: IOException) {
+                if (++failures > 3) throw e
+                size = maxOf(SEGMENT_MIN, (end - at) / 2)
+                continue
+            }
+            failures = 0
+            val millis = ((System.nanoTime() - started) / 1_000_000).coerceAtLeast(1)
+            size = ((end - at) * SEGMENT_TARGET / millis).coerceIn(SEGMENT_MIN, minOf(SEGMENT_MAX, size * 2))
+            at = next.coerceIn(at + 1, total)
+            progress(at, total)
+        }
+    }
+
+    /** 返回对方已经连续收到哪里 */
+    private suspend fun segment(ticket: LinkTicket, job: String, file: File, from: Long, to: Long, total: Long): Long {
         val body = object : RequestBody() {
             override fun isOneShot() = true
             override fun contentType() = "application/octet-stream".toMediaType()
-            override fun contentLength() = total - offset
-            override fun writeTo(sink: BufferedSink) {
-                copyRange(file, offset, total, progress) { bytes, n -> sink.write(bytes, 0, n) }
-            }
+            override fun contentLength() = to - from
+            override fun writeTo(sink: BufferedSink) = copyRange(file, from, to) { bytes, n -> sink.write(bytes, 0, n) }
         }
-        execute(request(ticket, "/jobs/$job").header("X-Link-Total", total.toString())
-            .header("X-Link-Offset", offset.toString()).post(body).build()) { }
+        return execute(request(ticket, "/jobs/$job").header("X-Link-Total", total.toString())
+            .header("X-Link-Offset", from.toString()).post(body).build(), uploads) {
+            runCatching { JSONObject(it.body!!.string()).getLong("received") }.getOrDefault(to)
+        }
+    }
+
+    private companion object {
+        const val SEGMENT_TIMEOUT = 8000L
+        const val SEGMENT_TARGET = 1500L
+        const val SEGMENT_MIN = 16 * 1024L
+        const val SEGMENT_FIRST = 64 * 1024L
+        const val SEGMENT_MAX = 1024 * 1024L
     }
 }
 
-internal fun copyRange(file: File, offset: Long, total: Long, progress: (Long, Long) -> Unit,
-                       send: (ByteArray, Int) -> Unit) {
+internal fun copyRange(file: File, from: Long, to: Long, send: (ByteArray, Int) -> Unit) {
     RandomAccessFile(file, "r").use { input ->
-        input.seek(offset)
+        input.seek(from)
         val buffer = ByteArray(32768)
-        while (input.filePointer < total) {
-            progress(input.filePointer, total)
-            val count = input.read(buffer)
+        var left = to - from
+        while (left > 0) {
+            val count = input.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
             if (count <= 0) throw IOException()
             send(buffer, count)
+            left -= count
         }
     }
 }

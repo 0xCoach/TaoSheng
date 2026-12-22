@@ -48,6 +48,7 @@ internal object AgentLinkText {
     fun syncTitle(sync: LinkSync): String {
         val sending = sync.weeks.firstOrNull { it.stage == WeekStage.Sending }
         return when {
+            sync.paused -> "已暂停"
             sync.weeks.isEmpty() -> "正在准备第一次同步"
             sending != null -> "正在同步 ${week(sending)}"
             sync.weeks.any { it.stage == WeekStage.Waiting } -> "正在准备下一周"

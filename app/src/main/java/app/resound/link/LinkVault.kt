@@ -19,7 +19,17 @@ internal class LocalLinks(
     val off: Set<LinkShare> = emptySet(),
     val dismissed: Map<String, Long> = emptyMap(),
     val completed: Map<String, Set<String>> = emptyMap(),
+    val opening: LinkOpening? = null,
 )
+
+internal fun LinkOpening.json(): JSONObject = JSONObject().put("until", until).put("latest", latest).put("link", linkId)
+/** 有效期内应用重启不用再问一次；过期、指向已断开的连接都不恢复 */
+internal fun restorable(json: JSONObject?, links: List<AgentLink>, now: Long): LinkOpening? {
+    val until = json?.optLong("until") ?: return null
+    val id = json.optString("link").ifEmpty { null }
+    if (until !in now + 1..now + 120 * MINUTE || links.none { id == null || it.id == id }) return null
+    return LinkOpening(until, json.optLong("latest").coerceIn(until, now + 120 * MINUTE), id)
+}
 
 /** 全部状态（包括两把钥匙）由设备密钥封装，放在 noBackupFilesDir。提示词和配对码不落盘。 */
 internal class LinkVault(path: File) {
@@ -56,7 +66,8 @@ internal class LinkVault(path: File) {
             completed[id] = row.getJSONArray("done").strings()
         }
         return LocalLinks(keys, links, json.getJSONArray("removed").strings(),
-            json.getJSONArray("off").strings().mapTo(mutableSetOf(), LinkShare::valueOf), dismissed, completed)
+            json.getJSONArray("off").strings().mapTo(mutableSetOf(), LinkShare::valueOf), dismissed, completed,
+            restorable(json.optJSONObject("opening"), links, System.currentTimeMillis()))
     }
 
     private fun JSONArray.strings() = (0 until length()).mapTo(mutableSetOf(), ::getString)
@@ -72,7 +83,7 @@ internal class LinkVault(path: File) {
             rows.put(row)
         }
         val payload = JSONObject().put("keys", rows).put("removed", JSONArray(local.removed))
-            .put("off", JSONArray(local.off.map { it.name })).toString().toByteArray()
+            .put("off", JSONArray(local.off.map { it.name })).put("opening", local.opening?.json()).toString().toByteArray()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key)
         val output = file.startWrite()

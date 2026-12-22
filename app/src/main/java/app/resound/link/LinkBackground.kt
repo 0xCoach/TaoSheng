@@ -122,8 +122,8 @@ internal fun ResoundApp.installAgentLink(ticket: suspend () -> String) {
 
 internal class LinkForegroundChecks(private val service: AndroidAgentLink) : Application.ActivityLifecycleCallbacks {
     private var count = 0
-    override fun onActivityStarted(activity: Activity) { if (count++ == 0) service.foreground() }
-    override fun onActivityStopped(activity: Activity) { count-- }
+    override fun onActivityStarted(activity: Activity) { if (count++ == 0) { service.inFront.value = true; service.foreground() } }
+    override fun onActivityStopped(activity: Activity) { if (--count == 0) service.inFront.value = false }
     override fun onActivityCreated(activity: Activity, state: Bundle?) {}
     override fun onActivityResumed(activity: Activity) {}
     override fun onActivityPaused(activity: Activity) {}

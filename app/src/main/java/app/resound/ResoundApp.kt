@@ -284,7 +284,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             recordTiming = { PipelineTimes.recordSegment(this, it) },
             defaultSource = { settings.queueSource }, separateSpeakers = asrSpeed::effectiveSeparateSpeakers, topicTraining = database.topics()::trainingAt,
             importTraining = database.topics()::trainingForSource,
-            beforeTranscribe = envSound::beforeTranscribe,
+            beforeTranscribe = envSound::beforeTranscribe, marksOnly = envSound::marksOnly, mark = envSound::mark,
             beginBatch = { envSound.beginBatch() }, endBatch = { envSound.endBatch() }, sharedPcm = sharedPcm,
             afterSegment = { app.resound.topic.TopicWork.enqueue(this) },
             updateProgress = { total, done -> transcripts.updateProgress(total, done); if (total > 0) PipelineProgress.progress(done, total) },

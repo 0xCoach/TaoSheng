@@ -12,7 +12,7 @@ import kotlinx.coroutines.withContext
 internal class OfficialAsrInvocation(
     scope: String,
     persistedId: String? = null,
-    val onFallback: () -> Unit = {},
+    val onFallback: suspend () -> Unit = {},
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<OfficialAsrInvocation>
     val requestId = persistedId ?: UUID.nameUUIDFromBytes(scope.encodeToByteArray()).toString()

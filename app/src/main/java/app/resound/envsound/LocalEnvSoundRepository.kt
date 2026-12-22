@@ -62,8 +62,14 @@ class LocalEnvSoundRepository(
     override fun reportWrong(segmentId: Long) = store.reportWrong(segmentId)
     override suspend fun audio(segmentId: Long) = store.audio(segmentId)
     suspend fun diagnostics() = store.diagnostics()
+    /** 这段的判断只用来做标记，不会拦下转写，可以与云端请求同时进行。已有结果的仍走 [beforeTranscribe]。 */
+    suspend fun marksOnly(segment: SegmentEntity) =
+        settings.value.media != MediaMode.SkipTranscribe && dao.get(segment.id) == null
+    /** 转写已经开始，中途改成“不转写”也不再拦这一段。 */
+    suspend fun mark(segment: SegmentEntity) { judge(segment, mayStop = false) }
     /** 在 TranscribeRunner 的串行锁内执行，结果落库后才允许改变转写状态。 */
-    suspend fun beforeTranscribe(segment: SegmentEntity): Boolean {
+    suspend fun beforeTranscribe(segment: SegmentEntity): Boolean = judge(segment, mayStop = true)
+    private suspend fun judge(segment: SegmentEntity, mayStop: Boolean): Boolean {
         val existing = dao.get(segment.id)
         if(existing != null) return existing.skipped && !existing.restored && !existing.reportedWrong
         val config = settings.value
@@ -77,7 +83,7 @@ class LocalEnvSoundRepository(
             if(!latest.enabled || segment.startAt < prefs.getLong("enabledAt",Long.MAX_VALUE)) return false
             val decision = EnvSoundRules.decide(scores, latest, me)
             // 以手机自己外放为主的片段归“外放声音”管，用户点过“仍然转写”的也在内，这里只标不拦
-            val skip = decision.skip && segment.playbackDigest == 0
+            val skip = mayStop && decision.skip && segment.playbackDigest == 0
             // 导入的录音是用户主动交来整理的，只标不拦
             val hold = decision.hold && segment.sourceId != "import"
             val elapsed = (now()-start).coerceAtLeast(0)
@@ -114,6 +120,7 @@ class LocalEnvSoundRepository(
             return LocalEnvSoundRepository(db,context.getSharedPreferences("env-sound",0),scope,model.state,model::download,
                 { file -> withContext(dispatcher) { analysis.analyze(file) } },schedule,record,zoneProvider = zoneProvider, now = now, io = io).also { repo ->
                 repo.nightScores = { pcm -> withContext(dispatcher) { check(model.checkReady()); model.infer(pcm) } }
+                model.threads = { if (repo.settings.value.media == MediaMode.SkipTranscribe) 2 else 1 }
                 repo.beginNight = model::beginBatch
                 repo.endNight = model::endBatch
                 repo.beginBatch = { model.beginBatch(); gaps.beginBatch() }

@@ -57,7 +57,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
+import app.resound.ui.verify.StableBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -1096,7 +1096,7 @@ internal fun EventSheet(event: MemoryEvent, memory: MemoryRepository, onClose: (
     }) { editing = false }
     if (exportingEvent) app.resound.ui.transcript.ExportSheet(lines.map { it.segmentId }.filter { it > 0 }.distinct(),
         app.resound.ui.transcript.exportTitle(listOf(shown), shown.startAt, shown.endAt)) { exportingEvent = false }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet, containerColor = c.background, dragHandle = {
+    StableBottomSheet(onDismissRequest = onClose, sheetState = sheet, containerColor = c.background, dragHandle = {
         Box(Modifier.padding(vertical = 10.dp).size(width = 36.dp, height = 5.dp).clip(CircleShape).background(c.separator))
     }) {
         var copied by remember { mutableStateOf(false) }
@@ -1347,7 +1347,7 @@ internal fun ItemSheet(opened: MemoryItem, memory: MemoryRepository, onOpenEvent
     var deleteArmed by remember(item.id) { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(deleteArmed) { if (deleteArmed) { kotlinx.coroutines.delay(3000); deleteArmed = false } }
     if (editing || editingStrong) app.resound.ui.items.EditItemSheet(item, memory, strongOn = editingStrong) { editing = false; editingStrong = false }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.background, dragHandle = {
+    StableBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = c.background, dragHandle = {
         Box(Modifier.padding(vertical = 10.dp).size(width = 36.dp, height = 5.dp).clip(CircleShape).background(c.separator))
     }) {
         SelectionContainer {

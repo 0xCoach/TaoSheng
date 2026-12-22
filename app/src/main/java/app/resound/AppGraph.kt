@@ -89,6 +89,9 @@ object AppGraph {
     val isLlmBalanceReady: Boolean get() = ::llmBalance.isInitialized
     val isAsrSpeedReady: Boolean get() = ::asrSpeed.isInitialized
 
+    /** 智能体连接；没装配时界面不显示入口 */
+    var agentLink: app.resound.link.AgentLinkService? = null
+
     var officialCloudAsr: app.resound.official.OfficialCloudAsr? = null
         internal set
 

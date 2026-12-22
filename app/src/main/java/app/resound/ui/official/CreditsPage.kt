@@ -51,6 +51,7 @@ import app.resound.official.MemberReminder
 import app.resound.official.MemberTier
 import app.resound.official.ProductKind
 import app.resound.official.noticeHistory
+import app.resound.ui.link.AgentLinkCard
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
 import app.resound.ui.verify.ActionButton
@@ -177,6 +178,11 @@ fun CreditsPage(
         }
         // 身份有问题时上面的卡片已经说清楚了，不再重复报错
         if (issue == null) error?.let { Text(it, style = RsType.caption, color = c.critical, modifier = Modifier.padding(horizontal = 4.dp)) }
+
+        app.resound.AppGraph.agentLink?.takeIf { wallet?.features?.contains("agentLink") == true }?.let { link ->
+            val linkState by link.state.collectAsStateWithLifecycle()
+            AgentLinkCard(linkState) { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.AgentLink) }
+        }
 
         // 目录没拉到时，渠道允许兑换就照样给兑换入口（兑换不依赖目录）
         val payments = (catalog?.payments ?: setOf(PaymentKind.Redeem)) intersect channelPayments

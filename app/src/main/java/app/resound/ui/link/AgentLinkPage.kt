@@ -1,0 +1,371 @@
+package app.resound.ui.link
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.PersistableBundle
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.resound.link.AgentLink
+import app.resound.link.AgentLinkService
+import app.resound.link.AgentLinkState
+import app.resound.link.LinkAccess
+import app.resound.link.LinkShare
+import app.resound.link.LinkShareState
+import app.resound.link.PendingLink
+import app.resound.ui.theme.Rs
+import app.resound.ui.theme.RsType
+import app.resound.ui.verify.ActionButton
+import app.resound.ui.verify.ActionKind
+import app.resound.ui.verify.RsCard
+import app.resound.ui.verify.RsSheet
+import app.resound.ui.verify.RsToggle
+import app.resound.ui.verify.springClick
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+
+/** 页面能做的事，与服务分开，截图测试可以直接给状态 */
+internal class AgentLinkActions(
+    val copy: () -> Unit = {}, val copyAgain: (PendingLink) -> Unit = {}, val cancel: () -> Unit = {},
+    val open: (String?) -> Unit = {}, val close: () -> Unit = {}, val share: (LinkShare, Boolean) -> Unit = { _, _ -> },
+    val manage: (AgentLink) -> Unit = {}, val subscribe: () -> Unit = {}, val retry: () -> Unit = {},
+)
+
+/** 智能体连接（卡 349）。[onSubscribe] 回到官方服务页的充值处。 */
+@Composable
+fun AgentLinkPage(service: AgentLinkService, bottom: Dp, onSubscribe: () -> Unit) {
+    val state by service.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var managing by remember { mutableStateOf<String?>(null) }
+
+    fun run(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true; error = null
+        scope.launch {
+            try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = AgentLinkText.error(e) } finally { busy = false }
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { try { service.refresh() } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
+    // 智能体连上的那一刻轻震一下：用户多半正拿着手机等
+    var known by remember { mutableStateOf<Set<String>?>(null) }
+    LaunchedEffect(state.loaded, state.links.map { it.id }) {
+        if (!state.loaded) return@LaunchedEffect
+        val ids = state.links.mapTo(mutableSetOf()) { it.id }
+        if (known?.let { (ids - it).isNotEmpty() } == true) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        known = ids
+    }
+
+    AgentLinkContent(state, busy, error, bottom, remember(service) { AgentLinkActions(
+        copy = { run { copyPrompt(context, service.prepare().prompt); haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) } },
+        copyAgain = { copyPrompt(context, it.prompt); haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+        cancel = service::cancelPending,
+        open = { id -> run { service.open(id) } }, close = service::close, share = service::setShare,
+        manage = { managing = it.id }, subscribe = onSubscribe,
+        retry = { run { service.refresh() } },
+    ) })
+    managing?.let { id ->
+        val link = state.links.firstOrNull { it.id == id }
+        if (link == null) managing = null
+        else ManageSheet(link, canOpen = state.access == LinkAccess.Member, onOpen = { managing = null; run { service.open(id) } },
+            onDisconnect = { managing = null; run { service.disconnect(id) } }) { managing = null }
+    }
+}
+
+/** 提示词里有密钥：系统剪贴板预览里不显示内容 */
+private fun copyPrompt(context: Context, prompt: String) {
+    val clip = ClipData.newPlainText("涛声智能体连接", prompt).apply {
+        description.extras = PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE", true) }
+    }
+    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+}
+
+@Composable
+internal fun AgentLinkContent(state: AgentLinkState, busy: Boolean, error: String?, bottom: Dp, actions: AgentLinkActions,
+                              now: Long = rememberNow(state.opening != null || state.pending != null || state.links.isNotEmpty())) {
+    val c = Rs.colors
+    if (!state.loaded) return
+    val member = state.access == LinkAccess.Member
+    val linked = state.links.isNotEmpty()
+    val pending = state.pending?.takeIf { it.expiresAt > now }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottom + 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (linked) {
+            ChannelCard(state, now, busy, actions)
+            LinksCard(state, now, busy, member, pending, actions)
+        } else HeroCard(pending != null, member)
+        error?.let { Text(it, style = RsType.subhead, color = c.critical, modifier = Modifier.padding(horizontal = 6.dp)) }
+        when {
+            !member && !linked && state.access != LinkAccess.Unknown -> MemberCard(actions.subscribe)
+            state.access == LinkAccess.Unknown && !linked -> RetryCard(busy, actions.retry)
+            linked -> { if (pending != null) WaitingCard(pending, now, actions); ShareCard(state.shares, actions.share) }
+            else -> {
+                if (pending == null) ShareCard(state.shares, actions.share)
+                AnimatedContent(pending, contentKey = { it != null }, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "connect") { p ->
+                    if (p != null) WaitingCard(p, now, actions)
+                    else ActionButton(if (busy) "正在生成…" else "一键复制提示词", ActionKind.Primary, enabled = !busy, onClick = actions.copy)
+                }
+            }
+        }
+        Footnote()
+    }
+}
+
+// ---------- 还没连接 ----------
+
+@Composable
+private fun HeroCard(waiting: Boolean, member: Boolean) {
+    val c = Rs.colors
+    RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
+        LinkFlow(if (waiting) FlowMode.Waiting else FlowMode.Still)
+        Text("让你的智能体，记得你经历的一切", style = RsType.title, color = c.text, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+        Text("把一段提示词发给 Muse、Codex、Claude Code 等智能体，它就能读到涛声替你记下的事。",
+            style = RsType.subhead, color = c.textSecondary, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+        if (!waiting) Column(Modifier.fillMaxWidth().padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            QUESTIONS.take(if (member) 1 else 3).forEachIndexed { i, q ->
+                Box(Modifier.fillMaxWidth(), contentAlignment = if (member) Alignment.Center else if (i % 2 == 0) Alignment.CenterStart else Alignment.CenterEnd) {
+                    Text(q, style = RsType.subhead, color = c.text, modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(c.fill).padding(horizontal = 13.dp, vertical = 9.dp))
+                }
+            }
+        }
+    }
+}
+
+private val QUESTIONS = listOf("我上周答应过谁什么事？", "这三个月，我的时间都去哪了？", "把我最近的灵感整理成一份清单")
+
+@Composable
+private fun MemberCard(onSubscribe: () -> Unit) {
+    val c = Rs.colors
+    RsCard {
+        Text("这是涛声会员功能", style = RsType.headline, color = c.text)
+        Text("会员可以完整使用，不另外扣点。同步最近 3 个月的记录，之后每天更新。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+        ActionButton("开通会员", ActionKind.Primary, onClick = onSubscribe)
+    }
+}
+
+@Composable
+private fun RetryCard(busy: Boolean, onRetry: () -> Unit) {
+    val c = Rs.colors
+    RsCard {
+        Text("暂时无法确认会员状态", style = RsType.headline, color = c.text)
+        Text("可能是网络不稳定。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+        ActionButton(if (busy) "正在查询…" else "重试", ActionKind.Secondary, enabled = !busy, onClick = onRetry)
+    }
+}
+
+@Composable
+private fun WaitingCard(p: PendingLink, now: Long, actions: AgentLinkActions) {
+    val c = Rs.colors
+    RsCard {
+        Text("提示词已复制", style = RsType.headline, color = c.text)
+        Spacer(Modifier.height(12.dp))
+        Step(1, "打开你的智能体，粘贴到对话框并发送")
+        Step(2, "它连上后，这里会自动开始同步")
+        Text("${AgentLinkText.minutesLeft(p.expiresAt, now)} 分钟内有效，只能用一次。可以离开这个页面去发送。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ActionButton("取消", ActionKind.Secondary, Modifier.weight(1f), onClick = actions.cancel)
+            ActionButton("再复制一次", ActionKind.Primary, Modifier.weight(1.6f)) { actions.copyAgain(p) }
+        }
+    }
+}
+
+@Composable
+private fun Step(n: Int, text: String) {
+    val c = Rs.colors
+    Row(Modifier.padding(bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(22.dp).clip(CircleShape).background(c.accentSoft), contentAlignment = Alignment.Center) {
+            Text("$n", style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+        }
+        Text(text, style = RsType.body, color = c.text, modifier = Modifier.padding(start = 10.dp))
+    }
+}
+
+// ---------- 已连接 ----------
+
+@Composable
+private fun ChannelCard(state: AgentLinkState, now: Long, busy: Boolean, actions: AgentLinkActions) {
+    val c = Rs.colors
+    val opening = state.opening?.takeIf { it.until > now }
+    val syncing = opening != null && state.links.any { it.sync != null }
+    RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
+        LinkFlow(when { opening == null || opening.reconnecting -> FlowMode.Still; syncing -> FlowMode.Live; else -> FlowMode.Waiting })
+        Spacer(Modifier.height(8.dp))
+        when {
+            state.access == LinkAccess.Expired || state.access == LinkAccess.NonMember -> {
+                Text("会员已到期，更新暂停", style = RsType.headline, color = c.text)
+                Text("已经同步的记录仍在你的智能体里。续费后自动恢复，不用重新连接。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+                ActionButton("续费会员", ActionKind.Primary, onClick = actions.subscribe)
+            }
+            opening != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                val left = AgentLinkText.minutesLeft(opening.until, now)
+                TimeRing(left, (opening.until - now) / (30 * 60_000f))
+                Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                    Text(if (opening.reconnecting) "正在重新连接" else "正在开放", style = RsType.headline, color = c.text)
+                    val who = opening.linkId?.let { id -> state.links.firstOrNull { it.id == id }?.name }
+                    Text(when {
+                        opening.reconnecting -> "网络断开了，恢复后会接着传"
+                        who != null -> "只有 $who 能读取，不用时自动关闭"
+                        else -> "不用时自动关闭"
+                    }, style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
+                }
+                Text("结束", style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.text,
+                    modifier = Modifier.springClick(actions.close).clip(CircleShape).background(c.fill).padding(horizontal = 16.dp, vertical = 9.dp))
+            }
+            else -> {
+                Text("让智能体读取最新记录", style = RsType.headline, color = c.text)
+                Text("平时通道是关着的。它想更新时，打开涛声就会问你。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+                ActionButton(if (busy) "正在开放…" else "开放 30 分钟", ActionKind.Primary, enabled = !busy) { actions.open(null) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LinksCard(state: AgentLinkState, now: Long, busy: Boolean, member: Boolean, pending: PendingLink?, actions: AgentLinkActions) {
+    val c = Rs.colors
+    RsCard(Modifier.animateContentSize(), PaddingValues(horizontal = 18.dp, vertical = 6.dp)) {
+        state.links.forEachIndexed { i, link ->
+            key(link.id) {
+                if (i > 0) Line(start = 52.dp)
+                Row(Modifier.fillMaxWidth().springClick { actions.manage(link) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    AgentAvatar(link.name)
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Text(link.name, style = RsType.headline, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(linkLine(link, now), style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 1.dp))
+                    }
+                    Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary)
+                }
+                AnimatedVisibility(link.sync != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+                    link.sync?.let { Box(Modifier.padding(bottom = 14.dp)) { WeekGrid(it) } }
+                }
+            }
+        }
+        if (member && pending == null) {
+            Line(start = 0.dp)
+            if (state.links.size < state.maxLinks) Text(if (busy) "请稍等…" else "＋ 再连接一个", style = RsType.body.copy(fontWeight = FontWeight.Medium), color = c.accent,
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().springClick { if (!busy) actions.copy() }.padding(vertical = 14.dp))
+            else Text("最多连接 ${state.maxLinks} 个，断开一个不用的就能再连", style = RsType.caption, color = c.textTertiary,
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp))
+        }
+    }
+}
+
+internal fun linkLine(link: AgentLink, now: Long): String {
+    if (link.sync != null) return "第一次同步"
+    val read = link.lastReadAt?.let { "上次读取 " + AgentLinkText.ago(it, now) } ?: "还没读取过"
+    return listOfNotNull(link.syncedUntil?.let { "记录到" + AgentLinkText.moment(it, now) }, read).joinToString(" · ")
+}
+
+@Composable
+private fun ManageSheet(link: AgentLink, canOpen: Boolean, onOpen: () -> Unit, onDisconnect: () -> Unit, onDismiss: () -> Unit) {
+    val c = Rs.colors
+    var confirm by remember { mutableStateOf(false) }
+    val now = remember { System.currentTimeMillis() }
+    RsSheet(link.name, "${AgentLinkText.moment(link.connectedAt, now)} 连接 · ${linkLine(link, now)}", onDismiss) {
+        if (canOpen && !confirm) ActionButton("只对它开放 30 分钟", ActionKind.Primary, onClick = onOpen)
+        if (confirm) Text("断开后它不能再读取新的记录。已经存到它那里的内容，要在它那边删除。", style = RsType.subhead, color = c.textSecondary)
+        ActionButton(if (confirm) "确定断开" else "断开连接", ActionKind.Danger) { if (confirm) onDisconnect() else confirm = true }
+        if (confirm) ActionButton("先不断开", ActionKind.Secondary, onClick = onDismiss)
+    }
+}
+
+// ---------- 内容 ----------
+
+@Composable
+private fun ShareCard(shares: Map<LinkShare, LinkShareState>, onShare: (LinkShare, Boolean) -> Unit) {
+    val c = Rs.colors
+    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)) {
+        Column(Modifier.padding(vertical = 11.dp)) {
+            Text("它能读到什么", style = RsType.headline, color = c.text)
+            Text("事件、待办、专题和每周回顾，最近 3 个月。下面几项可以单独关掉。", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
+        }
+        LinkShare.entries.forEach { share ->
+            val s = shares[share] ?: LinkShareState()
+            Line(start = 0.dp)
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                val (title, note) = share.words()
+                Text(title, style = RsType.body, color = if (s.available) c.text else c.textTertiary, maxLines = 1, softWrap = false)
+                Text(note, style = RsType.caption, color = c.textTertiary, modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
+                if (s.available) RsToggle(s.on) { onShare(share, it) }
+                else Text("未启用", style = RsType.caption, color = c.textTertiary)
+            }
+        }
+    }
+}
+
+private fun LinkShare.words() = when (this) {
+    LinkShare.Transcript -> "原话" to "含身边的人说的话"
+    LinkShare.Places -> "位置足迹" to "去过哪里、待了多久"
+    LinkShare.Sleep -> "睡眠" to "几点睡、几点醒"
+    LinkShare.ScreenTime -> "屏幕时间" to "用了哪些应用、多久"
+}
+
+@Composable
+private fun Footnote() {
+    Text("记录在手机上加密后发出，官方只负责转送，看不到内容，也不保存。录音、声纹和问问聊天不会发出。提示词里有解密密钥，只发给你信任的智能体。",
+        style = RsType.caption, color = Rs.colors.textTertiary, modifier = Modifier.padding(horizontal = 6.dp))
+}
+
+@Composable
+private fun Line(start: Dp) = Box(Modifier.padding(start = start).fillMaxWidth().height(0.5.dp).background(Rs.colors.separator))
+
+// ---------- 智能体想更新 ----------
+
+/** 挂在外壳上：打开涛声时，如果有智能体想更新就问一次 */
+@Composable
+fun AgentLinkHost(service: AgentLinkService) {
+    val state by service.state.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { scope.launch { try { service.refresh() } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }
+    val request = state.request?.takeIf { state.access == LinkAccess.Member } ?: return
+    RsSheet("${request.name} 想更新你的记忆", "允许后开放 30 分钟，它会读取上次之后的新记录。", onDismiss = { service.dismissRequest(request.linkId) }) {
+        RequestButtons(busy, error, onLater = { service.dismissRequest(request.linkId) }) {
+            busy = true; error = null
+            scope.launch {
+                try { service.open(request.linkId) } catch (e: CancellationException) { throw e } catch (e: Exception) { error = AgentLinkText.error(e) } finally { busy = false }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun RequestButtons(busy: Boolean, error: String?, onLater: () -> Unit, onAllow: () -> Unit) {
+    error?.let { Text(it, style = RsType.subhead, color = Rs.colors.critical) }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        ActionButton("这次不用", ActionKind.Secondary, Modifier.weight(1f), onClick = onLater)
+        ActionButton(if (busy) "正在开放…" else "允许 30 分钟", ActionKind.Primary, Modifier.weight(1.6f), enabled = !busy, onClick = onAllow)
+    }
+}

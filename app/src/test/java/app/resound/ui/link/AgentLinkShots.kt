@@ -1,0 +1,80 @@
+package app.resound.ui.link
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import app.resound.link.*
+import app.resound.ui.theme.*
+import app.resound.ui.verify.RsCard
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.File
+import java.time.LocalDate
+import java.time.temporal.TemporalAdjusters
+
+/** 智能体连接截图，人工看。只在需要时跑：SCREEN_SHOTS=目录 ./gradlew testDebugUnitTest --tests '*AgentLinkShots*' */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(application = android.app.Application::class, sdk = [35], qualifiers = "w393dp-h1050dp-xhdpi")
+class AgentLinkShots {
+    @get:Rule val compose = createAndroidComposeRule<androidx.activity.ComponentActivity>()
+    private val now = System.currentTimeMillis()
+    private val member = AgentLinkState(true, LinkAccess.Member, shares = LinkShare.entries.associateWith { LinkShareState(available = it != LinkShare.Sleep) })
+    private val weeks = (0 until 14).map { i ->
+        val from = LocalDate.of(2026, 12, 21).minusWeeks(i.toLong()); val thursday = from.plusDays(3)
+        val first = thursday.withDayOfMonth(1).with(TemporalAdjusters.nextOrSame(java.time.DayOfWeek.THURSDAY))
+        WeekSync(thursday.monthValue, ((thursday.dayOfMonth - first.dayOfMonth) / 7) + 1, from, from.plusDays(6),
+            if (i < 5) WeekStage.Done else if (i == 5) WeekStage.Sending else WeekStage.Waiting, 0.55f)
+    }
+    private val muse = AgentLink("a", "Muse", now - 86_400_000L * 12, now - 3_600_000, now - 180_000)
+    private val codex = AgentLink("b", "Codex", now - 86_400_000L * 100, now - 86_400_000L * 95, now - 86_400_000L * 95)
+    private val opening = LinkOpening(now + 27 * 60_000 + 30_000, now + 7_200_000, null)
+
+    @Test fun first() = shoot("1-first", member)
+    @Test fun waiting() = shoot("2-waiting", member.copy(pending = PendingLink("p", "x", now + 29 * 60_000)))
+    @Test fun syncing() = shoot("3-syncing", member.copy(links = listOf(muse.copy(sync = LinkSync(weeks, 14)), codex), opening = opening.copy(linkId = "a")))
+    @Test fun closed() = shoot("4-closed", member.copy(links = listOf(muse, codex)))
+    @Test fun nonMember() = shoot("5-nonmember", member.copy(access = LinkAccess.NonMember))
+    @Test fun expired() = shoot("6-expired", member.copy(access = LinkAccess.Expired, links = listOf(muse)))
+    @Test fun dark() = shoot("7-dark", member.copy(links = listOf(muse.copy(sync = LinkSync(weeks, 14)), codex), opening = opening), ThemeMode.Dark)
+    @Test @Config(qualifiers = "w320dp-h1200dp-xhdpi") fun smallBigFont() =
+        shoot("8-small-bigfont", member.copy(links = listOf(muse.copy(sync = LinkSync(weeks, 14)), codex), opening = opening), scale = 1.4f)
+    @Test fun cards() = capture("9-cards", ThemeMode.Light, 1f) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            listOf(member, member.copy(links = listOf(muse)), member.copy(links = listOf(muse), opening = opening), member.copy(links = listOf(muse), request = LinkRequest("a", "Claude Code", now)),
+                member.copy(access = LinkAccess.NonMember)).forEach { AgentLinkCard(it, now) {} }
+            RsCard { Text("Muse 想更新你的记忆", style = RsType.title, color = Rs.colors.text); Spacer(Modifier.height(14.dp)); RequestButtons(false, null, {}, {}) }
+        }
+    }
+
+    private fun shoot(name: String, state: AgentLinkState, theme: ThemeMode = ThemeMode.Light, scale: Float = 1f) =
+        capture(name, theme, scale) { AgentLinkContent(state, false, null, 0.dp, AgentLinkActions(), now) }
+
+    private fun capture(name: String, theme: ThemeMode, scale: Float, content: @androidx.compose.runtime.Composable () -> Unit) {
+        val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
+        // 有循环动画的画面不会静止，手动走时间
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                ResoundTheme(theme) { Box(Modifier.fillMaxSize().background(Rs.colors.background)) { content() } }
+            }
+        }
+        compose.mainClock.advanceTimeBy(2_500)
+        val bitmap = compose.runOnUiThread {
+            val view = compose.activity.window.decorView
+            Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(android.graphics.Canvas(it)) }
+        }
+        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+}

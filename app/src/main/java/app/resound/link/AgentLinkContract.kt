@@ -10,7 +10,7 @@ import java.time.LocalDate
  * 手机把记忆打包、加密后交给官方通道转发，解密密钥只在提示词里，不上传。
  */
 
-/** 能不能用。[Unknown] 是还没查到（如没网），界面不能当成非会员 */
+/** 能不能用：会员或体验点任一没到期都是 [Member]，由官方判断。[Unknown] 是还没查到（如没网），界面不能当成不能用 */
 enum class LinkAccess { Unknown, Member, NonMember, Expired }
 
 /** 用户可以开关的内容。[default] 是没动过时的状态：原话含身边的人说的话，由用户自己打开 */

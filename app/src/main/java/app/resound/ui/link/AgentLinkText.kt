@@ -14,10 +14,10 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
-/** 还没向官方查过时，先按本机钱包里的会员状态显示；钱包也没有才算“未知” */
-internal fun AgentLinkState.withWallet(wallet: Wallet?): AgentLinkState =
+/** 还没向官方查过时，先按本机钱包显示：会员或体验点任一没到期就能用；钱包也没有才算“未知” */
+internal fun AgentLinkState.withWallet(wallet: Wallet?, now: Long = System.currentTimeMillis()): AgentLinkState =
     if (access != LinkAccess.Unknown || wallet == null) this
-    else copy(access = if (wallet.membership != null) LinkAccess.Member else LinkAccess.NonMember)
+    else copy(access = if (wallet.membership != null || wallet.trialExpiresAt > now) LinkAccess.Member else LinkAccess.NonMember)
 
 /** 智能体连接的文案规则（卡 349），与界面分开便于测试。 */
 internal object AgentLinkText {
@@ -109,7 +109,7 @@ internal object AgentLinkText {
 
     fun error(e: Throwable): String = when ((e as? LinkException)?.error) {
         LinkError.Offline -> "现在没有网络，联网后再试。"
-        LinkError.NotMember -> "这是涛声会员功能，开通后就能用。"
+        LinkError.NotMember -> "会员或体验点有效期内可用，开通会员后就能用。"
         LinkError.TooMany -> "最多连接 5 个，先断开一个不用的。"
         LinkError.StorageFull -> "手机空间不够打包，清理一些空间后再试。"
         LinkError.Unavailable, null -> "官方通道暂时连不上，稍后再试。"

@@ -50,6 +50,8 @@ data class Wallet(
     val membership: Membership? = null,
     val supportId: String? = null,
     val features: Set<String> = emptySet(),
+    /** 体验点到期时刻；没领过为 0。点数用完后仍保留 */
+    val trialExpiresAt: Long = 0,
 ) {
     val totalMillicredits: Long get() = trialMillicredits + paidMillicredits + (subscriptionMillicredits ?: 0)
     val miniProgramStore: Boolean get() = "miniProgramStore" in features

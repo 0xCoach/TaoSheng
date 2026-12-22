@@ -25,6 +25,18 @@ class AgentLinkTextTest {
         assertEquals(null, text(AgentLinkState(access = LinkAccess.Unknown)))
     }
 
+    @Test fun walletDecidesUntilTheOfficialAnswer() {
+        val wallet = app.resound.official.Wallet(0, 500_000, null, 1, null, true, true)
+        fun access(w: app.resound.official.Wallet?, s: AgentLinkState = AgentLinkState()) = s.withWallet(w, now).access
+        assertEquals(LinkAccess.Unknown, access(null))
+        assertEquals(LinkAccess.NonMember, access(wallet))
+        // 体验点用完了但没到期，照样能用
+        assertEquals(LinkAccess.Member, access(wallet.copy(trialExpiresAt = now + 1)))
+        assertEquals(LinkAccess.NonMember, access(wallet.copy(trialExpiresAt = now)))
+        // 官方已经答过，就以官方为准
+        assertEquals(LinkAccess.Expired, access(wallet.copy(trialExpiresAt = now + 1), AgentLinkState(access = LinkAccess.Expired)))
+    }
+
     @Test fun lastReadIsEasyToRead() {
         assertEquals("3 分钟前", AgentLinkText.ago(now - 3 * 60_000, now, zone))
         assertEquals("昨天", AgentLinkText.ago(now - 20 * 3_600_000L, now, zone))

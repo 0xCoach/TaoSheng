@@ -223,8 +223,8 @@ private val QUESTIONS = listOf("我的时间都去哪了？", "最近都在忙�
 private fun MemberCard(onSubscribe: () -> Unit) {
     val c = Rs.colors
     RsCard {
-        Text("这是涛声会员功能", style = RsType.headline, color = c.text)
-        Text("会员可以完整使用，不另外扣点。默认同步最近 3 个月的记录，范围可以自己改，之后每天更新。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+        Text("会员或体验点有效期内可用", style = RsType.headline, color = c.text)
+        Text("不另外扣点。默认同步最近 3 个月的记录，范围可以自己改，之后每天更新。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
         ActionButton("开通会员", ActionKind.Primary, onClick = onSubscribe)
     }
 }
@@ -233,7 +233,7 @@ private fun MemberCard(onSubscribe: () -> Unit) {
 private fun RetryCard(busy: Boolean, onRetry: () -> Unit) {
     val c = Rs.colors
     RsCard {
-        Text("暂时无法确认会员状态", style = RsType.headline, color = c.text)
+        Text("暂时无法确认能否使用", style = RsType.headline, color = c.text)
         Text("可能是网络不稳定。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
         ActionButton(if (busy) "正在查询…" else "重试", ActionKind.Secondary, enabled = !busy, onClick = onRetry)
     }
@@ -278,9 +278,9 @@ private fun ChannelCard(state: AgentLinkState, now: Long, busy: Boolean, actions
         Spacer(Modifier.height(8.dp))
         when {
             state.access == LinkAccess.Expired || state.access == LinkAccess.NonMember -> {
-                Text("会员已到期，更新暂停", style = RsType.headline, color = c.text)
-                Text("已经同步的记录仍在你的智能体里。续费后自动恢复，不用重新连接。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
-                ActionButton("续费会员", ActionKind.Primary, onClick = actions.subscribe)
+                Text("使用期已到，更新暂停", style = RsType.headline, color = c.text)
+                Text("已经同步的记录仍在你的智能体里。开通会员后自动恢复，不用重新连接。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+                ActionButton("开通会员", ActionKind.Primary, onClick = actions.subscribe)
             }
             opening != null -> Row(verticalAlignment = Alignment.CenterVertically) {
                 val left = AgentLinkText.minutesLeft(opening.until, now)

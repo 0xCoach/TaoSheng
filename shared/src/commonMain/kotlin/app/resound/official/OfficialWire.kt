@@ -99,6 +99,7 @@ internal fun parseWallet(o: JsonObject, previous: Wallet? = null, previousFeatur
         (w["features"] as? JsonArray)?.mapNotNull {
             (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
         }?.toSet() ?: previousFeatures,
+        w["trialExpiresAt"]?.jsonPrimitive?.longOrNull ?: previous?.trialExpiresAt ?: 0L,
     )
 }
 

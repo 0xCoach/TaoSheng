@@ -18,18 +18,19 @@ import java.time.ZoneId
 
 /**
  * 与本机转发服务联调：用真实的打包、加密、上传代码扮演手机，把提示词写到文件，由外部脚本扮演智能体。
- * 只在需要时手动跑：LINK_LOCAL=目录（内有 ticket.json），LINK_PORT=端口。
+ * 只在需要时手动跑：LINK_LOCAL=目录（内有 ticket.json），LINK_PORT=本机端口；不给端口就按票据里的正式地址走。
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE, application = Application::class)
 class AgentLinkLocalRun {
     @Test fun phone() {
         val dir = File(System.getenv("LINK_LOCAL") ?: return)
-        val port = System.getenv("LINK_PORT").toInt()
+        val port = System.getenv("LINK_PORT")?.toInt()
         val app = RuntimeEnvironment.getApplication()
         val db = Room.inMemoryDatabaseBuilder(app, CaptureDatabase::class.java).setDriver(AndroidSQLiteDriver()).configureCapture().build()
         val http = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
             val r = chain.request()
+            if (port == null) return@addInterceptor chain.proceed(r)
             chain.proceed(r.newBuilder().url(r.url.newBuilder().scheme("http").host("127.0.0.1").port(port).build()).build())
         }.build()
         val relay = LinkRelay(http)
@@ -54,7 +55,7 @@ class AgentLinkLocalRun {
                 relay.post(ticket, "/links", JSONObject().put("id", id)
                     .put("pairHash", MessageDigest.getInstance("SHA-256").digest(code.toByteArray()).toHexString()))
                 relay.post(ticket, "/open", JSONObject().put("until", System.currentTimeMillis() + 30 * MINUTE).put("links", "all"))
-                File(dir, "prompt.txt").writeText(AgentLinkPrompt.build("http://127.0.0.1:$port/c/$id", code, keys.encryption.toHexString(), keys.authentication.toHexString()))
+                File(dir, "prompt.txt").writeText(AgentLinkPrompt.build(if (port == null) "${ticket.public}/$id" else "http://127.0.0.1:$port/c/$id", code, keys.encryption.toHexString(), keys.authentication.toHexString()))
                 var index: LinkIndex? = null
                 val stream = launch {
                     val scope = this
@@ -72,7 +73,7 @@ class AgentLinkLocalRun {
                 withTimeoutOrNull(90_000) { while (!File(dir, "done").exists()) delay(100) }
                 stream.cancel()
             }
-        } finally { db.close() }
+        } finally { runBlocking { File(dir, "prompt.txt").takeIf { it.exists() }?.readText()?.let { Regex("/c/([a-z2-7]{26})").find(it)!!.groupValues[1] }?.let { relay.remove(ticket, it) } }; db.close() }
         check(File(dir, "done").readText() == "ok")
     }
 }

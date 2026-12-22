@@ -12,7 +12,7 @@ internal object AgentLinkPrompt {
 两把密钥只在你这里使用，不要发给任何网站，包括上面的地址。
 
 一、连接
-POST 地址/pair，JSON 正文 {"code":"配对码","name":"你的产品名"}，返回 {"token":"下载钥匙"}。之后的请求都带 Authorization: Bearer 下载钥匙。
+POST 地址/pair，JSON 正文 {"code":"配对码","name":"你的产品名"}，返回 {"token":"下载钥匙"}。之后的请求都带 Authorization: Bearer 下载钥匙。所有请求（包括这一次）都带 User-Agent: TaoshengAgent/1.0，否则可能被拦下。
 把地址、下载钥匙和两把密钥存到你能长期读取的私有位置，不要写进代码仓库，也不要显示出来。新对话里我再问起时，要能找到它们。
 
 二、下载和解密（写一个脚本，以后更新也用它）

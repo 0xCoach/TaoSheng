@@ -23,7 +23,11 @@ object LlmSpeedCheck {
                 .getOrNull()
             val valid = parsed?.get("events") is JsonArray && parsed["items"] is JsonArray
             val text = detail(now() - started, reply.reasoningChars > 0)
-            Result(valid, if (valid) text else "$text；输出格式不可解析")
+            Result(valid, when {
+                valid -> text
+                parsed == null -> "$text；输出格式不可解析\n${ModelCheckRules.replyExcerpt(reply.content)}"
+                else -> "$text；输出格式不可解析"
+            })
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { Result(false, "整理速度检测未完成：${failure(e)}") }
     }

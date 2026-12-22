@@ -566,7 +566,7 @@ class DigestRunner(
             if (e.type == LlmError.Format) runCatching {
                 DigestHealthLog.record(appContext, actualModels[storedId] ?: usedPreset.model, app.resound.digest.core.DigestHealth.formatFailure())
             }
-            failureDetail = e.detail
+            failureDetail = if (e.type == LlmError.Format && !e.truncated && usedPreset.id != OfficialLlmProvider.ID) NOT_DIGEST else e.detail
             // 这一批还在处理或重试太密：只让它等下一轮，后面的批次照常整理。
             if (e.officialError == OfficialError.Concurrency) throw BatchInterrupted(DigestOutcome.Retryable(e.detail))
             if (e.type == LlmError.Format) settings.batchBudget.failed(usedPreset, shrink = false)
@@ -695,6 +695,8 @@ class DigestRunner(
 
     companion object {
         private const val UNKNOWN = "有一批整理未收到确定结果，可点“重试整理”重新请求"
+        /** 不贴服务原文：回复里可能有原话。检测用的是模拟资料，那里才显示 */
+        private const val NOT_DIGEST = "模型没返回整理结果，去设置点“检测”"
         private const val LOCAL_RETRY = "整理的本地数据暂时无法保存，将自动重试"
         private const val EVIDENCE_PREFIX = "digest-evidence-v1\n"
         const val GAP_MS = AndroidDigestSettings.DEFAULT_PAUSE * 60_000L

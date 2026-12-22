@@ -55,6 +55,15 @@ class DigestSplitRetryTest {
         assertTrue(db.memory().pendingDigests().isEmpty())
     }
 
+    // 卡 358：回复不是整理结果时指路去检测，不把回复内容（可能有原话）写进状态和运行记录
+    @Test fun plainTextReplyPointsToTheCheckWithoutKeepingItsText() = runBlocking {
+        val said = "这是服务的普通回复"
+        assertTrue(runner { _, _, _, _ -> LlmReply(said, 1, 1) }.run())
+        val state = context.getSharedPreferences("digest-state", 0)
+        assertEquals("模型没返回整理结果，去设置点“检测”", state.getString("lastError", null))
+        assertFalse(state.all.values.any { it.toString().contains(said) })
+    }
+
     @Test fun failedParentIsNotResentAndLeafKeepsThreeAttempts() = runBlocking {
         val prefs = context.getSharedPreferences("digest-state", 0)
         val calls = mutableListOf<List<Long>>()

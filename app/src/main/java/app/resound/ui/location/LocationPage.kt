@@ -336,8 +336,7 @@ private fun PlaceSettings(repo: LocationRepository, lookup: Boolean, hasKey: Boo
                     modifier = Modifier.fillMaxWidth(),
                     decorationBox = { inner ->
                         Box(Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(c.fill).padding(horizontal = 14.dp, vertical = 12.dp)) {
-                            if (key.isEmpty()) Text("粘贴高德 Web 服务 Key", style = RsType.body, color = c.textTertiary)
-                            inner()
+                            app.resound.ui.settings.PasteKeyBox(key, "粘贴高德 Web 服务 Key", true, { key = it }, inner)
                         }
                     },
                 )

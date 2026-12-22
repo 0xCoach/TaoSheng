@@ -114,12 +114,12 @@ class ModelCheckCore(
     private suspend fun checkJson(): CheckItem = try {
         val reply = json(BuiltinPromptTemplates.render("probe.json_system"), BuiltinPromptTemplates.render("probe.json_user"))
         if (ModelCheckRules.validJson(reply.content)) CheckItem(JSON, true, "能按格式回答")
-        else CheckItem(JSON, false, "模型没按格式回答，整理、回顾、技能会失败")
+        else CheckItem(JSON, false, "$BAD_FORMAT\n${ModelCheckRules.replyExcerpt(reply.content)}")
     } catch (e: CancellationException) { throw e
     } catch (e: LlmException) {
         CheckItem(JSON, false, when {
             e.status in REJECTED -> "模型不支持按格式输出（JSON），整理、回顾、技能会失败"
-            e.type == LlmError.Format -> "模型没按格式回答，整理、回顾、技能会失败"
+            e.type == LlmError.Format -> BAD_FORMAT + e.received?.let { "\n" + ModelCheckRules.replyExcerpt(it) }.orEmpty()
             else -> fatal(e) ?: human(e.type)
         })
     }
@@ -136,6 +136,7 @@ class ModelCheckCore(
         const val STREAM = "问问 · 流式回答"
         const val TOOLS = "问问 · 工具调用"
         const val CITE = "问问 · 标注出处"
+        private const val BAD_FORMAT = "模型没按格式回答，整理、回顾、技能会失败"
         private val REJECTED = ModelCheckRules.rejected
         private val EVIDENCE = JSONObject().put("results", JSONArray().put(JSONObject().put("ref", 1)
             .put("time", "2026-10-28 09:00").put("quote", "我们的暗号是蓝鲸"))).toString()

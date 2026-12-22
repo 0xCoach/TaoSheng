@@ -24,10 +24,12 @@ enum class NetLlmError { Auth, Quota, RateLimit, Network, Server, Format, TooSlo
 data class NetReply(val content: String, val promptTokens: Long, val completionTokens: Long, val cachedTokens: Long = 0)
 data class NetToolCall(val id: String, val name: String, val arguments: String, val extraContent: String?)
 data class NetStreamReply(val content: String, val calls: List<NetToolCall>, val reasoningContent: String?)
-/** [silent]：超时前模型一个字（含思考）都没输出，说明服务卡住了，切小重发没用。 */
+/** [silent]：超时前模型一个字（含思考）都没输出，说明服务卡住了，切小重发没用。
+ * [received]：服务没按接口格式返回时的原文，只有检测请求（固定模拟资料）才带，不进 message 和日志。 */
 class NetLlmException(val type: NetLlmError, val status: Int = 0, val detail: String? = null,
     val usage: NetReply? = null, val truncated: Boolean = false, val silent: Boolean = false,
-    val officialError: app.resound.official.OfficialError? = null, val diagnosis: ServiceErrorKind? = null) : Exception(detail) {
+    val officialError: app.resound.official.OfficialError? = null, val diagnosis: ServiceErrorKind? = null,
+    val received: String? = null) : Exception(detail) {
     companion object { const val TRUNCATED = "回答没写完就被截断了：模型思考太久，可在设置里关掉深度思考或换个模型" }
 }
 /** client 和已校验的候选地址由平台装配；不会读取设置、时钟、密钥或创建平台实现。 */
@@ -76,7 +78,7 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
                     if (json?.has("error") == true) throw httpError(response.status.value, usage, raw)
                     trace?.finishReason(json?.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason")?.takeUnless { it == "null" })
                     val content = json?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
-                        ?: throw NetLlmException(NetLlmError.Format, usage = usage)
+                        ?: throw NetLlmException(NetLlmError.Format, usage = usage, received = raw)
                     trace?.content(content)
                     usage?.copy(content = content) ?: NetReply(content, 0, 0)
                 }

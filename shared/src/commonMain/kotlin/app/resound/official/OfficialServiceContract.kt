@@ -371,11 +371,20 @@ interface OfficialSettings {
 /** 体验点预查结果：能领时 credits 为这台手机能领的点数 */
 data class TrialStatus(val available: Boolean, val credits: Int)
 
+/** 存上次的原始回包，键为 wallet、catalog；值为 null 表示删掉 */
+interface OfficialSnapshots {
+    fun load(key: String): String?
+    fun save(key: String, value: String?)
+}
+
 interface OfficialService {
     /** 最近一次的钱包快照；未注册时为 null */
     val wallet: StateFlow<Wallet?>
     /** 最近一次的目录；拉取前为 null */
     val catalog: StateFlow<Catalog?>
+    /** 上次成功拿到、存在本机的钱包和目录。只给界面在新数据回来前先显示，扣点、同意和领取等判断一律用上面两个 */
+    val lastWallet: Wallet? get() = null
+    val lastCatalog: Catalog? get() = null
     /** 服务是否可用（服务发现与功能开关的综合结果），不可用时界面显示降级提示 */
     val available: StateFlow<Boolean>
     /** 本机是否已在官方服务注册过；没注册过的不要为了显示余额去调签名接口（会触发注册） */

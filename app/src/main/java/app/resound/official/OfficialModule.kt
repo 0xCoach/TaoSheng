@@ -32,6 +32,11 @@ private val sources = listOf(
     "https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/official-service.json",
 )
 
+private class AndroidOfficialSnapshots(private val prefs: android.content.SharedPreferences) : OfficialSnapshots {
+    override fun load(key: String): String? = prefs.getString(key, null)
+    override fun save(key: String, value: String?) = prefs.edit().putString(key, value).apply()
+}
+
 internal fun ResoundApp.installOfficialModule() {
     val prefs = getSharedPreferences("official-config", Context.MODE_PRIVATE)
     val settings = AndroidOfficialSettings(getSharedPreferences("official-settings", Context.MODE_PRIVATE))
@@ -85,7 +90,8 @@ internal fun ResoundApp.installOfficialModule() {
         onFailure = { operation, error, ref -> diagnostics.problem(SupportFeature.official(operation), error, ref) },
         bindingStore = settings)
     val service = OfficialClient(discovery, requests, Dispatchers.IO, BuildConfig.VERSION_CODE,
-        runNames = AndroidRunNames(getSharedPreferences("official-run-names", Context.MODE_PRIVATE))) {
+        runNames = AndroidRunNames(getSharedPreferences("official-run-names", Context.MODE_PRIVATE)),
+        snapshots = AndroidOfficialSnapshots(getSharedPreferences("official-snapshots", Context.MODE_PRIVATE))) {
         val end = System.currentTimeMillis()
         database.transcribe().recordedSpeechMillis(end - 7 * 86_400_000L, end)
     }

@@ -150,7 +150,7 @@ internal fun SettingsList(
         // ---------- 官方服务：唯一和钱有关的一项，单独一张放最上面，直接显示余额 ----------
         officialService?.let { svc ->
             item {
-                val w = svc.wallet.collectAsStateWithLifecycle().value
+                val w = app.resound.ui.official.shownWallet(svc)
                 Group {
                     SRow(SettingsGlyph.Bolt, Tints.credits, SettingsPage.Credits.title,
                         when {

@@ -454,4 +454,26 @@ class OfficialClientTest {
         }
         assertEquals(2, client.estimateDailyAsrCredits())
     }
+
+    private class Kept : OfficialSnapshots {
+        val values = mutableMapOf<String, String>()
+        override fun load(key: String) = values[key]
+        override fun save(key: String, value: String?) { if (value == null) values.remove(key) else values[key] = value }
+    }
+
+    @Test fun lastWalletSurvivesRestartButNeverCountsAsFresh() = runTest {
+        val kept = Kept()
+        val offline = OfficialRequests(OfficialHttpTransport { io.ktor.client.HttpClient(MockEngine { error("断网") }) }, Device(), { 1000L }, { "p1" })
+        fun client() = OfficialClient(direct, offline, Dispatchers.Unconfined, 10, snapshots = kept) { 0L }
+        assertNull(client().lastWallet)
+        kept.values["wallet"] = walletJson
+        val next = client()
+        assertEquals(3L, next.lastWallet!!.revision)
+        assertNull("旧余额不能进实时余额", next.wallet.value)
+        runCatching { next.refreshWallet() }
+        assertEquals("断网时旧余额还在", 3L, next.lastWallet!!.revision)
+        assertNull(next.wallet.value)
+        kept.values["wallet"] = "坏了"
+        assertNull(client().lastWallet)
+    }
 }

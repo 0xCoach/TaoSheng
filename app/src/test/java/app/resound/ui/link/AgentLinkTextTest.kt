@@ -18,6 +18,7 @@ class AgentLinkTextTest {
         assertEquals("已连接 1 个", text(member))
         assertEquals("正在开放 · 28 分钟", text(member.copy(opening = LinkOpening(now + 27 * 60_000 + 1, now, null))))
         assertEquals("Muse 想更新", text(member.copy(request = LinkRequest("a", "Muse", now))))
+        assertEquals("等待连接", text(member.copy(pending = PendingLink("b", "", now + 60_000), opening = LinkOpening(now + 60_000, now, "b"))))
         assertEquals("已暂停", text(member.copy(access = LinkAccess.Expired)))
         assertEquals("会员", text(AgentLinkState(access = LinkAccess.NonMember)))
         // 没查到会员状态时不能说成非会员

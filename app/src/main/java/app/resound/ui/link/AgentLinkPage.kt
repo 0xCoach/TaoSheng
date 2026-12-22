@@ -122,14 +122,14 @@ internal fun AgentLinkContent(state: AgentLinkState, busy: Boolean, error: Strin
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottom + 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (linked) {
-            ChannelCard(state, now, busy, actions)
+            if (pending != null) WaitingCard(pending, now, actions) else ChannelCard(state, now, busy, actions)
             LinksCard(state, now, busy, member, pending, actions)
         } else HeroCard(pending != null, member)
         error?.let { Text(it, style = RsType.subhead, color = c.critical, modifier = Modifier.padding(horizontal = 6.dp)) }
         when {
             !member && !linked && state.access != LinkAccess.Unknown -> MemberCard(actions.subscribe)
             state.access == LinkAccess.Unknown && !linked -> RetryCard(busy, actions.retry)
-            linked -> { if (pending != null) WaitingCard(pending, now, actions); ShareCard(state.shares, actions.share) }
+            linked -> ShareCard(state.shares, actions.share)
             else -> {
                 if (pending == null) ShareCard(state.shares, actions.share)
                 AnimatedContent(pending, contentKey = { it != null }, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "connect") { p ->
@@ -273,7 +273,10 @@ private fun LinksCard(state: AgentLinkState, now: Long, busy: Boolean, member: B
         }
         if (member && pending == null) {
             Line(start = 0.dp)
-            if (state.links.size < state.maxLinks) Text(if (busy) "请稍等…" else "＋ 再连接一个", style = RsType.body.copy(fontWeight = FontWeight.Medium), color = c.accent,
+            // 新的连接会接管通道，等这一个同步完再来
+            if (state.opening != null && state.links.any { it.sync != null }) Text("同步完成后，可以再连接一个", style = RsType.caption, color = c.textTertiary,
+                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp))
+            else if (state.links.size < state.maxLinks) Text(if (busy) "请稍等…" else "＋ 再连接一个", style = RsType.body.copy(fontWeight = FontWeight.Medium), color = c.accent,
                 textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().springClick { if (!busy) actions.copy() }.padding(vertical = 14.dp))
             else Text("最多连接 ${state.maxLinks} 个，断开一个不用的就能再连", style = RsType.caption, color = c.textTertiary,
                 textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp))

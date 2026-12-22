@@ -25,8 +25,9 @@ internal object AgentLinkText {
         s.access == LinkAccess.Expired && s.links.isNotEmpty() -> Status("已暂停", Tone.Alert)
         s.access == LinkAccess.NonMember || s.access == LinkAccess.Expired -> Status("会员", Tone.Live)
         s.request != null -> Status("${s.request.name} 想更新", Tone.Alert)
-        s.opening != null && s.opening.until > now -> Status("正在开放 · ${minutesLeft(s.opening.until, now)} 分钟", Tone.Live)
+        // 等待连接时通道已经对它开放，先说等待
         s.pending != null && s.pending.expiresAt > now -> Status("等待连接", Tone.Live)
+        s.opening != null && s.opening.until > now -> Status("正在开放 · ${minutesLeft(s.opening.until, now)} 分钟", Tone.Live)
         s.links.isNotEmpty() -> Status("已连接 ${s.links.size} 个")
         s.access == LinkAccess.Unknown -> null
         else -> Status("未连接")

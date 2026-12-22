@@ -10,7 +10,7 @@ internal fun SourceDatabase.screenSource(
 ): AskSourceProvider {
     val info = AskSourceInfo("screen","手机使用","各 App 的使用时段与时长，以及播放过的内容",
         setOf("screen_events","screen_app_names","screen_pull_state","screen_coverage_gaps","playback_rows"),
-        "at","index_screen_events_at_pkg_type_cls",CollectionMode.Continuous, setOf("screen","playback"))
+        "at","index_screen_events_at",CollectionMode.Continuous, setOf("screen","playback"))
     return RecordSource(info, zone, {
         val state = status(AskDataSource.screen)
         MissingReason.entries.find { it.name == state.reason }

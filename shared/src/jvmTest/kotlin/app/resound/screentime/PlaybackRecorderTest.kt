@@ -20,6 +20,7 @@ private class RecDao : ScreenTimeDao {
     override suspend fun state(source: String) = die()
     override suspend fun gaps(source: String, from: Long, until: Long) =
         gaps.filter { it.source == source && it.fromAt < until && it.untilAt > from }.sortedBy { it.fromAt }
+    override suspend fun appendEvents(events: List<ScreenEventRow>) = die()
     override suspend fun insertEvents(events: List<ScreenEventRow>) = die()
     override suspend fun upsertNames(names: List<ScreenAppNameRow>) = die()
     override suspend fun insertStateRow(row: ScreenPullStateRow) = die()

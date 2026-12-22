@@ -24,8 +24,18 @@ interface ScreenTimeDao {
     @Query("SELECT * FROM screen_coverage_gaps WHERE source = :source AND fromAt < :until AND untilAt > :from ORDER BY fromAt, id")
     suspend fun gaps(source: String, from: Long, until: Long): List<ScreenCoverageGapRow>
 
-    @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun insertEvents(events: List<ScreenEventRow>)
+    /** 只由 [insertEvents] 调用；直接写会绕过去重。 */
+    @Insert
+    suspend fun appendEvents(events: List<ScreenEventRow>)
+
+    /** 重复拉取的事件跳过。查重与写入在同一事务，只读这批事件所在的时间段。 */
+    @Transaction
+    suspend fun insertEvents(events: List<ScreenEventRow>) {
+        if (events.isEmpty()) return
+        val seen = events(events.minOf { it.at }, events.maxOf { it.at } + 1).mapTo(HashSet()) { it.copy(id = 0) }
+        val fresh = events.filter { seen.add(it.copy(id = 0)) }
+        if (fresh.isNotEmpty()) appendEvents(fresh)
+    }
 
     @Upsert
     suspend fun upsertNames(names: List<ScreenAppNameRow>)
@@ -55,7 +65,7 @@ interface ScreenTimeDao {
     @Query("DELETE FROM screen_app_names")
     suspend fun deleteAllNames()
 
-    @Query("DELETE FROM screen_app_names WHERE NOT EXISTS(SELECT 1 FROM screen_events e WHERE e.pkg=screen_app_names.pkg)")
+    @Query("DELETE FROM screen_app_names WHERE pkg NOT IN (SELECT pkg FROM screen_events)")
     suspend fun deleteUnreferencedNames()
 
     @Insert

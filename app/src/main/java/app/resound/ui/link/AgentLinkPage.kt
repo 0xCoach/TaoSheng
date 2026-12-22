@@ -161,6 +161,7 @@ internal fun AgentLinkContent(state: AgentLinkState, busy: Boolean, error: Strin
 
 // ---------- 还没连接 ----------
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun HeroCard(waiting: Boolean) {
     val c = Rs.colors
@@ -168,8 +169,13 @@ private fun HeroCard(waiting: Boolean) {
         LinkFlow(if (waiting) FlowMode.Waiting else FlowMode.Still)
         if (waiting) Text("等待智能体连接", style = RsType.title, color = c.text, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
         else RotatingQuestion(Modifier.padding(top = 6.dp))
-        Text("把一段提示词发给 Muse、Codex、Claude Code 等智能体，它读过涛声的记录，就能回答你。",
+        Text("把一段提示词发给你的智能体，\n它读过涛声的记录，就能回答你。",
             style = RsType.subhead, color = c.textSecondary, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+        // 每个名字单独成块，换行时不会被拆开
+        FlowRow(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(4.dp), maxItemsInEachRow = 4) {
+            AGENT_NAMES.forEach { Text(it, style = RsType.caption, color = c.textTertiary, maxLines = 1, modifier = Modifier.alignByBaseline()) }
+        }
     }
 }
 
@@ -195,6 +201,7 @@ private fun RotatingQuestion(modifier: Modifier = Modifier) {
     }
 }
 
+private val AGENT_NAMES = listOf("Claude", "ChatGPT", "Codex", "WorkBuddy", "Grok Bot", "Muse", "小豆 等")
 private const val QUESTION_MS = 3_200L
 private val QUESTIONS = listOf("我的时间都去哪了？", "最近都在忙些啥？", "在 AI 眼里，我是什么样的人？", "最近手机上都看了点啥？", "我最近的睡眠怎么样？")
 
@@ -226,7 +233,7 @@ private fun WaitingCard(p: PendingLink, now: Long, actions: AgentLinkActions) {
         Spacer(Modifier.height(12.dp))
         Step(1, "打开你的智能体，粘贴到对话框并发送")
         Step(2, "它连上后，这里会自动开始同步")
-        Text("${AgentLinkText.minutesLeft(p.expiresAt, now)} 分钟内有效，只能用一次。可以离开这个页面去发送。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+        Text("${AgentLinkText.minutesLeft(p.expiresAt, now)} 分钟内有效，只能用一次。可以离开这个页面去发送。\n智能体要能联网、能运行程序，只能聊天的模式连不上。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ActionButton("取消", ActionKind.Secondary, Modifier.weight(1f), onClick = actions.cancel)
             ActionButton("再复制一次", ActionKind.Primary, Modifier.weight(1.6f)) { actions.copyAgain(p) }

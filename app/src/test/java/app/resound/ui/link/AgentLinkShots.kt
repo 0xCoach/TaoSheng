@@ -42,6 +42,8 @@ class AgentLinkShots {
     private val opening = LinkOpening(now + 27 * 60_000 + 30_000, now + 7_200_000, null)
 
     @Test fun first() = shoot("1-first", member)
+    @Test fun second() = shoot("1b-second", member, advance = 5_000)
+    @Test @Config(qualifiers = "w320dp-h1200dp-xhdpi") fun firstBigFont() = shoot("1c-small-bigfont", member, scale = 1.4f, advance = 5_000)
     @Test fun waiting() = shoot("2-waiting", member.copy(pending = PendingLink("p", "x", now + 29 * 60_000)))
     @Test fun syncing() = shoot("3-syncing", member.copy(links = listOf(muse.copy(sync = LinkSync(weeks, 14)), codex), opening = opening.copy(linkId = "a")))
     @Test fun closed() = shoot("4-closed", member.copy(links = listOf(muse, codex)))
@@ -58,10 +60,10 @@ class AgentLinkShots {
         }
     }
 
-    private fun shoot(name: String, state: AgentLinkState, theme: ThemeMode = ThemeMode.Light, scale: Float = 1f) =
-        capture(name, theme, scale) { AgentLinkContent(state, false, null, 0.dp, AgentLinkActions(), now) }
+    private fun shoot(name: String, state: AgentLinkState, theme: ThemeMode = ThemeMode.Light, scale: Float = 1f, advance: Long = 2_500) =
+        capture(name, theme, scale, advance) { AgentLinkContent(state, false, null, 0.dp, AgentLinkActions(), now) }
 
-    private fun capture(name: String, theme: ThemeMode, scale: Float, content: @androidx.compose.runtime.Composable () -> Unit) {
+    private fun capture(name: String, theme: ThemeMode, scale: Float, advance: Long = 2_500, content: @androidx.compose.runtime.Composable () -> Unit) {
         val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
         // 有循环动画的画面不会静止，手动走时间
         compose.mainClock.autoAdvance = false
@@ -70,7 +72,7 @@ class AgentLinkShots {
                 ResoundTheme(theme) { Box(Modifier.fillMaxSize().background(Rs.colors.background)) { content() } }
             }
         }
-        compose.mainClock.advanceTimeBy(2_500)
+        compose.mainClock.advanceTimeBy(advance)
         val bitmap = compose.runOnUiThread {
             val view = compose.activity.window.decorView
             Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(android.graphics.Canvas(it)) }

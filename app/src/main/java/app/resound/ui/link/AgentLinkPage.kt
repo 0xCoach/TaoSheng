@@ -50,6 +50,14 @@ import app.resound.ui.verify.RsCard
 import app.resound.ui.verify.RsSheet
 import app.resound.ui.verify.RsToggle
 import app.resound.ui.verify.springClick
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -133,7 +141,7 @@ internal fun AgentLinkContent(state: AgentLinkState, busy: Boolean, error: Strin
         if (linked) {
             if (pending != null) WaitingCard(pending, now, actions) else ChannelCard(state, now, busy, actions)
             LinksCard(state, now, busy, member, pending, actions)
-        } else HeroCard(pending != null, member)
+        } else HeroCard(pending != null)
         error?.let { Text(it, style = RsType.subhead, color = c.critical, modifier = Modifier.padding(horizontal = 6.dp)) }
         when {
             !member && !linked && state.access != LinkAccess.Unknown -> MemberCard(actions.subscribe)
@@ -154,24 +162,41 @@ internal fun AgentLinkContent(state: AgentLinkState, busy: Boolean, error: Strin
 // ---------- 还没连接 ----------
 
 @Composable
-private fun HeroCard(waiting: Boolean, member: Boolean) {
+private fun HeroCard(waiting: Boolean) {
     val c = Rs.colors
     RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
         LinkFlow(if (waiting) FlowMode.Waiting else FlowMode.Still)
-        Text("让你的智能体，记得你经历的一切", style = RsType.title, color = c.text, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
-        Text("把一段提示词发给 Muse、Codex、Claude Code 等智能体，它就能读到涛声替你记下的事。",
+        if (waiting) Text("等待智能体连接", style = RsType.title, color = c.text, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
+        else RotatingQuestion(Modifier.padding(top = 6.dp))
+        Text("把一段提示词发给 Muse、Codex、Claude Code 等智能体，它读过涛声的记录，就能回答你。",
             style = RsType.subhead, color = c.textSecondary, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
-        if (!waiting) Column(Modifier.fillMaxWidth().padding(top = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            QUESTIONS.take(if (member) 1 else 3).forEachIndexed { i, q ->
-                Box(Modifier.fillMaxWidth(), contentAlignment = if (member) Alignment.Center else if (i % 2 == 0) Alignment.CenterStart else Alignment.CenterEnd) {
-                    Text(q, style = RsType.subhead, color = c.text, modifier = Modifier.clip(RoundedCornerShape(14.dp)).background(c.fill).padding(horizontal = 13.dp, vertical = 9.dp))
-                }
-            }
+    }
+}
+
+/** 连上以后能问的话，轮流显示；页面不在眼前时停下 */
+@Composable
+private fun RotatingQuestion(modifier: Modifier = Modifier) {
+    val owner = LocalLifecycleOwner.current
+    var index by remember { mutableIntStateOf(0) }
+    LaunchedEffect(owner) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) { delay(QUESTION_MS); index = (index + 1) % QUESTIONS.size }
+        }
+    }
+    val style = RsType.title.copy(textAlign = TextAlign.Center)
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        // 按最长的一句留好高度，字体调大、换行时下面的内容也不会跳
+        QUESTIONS.forEach { Text(it, style = style, color = Color.Transparent, modifier = Modifier.fillMaxWidth().clearAndSetSemantics {}) }
+        AnimatedContent(index, transitionSpec = {
+            (fadeIn(tween(360, delayMillis = 90)) + slideInVertically(tween(420)) { it / 2 }) togetherWith (fadeOut(tween(180)) + slideOutVertically(tween(300)) { -it / 2 })
+        }, contentAlignment = Alignment.Center, label = "question") {
+            Text(QUESTIONS[it], style = style, color = Rs.colors.text, modifier = Modifier.fillMaxWidth())
         }
     }
 }
 
-private val QUESTIONS = listOf("我上周答应过谁什么事？", "这三个月，我的时间都去哪了？", "把我最近的灵感整理成一份清单")
+private const val QUESTION_MS = 3_200L
+private val QUESTIONS = listOf("我的时间都去哪了？", "在 AI 眼里，我是什么样的人？", "我最近的睡眠怎么样？")
 
 @Composable
 private fun MemberCard(onSubscribe: () -> Unit) {

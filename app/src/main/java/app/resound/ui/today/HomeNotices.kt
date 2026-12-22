@@ -125,6 +125,26 @@ internal fun UpdateBanner(version: String, state: UpdateState, onClick: () -> Un
     }
 }
 
+/** 恢复的数据在下次启动写入完成后，进主页弹一次“恢复成功” */
+@Composable
+fun RestoreSuccessNotice(topGap: Dp = 0.dp) {
+    val c = Rs.colors
+    val prefs = LocalContext.current.let { remember { it.getSharedPreferences("backup", Context.MODE_PRIVATE) } }
+    var show by remember { mutableStateOf(prefs.getBoolean("restoreJustCompleted", false)) }
+    if (!show) return
+    Spacer(Modifier.height(topGap))
+    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
+        Text("恢复成功", style = RsType.body, color = c.text)
+        Spacer(Modifier.height(4.dp))
+        Text("备份里的记录、设置和密钥已还原到这台手机。", style = RsType.caption, color = c.textSecondary)
+        Spacer(Modifier.height(12.dp))
+        Pill("知道了", filled = true, onClick = {
+            prefs.edit().putBoolean("restoreJustCompleted", false).apply()
+            show = false
+        })
+    }
+}
+
 /** 恢复备份后找到额度恢复码：提醒去转回。本机已有自己的恢复码时多半是旧备份，只在额度页显示。 */
 @Composable
 fun FoundRecoveryNotice(topGap: Dp = 0.dp) {

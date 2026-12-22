@@ -177,6 +177,7 @@ class BackupHistoryTest {
             edit("second");repo.runLocalBackup(false)
             assertEquals(2,repo.localBackups().getOrThrow().size)
             assertTrue(repo.restoreLocal(first.name).isSuccess);assertTrue(restarted)
+            BackupRestore.confirmStaged(context)
             BackupRestore.applyPending(context)
             db=CaptureDatabase.open(context)
             db.testSql.query("SELECT title FROM ask_conversations WHERE id=1").use { it.moveToFirst();assertEquals("before",it.getString(0)) }

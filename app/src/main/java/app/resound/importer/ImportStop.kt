@@ -14,4 +14,10 @@ internal suspend fun CaptureDatabase.stopImports(ids: Set<String>, records: Set<
         imports().update(it.copy(ingestComplete = true, status = "Failed", error = IMPORT_STOPPED))
     }
     transcribe().stopImported(now)
+    // 停掉的历史录音退出这一轮补转：它不会自己变成 Done，留着会一直占住唯一的补转名额。
+    folders.all().filter { it.backfill && !it.notified }.forEach { row ->
+        val id = row.importRecordId ?: return@forEach
+        if (imports().get(id)?.error == IMPORT_STOPPED || imports().segments(id).any { it.error == IMPORT_STOPPED })
+            folders.update(row.copy(backfill = false, notified = true))
+    }
 }

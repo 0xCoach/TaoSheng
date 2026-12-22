@@ -379,7 +379,7 @@ private fun Field(value: String, hint: String, secret: Boolean, onChange: (Strin
         value, onChange, singleLine = true, textStyle = RsType.body.copy(color = c.text), cursorBrush = SolidColor(c.accent),
         visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.fill).padding(horizontal = 14.dp, vertical = 12.dp),
-        decorationBox = { inner -> Box { if (value.isEmpty()) Text(hint, style = RsType.body, color = c.textTertiary); inner() } },
+        decorationBox = { inner -> PasteKeyBox(value, hint, secret, onChange, inner) },
     )
 }
 

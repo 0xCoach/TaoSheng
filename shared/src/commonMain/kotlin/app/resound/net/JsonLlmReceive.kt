@@ -83,7 +83,7 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
                                     progress?.update(thinking, content.length); trace?.content(content)
                                     if (reason == "length") throw truncated(usage)
                                     NetLlmClient.checkRefused(reason, content, usage)
-                                    if (message == null || message.isNull("content")) throw NetLlmException(NetLlmError.Format, usage = usage)
+                                    if (message == null || message.isNull("content")) throw NetLlmException(NetLlmError.Format, usage = usage, received = raw.take(4_000))
                                     usage?.copy(content = content) ?: NetReply(content, 0, 0)
                                 }
                             }

@@ -42,7 +42,8 @@ enum class LlmError(val human: String, val retryable: Boolean) {
 /** 只用固定文案，不带服务端原文或请求内容，避免密钥、原话进日志。status 是 HTTP 状态码（0 = 没拿到），供模型检测分辨原因。 */
 /** [silent] 见 NetLlmException：超时前一个字都没输出。 */
 class LlmException(val type: LlmError, val status: Int = 0, val detail: String = type.human, val usage: LlmReply? = null, val truncated: Boolean = false,
-    val silent: Boolean = false, val officialError: OfficialError? = null, val diagnosis: ServiceErrorKind? = null) : Exception(detail) {
+    val silent: Boolean = false, val officialError: OfficialError? = null, val diagnosis: ServiceErrorKind? = null,
+    /** 见 NetLlmException：只给界面说明原因用 */ val received: String? = null) : Exception(detail) {
     companion object {
         const val TRUNCATED = "回答没写完就被截断了：模型思考太久，可在设置里关掉深度思考或换个模型"
     }
@@ -104,7 +105,7 @@ class LlmClient(
     private fun error(e: NetLlmException, official: Boolean = false): LlmException {
         val type = LlmError.valueOf(e.type.name)
         return LlmException(type, e.status, e.detail ?: type.human, e.usage?.let { if (official) LlmReply(it.content, 0, 0) else LlmReply(it.content, it.promptTokens, it.completionTokens, cachedTokens = it.cachedTokens) },
-            e.truncated, e.silent, e.officialError, e.diagnosis)
+            e.truncated, e.silent, e.officialError, e.diagnosis, e.received)
     }
     private fun safeError(e: Throwable, official: Boolean = false) = when (e) {
         is OfficialException -> e.error.toLlmException()

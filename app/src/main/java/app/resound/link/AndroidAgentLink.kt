@@ -19,10 +19,11 @@ import java.security.MessageDigest
 internal const val MINUTE = 60000L
 internal fun opening(now: Long, id: String?) = LinkOpening(now + 30 * MINUTE, now + 120 * MINUTE, id)
 internal fun LinkOpening.download(now: Long) = copy(until = minOf(latest, maxOf(until, now + 30 * MINUTE)))
+internal val AgentLinkState.selection get() = ShareSelection(shares, range)
 internal fun AgentLinkState.permits(id: String, now: Long, selection: ShareSelection): Boolean {
     val gate = opening ?: return false
     return now < gate.until && (gate.linkId == null || gate.linkId == id) && links.any { it.id == id } &&
-        ShareSelection(shares) == selection
+        this.selection == selection
 }
 
 internal class AndroidAgentLink(
@@ -60,7 +61,7 @@ internal class AndroidAgentLink(
             removed.addAll(local.removed)
             dismissed.putAll(local.dismissed)
             completed.putAll(local.completed)
-            mutable.value = current.copy(loaded = true, links = local.links, shares = availability(local.off))
+            mutable.value = current.copy(loaded = true, links = local.links, shares = availability(local.off), range = local.range)
         }
         if (local.removed.isNotEmpty()) LinkRemovalWork.schedule(app)
         local.opening?.let(::restore)
@@ -113,7 +114,7 @@ internal class AndroidAgentLink(
     private suspend fun save() = disk.withLock {
         val local = synchronized(this) {
             LocalLinks(keys.toMap(), current.links, removed.toSet(), off(), dismissed.toMap(), completed.toMap(),
-                current.opening?.takeIf { gate -> current.links.any { gate.linkId == null || gate.linkId == it.id } })
+                current.opening?.takeIf { gate -> current.links.any { gate.linkId == null || gate.linkId == it.id } }, current.range)
         }
         try { vault.write(local) } catch (_: IOException) { throw LinkException(LinkError.StorageFull) }
     }
@@ -350,7 +351,7 @@ internal class AndroidAgentLink(
         val done = completed[id].orEmpty().intersect(index.packs.map { it.id }.toSet()).let {
             if (success && pack != null) it + pack else it
         }
-        val complete = done.size == index.packs.size
+        val complete = done.size == index.specs.size
         val links = current.links.map {
             if (it.id != id) it else it.copy(
                 sync = if (complete) null else index.sync(done, pack.takeUnless { success }, fraction),
@@ -462,6 +463,17 @@ internal class AndroidAgentLink(
         session?.invalidate()
         scope.launch { packs.clear() }
     }
+
+    @Synchronized override fun setRange(range: LinkRange) {
+        if (!current.loaded) { scope.launch { ready.await(); setRange(range) }; return }
+        if (current.range == range) return
+        // 每周的内容没变，编号和已经打好的包都还能用，不清缓存
+        mutable.value = current.copy(range = range, links = current.links.map { it.copy(sync = null) })
+        session?.invalidate()
+        persist()
+    }
+
+    override suspend fun measure(ranges: List<LinkRange>): List<LinkSize> = packs.measure(ranges)
 
     @Synchronized override fun setShare(share: LinkShare, on: Boolean) {
         if (!current.loaded) { scope.launch { ready.await(); setShare(share, on) }; return }

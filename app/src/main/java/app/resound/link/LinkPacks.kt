@@ -3,7 +3,10 @@ package app.resound.link
 import app.resound.data.CaptureDatabase
 import app.resound.data.readSql
 import app.resound.platform.HistoricalZones
+import app.resound.platform.ZoneHistory
 import app.resound.push.PublicationChanges
+import app.resound.push.documentBounds
+import app.resound.push.documentDate
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,7 +27,7 @@ internal val LinkShare.title get() = when (this) {
     LinkShare.ScreenTime -> "屏幕时间"
 }
 
-internal data class ShareSelection(val settings: Map<LinkShare, LinkShareState>) {
+internal data class ShareSelection(val settings: Map<LinkShare, LinkShareState>, val range: LinkRange = LinkRange()) {
     val enabled = settings.filterValues { it.on && it.available }.keys
     val closed = settings.filterValues { !it.on }.keys.map { it.title }
     val disabled = settings.filterValues { it.on && !it.available }.keys.map { it.title }
@@ -34,23 +37,38 @@ internal data class PackInfo(val spec: PackSpec, val id: String, val size: Long)
     fun json() = spec.describe().put("id", id).put("bytes", size)
 }
 
-internal data class LinkIndex(val packs: List<PackInfo>, val covered: Long, val zone: ZoneId, val shares: ShareSelection) {
+/** [specs] 是范围内的全部，[packs] 是已经准备好、能下载的 */
+internal data class LinkIndex(val specs: List<PackSpec>, val packs: List<PackInfo>, val covered: Long, val zone: ZoneId, val shares: ShareSelection) {
+    private val ready = packs.associate { it.spec to it.id }
+    val more get() = packs.size < specs.size
+
     fun sync(done: Set<String>, sending: String? = null, fraction: Float = 0f) = LinkSync(
-        packs.filter { it.spec.kind == "digest" }.map {
-            weekOf(it.spec.from).copy(stage = when (it.id) {
+        specs.filter { it.kind == "digest" }.map { spec ->
+            val id = ready[spec]
+            weekOf(spec.from).copy(from = spec.from, stage = when (id) {
+                null -> WeekStage.Waiting
                 sending -> WeekStage.Sending
                 in done -> WeekStage.Done
                 else -> WeekStage.Waiting
-            }, progress = if (it.id == sending) fraction else 0f)
-        }, packs.count { it.spec.kind == "transcript" && it.id !in done })
+            }, progress = if (id != null && id == sending) fraction else 0f)
+        }, specs.count { it.kind == "transcript" && ready[it] !in done })
 
     fun updates(link: String) = JSONObject().put("v", 1).put("link", link).put("madeAt", System.currentTimeMillis())
-        .put("zone", zone.id).put("coveredUntil", covered).put("closed", JSONArray(shares.closed))
+        .put("zone", zone.id).put("since", specs.first { it.kind == "library" }.from.toString()).put("coveredUntil", covered)
+        .put("more", more).put("closed", JSONArray(shares.closed))
         .put("disabled", JSONArray(shares.disabled)).put("packs", JSONArray(packs.map { it.json() }))
 }
 
 /** 只保存版本和包编号，正文缓存随通道清理。低优先级线程在闲置后自行退出。 */
 internal class LinkPacks(private val db: CaptureDatabase, private val cache: File, private val metadata: File) {
+    private companion object {
+        /** 转发端等第一段最多 20 秒，留出上传的时间 */
+        const val BUDGET = 10_000L
+        const val DAY = 86_400_000L
+        const val EVENT_BYTES = 460
+        const val LINE_BYTES = 20
+        const val CHAR_PERCENT = 65
+    }
     private val lock = Mutex()
     private val dispatcher = ThreadPoolExecutor(0, 1, 10L, TimeUnit.SECONDS, LinkedBlockingQueue()) { task ->
         Thread({
@@ -76,7 +94,45 @@ internal class LinkPacks(private val db: CaptureDatabase, private val cache: Fil
             throw LinkException(LinkError.StorageFull)
     }
 
-    suspend fun prepare(link: String, keys: LinkKeys, shares: ShareSelection, warm: Boolean): LinkIndex =
+    private suspend fun earliest(zones: ZoneHistory): LocalDate? = db.readSql("""SELECT min(at) FROM (
+        SELECT min(startAt) AS at FROM memory_events WHERE deleted=0 AND startAt>0
+        UNION ALL SELECT min(startAt) FROM transcript_lines WHERE startAt>0)""") { if (it.step() && !it.isNull(0)) it.getLong(0) else null }
+        ?.let(zones::documentDate)
+
+    private suspend fun specs(range: LinkRange, enabled: Set<LinkShare>, today: LocalDate, zones: ZoneHistory): List<PackSpec> {
+        val start = range.start(today, earliest(zones))
+        // 只有比默认范围更早的才逐周查：早年导入过一两次录音的，中间大片空周不用传
+        val old = today.minusWeeks(LinkSpan.Quarter.weeks!! - 1L).with(java.time.DayOfWeek.MONDAY)
+        val recorded = mutableSetOf<LocalDate>()
+        var week = old.minusWeeks(1)
+        while (week.plusDays(6) >= start) {
+            val from = zones.documentBounds(week).first
+            val to = zones.documentBounds(week.plusDays(6)).second
+            if (db.readSql("""SELECT EXISTS(SELECT 1 FROM memory_events WHERE startAt>=? AND startAt<? AND deleted=0)
+                OR EXISTS(SELECT 1 FROM transcript_lines WHERE startAt>=? AND startAt<?)""", arrayOf(from, to, from, to)) { it.step(); it.getLong(0) } != 0L) recorded += week
+            week = week.minusWeeks(1)
+        }
+        return packSpecs(today, enabled, start) { it in recorded }
+    }
+
+    /** 按本机记录估算，不打包。系数来自真实记录打包后的大小。几个范围共用一遍扫描，按天归总后再加。 */
+    suspend fun measure(ranges: List<LinkRange>): List<LinkSize> = withContext(dispatcher) {
+        val zones = HistoricalZones.history()
+        val today = LocalDate.now(ZoneId.systemDefault())
+        suspend fun daily(sql: String): List<Pair<Long, Long>> = db.readSql(sql) { buildList { while (it.step()) add(it.getLong(0) to it.getLong(1)) } }
+        val events = daily("SELECT startAt/$DAY,count(*)*$EVENT_BYTES FROM memory_events WHERE deleted=0 AND startAt>0 GROUP BY 1")
+        val lines = daily("SELECT startAt/$DAY,count(*)*$LINE_BYTES+sum(length(text))*$CHAR_PERCENT/100 FROM transcript_lines WHERE startAt>0 GROUP BY 1")
+        val earliest = earliest(zones)
+        ranges.map { range ->
+            val from = zones.documentBounds(range.start(today, earliest)).first / DAY
+            fun List<Pair<Long, Long>>.total() = sumOf { (day, bytes) -> if (day >= from) bytes else 0L }
+            LinkSize(events.total(), lines.total())
+        }
+    }
+
+    /** 编号由内容算出，要先打包才能列出来。范围大时不让对方干等：每次最多花 [budget] 毫秒打包新的，
+     * 已经准备好的先列出去，剩下的等它再来取列表时接着准备。 */
+    suspend fun prepare(link: String, keys: LinkKeys, shares: ShareSelection, warm: Boolean, budget: Long = BUDGET): LinkIndex =
         withContext(dispatcher) {
             lock.withLock {
                 checkSpace()
@@ -96,7 +152,9 @@ internal class LinkPacks(private val db: CaptureDatabase, private val cache: Fil
                     ?.takeIf { it.optString("stamp") == stamp.toString() }
                 val window = changes.seal(old?.optString("token"), ZoneId.of("UTC"))
                 val changed = window.days?.flatMapTo(mutableSetOf()) { listOf(it.minusDays(1), it, it.plusDays(1)) }
-                val all = packSpecs(today, shares.enabled)
+                val all = specs(shares.range, shares.enabled, today, zones)
+                val began = System.nanoTime()
+                var sealedCount = 0
                 val next = JSONObject().put("stamp", stamp.toString()).put("token", window.token).put("today", today.toString())
                 val docs = LinkDocuments(db, zone, now, shares.enabled, zones)
                 val packs = mutableListOf<PackInfo>()
@@ -112,8 +170,11 @@ internal class LinkPacks(private val db: CaptureDatabase, private val cache: Fil
                     val pack = when {
                         cached != null -> PackInfo(spec, cached.getString("id"), cached.getLong("bytes"))
                         warm && index >= 2 -> continue
+                        // 当前这一周随时在变，几乎每次都要重打，所以至少打两个才算有进展
+                        sealedCount >= 2 && (System.nanoTime() - began) / 1_000_000 >= budget -> continue
                         else -> {
                             val sealed = sealPack(cache, keys, spec.kind, spec.from.toString()) { docs.write(this, link, spec) }
+                            sealedCount++
                             PackInfo(spec, sealed.id, sealed.file.length())
                         }
                     }
@@ -126,7 +187,7 @@ internal class LinkPacks(private val db: CaptureDatabase, private val cache: Fil
                 } catch (_: IOException) {
                     throw LinkException(LinkError.StorageFull)
                 }
-                LinkIndex(packs, now, zone, shares)
+                LinkIndex(all, packs, now, zone, shares)
             }
         }
 

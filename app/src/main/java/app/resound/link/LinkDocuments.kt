@@ -26,12 +26,27 @@ internal data class PackSpec(val kind: String, val from: LocalDate, val to: Loca
         .put("label", if (kind == "library") "专题、每周回顾与待办" else weekOf(from).let { "${it.year}年${it.month}月第${it.index}周" })
 }
 
-internal fun packSpecs(today: LocalDate, shares: Set<LinkShare>): List<PackSpec> {
-    val weeks = (0L..13L).map { weekOf(today.minusWeeks(it)) }
+/** 开放的第一天。固定范围按整周滚动；[earliest] 是最早有记录的一天，更早的不用列。 */
+internal fun LinkRange.start(today: LocalDate, earliest: LocalDate?): LocalDate {
+    val first = earliest?.coerceAtMost(today)?.with(DayOfWeek.MONDAY)
+    val asked = when (span) {
+        LinkSpan.All -> first
+        LinkSpan.Since -> since?.coerceAtMost(today)
+        else -> null
+    } ?: today.with(DayOfWeek.MONDAY).minusWeeks((span.weeks ?: LinkSpan.Quarter.weeks!!) - 1L)
+    return if (first != null && first > asked) first else asked
+}
+
+/** 按下载顺序：整理结果从近到远、专题和待办、原话从近到远。[recorded] 用来跳过很早以前的空周。 */
+internal fun packSpecs(today: LocalDate, shares: Set<LinkShare>, start: LocalDate = LinkRange().start(today, null),
+                       recorded: (LocalDate) -> Boolean = { true }): List<PackSpec> {
+    val weeks = generateSequence(weekOf(today)) { weekOf(it.from.minusWeeks(1)) }.takeWhile { it.to >= start }
+        .filterIndexed { i, week -> i < LinkSpan.Quarter.weeks!! || recorded(week.from) }
+        .map { maxOf(it.from, start) to it.to }.toList()
     return buildList {
-        weeks.forEach { add(PackSpec("digest", it.from, it.to)) }
-        add(PackSpec("library", weeks.last().from, weeks.first().to))
-        if (LinkShare.Transcript in shares) weeks.forEach { add(PackSpec("transcript", it.from, it.to)) }
+        weeks.forEach { (from, to) -> add(PackSpec("digest", from, to)) }
+        add(PackSpec("library", start, weeks.first().second))
+        if (LinkShare.Transcript in shares) weeks.forEach { (from, to) -> add(PackSpec("transcript", from, to)) }
     }
 }
 
@@ -131,12 +146,13 @@ internal class LinkDocuments(
     }
 
     private suspend fun library(zip: LinkZip, dates: Sequence<LocalDate>, spec: PackSpec) {
+        val from = zones.documentBounds(spec.from).first
         zip.entry("todos.md") { out ->
             out.write("# 未完成待办与约定\n")
             ids("""SELECT i.id FROM memory_items i LEFT JOIN memory_events e ON e.id=i.eventId
                 WHERE i.deleted=0 AND i.mergedInto IS NULL AND i.status IN ('Pending','Accepted')
                 AND i.category IN ('待办','约定','备忘') AND (i.eventId IS NULL OR e.deleted=0)
-                AND i.id>? ORDER BY i.id LIMIT 128""") { id ->
+                AND coalesce(e.startAt,i.createdAt)>=$from AND i.id>? ORDER BY i.id LIMIT 128""") { id ->
                 val item = db.memory().itemIncludingDeleted(id)?.takeUnless { it.deleted } ?: return@ids
                 val data = PushSnapshot(items = listOf(item), events = listOfNotNull(item.eventId?.let { db.memory().event(it) }))
                 folder.categoryRows(data, subscription).forEach { out.write(it.body + "\n") }
@@ -144,7 +160,6 @@ internal class LinkDocuments(
         }
         zip.entry("topics.md") { out ->
             out.write("# 专题\n")
-            val from = zones.documentBounds(spec.from).first
             val source = AdditionalPushSources(db)
             ids("SELECT id FROM topics WHERE createdAt>=$from AND id>? ORDER BY id LIMIT 128") { id ->
                 val topic = source.topic(id.toString(), zones) { it.digestCard() } ?: return@ids

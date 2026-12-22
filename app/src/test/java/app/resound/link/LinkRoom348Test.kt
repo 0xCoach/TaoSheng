@@ -32,6 +32,9 @@ class LinkRoom348Test {
         val packs = LinkPacks(db, cache, metadata)
         val shares = ShareSelection(LinkShare.entries.associateWith { LinkShareState(on = false) })
         try {
+            val old = System.currentTimeMillis() - 200L * 86_400_000
+            db.memory().insertEvent(MemoryEventEntity(0, old, old + 1, "工作", "早先", "内容", "[]", "[]",
+                null, null, null, false, createdAt = old, model = "test"))
             val first = packs.prepare("test", vectorKeys, shares, warm = false)
             packs.clear()
             val same = packs.prepare("test", vectorKeys, shares, warm = false)
@@ -46,6 +49,67 @@ class LinkRoom348Test {
             val updates = JSONObject(verified(packs.updates("test", vectorKeys, changed).readBytes()).decodeToString())
             assertEquals(4, updates.getJSONArray("closed").length())
             assertFalse(updates.toString().contains("transcript"))
+        } finally {
+            db.close()
+            cache.deleteRecursively()
+            metadata.deleteRecursively()
+        }
+        Unit
+    }
+
+    /** 卡 359：范围大时分几批给，最近的先给；换范围不重传已有的；自选日期当天之前的一点都不带 */
+    @Test fun rangeIsServedInBatchesAndNeverLeaksEarlierDays() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(app, CaptureDatabase::class.java)
+            .setDriver(AndroidSQLiteDriver()).configureCapture().build()
+        val cache = app.cacheDir.resolve("range")
+        val metadata = app.noBackupFilesDir.resolve("range-index")
+        val packs = LinkPacks(db, cache, metadata)
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        fun shares(range: LinkRange) = ShareSelection(LinkShare.entries.associateWith { LinkShareState(on = it == LinkShare.Transcript) }, range)
+        suspend fun event(day: LocalDate, title: String) {
+            val at = day.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+            val id = db.memory().insertEvent(MemoryEventEntity(0, at, at + 1000, "工作", title, "内容", "[]", "[]",
+                null, null, null, false, createdAt = at, model = "test"))
+            db.memory().insertItems(listOf(MemoryItemEntity(eventId = id, category = "待办", kind = null, content = "待办$title",
+                dueText = null, dueAt = null, who = null, lineId = null, status = "Pending", createdAt = at)))
+        }
+        fun unzip(file: java.io.File) = ZipInputStream(ByteArrayInputStream(verified(file.readBytes()))).use { zip ->
+            generateSequence { zip.nextEntry }.associate { it.name to zip.readBytes().decodeToString() }
+        }
+        try {
+            event(today, "今天"); event(today.minusWeeks(20), "二十周前"); event(today.minusWeeks(60), "六十周前")
+            // 预算为 0：每次只打两个，但一直往前走，直到给完
+            val all = shares(LinkRange(LinkSpan.All))
+            var index = packs.prepare("a", vectorKeys, all, warm = false, budget = 0)
+            assertTrue(index.more)
+            assertEquals(index.specs.take(2), index.packs.map { it.spec })
+            assertEquals(index.specs.count { it.kind == "digest" }, index.sync(emptySet()).weeks.size)
+            var rounds = 1
+            while (index.more) { val before = index.packs.size; index = packs.prepare("a", vectorKeys, all, warm = false, budget = 0); assertTrue(index.packs.size > before); rounds++ }
+            assertTrue(rounds > 5)
+            // 最近 14 周都在，更早的只有真有记录的两周
+            val weeks = index.specs.filter { it.kind == "digest" }
+            assertEquals(16, weeks.size)
+            assertTrue(today.minusWeeks(60) in weeks.last().from..weeks.last().to)
+            val list = JSONObject(verified(packs.updates("a", vectorKeys, index).readBytes()).decodeToString())
+            assertFalse(list.getBoolean("more"))
+            // 换小范围：同一周的编号不变，不用重新下载；更早的待办也不再给
+            val month = packs.prepare("a", vectorKeys, shares(LinkRange(LinkSpan.Month)), warm = false)
+            assertEquals(5, month.specs.count { it.kind == "digest" })
+            val known = index.packs.map { it.id }.toSet()
+            assertTrue(month.packs.filter { it.spec.kind != "library" }.all { it.id in known })
+            val todos = unzip(packs.materialize("a", vectorKeys, month, month.packs.first { it.spec.kind == "library" })!!).getValue("todos.md")
+            assertTrue(todos.contains("待办今天") && !todos.contains("周前"))
+            // 从某天开始：这一周里更早的几天不能出现
+            val since = today.minusWeeks(20)
+            event(since.minusDays(1), "前一天")
+            val custom = packs.prepare("a", vectorKeys, shares(LinkRange(LinkSpan.Since, since)), warm = false)
+            assertEquals(since, custom.specs.first { it.kind == "library" }.from)
+            assertTrue(custom.specs.all { it.from >= since })
+            for (pack in custom.packs) for ((name, text) in unzip(packs.materialize("a", vectorKeys, custom, pack)!!))
+                assertFalse("${pack.spec} $name", text.contains("前一天") || name.contains(since.minusDays(1).toString()))
         } finally {
             db.close()
             cache.deleteRecursively()

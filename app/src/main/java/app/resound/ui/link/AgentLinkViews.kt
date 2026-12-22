@@ -228,17 +228,29 @@ internal fun WeekGrid(sync: LinkSync, name: String) {
         if (sync.weeks.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.clearAndSetSemantics {}) {
-                sync.weeks.groupBy { it.year }.forEach { (year, weeks) ->
+                shownWeeks(sync.weeks).groupBy { it.year }.forEach { (year, weeks) ->
                     Text("${year}年", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textTertiary)
                     weeks.groupBy { it.month }.forEach { (month, row) -> MonthRow(month, row) }
                 }
             }
         }
+        val hidden = remember(sync.weeks) { sync.weeks.size - shownWeeks(sync.weeks).size }
+        if (hidden > 0) Text("另有 $hidden 周没有列出", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 8.dp))
         if (sync.paused) Text("$name 停下了。对它说“继续同步”，会从这里接着传。", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 10.dp))
         else if (sync.usable) Text("最近两周已经同步，现在就可以去提问了。", style = RsType.caption, color = c.accent, modifier = Modifier.padding(top = 10.dp))
         else Text("先传最近的，两周传完就能提问。请让手机保持联网。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 10.dp))
     }
 }
+
+/** 范围很大时只列正在传的这几个月，不让进度占满整页 */
+internal fun shownWeeks(weeks: List<WeekSync>): List<WeekSync> {
+    val months = weeks.groupBy { it.year to it.month }.values.toList()
+    if (months.size <= SHOWN_MONTHS) return weeks
+    val at = months.indexOfFirst { month -> month.any { it.stage != WeekStage.Done } }.takeIf { it >= 0 } ?: months.lastIndex
+    val first = (at - 1).coerceIn(0, months.size - SHOWN_MONTHS)
+    return months.subList(first, first + SHOWN_MONTHS).flatten()
+}
+private const val SHOWN_MONTHS = 5
 
 @Composable
 private fun MonthRow(month: Int, weeks: List<WeekSync>) {

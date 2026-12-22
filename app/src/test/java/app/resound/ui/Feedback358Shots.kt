@@ -60,12 +60,36 @@ class Feedback358Shots {
             SettingsInput("synthetic-key", {}, "粘贴 API Key", Modifier.fillMaxWidth(), secret = true)
             SourceQuote(long, brief = true)
             ModelCheckRow(ModelCheckItem("整理、回顾、技能、添加待办", false,
-                "模型没按格式回答，整理、回顾、技能会失败\n" + app.resound.digest.ModelCheckRules.replyExcerpt("您的账户余额不足，请充值后再试。")))
+                "模型没按格式回答，整理、回顾、技能会失败\n" + app.resound.digest.ServiceReply.explain("您的账户余额不足，请充值后再试。")))
         }
+        save("358")
+    }
+
+    /** 首页状态卡：结论在按钮旁边，具体原因另起一行 */
+    @Test fun homeCardSaysWhy() {
+        val state = kotlinx.coroutines.flow.MutableStateFlow(app.resound.digest.DigestState(42, false, null,
+            app.resound.digest.ServiceReply.notDigest("您的账户余额不足，请充值后再试。"), 0))
+        val memory = object : app.resound.digest.MemoryRepository by app.resound.ui.preview.FakeMemoryRepository() { override val state = state }
+        val queue = kotlinx.coroutines.flow.MutableStateFlow(app.resound.ui.preview.FakeTranscriptRepository().queue.value.copy(pending = 0, failed = 0))
+        val transcripts = object : app.resound.transcribe.TranscriptRepository by app.resound.ui.preview.FakeTranscriptRepository() { override val queue = queue }
+        compose.mainClock.autoAdvance = false
+        compose.setContent { ResoundTheme(ThemeMode.Light) { Column(Modifier.fillMaxSize().background(Rs.colors.background).padding(16.dp)) {
+            app.resound.ui.today.OverviewCard(app.resound.ui.preview.FakeCaptureController(), memory,
+                transcripts, true, 20000, 3, 0, null, {}, {}) } } }
+        compose.mainClock.advanceTimeBy(800)
+        compose.onNodeWithText("模型没返回整理结果").assertExists()
+        compose.onNodeWithText("看起来是余额或额度不足", substring = true).assertExists()
+        save("358-首页")
+        queue.value = queue.value.copy(pending = 2)
+        compose.mainClock.advanceTimeBy(800)
+        compose.onNodeWithText("模型没返回整理结果。看起来是余额或额度不足", substring = true).assertExists()
+    }
+
+    private fun save(name: String) {
         val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
         val bitmap = compose.runOnUiThread { compose.activity.window.decorView.let { view ->
             Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(android.graphics.Canvas(it)) } } }
-        File(dir, "358.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     private fun page(content: @Composable ColumnScope.() -> Unit) = compose.setContent {

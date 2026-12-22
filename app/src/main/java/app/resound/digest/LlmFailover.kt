@@ -165,9 +165,9 @@ class LlmFailover(
         }
     }, NowMillis(now), LlmInputBudget::inputChars,
         classify = { e -> classify(e, splits = true) },
-        safeCoolingError = { e -> (e as LlmException).let { LlmException(it.type, it.status, it.detail, officialError = it.officialError) } },
+        safeCoolingError = { e -> (e as LlmException).let { LlmException(it.type, it.status, it.detail, officialError = it.officialError, received = it.received) } },
         exhausted = { e, suffix -> when (e) {
-            is LlmException -> LlmException(e.type, e.status, e.detail + suffix, silent = e.silent, officialError = e.officialError)
+            is LlmException -> LlmException(e.type, e.status, e.detail + suffix, silent = e.silent, officialError = e.officialError, received = e.received)
             is LlmInputLimitException -> LlmInputLimitException(e.message + suffix)
             else -> e
         } })

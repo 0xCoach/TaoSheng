@@ -25,7 +25,7 @@ object LlmSpeedCheck {
             val text = detail(now() - started, reply.reasoningChars > 0)
             Result(valid, when {
                 valid -> text
-                parsed == null -> "$text；输出格式不可解析\n${ModelCheckRules.replyExcerpt(reply.content)}"
+                parsed == null -> ServiceReply.withReason("$text；输出格式不可解析", reply.content)
                 else -> "$text；输出格式不可解析"
             })
         } catch (e: CancellationException) { throw e }

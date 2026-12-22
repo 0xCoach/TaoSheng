@@ -43,7 +43,7 @@ enum class LlmError(val human: String, val retryable: Boolean) {
 /** [silent] 见 NetLlmException：超时前一个字都没输出。 */
 class LlmException(val type: LlmError, val status: Int = 0, val detail: String = type.human, val usage: LlmReply? = null, val truncated: Boolean = false,
     val silent: Boolean = false, val officialError: OfficialError? = null, val diagnosis: ServiceErrorKind? = null,
-    /** 见 NetLlmException：只有检测请求才带 */ val received: String? = null) : Exception(detail) {
+    /** 见 NetLlmException：只给界面说明原因用 */ val received: String? = null) : Exception(detail) {
     companion object {
         const val TRUNCATED = "回答没写完就被截断了：模型思考太久，可在设置里关掉深度思考或换个模型"
     }

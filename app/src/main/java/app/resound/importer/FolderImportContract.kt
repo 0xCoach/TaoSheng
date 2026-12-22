@@ -53,11 +53,13 @@ data class FolderPreview(
 
 data class FolderImportState(
     val folders: List<WatchedFolder>,
-    /** 正在看文件夹或正在导入 */
+    /** 正在看文件夹。导入排队另有首页横条，不算在内 */
     val running: Boolean,
     /** 最近一次自动导入了几个新文件、什么时候（给首页/设置页一句话提示）；没有为 null */
     val lastImported: Int? = null,
     val lastImportedAt: Long? = null,
+    /** 卡 347：看到了、但刚写完还不能导入的新录音数；稍后自动再看 */
+    val waiting: Int = 0,
 )
 
 interface FolderImports {

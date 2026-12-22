@@ -102,12 +102,13 @@ fun FolderImportSection(imports: FolderImports, container: Boolean = app.resound
                 Text(if (backfill.paused) "继续" else "暂停", style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.accent,
                     modifier = Modifier.springClick { recordings.pauseBackfill(!backfill.paused) }.padding(start = 12.dp, top = 4.dp, bottom = 4.dp))
             }
+            if (state.waiting > 0) Text("看到 ${state.waiting} 个新录音，等文件写完，约两分钟后自动导入", style = RsType.subhead, color = c.text)
             state.lastImported?.takeIf { it > 0 }?.let { n ->
                 Text("${state.lastImportedAt?.let(::formatStamp) ?: "最近"} 自动导入了 $n 个录音", style = RsType.subhead, color = c.text)
             }
             Text("通话录音、录音笔 App、录音机存在哪，就加哪个文件夹，可以加多个。新录音会自动导入转写；原文件不动、不删，同一个录音只导入一次。",
                 style = RsType.caption, color = c.textTertiary)
-            Text("大约每 15 分钟看一次，打开涛声时也会看；录音写完一两分钟后才会导入。", style = RsType.caption, color = c.textTertiary)
+            Text("大约每 15 分钟看一次，打开涛声时也会看；新录音写完约两分钟后才会导入。", style = RsType.caption, color = c.textTertiary)
         }
     }
 
@@ -292,6 +293,8 @@ private fun AddFolderSheet(uri: android.net.Uri, source: Source, imports: Folder
             Text(app.resound.ui.importer.HARMONY_COPY, style = RsType.subhead, color = c.textSecondary)
             ActionButton("直接选录音文件", ActionKind.Primary) { onFiles() }
             ActionButton("重新选择文件夹", ActionKind.Secondary) { onRepick() }
+            // 卡 347：空文件夹也能加。用户打算以后把录音复制进来，不该逼他先放一个
+            if (error == null) ActionButton("就用这个文件夹，等新录音", ActionKind.Secondary) { onAdd(kind, FolderHistory.OnlyNew) }
             return@RsSheet
         }
         if (error != null) { ActionButton("重新选择文件夹", ActionKind.Primary) { onRepick() }; return@RsSheet }

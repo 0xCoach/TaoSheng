@@ -40,7 +40,9 @@ internal class AndroidFolderImports(
     override val state = _state.asStateFlow()
     private var pendingNewFiles = false
     private var scanning = false
-    private var importRunning = false
+    private var waiting = 0
+    private var recheck: Job? = null
+    private var rechecks = 0
     private var lastImported: Int? = if (prefs.contains("lastImported")) prefs.getInt("lastImported", 0) else null
     private var lastImportedAt: Long? = if (prefs.contains("lastImportedAt")) prefs.getLong("lastImportedAt", 0) else null
     private var lastHeartbeat = 0L
@@ -70,11 +72,6 @@ internal class AndroidFolderImports(
                 }
             }
         }
-        scope.launch {
-            importer.progress.collect { progress -> mutex.withLock {
-                importRunning = progress.running || progress.queued > 0; publish()
-            } }
-        }
         schedule(hasEnabled())
     }
     private fun resumeQueue() {
@@ -84,7 +81,7 @@ internal class AndroidFolderImports(
         }
     }
     private fun hasEnabled() = folders.any { it.folder.enabled && it.folder.accessible }
-    private fun publish() { _state.value = FolderImportState(folders.map { it.folder }, scanning || importRunning, lastImported, lastImportedAt) }
+    private fun publish() { _state.value = FolderImportState(folders.map { it.folder }, scanning, lastImported, lastImportedAt, waiting) }
     private fun save() {
         val rows = JSONArray(folders.map { s -> JSONObject().apply {
             val f = s.folder
@@ -209,7 +206,7 @@ internal class AndroidFolderImports(
     }
     internal suspend fun scan() = withContext(Dispatchers.IO) { mutex.withLock { scanLocked() } }
     private suspend fun scanLocked() {
-        pendingNewFiles = false
+        pendingNewFiles = false; waiting = 0
         scanning = true; publish()
         try {
             importer.rememberQueued()
@@ -218,7 +215,17 @@ internal class AndroidFolderImports(
             val count = folders.sumOf { it.folder.imported } - before
             if (count > 0) { lastImported = count; lastImportedAt = clock(); save() }
             recordings.pump(); updateListed()
-        } finally { scanning = false; publish(); schedule(hasEnabled()) }
+        } finally { scanning = false; publish(); schedule(hasEnabled()); recheckLater() }
+    }
+    /**
+     * 新录音要等两分钟没变化才导入。用户多半正看着这一页，进程还在就到点再看一次，不必等下一个 15 分钟；
+     * 不申请唤醒。连续 3 次仍没写完就交回平时的节奏。
+     */
+    private fun recheckLater() {
+        if (waiting == 0) { rechecks = 0; return }
+        if (recheck?.isActive == true || rechecks >= 3) return
+        rechecks++
+        recheck = scope.launch { delay(RECHECK_MS); recheck = null; scanNow() }
     }
     private suspend fun scanFolder(index: Int) {
         var setting = folders[index]
@@ -285,7 +292,7 @@ internal class AndroidFolderImports(
                         }
                         row = row.copy(fingerprint = key)
                     }
-                    if (!row.ignored && row.fingerprint == null && file.size > 0) pendingNewFiles = true
+                    if (!row.ignored && row.fingerprint == null && file.size > 0) { pendingNewFiles = true; waiting++ }
                     observations += row
                 } catch (e: CancellationException) { throw e }
                 catch (e: SecurityException) { throw e }
@@ -335,5 +342,6 @@ internal class AndroidFolderImports(
     internal fun recordingChanged() { commands.trySend { schedule(hasEnabled()) } }
     companion object {
         private const val BASELINE_MARKER = "" // SAF document URI 不会为空。
+        private const val RECHECK_MS = 130_000L
         const val PERMISSION_ERROR = "文件夹读取授权已失效或目录已删除，请重新选择文件夹" }
 }

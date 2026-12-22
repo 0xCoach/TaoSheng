@@ -51,7 +51,9 @@ internal class ImportKindEngine(
             if (failures.isNotEmpty()) {
                 if (row.status != "Failed") db.writeTransaction {
                     if (dao.get(row.id)?.revision == row.revision)
-                        dao.update(row.copy(status = "Failed", error = "还有 ${failures.size} 段未转写成功，请先重试失败段"))
+                        dao.update(row.copy(status = "Failed", error =
+                            if (failures.any { it.error == app.resound.data.IMPORT_STOPPED }) "已停止，还有 ${failures.size} 段没转写，可在原话里重试"
+                            else "还有 ${failures.size} 段未转写成功，请先重试失败段"))
                 }
                 continue
             }

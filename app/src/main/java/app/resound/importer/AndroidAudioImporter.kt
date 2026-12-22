@@ -62,6 +62,9 @@ class AndroidAudioImporter internal constructor(
     private val enqueue: () -> Unit = { enqueue(context) },
     private val fingerprints: FolderImportDao? = null,
     private val clock: () -> Long = System::currentTimeMillis,
+    imported: Flow<Int> = flowOf(0),
+    /** 卡 345：落库停止。参数是被停掉的排队编号和它们所属的导入记录 */
+    private val stopStored: suspend (ids: Set<String>, records: Set<String>) -> Unit = { _, _ -> },
 ) : AudioImporter {
     // 排队的副本可能是唯一一份（分享授权是一次性的），不能放系统随时会清的缓存目录。
     private val root = directory(context).apply { mkdirs() }
@@ -93,6 +96,9 @@ class AndroidAudioImporter internal constructor(
     private val _progress = MutableStateFlow(ImportProgress(false, null, 0, entries.count { it.startAt != null }, 0, null))
     override val progress = _progress.asStateFlow()
     private var active: String? = null
+    override val transcribing = imported.stateIn(scope, SharingStarted.Eagerly, 0)
+    /** 已要求停止、还没从队列移走的 */
+    private val stopping = mutableSetOf<String>()
     private val admission = Mutex()
     private val commands = kotlinx.coroutines.channels.Channel<suspend () -> Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
     init {
@@ -324,6 +330,32 @@ class AndroidAudioImporter internal constructor(
             }
         }
     }
+    /**
+     * 先标记取消并落盘，再改数据库，最后才移走条目：中途被杀，重启后条目仍是已取消，不会接着导入；
+     * 数据库改完之前条目还在，文件夹补转不会以为它丢了而重新排队。
+     */
+    override fun stopAll() {
+        commands.trySend {
+            val targets = synchronized(this) {
+                val rows = entries.filter { it.startAt != null }
+                stopping += rows.map { it.pending.id }
+                for (row in rows) entries[entries.indexOf(row)] = row.copy(cancelled = true)
+                if (rows.isNotEmpty()) save()
+                rows
+            }
+            stopStored(targets.map { it.pending.id }.toSet(), targets.map { it.recordKey ?: it.pending.id }.toSet())
+            synchronized(this) {
+                for (row in targets) {
+                    val id = row.pending.id
+                    if (id == active) continue // 正在解码的由 worker 自己收尾
+                    file(id).delete(); entries.removeAll { it.pending.id == id }; stopping -= id
+                }
+                _progress.value = _progress.value.copy(error = null)
+                save()
+            }
+        }
+    }
+    @Synchronized internal fun isStopping(id: String) = id in stopping
     @Synchronized internal fun entry(id: String): ImportEntry? = entries.firstOrNull { it.pending.id == id }
     internal suspend fun dual(id: String): Boolean {
         val entry = entry(id) ?: throw ImportFailure("导入文件已不存在")
@@ -338,7 +370,10 @@ class AndroidAudioImporter internal constructor(
         }
         return result
     }
-    @Synchronized internal fun next(): ImportEntry? = entries.firstOrNull { it.startAt != null && !it.backfill } ?: entries.firstOrNull { it.startAt != null }
+    @Synchronized internal fun next(): ImportEntry? {
+        val waiting = entries.filter { it.startAt != null && it.pending.id !in stopping }
+        return waiting.firstOrNull { !it.backfill } ?: waiting.firstOrNull()
+    }
     @Synchronized internal fun cancel(id: String) {
         val index = entries.indexOfFirst { it.pending.id == id }
         if (index >= 0) { entries[index] = entries[index].copy(cancelled = true); save() }
@@ -351,7 +386,7 @@ class AndroidAudioImporter internal constructor(
     }
     @Synchronized internal fun finish(id: String, error: String?) {
         check(file(id).delete() || !file(id).exists()) { "临时录音删除失败" }
-        entries.removeAll { it.pending.id == id }; active = null
+        entries.removeAll { it.pending.id == id }; active = null; stopping -= id
         _progress.value = _progress.value.copy(running = false, percent = if (error == null) 100 else _progress.value.percent, error = error)
         save()
     }

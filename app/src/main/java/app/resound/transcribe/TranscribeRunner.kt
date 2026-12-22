@@ -269,7 +269,8 @@ class TranscribeRunner(
                         else -> (e as? AsrException)?.detail ?: error.human
                     }
                     withContext(NonCancellable) {
-                        dao.findSegment(candidate.id)?.let { current -> dao.update(current.copy(status = outcome, completedAt = if (abandoned || quiet) failedAt else null, error = reason,
+                        // 转写途中被用户停掉的（卡 345）保持停止，不再排回队列
+                        dao.findSegment(candidate.id)?.takeUnless { it.status == "Quiet" && it.error == app.resound.data.IMPORT_STOPPED }?.let { current -> dao.update(current.copy(status = outcome, completedAt = if (abandoned || quiet) failedAt else null, error = reason,
                             firstFailedAt = if (resume) candidate.firstFailedAt else current.firstFailedAt ?: failedAt,
                             attempts = attempts, nextRetryAt = if (resume || abandoned || quiet) null else TranscribePolicy.retryAt(error, attempts.coerceAtLeast(1), failedAt), logId = logId)) }
                         updateState(started, (e as? AsrException)?.detail ?: error.human)

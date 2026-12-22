@@ -32,6 +32,14 @@ class QuietSchedule056Test {
         assertNotNull(QuietRules.windowAt(listOf(friday), at("2026-10-31T02:00"), zone))
         assertNull(QuietRules.windowAt(listOf(friday), at("2026-10-31T23:00"), zone))
     }
+    /** 卡 347：周一到周六 9:00–20:00 录音，其余时间（含整个周日）都停 */
+    @Test fun recordingHoursStopEverythingElse() {
+        val rules = RecordingHours.quiet(9 * 60, 20 * 60, DayOfWeek.entries.toSet() - DayOfWeek.SUNDAY, "h")
+        fun quiet(value: String) = QuietRules.windowAt(rules, at(value), zone) != null
+        assertFalse(quiet("2026-12-22T09:30")); assertFalse(quiet("2026-12-26T19:59"))
+        assertTrue(quiet("2026-12-22T08:59")); assertTrue(quiet("2026-12-22T20:00"))
+        assertTrue(quiet("2026-12-27T12:00")); assertFalse(quiet("2026-12-28T09:00"))
+    }
     @Test fun touchingAndOverlappingWindowsMergeWithFirstName() {
         val rules = listOf(sleep, QuietRule("morning", "早间", 7 * 60, 9 * 60), QuietRule("overlap", "重叠", 8 * 60, 10 * 60))
         val window = QuietRules.windowAt(rules, at("2026-10-31T08:30"), zone)!!

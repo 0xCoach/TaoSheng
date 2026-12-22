@@ -174,8 +174,7 @@ fun TodayScreen(
     val deleteNow = rememberDeleteEvent(memory)
     val segments by remember(date) { transcripts.day(date.toKotlinLocalDate()) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val dayLines = remember(segments) { segments.flatMap { it.lines }.sortedBy { it.startAt } }
-    val importing = if (app.resound.AppGraph.isImporterReady)
-        app.resound.AppGraph.importer.progress.collectAsStateWithLifecycle().value.let { it.running || it.error != null } else false
+    val importing = app.resound.ui.importer.importBannerShown()
 
     val list = events.orEmpty()
     // 筛选：全部 / 重点 / 有待办 / 会议 / 媒体 / 提到的人；换一天回到全部。筛选时技能卡不显示

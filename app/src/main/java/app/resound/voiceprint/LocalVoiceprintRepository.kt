@@ -332,7 +332,15 @@ class LocalVoiceprintRepository(
      */
     private suspend fun retainedIds(): List<Long> {
         app.resound.transcribe.checkOriginalFiles(db.transcribe())
-        return dao.doneSegments().filter { File(it.path).isFile }.map { it.id }
+        return buildList {
+            var after = Long.MIN_VALUE
+            while (true) {
+                val page = dao.doneAudio(after, RETAINED_PAGE)
+                page.forEach { if (File(it.path).isFile) add(it.id) }
+                if (page.size < RETAINED_PAGE) break
+                after = page.last().id
+            }
+        }
     }
     private suspend fun invalidateRetained(ids: List<Long>) {
         ids.chunked(500).forEach { dao.invalidateSegments(it) }
@@ -583,7 +591,7 @@ class LocalVoiceprintRepository(
     suspend fun hasPending(): Boolean = dao.hasPending()
 
     suspend fun runSegment(segmentId: Long): Boolean = withContext(Dispatchers.IO) {
-        measureAsr(AsrPart.Voiceprint) { rounds.withLock { process(db.transcribe().exportSegments(listOf(segmentId)).map { it.segment }) } }
+        measureAsr(AsrPart.Voiceprint) { rounds.withLock { processLoaded(db.transcribe().exportSegments(listOf(segmentId)).map { it.segment }) } }
     }
     data class SampleHealth(val sampleId: Long, val automatic: Boolean, val outlier: Boolean)
 
@@ -606,13 +614,14 @@ class LocalVoiceprintRepository(
         require(days in 1..30)
         rounds.withLock {
             val since = now() - days * 86_400_000L
-            val retained = db.transcribe().recentDone(since).filter { File(it.path).isFile }
-            process(retained)
+            val retained = db.transcribe().recentRecognizable(since).filter { File(it.path).isFile }
+                .map { VoiceprintPending(it.id, it.imported) }
+            process(retained, { id -> db.transcribe().findSegment(id)?.takeIf { it.status == "Done" } })
         }
     }
 
     internal suspend fun recognizeRedo(ids: List<Long>): Boolean = withContext(Dispatchers.IO) {
-        rounds.withLock { process(db.transcribe().exportSegments(ids).map { it.segment }, train = false) }
+        rounds.withLock { processLoaded(db.transcribe().exportSegments(ids).map { it.segment }, train = false) }
     }
     private fun Round.candidates(segment: SegmentEntity): List<SpeakerIdentity.Candidate> =
         samples.filter { it.segmentId != segment.id }.groupBy { it.personId }
@@ -703,18 +712,28 @@ class LocalVoiceprintRepository(
         return true
     }
 
-    private suspend fun process(selected: List<SegmentEntity>? = null, train: Boolean = true, onProgress: (Int, Int) -> Unit = { _, _ -> }): Boolean {
-        val candidates = (selected ?: dao.pending()).filter { it.separateSpeakers != false || (it.importChannel != null && it.speakerCount != 0) }
+    private suspend fun processLoaded(segments: List<SegmentEntity>, train: Boolean = true): Boolean {
+        val byId = segments.filter { it.separateSpeakers != false || (it.importChannel != null && it.speakerCount != 0) }.associateBy { it.id }
+        return process(byId.values.map { VoiceprintPending(it.id, it.sourceId == "import") }, byId::get, train)
+    }
+
+    /** 可能一次排着全部历史录音：只拿编号排队，轮到哪段再用 [load] 读哪段。 */
+    private suspend fun process(selected: List<VoiceprintPending>? = null, load: suspend (Long) -> SegmentEntity? = dao::pendingSegment,
+                                train: Boolean = true, onProgress: (Int, Int) -> Unit = { _, _ -> }): Boolean {
+        val candidates = selected ?: dao.pending()
         if (candidates.isEmpty()) return false
         val round = gate.withLock { Round(dao.allSamples(), revision, dao.people(), dao.sampleInputs().associate { it.sampleId to it.sourceId }) }
         val canIdentify = round.samples.groupBy { it.personId }.values.any(::ready)
-        val pending = candidates.filter { canIdentify || it.sourceId == "import" }
+        val pending = candidates.filter { canIdentify || it.imported }
         var retry = false
         var lastError: String? = null
         VoiceWindows(cache, readPcm, createEngine).use { extractor ->
-            for ((index, segment) in pending.withIndex()) {
+            for ((index, item) in pending.withIndex()) {
                 currentCoroutineContext().ensureActive()
                 onProgress(index, pending.size)
+                // 排队期间被删除或重新转写的段，留给下一轮按最新状态处理。
+                val segment = load(item.id)
+                if (segment == null) { retry = true; continue }
                 val input = gate.withLock {
                     if (revision != round.revision) return true
                     val input = InFlight(segment, dao.lines(segment.id))
@@ -817,6 +836,7 @@ class LocalVoiceprintRepository(
 
 }
 
+private const val RETAINED_PAGE = 500
 private fun sampleClipName(id: Long) = "local-$id"
 
 internal fun sampleView(row: VoiceprintSampleRow, playable: Boolean = false): VoiceprintSample = row.sample.run {

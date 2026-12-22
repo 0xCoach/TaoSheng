@@ -140,8 +140,9 @@ abstract class TranscribeDao {
     @Query("SELECT * FROM segments WHERE status = 'Failed' ORDER BY id")
     abstract fun observeFailedSegments(): Flow<List<SegmentEntity>>
     // Done占绝大多数，近期查询仍按时间范围查，不能改走状态索引。
-    @Query("SELECT * FROM segments INDEXED BY index_segments_startAt WHERE status = 'Done' AND startAt >= :since")
-    abstract suspend fun recentDone(since: Long): List<SegmentEntity>
+    @Query("""SELECT id, path, sourceId = 'import' AS imported FROM segments INDEXED BY index_segments_startAt
+        WHERE status = 'Done' AND startAt >= :since AND $RECOGNIZABLE_SEGMENT""")
+    abstract suspend fun recentRecognizable(since: Long): List<VoiceprintAudioPath>
     @Query("SELECT * FROM segments WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='segments'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt, id")
     abstract fun observeOverlapping(start: Long, end: Long): Flow<List<SegmentEntity>>
     @Query("""SELECT COALESCE(SUM(CASE WHEN day = :today THEN sentMillis ELSE 0 END), 0) AS todayMillis,

@@ -257,9 +257,11 @@ internal class PublicationStateFile(
             it.getInt(0)
         }
     }
-    fun all(excluding: Set<String> = emptySet()) {
-        if (excluding.isEmpty()) load("1", emptyArray())
-        else load("section NOT IN (${excluding.joinToString { "?" }})", excluding.toTypedArray())
+    /** [transcriptBodies] 为 false 时不读上次发布的原话正文。它只在删除该文件时用到，历史长了能占几十 MB。 */
+    fun all(excluding: Set<String> = emptySet(), transcriptBodies: Boolean = true) {
+        val rows = if (transcriptBodies) "1" else "NOT (section='templates' AND k LIKE 'transcripts/%')"
+        if (excluding.isEmpty()) load(rows, emptyArray())
+        else load("$rows AND section NOT IN (${excluding.joinToString { "?" }})", excluding.toTypedArray())
     }
     fun sectionKeys(section: String): Set<String> = use { db ->
         db.rawQuery("SELECT k FROM receipt WHERE section=?", arrayOf(section)).use { c ->

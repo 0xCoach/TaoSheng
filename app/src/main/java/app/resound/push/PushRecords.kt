@@ -51,6 +51,11 @@ internal data class PushSnapshot(
             }, repeats, lower, origins)
     }
 }
+/** 文件夹完整核对的目录只问哪天有原话。同一天、同一件事留一句作代表，正文等生成那天的文件时再读。 */
+internal fun PushSnapshot.linesForCatalog(s: PushSubscription, zones: app.resound.platform.ZoneHistory, zone: ZoneId) = copy(
+    lines = lines.filter { PushRecordRules.line(s.lines, it.speakerName, it.text) }
+        .distinctBy { Triple(zones.documentDate(it.startAt), day(it.startAt, zone), it.eventId) })
+
 /** 日期窗口会因跨日事件、同一事项的多个日期而重叠。按原 DAO 排序去重。 */
 internal fun mergePublicationDays(parts: List<PushSnapshot>) = PushSnapshot(
     events=parts.flatMap { it.events }.distinctBy { it.id }.sortedWith(compareBy({it.startAt},{it.id})),

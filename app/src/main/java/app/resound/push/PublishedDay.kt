@@ -34,6 +34,8 @@ internal class PublishedDays(
 
     data class Input(val selected: PushSnapshot, val timeline: List<app.resound.data.MemoryEventEntity>)
     private val inputs = mutableMapOf<LocalDate, Input>()
+    /** 这一天已经生成完，放掉它的原话和事件。再次用到时重新读。 */
+    fun release(date: LocalDate) { inputs.remove(date) }
 
     suspend fun input(date: LocalDate): Input = inputs.getOrPut(date) {
         val selected = readDay(date).select(subscription.copy(rangeDays = null), null, today, zone)

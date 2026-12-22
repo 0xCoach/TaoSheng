@@ -44,12 +44,17 @@ class IncrementalPush288Test {
         val documents = linkedMapOf<String, String>()
         var failDate: LocalDate? = null
         var failPart: String? = null
+        val uploads = mutableListOf<String>()
+        var beforeSync: () -> Unit = {}
 
         override fun syncFolder(values: Map<String, String>, state: PushSyncState, files: Map<String, String>, category: Boolean,
-                                now: Long, limit: Int, deleteWithin: Set<String>?) = FolderSync(this, state).run(files, category, now, limit, deleteWithin)
+                                now: Long, limit: Int, deleteWithin: Set<String>?): SyncBatch {
+            beforeSync()
+            return FolderSync(this, state).run(files, category, now, limit, deleteWithin)
+        }
         override fun directories(path: String) = Unit
         override fun delete(path: String) { deleted.add(path); files.remove(path) }
-        override fun put(path: String, content: String, state: PushSyncState) { files[path] = content }
+        override fun put(path: String, content: String, state: PushSyncState) { uploads.add(path); files[path] = content }
         override fun deleteNotionDay(values: Map<String, String>, date: String) { documents.remove(date) }
         override suspend fun send(kind: PushKind, format: PushFormat, values: Map<String, String>, message: PushMessage): Result<Unit> {
             val payload = message.memory ?: run {
@@ -743,6 +748,49 @@ class IncrementalPush288Test {
         clock += 60_000
         assertFalse(resumed.scheduled(1))
         assertEquals(original, receiver.deleted.toSet())
+        assertEquals(normalized(fullReference().files), normalized(receiver.files))
+    }
+
+    /** 旧共同排程的完整核对会经过全部历史。原话只能逐日经过内存，结果与原来一样。 */
+    @Test fun fullFolderCheckReadsTranscriptsOneDayAtATime352() = scenario(PushKind.MarkdownFolder,
+        subscription.copy(legacyTiming = true, lines = LinesMode.All, layout = FolderLayout.ByCategory)) {
+        val days = 30; val perDay = 40
+        for (d in 0 until days) for (i in 0 until perDay) line(d * 100L + i + 1, today.minusDays(d.toLong()), "第 $d 天第 $i 句")
+        event(1, today, "合成事件"); event(2, today.minusDays(20), "旧事件")
+        val loaded = java.util.Collections.synchronizedList(mutableListOf<java.lang.ref.WeakReference<TranscriptLineEntity>>())
+        var alive = -1
+        val runtime = buildRuntime().apply {
+            val read = archiveSource
+            archiveSource = { date, lines, manual, zones ->
+                read(date, lines, manual, zones).also { day -> day.lines.forEach { loaded += java.lang.ref.WeakReference(it) } }
+            }
+        }
+        receiver.beforeSync = {
+            repeat(5) { System.gc(); Thread.sleep(20) }
+            alive = loaded.count { it.get() != null }
+        }
+        suspend fun fullCheck() { receiver.uploads.clear(); receiver.deleted.clear(); due("fullAt", "scheduleAt"); runtime.run(1, manual = false).getOrThrow() }
+        repeat(5) { fullCheck() }
+        assertEquals(days, receiver.files.keys.count { it.startsWith("transcripts/") })
+        assertTrue(receiver.files.getValue(MemoryFolder.transcriptPath(today.minusDays(29))).contains("第 29 天第 39 句"))
+
+        loaded.clear()
+        fullCheck()
+        assertTrue("应读到全部原话", loaded.size >= days * perDay)
+        assertTrue("同步时仍留着 $alive 句", alive <= days * 4)
+        assertEquals(emptyList<String>(), receiver.uploads); assertEquals(emptyList<String>(), receiver.deleted)
+
+        // 改一天、删一天：只动这两天，README 条数与从头生成的一致
+        val edited = today.minusDays(12); val gone = today.minusDays(9)
+        db.writeSql("UPDATE transcript_lines SET text='改过的话' WHERE id=1201")
+        db.writeSql("DELETE FROM transcript_lines WHERE id BETWEEN 901 AND 999")
+        fullCheck()
+        assertTrue(receiver.files.getValue(MemoryFolder.transcriptPath(edited)).contains("改过的话"))
+        assertTrue(MemoryFolder.transcriptPath(gone) in receiver.deleted)
+        assertTrue(receiver.uploads.filter { it.startsWith("transcripts/") } == listOf(MemoryFolder.transcriptPath(edited)))
+        val saved = state().apply { loadPaths(listOf(MemoryFolder.transcriptPath(gone), MemoryFolder.transcriptPath(edited))) }
+        assertFalse("删掉的文件不留旧正文", saved.templates.has(MemoryFolder.transcriptPath(gone)))
+        assertTrue(saved.templates.getString(MemoryFolder.transcriptPath(edited)).contains("改过的话"))
         assertEquals(normalized(fullReference().files), normalized(receiver.files))
     }
 

@@ -61,7 +61,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.withFrameMillis
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.layout.layout
@@ -557,32 +556,35 @@ internal fun stageLine(p: app.resound.PipelineProgress.State, runDone: Int, runT
     }
 }
 
-/** 当前小步已用多久（换段或换细节步骤即重新计时，精确到 0.01 秒，跟随屏幕帧刷新），外加步骤里的细节（如本地转写正在“区分说话人 45%”）；离开前台停止 */
+private const val ELAPSED_REFRESH_MILLIS = 100L
+
+/** 用时显示的当前时刻：前台每秒刷新 10 次，不逐帧重绘。 */
 @Composable
-internal fun StageElapsedText(p: app.resound.PipelineProgress.State, color: Color) {
-    var elapsed by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+private fun rememberElapsedNow(): androidx.compose.runtime.LongState {
+    val now = remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
     val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     LaunchedEffect(owner) {
         owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-            while (true) withFrameMillis { elapsed = android.os.SystemClock.elapsedRealtime() }
+            while (true) { now.longValue = android.os.SystemClock.elapsedRealtime(); kotlinx.coroutines.delay(ELAPSED_REFRESH_MILLIS) }
         }
     }
+    return now
+}
+
+/** 当前小步已用多久（换段或换细节步骤即重新计时，显示到 0.01 秒，每秒刷新 10 次），外加步骤里的细节（如本地转写正在“区分说话人 45%”）；离开前台停止 */
+@Composable
+internal fun StageElapsedText(p: app.resound.PipelineProgress.State, color: Color) {
+    val elapsed by rememberElapsedNow()
     val used = app.resound.formatElapsed(elapsed - p.stepSince)
     val detail = p.detail?.takeIf { p.stage != Stage.Queued }
     Text((detail?.let { "$it · " } ?: "") + "这一步已用 $used",
         style = RsType.caption.copy(fontFeatureSettings = "tnum"), color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
-/** 仅让这一行跟随屏幕帧刷新；离开前台立即停止，后台任务不需要高频计时。 */
+/** 仅让这一行每秒刷新 10 次；离开前台立即停止，后台任务不需要高频计时。 */
 @Composable
 internal fun DigestElapsedText(progress: app.resound.digest.DigestProgress, color: Color) {
-    var elapsed by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
-    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
-    LaunchedEffect(owner) {
-        owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
-            while (true) withFrameMillis { elapsed = android.os.SystemClock.elapsedRealtime() }
-        }
-    }
+    val elapsed by rememberElapsedNow()
     Text(progress.detail(elapsed), style = RsType.caption.copy(fontFeatureSettings = "tnum"), color = color)
 }
 

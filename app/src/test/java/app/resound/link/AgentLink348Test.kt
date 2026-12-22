@@ -1,0 +1,104 @@
+package app.resound.link
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.time.LocalDate
+import java.util.zip.ZipInputStream
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+internal val vectorKeys = LinkKeys(ByteArray(32) { it.toByte() }, ByteArray(32) { (32 + it).toByte() })
+
+internal fun verified(bytes: ByteArray): ByteArray {
+    val body = bytes.copyOf(bytes.size - 32)
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec(vectorKeys.authentication, "HmacSHA256"))
+    require(MessageDigest.isEqual(mac.doFinal(body), bytes.takeLast(32).toByteArray()))
+    val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(vectorKeys.encryption, "AES"), IvParameterSpec(body, 0, 16))
+    return cipher.doFinal(body, 16, body.size - 16)
+}
+
+class AgentLink348Test {
+    @get:Rule val temp = TemporaryFolder()
+    private val link = AgentLink("a", "助手", 1, null, null)
+    private val state = AgentLinkState(links = listOf(link), opening = opening(0, null))
+    private val shares = ShareSelection(state.shares)
+
+    @Test fun knownVectorAndTampering() {
+        val plain = "TaoSheng 348\n".toByteArray()
+        val pack = vectorKeys.pack("digest", "2026-12-14", MessageDigest.getInstance("SHA-256").digest(plain))
+        assertEquals("c0024ec0ca62086518a03e3278896939", pack)
+        val output = ByteArrayOutputStream()
+        vectorKeys.encrypt(output, vectorKeys.iv(pack)) { it.write(plain) }
+        val bytes = output.toByteArray()
+        assertEquals("9fe25f132d55baaa870b429fc8e9ca53e7822de37ac1724c82d51c9d20de724f" +
+            "fad96c22f7be90dbe173c80dc53fffb150533ce7b6a54e62f2b52df8c46655fe", bytes.toHexString())
+        assertArrayEquals(plain, verified(bytes))
+        bytes[18]++
+        assertThrows(IllegalArgumentException::class.java) { verified(bytes) }
+    }
+
+    @Test fun repeatAndResume() = runBlocking {
+        suspend fun build() = sealPack(temp.root, vectorKeys, "digest", "2026-12-14") {
+            text("days/2026-12-14.md", "合成记录")
+            text("manifest.json", "{}")
+        }
+        val original = build().file.readBytes()
+        val next = build()
+        val offset = original.size / 2
+        val joined = ByteArrayOutputStream()
+        joined.write(original, 0, offset)
+        copyRange(next.file, offset.toLong(), next.file.length(), { _, _ -> }) { b, n -> joined.write(b, 0, n) }
+        assertArrayEquals(original, next.file.readBytes())
+        assertArrayEquals(original, joined.toByteArray())
+        ZipInputStream(ByteArrayInputStream(verified(original))).use {
+            assertEquals("days/2026-12-14.md", it.nextEntry.name)
+            assertEquals("合成记录", it.readBytes().decodeToString())
+        }
+    }
+
+    @Test fun thursdayDeterminesMonthAndOrdinal() {
+        val end = weekOf(LocalDate.parse("2027-01-01"))
+        assertEquals(12, end.month)
+        assertEquals(5, end.index)
+        assertEquals("2026-12-28", end.from.toString())
+        val next = weekOf(LocalDate.parse("2026-11-30"))
+        assertEquals(12, next.month)
+        assertEquals(1, next.index)
+    }
+
+    @Test fun switchesRevokeOldSelection() {
+        for (share in LinkShare.entries) {
+            val after = state.copy(shares = state.shares + (share to LinkShareState(on = false)))
+            assertFalse(after.permits("a", 1, shares))
+            assertFalse(share in ShareSelection(after.shares).enabled)
+        }
+        val specs = packSpecs(LocalDate.parse("2026-12-22"), shares.enabled - LinkShare.Transcript)
+        assertEquals("library", specs.last().kind)
+        assertTrue(specs.none { it.kind == "transcript" })
+    }
+
+    @Test fun idleDeadlineAndAbsoluteLimit() {
+        val gate = state.opening!!
+        assertFalse(state.permits("a", 30 * MINUTE, shares))
+        val extended = gate.download(25 * MINUTE)
+        assertEquals(55 * MINUTE, extended.until)
+        assertEquals(120 * MINUTE, extended.download(50 * MINUTE).download(75 * MINUTE).download(100 * MINUTE).until)
+    }
+
+    @Test fun revokedOrOtherLinkNeverGetsOldJob() {
+        assertTrue(state.permits("a", 1, shares))
+        assertFalse(state.copy(links = emptyList()).permits("a", 1, shares))
+        assertFalse(state.copy(opening = opening(0, "b")).permits("a", 1, shares))
+        assertFalse(state.copy(opening = null).permits("a", 1, shares))
+    }
+}

@@ -19,13 +19,13 @@ import java.time.LocalDate
 internal class AdditionalPushSources(private val database: CaptureDatabase) {
     val journal = AdditionalPushJournal(database)
 
-    suspend fun topic(key: String, zones: ZoneHistory): JSONObject? {
+    suspend fun topic(key: String, zones: ZoneHistory, transform: (app.resound.skills.SkillCardRow) -> app.resound.skills.SkillCardRow = { it }): JSONObject? {
         val topic = database.topics().get(key.toLong())?.topic()?.takeUnless {
             it.status == TopicStatus.Cancelled || it.status == TopicStatus.Scheduled
         } ?: return null
         val event = topic.eventId?.let { database.memory().event(it) }?.takeUnless { it.deleted }
         val row = topic.cardId?.let { database.skills().activeCard(it) }
-        val card = row?.card()
+        val card = row?.let(transform)?.card()
         val title = topic.name?.takeIf(String::isNotBlank) ?: event?.title ?: card?.title ?: topic.kind.title
         val body = if (card != null) SkillCardPush.body(card) else listOfNotNull(event?.summary,
             event?.let { JSONArray(it.pointsJson).strings().joinToString("\n") { point -> "- $point" } })

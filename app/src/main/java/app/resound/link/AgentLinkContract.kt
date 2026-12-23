@@ -46,11 +46,17 @@ data class WeekSync(
 /** 首次同步或补传的进度。[weeks] 从近到远；整理结果全部传完后才传原话 */
 data class LinkSync(
     val weeks: List<WeekSync>, val transcriptsLeft: Int = 0,
-    /** 通道还开着，但智能体有一会儿没来取了 */
+    /** 没有在传：用户暂停了，或智能体有一会儿没来取了 */
     val paused: Boolean = false,
 ) {
     /** 本周和上周已经传完，可以开始提问 */
     val usable: Boolean get() = weeks.isNotEmpty() && weeks.take(2).all { it.stage == WeekStage.Done }
+
+    /** 停下时留住进度；[start] 之前的不再传，从格子里去掉 */
+    fun held(start: LocalDate? = null): LinkSync {
+        val left = weeks.filter { start == null || it.to >= start }.map { if (it.stage == WeekStage.Sending) it.copy(stage = WeekStage.Waiting, progress = 0f) else it }
+        return LinkSync(left, transcriptsLeft.coerceAtMost(left.size), paused = true)
+    }
 }
 
 data class AgentLink(
@@ -63,7 +69,10 @@ data class AgentLink(
     val lastReadAt: Long?,
     /** 正在同步时有值 */
     val sync: LinkSync? = null,
-)
+) {
+    /** 第一次同步停下后还要看到传到哪了；平时的更新很短，停下就不显示 */
+    fun held(start: LocalDate? = null) = copy(sync = if (syncedUntil == null) sync?.held(start) else null)
+}
 
 /** 正在等待连接的提示词 */
 data class PendingLink(val id: String, val prompt: String, val expiresAt: Long)

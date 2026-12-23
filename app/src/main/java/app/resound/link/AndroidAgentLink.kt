@@ -385,7 +385,7 @@ internal class AndroidAgentLink(
             removed.add(pending)
             queueRemoval()
         }
-        mutable.value = current.copy(opening = null, pending = null, links = current.links.map { it.copy(sync = null) })
+        mutable.value = current.copy(opening = null, pending = null, links = current.links.map { it.held() })
         if (old != null) {
             persist()
             runCatching { background.hide() }
@@ -468,7 +468,8 @@ internal class AndroidAgentLink(
         if (!current.loaded) { scope.launch { ready.await(); setRange(range) }; return }
         if (current.range == range) return
         // 每周的内容没变，编号和已经打好的包都还能用，不清缓存
-        mutable.value = current.copy(range = range, links = current.links.map { it.copy(sync = null) })
+        val start = if (range.span == LinkSpan.All) null else range.start(java.time.LocalDate.now(), null)
+        mutable.value = current.copy(range = range, links = current.links.map { it.held(start) })
         session?.run { invalidate(); warm(current.pending?.id) }
         persist()
     }

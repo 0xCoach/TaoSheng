@@ -55,8 +55,19 @@ class AgentLinkTextTest {
         val unfinished = link.copy(syncedUntil = null)
         assert("继续同步" in AgentLinkText.rangeNote(s.copy(links = listOf(unfinished))))
         assert("更新涛声的记录" in AgentLinkText.rangeNote(s.copy(links = listOf(link))))
-        assertEquals("第一次同步", linkLine(unfinished.copy(sync = LinkSync(emptyList(), 0)), now, opened = true, adjusted = true))
-        assert("继续同步" in linkLine(unfinished, now, opened = true, adjusted = true))
+    }
+
+    @Test fun pausingKeepsTheProgress() {
+        fun w(from: String, stage: WeekStage) = weekOf(LocalDate.parse(from)).copy(stage = stage, progress = 0.4f)
+        val sync = LinkSync(listOf(w("2026-12-21", WeekStage.Done), w("2026-12-14", WeekStage.Sending), w("2026-12-07", WeekStage.Waiting)), 3)
+        val held = link.copy(syncedUntil = null, sync = sync).held().sync!!
+        assertEquals(listOf(WeekStage.Done, WeekStage.Waiting, WeekStage.Waiting), held.weeks.map { it.stage })
+        assert(held.paused)
+        // 改小范围：更早的从格子里去掉，不完整的那一周还留着
+        val shorter = sync.held(LocalDate.parse("2026-12-16"))
+        assertEquals(2, shorter.weeks.size); assertEquals(2, shorter.transcriptsLeft)
+        // 平时的更新停下就停下，不留进度
+        assertEquals(null, link.copy(sync = sync).held().sync)
     }
 
     @Test fun lastReadIsEasyToRead() {

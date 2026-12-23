@@ -216,7 +216,7 @@ internal fun TimeRing(minutes: Int, fraction: Float, size: Dp = 62.dp) {
 
 /** 同步进度：按年分段，一行一个月，一格一个自然周，传完一格亮一格 */
 @Composable
-internal fun WeekGrid(sync: LinkSync, name: String, range: String, onRange: () -> Unit) {
+internal fun WeekGrid(sync: LinkSync, name: String, opened: Boolean, range: String, onRange: () -> Unit) {
     val c = Rs.colors
     val done = sync.weeks.count { it.stage == WeekStage.Done }
     Column(Modifier.fillMaxWidth()) {
@@ -243,7 +243,8 @@ internal fun WeekGrid(sync: LinkSync, name: String, range: String, onRange: () -
         }
         val hidden = remember(sync.weeks) { sync.weeks.size - shownWeeks(sync.weeks).size }
         if (hidden > 0) Text("另有 $hidden 周没有列出", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 8.dp))
-        if (sync.paused) Text("$name 停下了。对它说“继续同步”，会从这里接着传。", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 10.dp))
+        // 手机只能把门打开，要智能体来取才会接着传，这一步得告诉用户
+        if (sync.paused) Text(if (opened) "现在对 $name 说“继续同步”，会从这里接着传。" else "已暂停，不会再往外传。", style = RsType.caption, color = if (opened) c.accent else c.textSecondary, modifier = Modifier.padding(top = 10.dp))
         else if (sync.usable) Text("最近两周已经同步，现在就可以去提问了。", style = RsType.caption, color = c.accent, modifier = Modifier.padding(top = 10.dp))
         else Text("先传最近的，两周传完就能提问。请让手机保持联网。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 10.dp))
     }

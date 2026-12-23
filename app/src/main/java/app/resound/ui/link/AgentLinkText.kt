@@ -76,7 +76,7 @@ internal object AgentLinkText {
         val rule = "改小后，更早的不再传，已经传过去的要让智能体自己删除。"
         return when {
             s.links.isEmpty() -> "以后随时能改。$rule"
-            s.syncingFirst -> rule + "如果它停下了，对它说“继续同步”。"
+            s.syncingFirst -> rule + if (s.opening == null) "改好后点“继续同步”。" else "如果它停下了，对它说“继续同步”。"
             else -> "改好后，对智能体说“更新涛声的记录”。改大只补更早的。$rule"
         }
     }

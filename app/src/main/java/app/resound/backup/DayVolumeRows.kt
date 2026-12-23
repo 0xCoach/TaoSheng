@@ -235,7 +235,8 @@ internal object DayVolumeRows {
             db.executeSql("INSERT INTO `$table` (${columns.joinToString { "`$it`" }}) VALUES (${columns.joinToString { "?" }})", args.toTypedArray())
         } }
     }
-    fun rebuild(context: Context, destination: File, version: Int, state: File, days: List<File>) {
+    fun rebuild(context: Context, destination: File, version: Int, state: File, days: List<File>,
+                onProgress: (String) -> Unit = {}) {
         destination.parentFile!!.mkdirs()
         val room = CaptureDatabase.open(context, destination.absolutePath)
         try {
@@ -246,6 +247,7 @@ internal object DayVolumeRows {
                 // 跨天父子记录先全部插入，最后检查外键；开关与事务始终使用同一 writer。
                 db.executeSql("PRAGMA foreign_keys=OFF")
                 try {
+                    onProgress("正在整理记录…")
                     db.immediateTransaction {
                         insert(this, state, true)
                         val legacy = mutableListOf<Long>()
@@ -268,6 +270,7 @@ internal object DayVolumeRows {
                         val statements = mutableListOf<String>()
                         SearchIndex.install({ statements += it }, backfill = true)
                         statements.forEach { executeSql(it) }
+                        onProgress(BackupRestore.CHECKING)
                         usePrepared("PRAGMA foreign_key_check") { require(!it.step()) }
                         usePrepared("PRAGMA integrity_check") { require(it.step() && it.getText(0) == "ok" && !it.step()) }
                     }

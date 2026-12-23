@@ -312,6 +312,7 @@ fun TodayScreen(
                 Header(date, themeMode, onThemeMode, onSearch = recordSearch?.let { { searching = true } })
                 if (dayOffset == 0) {
                     app.resound.ui.settings.CrashNotice(topGap = 20.dp)
+                    RestoreSuccessNotice(topGap = 16.dp)
                     UpdatePrompt(topGap = 16.dp)
                     FoundRecoveryNotice(topGap = 12.dp)
                     BackgroundLimitNotice(topGap = 12.dp)

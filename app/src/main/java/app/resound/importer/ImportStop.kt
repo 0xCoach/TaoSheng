@@ -14,4 +14,5 @@ internal suspend fun CaptureDatabase.stopImports(ids: Set<String>, records: Set<
         imports().update(it.copy(ingestComplete = true, status = "Failed", error = IMPORT_STOPPED))
     }
     transcribe().stopImported(now)
+    folders.leaveStopped(imports())
 }

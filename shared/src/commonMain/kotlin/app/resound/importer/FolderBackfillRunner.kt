@@ -1,11 +1,23 @@
 package app.resound.importer
 
+import app.resound.data.IMPORT_STOPPED
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** 平台只提供读文件、入队、时钟和通知；排队、续做、去重、整轮完成由共用层决定。 */
 data class FolderQueueProbe(val size: Long, val modified: Long, val fingerprint: String)
+
+/** 停掉的历史录音退出这一轮补转：它不会自己变成 Done，留着会一直占住唯一的补转名额。 */
+suspend fun FolderRecordingDao.leaveStopped(imports: ImportRecordDao) {
+    for (row in all()) {
+        val id = row.importRecordId?.takeIf { row.backfill && !row.notified } ?: continue
+        val record = imports.get(id)?.takeIf { it.status != "Done" } ?: continue
+        if (record.error != IMPORT_STOPPED && imports.segments(id).none { it.error == IMPORT_STOPPED }) continue
+        update(row.copy(backfill = false, notified = true))
+    }
+}
+
 class FolderBackfillRunner(
     private val dao: FolderRecordingDao, private val imports: ImportRecordDao,
     private val now: () -> Long, private val paused: () -> Boolean, private val newFilesPending: () -> Boolean,
@@ -27,6 +39,8 @@ class FolderBackfillRunner(
             if (record != null) dao.attached(pending,record.id)
             else if (!pendingExists(pending)) dao.update(row.copy(pendingId=null,state="Queued"))
         }
+        // 停止时已经处理过；这里再看一次，让 0.9.0 里已经卡住的也能接着补转
+        dao.leaveStopped(imports)
         current = dao.all()
         val records = current.mapNotNull { it.importRecordId }.distinct().associateWith { imports.get(it) }
         for ((folder, round) in current.filter { it.backfill && !it.notified }.groupBy { it.folderId }) {

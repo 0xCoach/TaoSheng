@@ -57,6 +57,42 @@ class VoiceprintRematchTest {
         assertEquals(listOf(kept.id), db.voiceprint().pending().map { it.id })
     }
 
+    /** 历史超过一页时，重新排队的仍是全部录音还在的段，不多不少。 */
+    @Test fun requeueCoversEveryPageOfKeptAudio() = runBlocking {
+        repeat(3) { repository.enrollPcm(ShortArray(160_000) { 1000 }).getOrThrow(); scheduled.receive() }
+        val (_, lines) = segment(1000)
+        assertFalse(repository.run())
+        val folder = java.nio.file.Files.createTempDirectory("rematch-pages").toFile()
+        try {
+            db.writeTransaction { repeat(1_203) { i ->
+                val file = File(folder, "$i.ogg").also { if (i % 3 != 0) it.writeText("x") }
+                db.capture().segment(SegmentEntity(startAt = 50_000L + i, endAt = 50_001L + i, sourceId = "mic", path = file.path,
+                    sizeBytes = 1, status = "Done", completedAt = 1, voiceprintProcessedAt = 1))
+            } }
+            val expected = db.transcribe().observeSegments().first().filter { File(it.path).isFile }.map { it.id }.sorted()
+            assertEquals(803, expected.size)
+
+            repository.markMe(lines[0].id); withTimeout(20_000) { scheduled.receive() }
+
+            assertEquals(expected, db.voiceprint().pending().map { it.id }.sorted())
+        } finally { folder.deleteRecursively() }
+    }
+
+    /** 排队期间有段被重新转写：这段不写入声纹结果，其余照常完成，并要求再跑一轮。 */
+    @Test fun segmentLeavingTheQueueMidRoundIsSkippedWithoutBlockingOthers() = runBlocking {
+        repeat(3) { repository.enrollPcm(ShortArray(160_000) { 1000 }).getOrThrow(); scheduled.receive() }
+        val (first, _) = segment(1000)
+        val (second, _) = segment(20_000)
+        val (third, _) = segment(40_000)
+        val retry = repository.run { done, _ ->
+            if (done == 1) runBlocking { db.transcribe().update(db.transcribe().segment(second.id).copy(status = "Pending")) }
+        }
+        assertTrue(retry)
+        assertNotNull(db.transcribe().segment(first.id).voiceprintProcessedAt)
+        assertNull(db.transcribe().segment(second.id).voiceprintProcessedAt)
+        assertNotNull(db.transcribe().segment(third.id).voiceprintProcessedAt)
+    }
+
     @Test fun burstOfRequestsRunsVoiceprintOnceAndFallsBackOnlyWhenItKeepsFailing() = runBlocking {
         val runs = AtomicInteger()
         val fallbacks = AtomicInteger()

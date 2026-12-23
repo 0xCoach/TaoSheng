@@ -16,13 +16,24 @@ import org.json.JSONObject
 
 /** 独立于文字同步；不保存账号、密码、原话或响应体。确认成功的 OGG 永不探测/删除/重传。 */
 internal class RecordingUploadState(private val file: File, scoped: Boolean = false) {
-    private val index = PublicationStateFile(file,listOf("records","dailyHash","dirtyDays","daily","history","tombstones"))
+    private val index = PublicationStateFile(file,listOf("records","dailyHash","dirtyDays","daily","history","tombstones","bundles"))
     init { if(!scoped) index.all() }
     val queue by lazy { RecordingQueue(index) }
-    fun releasePage() = index.release("records", "dailyHash", "dirtyDays")
+    fun releasePage() = index.release("records", "dailyHash", "dirtyDays", "bundles")
     fun hasDirtyBefore(today: LocalDate) = index.use { db ->
         db.rawQuery("SELECT 1 FROM receipt WHERE section='dirtyDays' AND k<? LIMIT 1", arrayOf(today.toString())).use { it.moveToFirst() }
     }
+    /** 每 2 小时一个的录音文件，键见 [RecordingBundler] */
+    val bundles: JSONObject get() = json.getJSONObject("bundles")
+    /** 这一段拼进了哪个时段：返回它的开始时间，用来找回时段 */
+    fun bundledAt(id: Long): Long? = records.optJSONObject(id.toString())?.takeIf { it.has("slot") }?.getLong("slot")
+    fun bundleMembers(slot: RecordingSlot): List<Long> {
+        loadBundles(slot.key + "#")
+        return bundles.keys().asSequence().filter { it.startsWith(slot.key + "#") }
+            .flatMap { bundles.getJSONObject(it).getJSONObject("members").keys().asSequence().map(String::toLong) }.toList()
+    }
+    fun loadBundles(prefix: String) = index.prefix("bundles", prefix)
+    fun pathUsed(path: String) = index.pathUsed(path)
     fun archive(old: String, new: String) = index.archive(old,new)
     fun hasArchive() = index.hasArchive()
     fun archived(ids: List<Long>) = index.archived(ids).values
@@ -74,7 +85,8 @@ internal class RecordingUploadState(private val file: File, scoped: Boolean = fa
     fun pending(row: RecordingSource, s: PushSubscription): Boolean {
         val r = records.optJSONObject(row.id.toString())
         return (!uploaded(row.id) && row.file.isFile) ||
-            (uploaded(row.id) && RecordingKeepRules.perSegment(s) && row.completed && r?.optString("textHash") != sha256(row.text))
+            // 拼在一起推的，文字在那个文件自己的 txt 里
+            (uploaded(row.id) && r?.has("slot") != true && RecordingKeepRules.perSegment(s) && row.completed && r?.optString("textHash") != sha256(row.text))
     }
     fun pendingIds(rows: List<RecordingSource>, s: PushSubscription, today: LocalDate): List<Long> =
         candidates(rows, s, today).filter { pending(it, s) }.map { it.id }
@@ -102,7 +114,8 @@ internal class RecordingUploadState(private val file: File, scoped: Boolean = fa
         daily.put(day, daily.optLong(day) + bytes); json.put("lastAt", now); json.remove("error")
     }
     fun path(row: RecordingSource): JSONObject {
-        records.optJSONObject(row.id.toString())?.let { return it }
+        // 上次打算拼在一起、没传成的，不能沿用那个文件的名字
+        records.optJSONObject(row.id.toString())?.takeUnless { it.has("slot") && !it.optBoolean("audio") }?.let { return it }
 
         val base = "录音/${row.day}/${row.stem}"; val ext = row.file.extension.lowercase(); var path = "$base.$ext"; var n = 2
         while (index.pathUsed(path)) path = "$base ${n++}.$ext"
@@ -144,6 +157,8 @@ internal class RecordingDav(values: Map<String, String>, client: OkHttpClient = 
         var body = ""
         currentCoroutineContext().ensureActive()
         val call = client.newCall(request)
+        // 拼好的录音有几十 MB，慢线路 3 分钟传不完；按至少 30 KB/s 放宽
+        call.timeout().timeout(TimeUnit.MINUTES.toMillis(3) + (request.body?.contentLength() ?: 0).coerceAtLeast(0) / 30, TimeUnit.MILLISECONDS)
         // 网络阻塞在 IO 上；取消协程时立即关闭请求。
         val handle = currentCoroutineContext().job.invokeOnCompletion(onCancelling = true, invokeImmediately = true) { if (it != null) call.cancel() }
         try { call.execute().use { response ->
@@ -216,7 +231,7 @@ internal class RecordingUploader(private val state: RecordingUploadState, privat
                     record.remove("temporary")
                     record.put("audio", true).put("verified", 1).put("bytes", bytes); state.account(bytes, now); state.save(); uploaded++
                 }
-                if (RecordingKeepRules.perSegment(s) && row.completed && record.optString("textHash") != sha256(row.text)) {
+                if (!record.has("slot") && RecordingKeepRules.perSegment(s) && row.completed && record.optString("textHash") != sha256(row.text)) {
                     if (!allowed()) break
                     val textPath = RecordingPrivacyRules.textPath(path)
                     record.put("temporary", RecordingPrivacyRules.partPath(textPath)); state.save()

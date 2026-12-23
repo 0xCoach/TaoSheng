@@ -3,7 +3,7 @@ package app.resound.push
 object PushTemplates {
     fun textOnly() = PushSubscription(summaries = false, records = RecordKind.entries.toSet(), lines = LinesMode.All)
     fun keepRecordings() = PushSubscription(summaries = false, reminders = false, records = emptySet(),
-        lines = LinesMode.Off, audio = AudioPush.Speech, audioText = AudioText.Daily, excludeMedia = true,
+        lines = LinesMode.Off, audio = AudioPush.Speech, audioText = AudioText.Daily, audioLayout = AudioLayout.Bundled, excludeMedia = true,
         audioWifiOnly = true, audioChargingOnly = true, backfillDays = null, fullCheckAt = null)
 }
 
@@ -17,5 +17,12 @@ fun PushSubscription.keeping(text: Boolean, audio: Boolean): PushSubscription {
         keepsText -> this
         else -> copy(summaries = true, records = RecordKind.entries.toSet())
     }
-    return base.copy(audio = if (!audio) AudioPush.Off else if (this.audio == AudioPush.Off) AudioPush.Speech else this.audio)
+    return base.pushingAudio(audio)
+}
+
+/** 开关录音。新打开的用每 2 小时一个；一直开着的不改原来的放法 */
+fun PushSubscription.pushingAudio(on: Boolean): PushSubscription = when {
+    !on -> copy(audio = AudioPush.Off)
+    audio != AudioPush.Off -> this
+    else -> copy(audio = AudioPush.Speech, audioLayout = AudioLayout.Bundled)
 }

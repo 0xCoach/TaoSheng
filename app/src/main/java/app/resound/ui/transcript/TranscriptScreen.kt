@@ -976,6 +976,12 @@ private fun FailedActions(reason: String, retry: (() -> Unit)?, onDelete: () -> 
     LaunchedEffect(armed) { if (armed) { delay(3000); armed = false } }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Note(reason, modifier = Modifier.weight(1f))
+        // 转写失败可以直接反馈，错误编号（若有）一并带上
+        if (app.resound.AppGraph.feedback != null) {
+            Text("反馈", style = RsType.subhead, color = c.accent, maxLines = 1, modifier = Modifier.springClick {
+                app.resound.ui.settings.FeedbackNav.open("transcribe", Regex("E-[0-9A-Z]{8}|L-[0-9A-HJKMNP-TV-Z]{6}").find(reason)?.value)
+            }.padding(horizontal = 8.dp, vertical = 8.dp))
+        }
         if (retry != null) { Pill("重试", filled = false, onClick = retry); Spacer(Modifier.width(8.dp)) }
         Text(if (armed) "确认删除" else "删除", style = RsType.subhead.copy(fontWeight = FontWeight.Medium),
             color = if (armed) Color.White else c.critical,

@@ -59,7 +59,7 @@ private fun day(ms: Long): String = java.time.Instant.ofEpochMilli(ms).atZone(ja
     .let { d -> if (d.year == java.time.LocalDate.now().year) "${d.monthValue} 月 ${d.dayOfMonth} 日" else "${d.year} 年 ${d.monthValue} 月" }
 
 @Composable
-fun FolderImportSection(imports: FolderImports) {
+fun FolderImportSection(imports: FolderImports, container: Boolean = app.resound.ui.importer.inHarmonyContainer()) {
     val c = Rs.colors
     val state by imports.state.collectAsStateWithLifecycle()
     val recordings = if (app.resound.AppGraph.isCallRecordingReady) app.resound.AppGraph.folderRecordings else null
@@ -71,7 +71,10 @@ fun FolderImportSection(imports: FolderImports) {
     var picked by remember { mutableStateOf<android.net.Uri?>(null) }
     var editing by remember { mutableStateOf<WatchedFolder?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) picked = uri }
-    fun launch(s: Source) { source = s; runCatching { pick.launch(if (s == Source.Calls) initialUri(guide) else null) } }
+    fun launch(s: Source) { source = s; runCatching { pick.launch(if (s == Source.Calls && !container) initialUri(guide) else null) } }
+    // 卡 342：卓易通里不自动跳到推荐位置，那是卓易通自己的空文件夹；主推直接选文件
+    val pickAudio = app.resound.ui.importer.rememberAudioPicker()
+    var harmony by remember { mutableStateOf(false) }
 
     Section("自动导入文件夹", trailing = if (state.folders.isEmpty()) null else ({
         Text(if (state.running) "查看中…" else "立即查看", style = RsType.subhead, color = c.accent,
@@ -99,22 +102,24 @@ fun FolderImportSection(imports: FolderImports) {
                 Text(if (backfill.paused) "继续" else "暂停", style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.accent,
                     modifier = Modifier.springClick { recordings.pauseBackfill(!backfill.paused) }.padding(start = 12.dp, top = 4.dp, bottom = 4.dp))
             }
+            if (state.waiting > 0) Text("看到 ${state.waiting} 个新录音，等文件写完，约两分钟后自动导入", style = RsType.subhead, color = c.text)
             state.lastImported?.takeIf { it > 0 }?.let { n ->
                 Text("${state.lastImportedAt?.let(::formatStamp) ?: "最近"} 自动导入了 $n 个录音", style = RsType.subhead, color = c.text)
             }
             Text("通话录音、录音笔 App、录音机存在哪，就加哪个文件夹，可以加多个。新录音会自动导入转写；原文件不动、不删，同一个录音只导入一次。",
                 style = RsType.caption, color = c.textTertiary)
-            Text("大约每 15 分钟看一次，打开涛声时也会看；录音写完一两分钟后才会导入。", style = RsType.caption, color = c.textTertiary)
+            Text("大约每 15 分钟看一次，打开涛声时也会看；新录音写完约两分钟后才会导入。", style = RsType.caption, color = c.textTertiary)
         }
     }
 
-    if (choosing) SourceSheet(onDismiss = { choosing = false }) { s ->
+    if (harmony) app.resound.ui.importer.HarmonyPickSheet(onDismiss = { harmony = false }) { harmony = false; pickAudio() }
+    if (choosing) SourceSheet(container, onDismiss = { choosing = false }, onFiles = { choosing = false; harmony = true }) { s ->
         choosing = false
         if (s == Source.Calls) callGuide = true else launch(s)
     }
-    if (callGuide) CallGuideSheet(guide, onDismiss = { callGuide = false }) { callGuide = false; launch(Source.Calls) }
+    if (callGuide) CallGuideSheet(guide, container, onDismiss = { callGuide = false }) { callGuide = false; launch(Source.Calls) }
     picked?.let { uri ->
-        AddFolderSheet(uri, source, imports, onDismiss = { picked = null },
+        AddFolderSheet(uri, source, imports, container, onDismiss = { picked = null }, onFiles = { picked = null; harmony = true },
             onRepick = { picked = null; launch(source) }) { kind, history -> imports.add(uri, kind, history); picked = null }
     }
     editing?.let { f ->
@@ -147,17 +152,27 @@ private fun FolderRow(f: WatchedFolder, onToggle: (Boolean) -> Unit, onClick: ()
     }
 }
 
+/** 有些手机的录音机存在系统保护的 Android/data 里，选不了；打开选择器前就说清另一条路 */
+private const val RECORDER_BLOCKED = "提示“无法使用此文件夹”时（部分小米手机会这样），请在录音机里选中录音，分享给涛声"
+
 /** 第一步：选来源。三个大选项，点了直接往下走 */
 @Composable
-private fun SourceSheet(onDismiss: () -> Unit, onPick: (Source) -> Unit) {
+private fun SourceSheet(container: Boolean, onDismiss: () -> Unit, onFiles: () -> Unit, onPick: (Source) -> Unit) {
     val c = Rs.colors
     RsSheet("添加文件夹", "录音从哪来？", onDismiss = onDismiss) {
+        if (container) {
+            Text("你在卓易通里用涛声，自动导入文件夹不一定能用。直接选录音文件更稳妥。", style = RsType.subhead, color = c.textSecondary)
+            ActionButton("直接选录音文件", ActionKind.Primary) { onFiles() }
+            Text("仍想试试自动导入", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp))
+        }
         Source.entries.forEach { s ->
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.fill).springClick { onPick(s) }.padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(s.title, style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.text)
                     Text(s.hint, style = RsType.caption, color = c.textSecondary)
+                    if (s == Source.Recorder && !container)
+                        Text(RECORDER_BLOCKED, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp))
                 }
                 Text("›", style = RsType.title, color = c.textTertiary, modifier = Modifier.padding(start = 8.dp))
             }
@@ -167,7 +182,7 @@ private fun SourceSheet(onDismiss: () -> Unit, onPick: (Source) -> Unit) {
 
 /** 通话录音：本机品牌的三步。第 1 步直达系统通话设置，第 3 步打开选择器到推荐位置 */
 @Composable
-private fun CallGuideSheet(guide: CallFolderGuide, onDismiss: () -> Unit, onPick: () -> Unit) {
+private fun CallGuideSheet(guide: CallFolderGuide, container: Boolean, onDismiss: () -> Unit, onPick: () -> Unit) {
     val c = Rs.colors
     val context = LocalContext.current
     var others by remember { mutableStateOf(false) }
@@ -185,9 +200,11 @@ private fun CallGuideSheet(guide: CallFolderGuide, onDismiss: () -> Unit, onPick
             Text("没录过通话的手机，录音文件夹还不存在。打一通电话说几句再挂，让手机先录一个。", style = RsType.subhead, color = c.textSecondary)
         }
         GuideStep(3, "选择通话录音文件夹", null) {
-            Text(if (guide.folders.isEmpty()) "在打开的页面里找到通话录音所在的文件夹（常叫“通话录音”“Call”“CallRecord”），点“使用此文件夹”。"
+            Text(if (container) "在打开的页面里${app.resound.ui.importer.HARMONY_ENTRY}再找 Sounds 里的 CallRecord，点“使用此文件夹”。"
+                 else if (guide.folders.isEmpty()) "在打开的页面里找到通话录音所在的文件夹（常叫“通话录音”“Call”“CallRecord”），点“使用此文件夹”。"
                  else "会直接打开到这款手机存通话录音的位置，点底部的“使用此文件夹”就行。", style = RsType.subhead, color = c.textSecondary)
         }
+        if (container) Text(app.resound.ui.importer.HARMONY_COPY, style = RsType.caption, color = c.textSecondary)
         guide.note?.let { Text(it, style = RsType.caption, color = c.textTertiary) }
         ActionButton("选择通话录音文件夹", ActionKind.Primary) { onPick() }
         Text(if (others) "收起其他品牌" else "不是这个品牌？看看其他手机怎么开", style = RsType.caption, color = c.accent,
@@ -254,7 +271,7 @@ private fun HistoryChoices(preview: FolderPreview?, selected: FolderHistory, onP
 
 /** 选完文件夹：先预览，再选类型和已有录音怎么处理 */
 @Composable
-private fun AddFolderSheet(uri: android.net.Uri, source: Source, imports: FolderImports, onDismiss: () -> Unit, onRepick: () -> Unit,
+private fun AddFolderSheet(uri: android.net.Uri, source: Source, imports: FolderImports, container: Boolean, onDismiss: () -> Unit, onFiles: () -> Unit, onRepick: () -> Unit,
                            onAdd: (ImportKind, FolderHistory) -> Unit) {
     val c = Rs.colors
     var preview by remember(uri) { mutableStateOf<FolderPreview?>(null) }
@@ -264,16 +281,27 @@ private fun AddFolderSheet(uri: android.net.Uri, source: Source, imports: Folder
     LaunchedEffect(uri) {
         runCatching { imports.preview(uri) }
             .onSuccess { p -> preview = p; if (p.looksLikeCalls && source == Source.Other) kind = ImportKind.Call }
-            .onFailure { error = it.message ?: "读不了这个文件夹，换一个试试" }
+            .onFailure { error = app.resound.importer.FolderImportProblems.folderReason(it) }
     }
     val p = preview
     val subtitle = when {
         error != null -> error
         p == null -> "正在看文件夹里有什么…"
+        p.total == 0 && container -> "${p.name} · 没有找到录音"
         p.total == 0 -> "${p.name} · 还没有录音，新录音会自动导入"
         else -> "${p.name} · 找到 ${p.total} 个录音，${duration(p.totalMillis)}" + (p.oldestAt?.let { "，最早是 ${day(it)}" } ?: "")
     }
     RsSheet(if (kind == ImportKind.Call) "添加通话录音" else "添加文件夹", subtitle, onDismiss = onDismiss, fixedHeight = true) {
+        if (container && (error != null || p?.total == 0)) {
+            Text("可能选到了卓易通自己的存储，手机里的录音不在这里。重新选时${app.resound.ui.importer.HARMONY_ENTRY}",
+                style = RsType.subhead, color = c.textSecondary)
+            Text(app.resound.ui.importer.HARMONY_COPY, style = RsType.subhead, color = c.textSecondary)
+            ActionButton("直接选录音文件", ActionKind.Primary) { onFiles() }
+            ActionButton("重新选择文件夹", ActionKind.Secondary) { onRepick() }
+            // 卡 347：空文件夹也能加。用户打算以后把录音复制进来，不该逼他先放一个
+            if (error == null) ActionButton("就用这个文件夹，等新录音", ActionKind.Secondary) { onAdd(kind, FolderHistory.OnlyNew) }
+            return@RsSheet
+        }
         if (error != null) { ActionButton("重新选择文件夹", ActionKind.Primary) { onRepick() }; return@RsSheet }
         if (p != null && source == Source.Calls && !p.looksLikeCalls && p.total > 0)
             Text("这里看起来不是通话录音。确定的话照常添加；不确定就重新选一次。", style = RsType.caption, color = c.warning)

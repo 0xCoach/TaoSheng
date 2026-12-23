@@ -115,6 +115,7 @@ data class PushSubscription(
     /** 只在连 WiFi 时推录音 */
     val audioWifiOnly: Boolean = true,
     val audioText: AudioText = AudioText.Daily,
+    val audioLayout: AudioLayout = AudioLayout.PerSegment,
     val audioChargingOnly: Boolean = false,
     val audioCalls: Boolean = false,
     /** 卡 214：隐私删除时同时删掉本通道里推过的那段录音（默认关=只推不删，列进“需要你自己删”清单） */
@@ -195,6 +196,9 @@ enum class AudioPush(val title: String) {
 }
 
 enum class AudioText { Daily, PerSegment, Both, None }
+
+/** 录音怎么放：每 2 小时拼成一个，或每段一个文件。已经在用的保持每段一个 */
+enum class AudioLayout { Bundled, PerSegment }
 
 data class PendingRemoteDelete(val channelName: String, val path: String, val channelId: Long = 0, val manual: Boolean = false)
 

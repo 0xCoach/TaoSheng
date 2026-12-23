@@ -26,7 +26,7 @@ internal class LlmProblemDiagnostics(
         val diagnostics = LlmDiagnostics(context)
         val recent = diagnostics.state()
         val error = LlmError.entries.firstOrNull { it.name == recent.getString("errorType", null) }
-            ?: LlmError.entries.firstOrNull { it.human == state.getString("lastError", null) }
+            ?: LlmError.entries.firstOrNull { it.human == state.getString("lastError", null)?.substringBefore('\n') }
         appendLine("上次整理时间=${LlmDiagnostics.stamp(state.getLong("lastRunAt", 0))}")
         appendLine("最近错误类型=${error?.name ?: "暂无"} 固定文案=${error?.human ?: "暂无"} 时间=${LlmDiagnostics.stamp(recent.getLong("errorAt", 0))}")
         // lastError 可能带地址、原始异常或其他自由文本，不直接导出。
@@ -87,7 +87,7 @@ internal class LlmProblemDiagnostics(
 internal fun safeServiceAddress(value: String): String = runCatching {
     val uri = URI(value)
     if (uri.scheme !in setOf("http", "https") || uri.host.isNullOrBlank()) "暂无"
-    else URI(uri.scheme, null, uri.host, -1, uri.path, null, null).toASCIIString()
+    else URI(uri.scheme, null, uri.host, -1, uri.path?.takeIf { it.matches(Regex("/v[0-9]+/?")) }, null, null).toASCIIString()
 }.onFailure {
     FailureNotes.record("diagnostics/LlmProblemDiagnostics.kt:74", it)
 }.getOrDefault("暂无")

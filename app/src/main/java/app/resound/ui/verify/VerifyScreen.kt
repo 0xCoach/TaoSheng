@@ -49,7 +49,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -517,7 +516,7 @@ private fun compactEvents(events: List<WatchdogEvent>): List<WatchdogEvent> {
 @Composable
 private fun AllEventsSheet(events: List<WatchdogEvent>, onClose: () -> Unit) {
     val c = Rs.colors
-    ModalBottomSheet(
+    StableBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.background,
@@ -699,9 +698,12 @@ private fun ExportRow(stats: CaptureStatsRepository) {
     // 问题记录已包含这里的运行诊断，只留一个按钮，免得用户分不清两份记录。
     if (app.resound.AppGraph.isProblemReportsReady) {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            app.resound.ui.settings.ExportProblemPill()
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (app.resound.AppGraph.feedback != null) Pill("去问题反馈", filled = true) { app.resound.ui.settings.FeedbackNav.open() }
+                app.resound.ui.settings.ExportProblemPill()
+            }
             Spacer(Modifier.height(8.dp))
-            Text("遇到闪退或功能不对，导出发给开发。只含运行情况和出错位置，不含原话、待办和密钥。",
+            Text("遇到问题可以直接去问题反馈，问题记录会自动附上；也可以导出发给开发。只含运行情况和出错位置，不含原话、待办和密钥。",
                 style = RsType.caption, color = c.textTertiary, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         }
         return

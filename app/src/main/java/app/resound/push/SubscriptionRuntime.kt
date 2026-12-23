@@ -627,7 +627,7 @@ internal class SubscriptionRuntime(
                 } else emptySet()
                 if (indexed) {
                     if (dayWorkOnly && changed != null || summaryPatch || recordPatch || changedDocs) state.loadDays(workDates + dueDates + summaryDates)
-                    else state.loadAll()
+                    else state.loadAll(transcriptBodies = !folderChannel)
                     if (recordPatch) state.loadRecordDates(workDates)
                     if (replay != null && changedDocs && channel.kind == PushKind.Webhook) state.loadRecordDates(summaryDates)
                 }
@@ -642,7 +642,11 @@ internal class SubscriptionRuntime(
                 }
                 // 完整日目录只决定日期。日文档在投递时读取。
                 val datesOnly = indexed && !dayWorkOnly && !changedDocs && !folderChannel && channel.kind != PushKind.Webhook && !summaryOnly
-                val raw = if (datesOnly) PushSnapshot() else mergePublicationDays(sourceDates.map { forDay(it) })
+                // 文件夹完整核对会经过全部历史。逐日读、逐日放，不让全部原话同时留在内存里。
+                val dayByDay = folderChannel && !dayWorkOnly && !changedDocs && !summaryPatch
+                val raw = if (datesOnly) PushSnapshot() else mergePublicationDays(sourceDates.map { date ->
+                    if (dayByDay) forDay(date).linesForCatalog(s, historical, zone()).also { archivedData.remove(date) } else forDay(date)
+                })
                 val reminderDue = !dayFinal && !manual && due.isDue("reminderAt", started)
                 val reminderData = if (s.reminders && !dayFinal) reminderSource?.invoke() ?: raw else raw
                 val reminders = if (reminderDue) reminders(channel,reminderData,due,started).filter { it.at <= started } else emptyList()
@@ -746,15 +750,26 @@ internal class SubscriptionRuntime(
                     state.extraRows("sleepPush", candidateDates.map(LocalDate::toString))
                 if (folderChannel) {
                     // 部分更新只触碰已重新取数的日期，其他日文件交由远端保留。
-                    for (date in candidateDates) {
-                        val doc = document(date) ?: continue
-                        files[MemoryFolder.dailyPath(date)] = doc.markdown
-                        doc.transcript?.let { files[MemoryFolder.transcriptPath(date)] = it }
+                    val same = mutableSetOf<String>()
+                    fun add(path: String, content: String) {
+                        // 全部重写时旧文件会先删掉，都要带上正文
+                        if (dayByDay && !rebuilding && state.files.optJSONObject(path)?.optString("sourceHash") == sha256(content)) {
+                            files.remove(path); same += path
+                        } else files[path] = content
                     }
+                    for (date in candidateDates) {
+                        document(date)?.let { doc ->
+                            add(MemoryFolder.dailyPath(date), doc.markdown)
+                            doc.transcript?.let { add(MemoryFolder.transcriptPath(date), it) }
+                        }
+                        if (dayByDay) { days.release(date); archivedData.remove(date) }
+                    }
+                    state.unchangedPaths = same
                 }
-                val current = RecordDelta.records(data, s)
+                // 逐条内容只有网络回调用得到，其他通道只数条数
+                val current = if (channel.kind == PushKind.Webhook) RecordDelta.records(data, s) else emptyMap()
                 if (!datesOnly && !reminderOnly && !dayFinal && extra == null) {
-                    trace.requireContent(if (summaryOnly) current.keys.count { it.startsWith("card:") || it.startsWith("review:") } else current.size)
+                    trace.requireContent(RecordDelta.count(data, s, summaryOnly))
                 }
                 val description = when {
                     dayWorkOnly && channel.kind == PushKind.Webhook -> "已检查每日线索"

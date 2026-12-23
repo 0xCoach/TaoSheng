@@ -5,6 +5,9 @@ import app.resound.topic.OUTSIDE_TOPICS
 import kotlin.math.abs
 import kotlin.math.sin
 
+/** 卡 345：用户停掉的导入段，界面和导入纪要据此说明原因 */
+const val IMPORT_STOPPED = "已停止转写"
+
 /**
  * importRecordId 保留导入任务的外键（设备同步、失败重试、清理都需要）。
  * 日常录音的来源为 null，只有独立导入文件才以记录编号作为来源。SQL 中录音段别名为 s。

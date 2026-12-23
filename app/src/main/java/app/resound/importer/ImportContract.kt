@@ -58,4 +58,10 @@ interface AudioImporter {
     fun discard(id: String)
 
     val progress: StateFlow<ImportProgress>
+
+    /** 卡 345：导入文件里还没转写完的段数（切好段、等着或正在转写） */
+    val transcribing: StateFlow<Int>
+
+    /** 卡 345：停掉全部导入和它们没转完的转写，重启后也不再继续；转好的保留，原文件不动 */
+    fun stopAll()
 }

@@ -39,7 +39,7 @@ class RoomCaptureStatsRepository(private val context: Context, private val dao: 
             it.killedCount, it.recoveredCount, it.gapMillis, it.dischargePerHour, it.storageBytes, it.appPowerPerHour) }
     }
     override suspend fun exportDiagnostics(includeUpdate: Boolean): File = withContext(Dispatchers.IO) {
-        val file = File(context.cacheDir, "resound-diagnostics-${System.currentTimeMillis()}.txt")
+        val file = File.createTempFile("resound-diagnostics-", ".txt", context.cacheDir)
         file.bufferedWriter().use { out ->
             out.appendLine("${context.appName}运行记录；最近3个自然日（本地时区）；${Instant.now()}")
             (context.applicationContext as? app.resound.ResoundApp)?.let { app ->
@@ -71,7 +71,7 @@ class RoomCaptureStatsRepository(private val context: Context, private val dao: 
             out.appendLine(VoiceInputTrace.dump())
             val diarySync = context.getSharedPreferences("diary-sync", Context.MODE_PRIVATE)
             if (diarySync.contains("lastFailureAt")) out.appendLine(
-                "最近一次日记上传失败：${diarySync.getLong("lastFailureAt", 0)} ${diarySync.getString("lastFailure", "")}")
+                "最近一次日记上传失败：${diarySync.getLong("lastFailureAt", 0)}")
             val prefs = context.getSharedPreferences("capture", Context.MODE_PRIVATE)
             val last = prefs.getLong("heartbeat", 0)
             val now = System.currentTimeMillis()
@@ -85,6 +85,7 @@ class RoomCaptureStatsRepository(private val context: Context, private val dao: 
             out.appendLine("speechMillis 为保留片段时长，包含前滚/尾静音；dischargePerHour 为整机变化；appPowerPerHour 为自身模型估算（系数未校准），不充电有效区间不足30分钟不显示。")
             out.appendLine("自身模型 a=${AppPowerModel.CPU_MAH_PER_SECOND} mAh/CPU秒 b=${AppPowerModel.MIC_MAH_PER_HOUR} mA c=${AppPowerModel
                 .NETWORK_MAH_PER_MB} mAh/MB；MB=1000000字节；容量由剩余电荷/电量比例估算，失败回退4880mAh")
+            app.resound.audio.CallYieldLog.lines().forEach { out.appendLine("来电 $it") }
             repeat(3) { offset ->
                 val date = LocalDate.now().minusDays(offset.toLong())
                 val (a, b) = bounds(date)

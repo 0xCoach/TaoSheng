@@ -8,6 +8,8 @@ import android.content.Context
 import androidx.work.*
 import app.resound.AppGraph
 import app.resound.data.CaptureDatabase
+import app.resound.platform.HistoricalZones
+import app.resound.platform.ZoneHistory
 import app.resound.push.*
 import java.io.File
 import java.time.Instant
@@ -32,6 +34,8 @@ internal class RecordingAudioPush(
     private val continueUpload: (PushChannel) -> Unit = { channel ->
         WorkManager.getInstance(context).enqueueUniqueWork("recording-upload-${channel.id}", ExistingWorkPolicy.APPEND_OR_REPLACE, request(channel))
     },
+    private val titles: suspend (Set<Long>) -> Map<Long, String> = { emptyMap() },
+    private val zones: () -> ZoneHistory = { HistoricalZones.history() },
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     // 同一把协程锁覆盖上传、核对凭据、隐私删除日志和保留快照。
@@ -42,6 +46,8 @@ internal class RecordingAudioPush(
         waiting.incrementAndGet()
         try { return gate.withLock { block() } } finally { waiting.decrementAndGet() }
     }
+    /** 用户在等隐私删除时，正在传的大文件也要停下来 */
+    private val forgetting = MutableStateFlow(0)
     private val configured = mutableMapOf<Long, PushChannel>()
     private val revision = MutableStateFlow(0L)
     private val deletionRevision = MutableStateFlow(0L)
@@ -65,6 +71,8 @@ internal class RecordingAudioPush(
         val zone = ZoneId.systemDefault()
         val s = channel.subscription
         val daily = RecordingKeepRules.daily(s)
+        val bundled = RecordingKeepRules.bundled(s)
+        val history = if (bundled) zones() else null
         val config = segmentConfig(zone, channel)
         val meta = state.json
         val last = meta.optString("audioSegmentDate").takeIf(String::isNotEmpty)?.let(LocalDate::parse)
@@ -85,7 +93,11 @@ internal class RecordingAudioPush(
                 rows.filter { state.uploaded(it.id) }.mapTo(days) { it.day }
                 days.removeAll { it > today }
             }
-            queue.update(ids, candidates.filter { state.pending(it, s) }, days)
+            val pending = candidates.filter { state.pending(it, s) }
+            queue.update(ids, pending, days)
+            // 要合成的，以及内容变了、要改写文字的时段
+            if (history != null) queue.mark((pending.map { it.row.segment.startAt } + ids.mapNotNull(state::bundledAt))
+                .mapTo(mutableSetOf()) { RecordingSlot.of(it, history) })
             state.releasePage()
         }
         val after = window?.after
@@ -255,7 +267,11 @@ internal class RecordingAudioPush(
      * 推到远端（网盘、手机文件夹）的文件，涛声一律不自动删：隐私删除只把远端相关文件列进“需要你自己删”的清单。
      * 本地删除失败时撤回这次写入的删除标记和清单，录音照旧受保护、照旧可推。
      */
-    suspend fun withPrivacy(ids: List<Long>, block: suspend () -> app.resound.privacy.ForgetResult): app.resound.privacy.ForgetResult = urgent {
+    suspend fun withPrivacy(ids: List<Long>, block: suspend () -> app.resound.privacy.ForgetResult): app.resound.privacy.ForgetResult {
+        forgetting.update { it + 1 }
+        return try { forget(ids, block) } finally { forgetting.update { it - 1 } }
+    }
+    private suspend fun forget(ids: List<Long>, block: suspend () -> app.resound.privacy.ForgetResult): app.resound.privacy.ForgetResult = urgent {
         val files = directory.listFiles().orEmpty().filter { it.extension == "json" }
         val journalFile = File(directory,"pending-deletes.json")
         val existed = journalFile.exists()
@@ -297,7 +313,8 @@ internal class RecordingAudioPush(
                         set(j,j.records,key,org.json.JSONObject().put("channelId",id)
                             .put("channelName",c?.name ?: state.json.optString("channelName","已删除通道"))
                             .put("path",plan.path).put("destination",destination).put("segment",plan.segment).put("manual",true))
-                        set(state,state.dirtyDays,plan.day,true)
+                        // 拼在一起推的没有“每天一份逐字稿”，它的文字跟着那个文件重写
+                        if (records.optJSONObject(plan.segment.toString())?.has("slot") != true) set(state,state.dirtyDays,plan.day,true)
                     }
                 }
             }
@@ -396,7 +413,8 @@ internal class RecordingAudioPush(
                 val ready = window != null && state.json.optString("audioSegmentCursor") == window.token &&
                     state.json.optString("audioSegmentDate") == today.toString() &&
                     state.json.optString("audioSegmentConfig") == segmentConfig(zone, c) &&
-                    state.queue.count() == 0 && state.queue.days(today).isEmpty() &&
+                    (if (RecordingKeepRules.bundled(c.subscription)) state.queue.slots(now()).isEmpty() else state.queue.count() == 0) &&
+                    state.queue.days(today).isEmpty() &&
                     (!RecordingKeepRules.daily(c.subscription) || !state.hasDirtyBefore(today))
                 if (!changed && ready) continue
                 // 只认 Worker 的成功水位。KEEP 可能命中正收尾的旧 Worker，下次刷新仍能补排。
@@ -416,6 +434,40 @@ internal class RecordingAudioPush(
         RecordingKeepNotice(context).show(AppGraph.originalAudio.heldSummary.value)
         if (changed || previousHeld != original?.heldSummary?.value) revision.update { it + 1 }
     }
+    /** 逐个处理已经结束的时段：合成、上传、改写文字。每轮最多 4 个，剩下的接着排下一轮。 */
+    private suspend fun bundle(channel: PushChannel, values: Map<String, String>, state: RecordingUploadState, at: Long, allowed: () -> Boolean) {
+        val queue = state.queue
+        val history = zones()
+        val today = date(at)
+        val bundler = RecordingBundler(state, { remote(channel, values) }, File(context.noBackupFilesDir, "recording-bundles"), titles, forgetting)
+        for (slot in queue.slots(at)) {
+            if (!allowed()) return
+            val rows = mutableListOf<RecordingSource>()
+            fun accept(page: List<RecordingSource>) = page.filterTo(rows) { RecordingSlot.of(it.row.segment.startAt, history) == slot }
+            if (changes == null) accept(source(emptySet()))
+            else changes.range(slot.start, slot.end - 1) { accept(source(it)) }
+            val journal = journal()
+            val known = state.bundleMembers(slot) + rows.map { it.id }
+            journal.loadTombstones(known.toList())
+            val deleted = known.filterTo(mutableSetOf()) { journal.tombstones.has(it.toString()) }
+            val result = bundler.run(slot, rows.filterNot { it.id in deleted }, deleted, channel.subscription, at, today, { queue.ready(slot, at) }, allowed)
+            if (result.uploaded > 0) channels.recordAudio(channel, result.uploaded)
+            if (result.replaced.isNotEmpty()) {
+                // 已经用去掉这几段的新文件覆盖，不用再请用户自己删
+                val j = journal()
+                result.replaced.forEach(j::loadDeletePath)
+                j.records.keys().asSequence().toList().filter { key -> j.records.getJSONObject(key).let {
+                    it.getLong("channelId") == channel.id && it.optString("destination") == state.json.optString("destination") && it.getString("path") in result.replaced } }
+                    .forEach { j.records.remove(it) }
+                j.save(); deletionRevision.update { it + 1 }
+            }
+            state.loadIds(rows.map { it.id })
+            queue.update(rows.map { it.id }, state.candidates(rows.filterNot { it.id in deleted }, channel.subscription, today).filter { state.pending(it, channel.subscription) }, emptySet())
+            if (!result.interrupted) queue.finish(slot, result.retryAt)
+            state.releasePage()
+        }
+    }
+
     suspend fun run(id: Long): Boolean = withContext(Dispatchers.IO) { gate.withLock {
         val state = state(id)
         try {
@@ -433,7 +485,9 @@ internal class RecordingAudioPush(
             val queue = reconcile(channel, state, today)
             val uploader = RecordingUploader(state, remote(channel, values))
             fun allowed() = channels.channels.value.find { it.id == id } == channel && waiting.get() == 0
-            val ids = queue.next()
+            val bundled = RecordingKeepRules.bundled(s)
+            if (bundled) bundle(channel, values, state, at, ::allowed)
+            val ids = if (bundled) emptySet() else queue.next()
             if (ids.isNotEmpty()) {
                 val rows = visible(pendingSource(ids)).filter { it.id in ids }
                 state.loadIds(ids.toList())
@@ -461,7 +515,7 @@ internal class RecordingAudioPush(
                 values["url"].orEmpty().ifBlank { "https://dav.jianguoyun.com/dav/" }.contains("jianguoyun", true), status.bytesThisMonth)
             if (hint != null && state.json.optString("quotaMonth") != month) state.json.put("quotaMonth", month).put("quotaHint", hint)
             state.save()
-            if ((status.pending > 0 || queue.days(today).isNotEmpty()) && channels.channels.value.any { it == channel }) continueUpload(channel)
+            if ((if (bundled) queue.slots(at).isNotEmpty() else status.pending > 0 || queue.days(today).isNotEmpty()) && channels.channels.value.any { it == channel }) continueUpload(channel)
             false
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
@@ -506,7 +560,7 @@ internal fun attachRecordingArchive(context: Context, database: CaptureDatabase,
     AppGraph.recordingPacker = AndroidRecordingPacker(context, sources::load, scope, metadata = sources::metadata, listDays = sources::days,
         night = sources::nightClips)
     val pushSources = RecordingSources(database, File(context.filesDir, "segments"), includeImports = true)
-    val audio = RecordingAudioPush(context, channels, pushSources::loadIds, changes = RecordingSourceChanges(database))
+    val audio = RecordingAudioPush(context, channels, pushSources::loadIds, changes = RecordingSourceChanges(database), titles = pushSources::titles)
     channels.audioPush = audio
     // 设置变化立即生效；录音、转写带来的数据变动很频繁，合并成最多每分钟一次。
     scope.launch(Dispatchers.IO) { channels.channels.debounce(1000).collect { audio.refresh() } }

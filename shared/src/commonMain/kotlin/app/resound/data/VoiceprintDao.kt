@@ -3,7 +3,11 @@ package app.resound.data
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
-private const val PENDING_RECOGNITION = "sourceId != 'voice-input' AND status = 'Done' AND voiceprintProcessedAt IS NULL AND (separateSpeakers IS NULL OR separateSpeakers = 1 OR (importChannel IS NOT NULL AND (speakerCount IS NULL OR speakerCount != 0)))"
+data class VoiceprintPending(val id: Long, val imported: Boolean)
+data class VoiceprintAudioPath(val id: Long, val path: String, val imported: Boolean)
+
+internal const val RECOGNIZABLE_SEGMENT = "(separateSpeakers IS NULL OR separateSpeakers = 1 OR (importChannel IS NOT NULL AND (speakerCount IS NULL OR speakerCount != 0)))"
+private const val PENDING_RECOGNITION = "sourceId != 'voice-input' AND status = 'Done' AND voiceprintProcessedAt IS NULL AND $RECOGNIZABLE_SEGMENT"
 
 @Entity(tableName = "voiceprint_samples", indices = [Index(value = ["personId", "createdAt"]), Index("sourceLineId"), Index(value = ["source", "createdAt"]), Index(value = ["segmentId", "groupKey"], unique = true)])
 data class VoiceprintSampleEntity(
@@ -130,16 +134,20 @@ abstract class VoiceprintDao {
     abstract suspend fun lines(id: Long): List<TranscriptLineEntity>
     @Query("SELECT EXISTS(SELECT 1 FROM segments WHERE $PENDING_RECOGNITION)")
     abstract suspend fun hasPending(): Boolean
-    @Query("SELECT * FROM segments WHERE $PENDING_RECOGNITION ORDER BY startAt, id")
-    abstract suspend fun pending(): List<SegmentEntity>
+    /** 重配时可能排着全部历史录音，只取编号；处理到哪段再读哪段。 */
+    @Query("SELECT id, sourceId = 'import' AS imported FROM segments WHERE $PENDING_RECOGNITION ORDER BY startAt, id")
+    abstract suspend fun pending(): List<VoiceprintPending>
+    @Query("SELECT * FROM segments WHERE id = :id AND $PENDING_RECOGNITION")
+    abstract suspend fun pendingSegment(id: Long): SegmentEntity?
     @Query("UPDATE transcript_lines SET speakerName = CASE WHEN speakerName IS NULL OR speakerName = '我' THEN :name ELSE speakerName END, speakerScore = :score WHERE voiceInputJson IS NULL AND id IN (:ids)")
     abstract suspend fun result(ids: List<Long>, name: String?, score: Float?)
     @Query("UPDATE segments SET voiceprintProcessedAt = :at WHERE id = :id")
     abstract suspend fun processed(id: Long, at: Long)
     @Query("UPDATE segments NOT INDEXED SET voiceprintProcessedAt = NULL WHERE sourceId != 'voice-input' AND status = 'Done'")
     abstract suspend fun invalidate()
-    @Query("SELECT * FROM segments WHERE localAudio IN (0,1) AND sourceId != 'voice-input' AND status = 'Done'")
-    abstract suspend fun doneSegments(): List<SegmentEntity>
+    /** 按编号分页，历史再长也只占一页内存。 */
+    @Query("SELECT id, path, sourceId = 'import' AS imported FROM segments NOT INDEXED WHERE id > :after AND localAudio IN (0,1) AND sourceId != 'voice-input' AND status = 'Done' ORDER BY id LIMIT :limit")
+    abstract suspend fun doneAudio(after: Long, limit: Int): List<VoiceprintAudioPath>
     /** 只让指定的段重新匹配（录音还在的那些；录音已删的段重跑也只是原样标记完成） */
     @Query("UPDATE segments SET voiceprintProcessedAt = NULL WHERE id IN (:ids)")
     abstract suspend fun invalidateSegments(ids: List<Long>)

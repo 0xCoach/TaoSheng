@@ -60,6 +60,19 @@ class StorefrontCommunityTest {
         assertEquals(emptyList<String>(), bad.rules); assertNull(bad.balanceLine); assertNull(bad.digestMinutesPerCredit)
     }
 
+    @Test fun purchaseTargetComesFromServer() {
+        fun of(json: String) = store(""","purchase":$json""").purchase
+        assertEquals(StorePurchase.MiniProgram, store("").purchase)
+        assertEquals(StorePurchase.MiniProgram, of("""{"target":"miniProgram"}"""))
+        assertEquals(StorePurchase.None, of("""{"target":"none"}"""))
+        assertEquals(StorePurchase.None, of("""{"target":"later"}"""))
+        assertEquals(StorePurchase.Web("https://shop.example/a?b=1", "付款后回来兑换"),
+            of("""{"target":"web","url":"https://shop.example/a?b=1","note":"付款后回来兑换"}"""))
+        assertEquals(StorePurchase.Web("https://shop.example", null), of("""{"target":"web","url":"https://shop.example"}"""))
+        for (bad in listOf("http://shop.example", "weixin://x", "javascript:alert(1)", "https://", "https://a b", ""))
+            assertEquals(bad, StorePurchase.None, of("""{"target":"web","url":"$bad"}"""))
+    }
+
     @Test fun estimateNeedsEnoughUsage() {
         fun parse(s: String) = parseEstimate(Json.parseToJsonElement(s).jsonObject)
         assertNull(parse("""{"minutesPerCredit":null,"line":"约够 {minutes} 分钟"}"""))

@@ -1,5 +1,7 @@
 package app.resound.ui
 
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.runtime.remember
@@ -97,7 +99,8 @@ fun AppShell(tabs: List<Pair<String, @Composable () -> Unit>>, request: Pair<Int
             TabBar(labels, tab, {
                 if (it == tab) { reselect[it] = reselect[it] + 1; haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove) }
                 else tab = it
-            }, haze, Modifier.align(Alignment.BottomCenter))
+            }, haze, Modifier.align(Alignment.BottomCenter),
+                dots = if (app.resound.AppGraph.feedback?.state?.collectAsStateWithLifecycle()?.value?.unread == true) setOf(labels.lastIndex) else emptySet())
         }
         // 听原声的迷你播放条（浮在底栏上方）；切到后台就停，收音同时恢复
         app.resound.ui.transcript.PlayerBar(ShellBottomPadding + 8.dp)
@@ -116,6 +119,8 @@ fun AppShell(tabs: List<Pair<String, @Composable () -> Unit>>, request: Pair<Int
         app.resound.ui.transcript.ExportUi.openJob?.let { id -> app.resound.ui.transcript.ExportJobSheet(id) { app.resound.ui.transcript.ExportUi.openJob = null } }
         // 专题录音的详情、预约、事后补面板
         app.resound.ui.topic.TopicHost()
+        // 有智能体想更新记忆时问一次
+        app.resound.ui.link.AgentLinkHost()
         app.resound.ui.today.UndoBar.Host(ShellBottomPadding)
         app.resound.ui.redo.RedoUi.openJob?.let { id -> app.resound.ui.redo.RedoJobSheet(id) { app.resound.ui.redo.RedoUi.openJob = null } }
         androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) { app.resound.ui.transcript.LinePlayer.stop() }
@@ -123,7 +128,7 @@ fun AppShell(tabs: List<Pair<String, @Composable () -> Unit>>, request: Pair<Int
 }
 
 @Composable
-private fun TabBar(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, haze: HazeState, modifier: Modifier) {
+private fun TabBar(labels: List<String>, selected: Int, onSelect: (Int) -> Unit, haze: HazeState, modifier: Modifier, dots: Set<Int> = emptySet()) {
     val c = Rs.colors
     // 细亮边：上沿亮、下沿淡，像玻璃边缘反光
     val rim = if (c.isDark) Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.05f)))
@@ -158,6 +163,8 @@ private fun TabBar(labels: List<String>, selected: Int, onSelect: (Int) -> Unit,
                 val fg by animateColorAsState(if (on) onFg else c.textSecondary, label = "tabFg")
                 Box(Modifier.clip(CircleShape).background(bg).springClick { onSelect(i) }.padding(horizontal = if (narrow) 9.dp else 13.dp, vertical = 10.dp)) {
                     Text(label, style = RsType.headline, color = fg, maxLines = 1, softWrap = false)
+                    // 有待看的东西（如反馈新回复）时右上角一个小橙点
+                    if (i in dots) Box(Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-4).dp).size(7.dp).clip(CircleShape).background(c.accent))
                 }
             }
         }

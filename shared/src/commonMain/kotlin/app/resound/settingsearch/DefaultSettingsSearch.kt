@@ -136,7 +136,7 @@ internal object SettingsIndex {
             item("运行记录", "runs", "任务记录 处理记录 整理失败")
             item("守护记录", "watchdog", "被系统杀 重启记录 中断记录 自动恢复")
             item("麦克风占用", "mic-busy", "谁占麦 其他应用 没声音 占用记录")
-            item("导出问题记录", "export-logs", "诊断记录 日志 闪退 反馈 诊断文件")
+            item("导出问题记录", "export-logs", "诊断记录 日志 闪退 诊断文件 发给开发")
             item("日间 / 夜间", "appearance", "主题 深色模式 浅色模式 跟随系统 外观")
         }
         page("Update", "版本更新", "升级 新版本 下载更新") {
@@ -144,11 +144,16 @@ internal object SettingsIndex {
             item("自动检查更新", "auto-update", "自动升级 更新开关 后台检查")
             item("更新日志", "changelog", "更新记录 版本历史 更新了什么 新功能")
             item("跳过这个版本", "skip-version", "暂不更新 忽略版本 不升级")
+            item("接收预览版", "preview", "测试版 抢先体验 preview 内测")
+        }
+        page("Feedback", "问题反馈", "反馈 客服 意见 报错 bug 帮助") {
+            item("写反馈", "feedback-new", "留言 截图 附问题记录 联系开发者")
+            item("我的反馈", "feedback-list", "反馈记录 回复 客服回复 处理进度")
         }
         page("About", "关于涛声", "关于 版本信息 帮助") {
             item("隐私说明", "privacy", "数据安全 密钥安全 上传哪些")
             item("项目主页", "homepage", "开源 源码公开 GitHub FSL MIT 许可")
-            item("接收预览版", "preview", "测试版 抢先体验 preview 内测")
+            item("官网", "website", "taosheng.app 网站 下载页")
         }
     }
 

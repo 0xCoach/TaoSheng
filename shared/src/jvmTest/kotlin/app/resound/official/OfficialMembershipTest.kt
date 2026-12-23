@@ -15,6 +15,13 @@ class OfficialMembershipTest {
         assertEquals(200_000, w.totalMillicredits)
     }
 
+    @Test fun trialExpiryIsReadAndKeptWhenAbsent() {
+        val w = parseWallet(json("""{"trialMillicredits":0,"paidMillicredits":0,"revision":3,"trialExpiresAt":900}"""))
+        assertEquals(900, w.trialExpiresAt)
+        val next = parseWallet(json("""{"trialMillicredits":0,"paidMillicredits":0,"revision":4}"""), w)
+        assertEquals(900, next.trialExpiresAt)
+    }
+
     @Test fun parsesMembershipQueueAndReminders() {
         val w = parseWallet(json("""{"trialMillicredits":0,"paidMillicredits":500000,"revision":9,
             "subscriptionMillicredits":1200000,"subscriptionActive":true,"subscriptionTier":"plus",

@@ -5,7 +5,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -23,20 +22,59 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import app.resound.AppGraph
 import app.resound.capture.CaptureController
+import app.resound.capture.CaptureState
 import app.resound.home.HomeRules
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
+import app.resound.ui.verify.ActionButton
+import app.resound.ui.verify.ActionKind
 import app.resound.ui.verify.RsSheet
+import app.resound.ui.verify.formatUpcoming
 import app.resound.ui.verify.springClick
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
 
-/** 暂停可选的时长（分钟），与通知栏、快捷开关一致 */
-internal val PAUSE_CHOICES = listOf(15, 30, 60, 120)
+/** 面板上直接点的暂停时长（分钟）；其他长短用“自定义”选到几点（卡 343）。以前记住的 15 分钟在通知栏、快捷开关仍有效 */
+internal val PAUSE_CHOICES = listOf(30, 60, 120)
 
 /** 记住这次选的暂停时长，下次一点就用它 */
 internal fun rememberPauseMinutes(minutes: Int) {
     if (AppGraph.isQuickPrefsReady) AppGraph.quickPrefs.setLastPauseMinutes(minutes)
+}
+
+/** 自定义：到哪天几点恢复。[at] 由调用方保存；今天选了过去的时刻会顺延到明天 */
+@Composable
+internal fun PauseEndPicker(at: LocalDateTime, onChange: (LocalDateTime) -> Unit) {
+    val c = Rs.colors
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) { while (true) { delay(5_000); now = System.currentTimeMillis() } }
+    val today = LocalDate.now()
+    app.resound.ui.transcript.RangeEnd("到", at.toLocalDate(), at.toLocalTime(), today, today.plusDays(PauseEnd.DAYS - 1)) { d, t ->
+        onChange(if (t != at.toLocalTime()) PauseEnd.pickTime(d, t, LocalDateTime.now()) else d.atTime(t))
+        now = System.currentTimeMillis()
+    }
+    val summary = PauseEnd.summary(PauseEnd.millis(at, ZoneId.systemDefault()), now)
+    Text(summary ?: "恢复时间要晚于现在", style = RsType.caption, color = if (summary != null) c.textSecondary else c.warning)
+}
+
+/** 不限时：就是停止。单独一行，不和时长混在一起；不会自己恢复，所以给一次撤销 */
+@Composable
+internal fun StopListeningRow(capture: CaptureController, onStopped: () -> Unit) {
+    // 红色按钮：不会自动恢复，要让人看得到，也和上面的“暂停”分得开
+    ActionButton("停止聆听，直到我手动开启", ActionKind.Danger) { stopListening(capture); onStopped() }
+}
+
+internal fun stopListening(capture: CaptureController) {
+    val before = capture.status.value
+    capture.stop()
+    HomeSnacks.current = HomeSnack("已停止聆听", "撤销") {
+        // 停止前是手动暂停的，撤销回到原来的暂停；其余重新开始聆听（停录时段由录音服务自己判断）
+        val until = before.pausedUntil?.takeIf { before.state == CaptureState.Paused && before.quietName == null && it > System.currentTimeMillis() }
+        if (until != null) capture.pauseUntil(until) else capture.start()
+    }
 }
 
 /**
@@ -47,6 +85,7 @@ internal fun rememberPauseMinutes(minutes: Int) {
 internal fun BoxScope.PauseBar(note: Pair<Int, Long>?, bottomPadding: Dp, capture: CaptureController, onDismiss: () -> Unit) {
     val c = Rs.colors
     var minutes by remember(note) { mutableIntStateOf(note?.first ?: 30) }
+    var until by remember(note) { mutableStateOf<Long?>(null) }
     var choosing by remember { mutableStateOf(false) }
     LaunchedEffect(note, choosing) { if (note != null && !choosing) { delay(5_000); onDismiss() } }
     AnimatedVisibility(note != null, Modifier.align(Alignment.BottomCenter).padding(start = 16.dp, end = 16.dp, bottom = bottomPadding + 16.dp),
@@ -58,7 +97,7 @@ internal fun BoxScope.PauseBar(note: Pair<Int, Long>?, bottomPadding: Dp, captur
             .then(if (c.isDark) Modifier.border(0.5.dp, c.hairline, shape) else Modifier)
             .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Text("已暂停 ${HomeRules.pauseLabel(minutes)}", style = RsType.subhead.copy(fontWeight = FontWeight.Medium),
+            Text(until?.let { "已暂停 · ${formatUpcoming(it)} 恢复" } ?: "已暂停 ${HomeRules.pauseLabel(minutes)}", style = RsType.subhead.copy(fontWeight = FontWeight.Medium),
                 color = Color.White.copy(alpha = 0.92f), modifier = Modifier.weight(1f))
             val action = if (c.isDark) c.accent else Color(0xFFFFA86B)
             Text("改时长", style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = action,
@@ -67,26 +106,28 @@ internal fun BoxScope.PauseBar(note: Pair<Int, Long>?, bottomPadding: Dp, captur
                 modifier = Modifier.clip(CircleShape).springClick { capture.resume(); onDismiss() }.padding(horizontal = 10.dp, vertical = 10.dp))
         }
     }
-    if (choosing) PauseLengthSheet(minutes, onPick = { m ->
-        capture.pause(m); rememberPauseMinutes(m); minutes = m; choosing = false
-    }) { choosing = false }
+    if (choosing) PauseLengthSheet(capture, minutes.takeIf { until == null }, onPick = { m ->
+        capture.pause(m); rememberPauseMinutes(m); minutes = m; until = null; choosing = false
+    }, onUntil = { at -> capture.pauseUntil(at); until = at; choosing = false },
+        onStopped = { choosing = false; onDismiss() }) { choosing = false }
 }
 
-/** 选暂停时长：点一下就按新时长重新计时，并记住它 */
+/** 选暂停时长：点一下就按新时长重新计时，并记住它；自定义要选好再确认，不记成默认 */
 @Composable
-internal fun PauseLengthSheet(current: Int, onPick: (Int) -> Unit, onDismiss: () -> Unit) {
-    val c = Rs.colors
+internal fun PauseLengthSheet(capture: CaptureController, current: Int?, onPick: (Int) -> Unit, onUntil: (Long) -> Unit,
+                              onStopped: () -> Unit, onDismiss: () -> Unit) {
+    var custom by remember { mutableStateOf<LocalDateTime?>(null) }
     RsSheet("暂停多久", "从现在算起，到点自动恢复", onDismiss = onDismiss) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            PAUSE_CHOICES.forEach { m ->
-                val on = m == current
-                val bg by animateColorAsState(if (on) c.selected else c.fill, label = "pauseChoice")
-                Box(Modifier.weight(1f).springClick { onPick(m) }.clip(CircleShape).background(bg).padding(vertical = 11.dp), contentAlignment = Alignment.Center) {
-                    Text(HomeRules.pauseLabel(m), style = RsType.subhead.copy(fontWeight = FontWeight.Medium),
-                        color = if (on) c.onSelected else c.textSecondary, maxLines = 1)
-                }
-            }
+            PAUSE_CHOICES.forEach { m -> Choice(HomeRules.pauseLabel(m), custom == null && m == current, Modifier.weight(1f)) { onPick(m) } }
+            Choice("自定义", custom != null, Modifier.weight(1f)) { if (custom == null) custom = PauseEnd.initial(LocalDateTime.now()) }
         }
+        custom?.let { at ->
+            PauseEndPicker(at) { custom = it }
+            val until = PauseEnd.millis(at, ZoneId.systemDefault())
+            ActionButton("暂停到这个时间", ActionKind.Primary) { if (until > System.currentTimeMillis()) onUntil(until) }
+        }
+        StopListeningRow(capture, onStopped)
     }
 }
 

@@ -4,6 +4,8 @@ import android.content.Context
 import android.provider.Settings
 import app.resound.diagnostics.ServiceDiagnostics
 import app.resound.AppGraph
+import app.resound.link.installAgentLink
+import app.resound.feedback.installFeedback
 import app.resound.BuildConfig
 import app.resound.ResoundApp
 import app.resound.diagnostics.LlmDiagnostics
@@ -29,6 +31,11 @@ private val sources = listOf(
     "https://www.taosheng.app/official-service.json",
     "https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/official-service.json",
 )
+
+private class AndroidOfficialSnapshots(private val prefs: android.content.SharedPreferences) : OfficialSnapshots {
+    override fun load(key: String): String? = prefs.getString(key, null)
+    override fun save(key: String, value: String?) = prefs.edit().putString(key, value).apply()
+}
 
 internal fun ResoundApp.installOfficialModule() {
     val prefs = getSharedPreferences("official-config", Context.MODE_PRIVATE)
@@ -80,9 +87,11 @@ internal fun ResoundApp.installOfficialModule() {
         identity, System::currentTimeMillis, { settings.consentedProcessorsRevision.value },
         audioTransport = OfficialAudioHttpTransport { androidNetwork(audioHttp) },
         language = { java.util.Locale.getDefault().toLanguageTag() },
-        onFailure = { operation, error, ref -> diagnostics.problem(SupportFeature.official(operation), error, ref) })
+        onFailure = { operation, error, ref -> diagnostics.problem(SupportFeature.official(operation), error, ref) },
+        bindingStore = settings)
     val service = OfficialClient(discovery, requests, Dispatchers.IO, BuildConfig.VERSION_CODE,
-        runNames = AndroidRunNames(getSharedPreferences("official-run-names", Context.MODE_PRIVATE))) {
+        runNames = AndroidRunNames(getSharedPreferences("official-run-names", Context.MODE_PRIVATE)),
+        snapshots = AndroidOfficialSnapshots(getSharedPreferences("official-snapshots", Context.MODE_PRIVATE))) {
         val end = System.currentTimeMillis()
         database.transcribe().recordedSpeechMillis(end - 7 * 86_400_000L, end)
     }
@@ -94,6 +103,8 @@ internal fun ResoundApp.installOfficialModule() {
     officialStrategies.start(this)
     AppGraph.officialSettings = settings
     AppGraph.official = service
+    installAgentLink { requests.linkTicket(discovery.resolve().api) }
+    installFeedback { path, payload -> requests.feedback(discovery.resolve().api, path, payload) }
     scope.launch {
         service.wallet.mapNotNull { it?.supportId }.distinctUntilChanged().collect(settings::rememberSupportId)
     }

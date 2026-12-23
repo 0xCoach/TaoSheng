@@ -70,3 +70,9 @@ internal fun capturePausePlan(now: Long, manualUntil: Long, quiet: QuietWindow?)
     if (until <= now) return null
     return CapturePausePlan(until, quiet?.rule?.name?.takeIf { quietUntil > manualUntil })
 }
+
+/** 手动暂停的结束时刻：指定了 [until]（卡 343）就用它，否则按分钟数；最长 7 天。 */
+internal fun manualPauseEnd(now: Long, minutes: Int, until: Long): Long {
+    val max = now + 10080 * 60_000L
+    return if (until > 0) until.coerceIn(now, max) else now + minutes.coerceIn(1, 10080) * 60_000L
+}

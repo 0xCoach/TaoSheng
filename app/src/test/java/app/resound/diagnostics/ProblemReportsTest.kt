@@ -89,7 +89,11 @@ class ProblemReportsTest {
             val key = "sk-" + "secret".repeat(10)
             val hex = "abcdef12".repeat(4)
             val recovery = "01234-56789-ABCDE-FGHJK"
-            val stats = RoomCaptureStatsRepository(context, database.capture(), app.resound.platform.SystemZone) { "步骤=12 $key $hex 恢复码=$recovery" }
+            val secrets = listOf("原话=假装说的话", "转写文字=假转写", "待办内容=假待办", "记忆内容=假记忆",
+                "录音文件=/fake/私密录音.ogg", "api_key=short-key", "Bearer short-token", "token=short-value", "id=fixture-device")
+            context.getSharedPreferences("official-device", 0).edit().putString("id", "fixture-device").commit()
+            context.getSharedPreferences("diary-sync", 0).edit().putLong("lastFailureAt", 100).putString("lastFailure", "日记私密原文").commit()
+            val stats = RoomCaptureStatsRepository(context, database.capture(), app.resound.platform.SystemZone) { "步骤=12 $key $hex 恢复码=$recovery\n" + secrets.joinToString("\n") }
             val reports = LocalProblemReports(context, crashes, stats, updater, database.memory(), supportId = { "TS-7K3M-9QXA" })
             context.getSharedPreferences("onboarding", 0).edit()
                 .putLong("count_wizard_shown", 2)
@@ -123,6 +127,8 @@ class ProblemReportsTest {
                 }
                 exceptionText.forEach { assertFalse(it, output.contains(it)) }
             }
+            secrets.forEach { assertFalse(it, it.substringAfter('=').substringAfter("Bearer ") in text) }
+            assertFalse("日记私密原文" in text)
             assertTrue(text.contains("预览通道=true")); assertTrue(text.contains("步骤=12"))
             assertTrue(text.contains("step=84")); assertFalse(text.contains("step=0\n"))
             assertTrue("恢复码=[恢复码已隐藏]" in text)
@@ -140,6 +146,18 @@ class ProblemReportsTest {
             assertNull(reports.lastCrashAt.value)
             assertNull(LocalProblemReports(context, crashes, stats, updater).lastCrashAt.value)
         } finally { database.close() }
+    }
+
+    @Test fun reportLimitKeepsHeaderAndLatestMultibyteRowsAcrossSections() {
+        val text = buildString {
+            appendLine("版本名=测试\n手机型号=测试机\n安卓版本=15\n通道\n时间\n支持")
+            appendLine("时间=1800000000000 最新")
+            repeat(3000) { appendLine("时间=${1700000000000L + it} 模拟多字节记录") }
+        }
+        val limited = limitProblemReport(text)
+        assertTrue(limited.toByteArray().size <= 65536)
+        assertTrue("手机型号=测试机" in limited && "最新" in limited && "1700000002999" in limited)
+        assertFalse("1700000000000" in limited)
     }
 
     @Test fun localStorageSortsBySizeAndOnlyShowsDirectoryNamesAndDatabaseFiles() {

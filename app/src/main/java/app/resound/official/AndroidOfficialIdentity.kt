@@ -110,7 +110,7 @@ internal class AndroidOfficialIdentity(
         val alias = prefs.getString("alias", null) ?: LEGACY_ALIAS
         var obsolete: Key? = null
         if (id != null || pending != null) {
-            val key = load(alias, startNew)
+            val key = if (id != null && id == registrar.replacedDeviceId) null else load(alias, startNew)
             if (key == null || key.fingerprint != fingerprint) {
                 report(IdentityStatus.Missing)
                 // 只有待确认记录时，这个身份从没用过，不会有余额，缺钥可以直接重新注册。

@@ -50,14 +50,14 @@ class CallRecording199AndroidTest {
     }
     @Before fun setup() {
         listOf("folder-imports","imports").forEach { context.getSharedPreferences(it,0).edit().clear().commit() }
-        File(context.cacheDir,"import").deleteRecursively()
+        AndroidAudioImporter.directory(context).deleteRecursively()
         db=Room.inMemoryDatabaseBuilder(context,CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).addCallback(ImportRecordSchema.callback).build()
         scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
         docs=Documents()
         importer=AndroidAudioImporter(context,scope,inspect={ AudioMetadata(60_000,null) },enqueue={},fingerprints=db.folderImports())
         folders=AndroidFolderImports(context,db,scope,importer,docs,{now},{_,_,_->},{})
     }
-    @After fun close()=runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin();db.close();File(context.cacheDir,"import").deleteRecursively();Unit }
+    @After fun close()=runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin();db.close();AndroidAudioImporter.directory(context).deleteRecursively();Unit }
     @Test fun sameInstantForFilesCallsAndFolderPreview() = runBlocking {
         val cases = mapOf(
             "20261217_150010.123+0800_in_13800138000.oga" to "2026-12-17T07:00:10.123Z",

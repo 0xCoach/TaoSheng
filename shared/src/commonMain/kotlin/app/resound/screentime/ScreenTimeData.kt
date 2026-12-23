@@ -4,8 +4,10 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-/** 系统使用情况事件的原始行；type 存 Android UsageEvents.Event 原始整数，其余类型在拉取时丢弃。 */
-@Entity(tableName = "screen_events", indices = [Index(value = ["pkg"]), Index(value = ["at", "pkg", "type", "cls"], unique = true)])
+/** 系统使用情况事件的原始行；type 存 Android UsageEvents.Event 原始整数，其余类型在拉取时丢弃。
+ *  同一（at,pkg,type,cls）只留一行，由 [ScreenTimeDao.insertEvents] 写入前去重，不靠唯一索引：
+ *  把包名和类名再存一遍，索引会比数据本身还大。 */
+@Entity(tableName = "screen_events", indices = [Index("at")])
 data class ScreenEventRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val at: Long, val pkg: String,
     /** 界面组件类名；亮熄屏、开关机等系统事件没有类名，存空串。 */
     val cls: String, val type: Int)

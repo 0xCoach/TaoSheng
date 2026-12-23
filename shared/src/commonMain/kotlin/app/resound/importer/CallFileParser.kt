@@ -99,6 +99,8 @@ internal object CallFileParser {
         rest = rest.replace(incoming, "").replace(outgoing, "")
             .replace(Regex("通话录音|电话录音|录音|call recording|call_rec|callrecord|record|call|voice|rec|未知号码|unknown|私人号码", RegexOption.IGNORE_CASE), "")
             .replace(Regex("[_\\-.,，@＠()（）\\[\\]【】\\s:]+"), "").trim()
+            // 有的手机只写“通话”两个字打头，不是对方名字的一部分。
+            .removePrefix("通话")
         val name = rest.takeIf { it.isNotEmpty() && !it.all(Char::isDigit) }
         // 旧接口保留有参照时的日期识别。实际导入不能让孤立日期补成零点。
         if (!importing && reference != null && times.isEmpty()) full += dateOnly

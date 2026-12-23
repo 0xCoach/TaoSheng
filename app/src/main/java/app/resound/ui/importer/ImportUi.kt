@@ -75,39 +75,104 @@ fun ImportHost() {
     if (pending.isNotEmpty()) ImportSheet(importer, pending)
 }
 
-/** 原话与转写页里的“导入录音”按钮：打开系统文件选择器，可多选 */
+/** 选录音文件（可多选），选完进确认面板。返回打开选择器的函数 */
 @Composable
-fun ImportButton() {
-    if (!AppGraph.isImporterReady) return
+fun rememberAudioPicker(onPicked: () -> Unit = {}): () -> Unit {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        onPicked()
         scope.launch {
             val failed = AppGraph.importer.receive(uris).mapNotNull { it.exceptionOrNull()?.message }
             if (failed.isNotEmpty()) Toast.makeText(context, failed.first(), Toast.LENGTH_SHORT).show()
         }
     }
-    Pill("导入录音", filled = false) { pick.launch(arrayOf("audio/*")) }
+    return { pick.launch(arrayOf("audio/*")) }
 }
 
-/** 正在导入时的小横条：文件名、进度、排队数 */
+/** 原话与转写页里的“导入录音”按钮：打开系统文件选择器，可多选 */
+@Composable
+fun ImportButton() {
+    if (!AppGraph.isImporterReady) return
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("harmony-import", 0) }
+    val pick = rememberAudioPicker { prefs.edit().putBoolean("picked", true).apply() }
+    val container = inHarmonyContainer()
+    var guide by remember { mutableStateOf(false) }
+    // 卡 342：卓易通里要先找对入口；选成功过一次就不再打断
+    Pill("导入录音", filled = false) { if (container && !prefs.getBoolean("picked", false)) guide = true else pick() }
+    if (guide) HarmonyPickSheet(onDismiss = { guide = false }) { guide = false; pick() }
+}
+
+/** 卡 342：涛声是不是装在鸿蒙的卓易通里 */
+@Composable
+fun inHarmonyContainer(): Boolean = (LocalContext.current.applicationContext as? app.resound.ResoundApp)?.pipelineDiagnostics?.system ==
+    app.resound.scheduling.BackgroundSystem.Type.Container
+
+/** 卓易通有自己的一套存储，手机里的录音在“我的设备（鸿蒙）”下面 */
+const val HARMONY_ENTRY = "点左上角的菜单，进入“我的设备（鸿蒙）”，也可能叫 MyHarmonyDevice。"
+
+/** 卡 344：有的手机菜单里没有上面那一项，只能先复制到卓易通读得到的地方 */
+const val HARMONY_COPY = "菜单里没有这一项时，先用手机自带的文件管理，把录音复制到“兼容应用数据”里的文件夹，再回来，从菜单里以手机型号命名的那一项进去选。"
+
+@Composable
+fun HarmonyPickSheet(onDismiss: () -> Unit, onPick: () -> Unit) {
+    val c = Rs.colors
+    RsSheet("从鸿蒙手机里选录音", "你在卓易通里用涛声，打开后先看到的可能是卓易通自己的存储，里面没有手机的录音。", onDismiss = onDismiss) {
+        listOf(HARMONY_ENTRY, "找到放录音的文件夹。通话录音一般在 Sounds 里的 CallRecord。", "选中录音，可以一次选多个。").forEachIndexed { i, step ->
+            Row {
+                Text("${i + 1}", style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.accent, modifier = Modifier.width(24.dp))
+                Text(step, style = RsType.body, color = c.text, modifier = Modifier.weight(1f))
+            }
+        }
+        Text(HARMONY_COPY, style = RsType.subhead, color = c.textSecondary)
+        ActionButton("去选录音", ActionKind.Primary) { onPick() }
+    }
+}
+
+/** 首页要不要放导入横条：正在导入、导入出错，或导入的录音还没转写完 */
+@Composable
+fun importBannerShown(): Boolean {
+    if (!AppGraph.isImporterReady) return false
+    val p by AppGraph.importer.progress.collectAsStateWithLifecycle()
+    val left by AppGraph.importer.transcribing.collectAsStateWithLifecycle()
+    return p.running || p.queued > 0 || p.error != null || left > 0
+}
+
+/** 导入横条：文件名、进度、排队数；导入完还在转写时显示剩余段数。卡 345：可以全部停止 */
 @Composable
 fun ImportBanner(modifier: Modifier = Modifier) {
     if (!AppGraph.isImporterReady) return
     val c = Rs.colors
-    val p by AppGraph.importer.progress.collectAsStateWithLifecycle()
-    AnimatedVisibility(p.running || p.error != null, modifier, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+    val importer = AppGraph.importer
+    val p by importer.progress.collectAsStateWithLifecycle()
+    val left by importer.transcribing.collectAsStateWithLifecycle()
+    val importing = p.running || p.queued > 0
+    var asking by remember { mutableStateOf(false) }
+    AnimatedVisibility(importing || p.error != null || left > 0, modifier, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
         RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (p.error != null) "导入没成功" else "正在导入 ${p.percent}%", style = RsType.body.copy(fontWeight = FontWeight.SemiBold),
-                    color = if (p.error != null) c.critical else c.text)
-                Spacer(Modifier.width(8.dp))
-                Text(listOfNotNull(p.fileName, if (p.queued > 0) "还有 ${p.queued} 个" else null).joinToString(" · "),
-                    style = RsType.caption, color = c.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(when {
+                        p.error != null -> "导入没成功"
+                        p.running -> "正在导入 ${p.percent}%"
+                        importing -> "正在准备导入"
+                        else -> "正在转写导入的录音"
+                    }, style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = if (p.error != null) c.critical else c.text)
+                    val detail = listOfNotNull(p.fileName.takeIf { p.running || p.error != null }, if (p.queued > 0) "还有 ${p.queued} 个文件" else null,
+                        if (left > 0) "$left 段等着转写" else null).joinToString(" · ")
+                    if (detail.isNotEmpty()) Text(detail, style = RsType.caption, color = c.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 2.dp))
+                }
+                if (importing || left > 0) {
+                    Spacer(Modifier.width(12.dp))
+                    Text("全部停止", style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.critical,
+                        modifier = Modifier.clip(CircleShape).background(c.fill).springClick { asking = true }.padding(horizontal = 14.dp, vertical = 8.dp))
+                }
             }
             if (p.error != null) Text(p.error!!, style = RsType.caption, color = c.critical, modifier = Modifier.padding(top = 4.dp))
-            else {
+            else if (p.running) {
                 Spacer(Modifier.height(10.dp))
                 Box(Modifier.fillMaxWidth().height(5.dp).clip(CircleShape).background(c.fill)) {
                     Box(Modifier.fillMaxWidth(p.percent / 100f).height(5.dp).clip(CircleShape).background(c.accent))
@@ -116,6 +181,21 @@ fun ImportBanner(modifier: Modifier = Modifier) {
             }
         }
     }
+    if (asking) RsSheet("停止导入和转写？", null, onDismiss = { asking = false }) {
+        Text("没导入的文件不再导入，没转写的录音停下来，重新打开涛声也不会继续。已经转好的内容会保留，手机里的原文件不动。",
+            style = RsType.body, color = c.text)
+        Text("停下的录音保留 3 天，期间可以在“原话与转写”里逐段重试。平时录的声音照常转写。", style = RsType.subhead, color = c.textSecondary)
+        ActionButton("全部停止", ActionKind.Danger) { importer.stopAll(); asking = false }
+        ActionButton("继续导入", ActionKind.Secondary) { asking = false }
+    }
+}
+
+/** 卡 345：一次选了很多录音时，开始前提醒一句。[count] 个文件、共 [millis] 毫秒；不多则返回 null */
+internal fun largeImportHint(count: Int, millis: Long): String? {
+    val hours = millis / 3_600_000.0
+    if (count < 20 && hours < 3) return null
+    val length = if (hours >= 1) "约 ${Math.round(hours)} 小时" else "约 ${maxOf(1, millis / 60_000)} 分钟"
+    return "一共 $count 个录音，$length。用手机本机转写会比较久，也费电，建议充电时进行；开始后可以在首页全部停止。"
 }
 
 /** 确认面板：每个文件一行，确认开始时间；一次全部开始 */
@@ -180,6 +260,7 @@ private fun ImportSheet(importer: AudioImporter, pending: List<PendingImport>) {
                 }
             }
         }
+        largeImportHint(pending.size, pending.sumOf { it.info.durationMillis })?.let { Text(it, style = RsType.subhead, color = c.warning) }
         Spacer(Modifier.height(4.dp))
         ActionButton(if (pending.size == 1) "开始导入" else "全部开始导入", ActionKind.Primary, enabled = kinds == null || kind != null) {
             val chosen = pending.map { starts.getValue(it.id) }

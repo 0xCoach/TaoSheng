@@ -40,17 +40,20 @@ class Pause343Shots {
     private fun sheet(mode: ThemeMode = ThemeMode.Light) = compose.setContent { ResoundTheme(mode) {
         Box(Modifier.fillMaxSize().background(Rs.colors.background)) { ListenSheet(capture) {} } } }
 
+    /** 隐私功能就绪时，下面“删掉哪段时间”也有同名选项；暂停的那一排在前 */
+    private fun choice(text: String) = compose.onAllNodesWithText(text)[0]
+
     @Test fun fixedChoices() {
         sheet()
         compose.onNodeWithText("15 分钟").assertDoesNotExist()
         shoot("1-面板")
-        compose.onNodeWithText("1 小时").performClick()
+        choice("1 小时").performClick()
         compose.onNodeWithText("暂停").performClick()
         compose.runOnIdle { assertEquals(listOf("pause60"), calls) }
     }
     @Test fun customPausesToExactTime() {
         sheet()
-        compose.onNodeWithText("自定义").performClick(); compose.waitForIdle()
+        choice("自定义").performClick(); compose.waitForIdle()
         compose.onNodeWithText("后自动恢复", substring = true).assertExists()
         shoot("2-自定义")
         compose.onNodeWithText("暂停").performClick()
@@ -60,7 +63,7 @@ class Pause343Shots {
             assertTrue(until > System.currentTimeMillis())
         }
     }
-    @Test fun customDark() { sheet(ThemeMode.Dark); compose.onNodeWithText("自定义").performClick(); shoot("3-深色") }
+    @Test fun customDark() { sheet(ThemeMode.Dark); choice("自定义").performClick(); shoot("3-深色") }
 
     @Test fun stopCanBeUndone() {
         sheet()

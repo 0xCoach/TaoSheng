@@ -216,7 +216,7 @@ internal fun TimeRing(minutes: Int, fraction: Float, size: Dp = 62.dp) {
 
 /** 同步进度：按年分段，一行一个月，一格一个自然周，传完一格亮一格 */
 @Composable
-internal fun WeekGrid(sync: LinkSync, name: String) {
+internal fun WeekGrid(sync: LinkSync, name: String, range: String, onRange: () -> Unit) {
     val c = Rs.colors
     val done = sync.weeks.count { it.stage == WeekStage.Done }
     Column(Modifier.fillMaxWidth()) {
@@ -227,8 +227,13 @@ internal fun WeekGrid(sync: LinkSync, name: String) {
             }
             if (sync.weeks.isNotEmpty()) Text("$done / ${sync.weeks.size} 周", style = RsType.caption, color = c.textTertiary)
         }
+        // 看着进度时最容易想到“怎么只有这些”，在这里就能改范围
+        Row(Modifier.springClick(onRange).heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(range, style = RsType.caption, color = c.textSecondary)
+            Text("更改 ›", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.accent, modifier = Modifier.padding(start = 8.dp))
+        }
         if (sync.weeks.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(4.dp))
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.clearAndSetSemantics {}) {
                 shownWeeks(sync.weeks).groupBy { it.year }.forEach { (year, weeks) ->
                     Text("${year}年", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textTertiary)

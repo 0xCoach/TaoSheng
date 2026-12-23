@@ -286,13 +286,10 @@ private fun ChannelCard(state: AgentLinkState, now: Long, busy: Boolean, actions
                 val left = AgentLinkText.minutesLeft(opening.until, now)
                 TimeRing(left, (opening.until - now) / (30 * 60_000f))
                 Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
-                    Text(if (opening.reconnecting) "正在重新连接" else "正在开放", style = RsType.headline, color = c.text)
                     val who = opening.linkId?.let { id -> state.links.firstOrNull { it.id == id }?.name }
-                    Text(when {
-                        opening.reconnecting -> "网络断开了，恢复后会接着传"
-                        who != null -> "只有 $who 能读取，不用时自动关闭"
-                        else -> "不用时自动关闭"
-                    }, style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
+                    Text(when { opening.reconnecting -> "正在重新连接"; who != null -> "只对 $who 开放"; else -> "正在开放" },
+                        style = RsType.headline, color = c.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Text(AgentLinkText.opened(opening), style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
                 }
                 Text("结束", style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.text,
                     modifier = Modifier.springClick(actions.close).clip(CircleShape).background(c.fill).padding(horizontal = 16.dp, vertical = 9.dp))
@@ -322,7 +319,7 @@ private fun LinksCard(state: AgentLinkState, now: Long, busy: Boolean, member: B
                     Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary)
                 }
                 AnimatedVisibility(link.sync != null && link.syncedUntil == null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-                    link.sync?.let { Box(Modifier.padding(bottom = 14.dp)) { WeekGrid(it, link.name) } }
+                    link.sync?.let { Box(Modifier.padding(bottom = 14.dp)) { WeekGrid(it, link.name, AgentLinkText.range(state.range), actions.range) } }
                 }
             }
         }
@@ -371,8 +368,8 @@ private fun ShareCard(state: AgentLinkState, size: LinkSize?, actions: AgentLink
         }
         Line(start = 0.dp)
         Row(Modifier.fillMaxWidth().springClick(actions.range).heightIn(min = 48.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("时间范围", style = RsType.body, color = c.text, maxLines = 1, softWrap = false)
-            Text(AgentLinkText.range(state.range) + " ›", style = RsType.subhead, color = c.textSecondary, textAlign = TextAlign.End, modifier = Modifier.weight(1f).padding(start = 10.dp))
+            Text("同步时间范围", style = RsType.body, color = c.text, maxLines = 1, softWrap = false)
+            Text(AgentLinkText.range(state.range) + " ›", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent, textAlign = TextAlign.End, modifier = Modifier.weight(1f).padding(start = 10.dp))
         }
         LinkShare.entries.forEach { share ->
             val s = state.shares[share] ?: LinkShareState()
@@ -392,7 +389,7 @@ private val PRESETS = listOf(LinkSpan.Month, LinkSpan.Quarter, LinkSpan.HalfYear
 
 @Composable
 private fun RangeSheet(range: LinkRange, sizes: Map<LinkRange, LinkSize>, transcript: Boolean, linked: Boolean, onPick: (LinkRange) -> Unit, onDismiss: () -> Unit) =
-    RsSheet("时间范围", "从什么时候的记录开始给，之后每天的都会更新。", onDismiss) { RangeOptions(range, sizes, transcript, linked, onPick) }
+    RsSheet("同步时间范围", "从什么时候的记录开始给，之后每天的都会更新。", onDismiss) { RangeOptions(range, sizes, transcript, linked, onPick) }
 
 @Composable
 internal fun RangeOptions(range: LinkRange, sizes: Map<LinkRange, LinkSize>, transcript: Boolean, linked: Boolean, onPick: (LinkRange) -> Unit) {

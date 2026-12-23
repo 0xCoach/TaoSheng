@@ -37,6 +37,13 @@ class AgentLinkTextTest {
         assertEquals(LinkAccess.Expired, access(wallet.copy(trialExpiresAt = now + 1), AgentLinkState(access = LinkAccess.Expired)))
     }
 
+    @Test fun countdownExplainsWhyItGoesBackUp() {
+        val o = LinkOpening(now + 30 * 60_000, now + 120 * 60_000, "a")
+        assertEquals("每次读取会续到 30 分钟，不用时自动关闭", AgentLinkText.opened(o))
+        assertEquals("已到单次最长 2 小时，到点自动关闭", AgentLinkText.opened(o.copy(until = o.latest)))
+        assertEquals("网络断开了，恢复后会接着传", AgentLinkText.opened(o.copy(reconnecting = true)))
+    }
+
     @Test fun lastReadIsEasyToRead() {
         assertEquals("3 分钟前", AgentLinkText.ago(now - 3 * 60_000, now, zone))
         assertEquals("昨天", AgentLinkText.ago(now - 20 * 3_600_000L, now, zone))

@@ -44,6 +44,13 @@ internal object AgentLinkText {
     /** 不满一分钟也算一分钟，避免显示“还剩 0 分钟” */
     fun minutesLeft(until: Long, now: Long): Int = (((until - now).coerceAtLeast(0) + 59_999) / 60_000).toInt()
 
+    /** 倒计时旁边的说明：每次读取都会续到 30 分钟，要说清楚，不然数字忽大忽小像出错 */
+    fun opened(o: app.resound.link.LinkOpening): String = when {
+        o.reconnecting -> "网络断开了，恢复后会接着传"
+        o.until < o.latest -> "每次读取会续到 30 分钟，不用时自动关闭"
+        else -> "已到单次最长 2 小时，到点自动关闭"
+    }
+
     fun week(w: WeekSync) = "${w.month}月第${w.index}周"
 
     fun range(r: LinkRange) = when (r.span) {

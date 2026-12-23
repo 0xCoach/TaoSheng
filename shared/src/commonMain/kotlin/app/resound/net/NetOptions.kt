@@ -75,12 +75,6 @@ internal fun applyNetOptions(preset: LlmPreset, body: Obj, thinking: Boolean = f
     // 不分服务商：明确开了思考就不再要求 JSON 结构化输出。不少服务商的思考模式不支持它，
     // 有的直接拒收，有的偶发吐出残缺内容；提示词已要求只输出 JSON，解析也能去掉代码围栏等包装。
     val thinkingOn = body.optJSONObject("thinking")?.optString("type") == "enabled" || body.optBoolean("enable_thinking")
-    // 自定义服务（如 qwen4/llama.cpp）思考由服务端强制，不匹配上面任何按域名/模型名的分支；
-    // 用户打开“整理前先思考”时，输出含推理过程，默认上限会被截断（finish_reason=length）。
-    // 只给整理请求（adaptiveJson）兜底放宽，不影响探测请求，也不放宽给显式关掉思考的分支。
-    if (thinking && adaptiveJson && !thinkingOn && body.optInt("max_tokens", -1) == NetLlmClient.MAX_JSON_OUTPUT_TOKENS) {
-        body.put("max_tokens", NetLlmClient.THINKING_JSON_OUTPUT_TOKENS)
-    }
     if (thinkingOn) body.remove("response_format")
 }
 

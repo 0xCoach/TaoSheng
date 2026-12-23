@@ -29,7 +29,9 @@ data class NetStreamReply(val content: String, val calls: List<NetToolCall>, val
 class NetLlmException(val type: NetLlmError, val status: Int = 0, val detail: String? = null,
     val usage: NetReply? = null, val truncated: Boolean = false, val silent: Boolean = false,
     val officialError: app.resound.official.OfficialError? = null, val diagnosis: ServiceErrorKind? = null,
-    val received: String? = null) : Exception(detail) {
+    val received: String? = null,
+    /** 截断时模型在思考：放宽输出上限可能就够，不必缩小内容 */
+    val thinking: Boolean = false) : Exception(detail) {
     companion object { const val TRUNCATED = "回答没写完就被截断了：模型思考太久，可在设置里关掉深度思考或换个模型" }
 }
 /** client 和已校验的候选地址由平台装配；不会读取设置、时钟、密钥或创建平台实现。 */
@@ -44,8 +46,33 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
             .put("temperature", 0.2).put("max_tokens", MAX_JSON_OUTPUT_TOKENS)
         // 先按 JSON 用途配置选项，再启用传输流式，避免套用问问的小输出上限。
         applyNetOptions(preset, body, thinking)
-        return JsonLlmReceive(client, bases, streamSupport, networkError)
-            .chat(preset, networkHeaders(key, headers), body, trace)
+        val receive = JsonLlmReceive(client, bases, streamSupport, networkError)
+        val selectedHeaders = networkHeaders(key, headers)
+        return roomyWhenThinking(preset, body) { receive.chat(preset, selectedHeaders, body, trace) }
+    }
+    /**
+     * 卡 363：有的服务不管开关都会思考，思考过程占掉输出上限，正文就写不完。
+     * 只在真的因此截断时放宽上限重发一次，成功才记住，下次直接用。各家能接受的上限不同，
+     * 放宽后没成功一律按原上限的结果处理：不能让用户原本能用的服务因为我们放宽而报错，
+     * 更不能把“上限太大”的拒收当成内容被拒，那会跳过原话。
+     */
+    private suspend fun roomyWhenThinking(preset: LlmPreset, body: Obj, send: suspend () -> NetReply): NetReply {
+        val field = if (body.has("max_completion_tokens")) "max_completion_tokens" else "max_tokens"
+        val limit = body.optInt(field, 0)
+        if (limit !in 1 until THINKING_JSON_OUTPUT_TOKENS) return send()
+        suspend fun roomy(): NetReply { body.put(field, THINKING_JSON_OUTPUT_TOKENS); return send() }
+        suspend fun usual(): NetReply { body.put(field, limit); return send() }
+        if (streamSupport?.roomyOutput(preset) == true) try { return roomy() } catch (e: NetLlmException) {
+            if (e.status !in REJECTED_STATUS) throw e
+            return usual().also { streamSupport.rememberRoomyOutput(preset, false) }
+        }
+        try { return usual() } catch (cut: NetLlmException) {
+            if (!cut.truncated || !cut.thinking) throw cut
+            val reply = try { roomy() } catch (_: NetLlmException) { throw cut }
+            streamSupport?.rememberRoomyOutput(preset, true)
+            return cut.usage?.let { reply.copy(promptTokens = reply.promptTokens + it.promptTokens,
+                completionTokens = reply.completionTokens + it.completionTokens, cachedTokens = reply.cachedTokens + it.cachedTokens) } ?: reply
+        }
     }
     /** 既有轻量检测探针保留原来的非流式与 deadline。 */
     suspend fun probe(preset: LlmPreset, key: String, headers: List<HeaderEntry>, system: String, user: String,
@@ -147,6 +174,7 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
     companion object {
         const val MAX_JSON_OUTPUT_TOKENS = 8192
         const val THINKING_JSON_OUTPUT_TOKENS = 32768
+        private val REJECTED_STATUS = setOf(400, 413, 422)
         /** 有的服务商审核不通过时也回 200，只在结束原因里写明，正文是空的或一句婉拒：按拒收处理，重发同样内容没有用。 */
         fun checkRefused(reason: String?, content: String, usage: NetReply?) {
             if (reason == "content_filter" && !content.trimEnd().removeSuffix("```").trimEnd().endsWith("}")) throw httpError(400, usage, reason)
@@ -154,7 +182,7 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
         fun httpError(status: Int, usage: NetReply? = null, raw: String = ""): NetLlmException {
             val diagnosis = serviceErrorKind(status, raw)
             val received = raw.ifBlank { null }?.take(4_000)
-            if (status in setOf(400, 413, 422)) {
+            if (status in REJECTED_STATUS) {
                 val text = raw.lowercase()
                 val detail = when {
                     listOf("risk", "sensitive", "moderation", "content_filter", "inappropriate", "审核", "敏感", "违规", "不安全").any { it in text } -> "大模型服务认为内容不合规，拒收了这批原话"

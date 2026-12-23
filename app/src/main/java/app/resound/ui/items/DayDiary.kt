@@ -37,7 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DatePickerDefaults
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
+import app.resound.ui.verify.StableBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -534,7 +534,7 @@ internal fun ExportSheet(diary: DiaryRepository, date: LocalDate, onClose: () ->
         Range.Custom -> custom
     }
 
-    ModalBottomSheet(
+    StableBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.background,
@@ -627,7 +627,7 @@ private fun RangePickerSheet(initial: Pair<LocalDate, LocalDate>, onPick: (Pair<
             override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= todayMs
         },
     )
-    ModalBottomSheet(
+    StableBottomSheet(
         onDismissRequest = onClose,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.card,

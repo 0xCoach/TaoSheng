@@ -24,10 +24,12 @@ enum class NetLlmError { Auth, Quota, RateLimit, Network, Server, Format, TooSlo
 data class NetReply(val content: String, val promptTokens: Long, val completionTokens: Long, val cachedTokens: Long = 0)
 data class NetToolCall(val id: String, val name: String, val arguments: String, val extraContent: String?)
 data class NetStreamReply(val content: String, val calls: List<NetToolCall>, val reasoningContent: String?)
-/** [silent]：超时前模型一个字（含思考）都没输出，说明服务卡住了，切小重发没用。 */
+/** [silent]：超时前模型一个字（含思考）都没输出，说明服务卡住了，切小重发没用。
+ * [received]：失败时服务返回的原文，只给界面说明原因用（见 ServiceReply），不进 message 和日志。 */
 class NetLlmException(val type: NetLlmError, val status: Int = 0, val detail: String? = null,
     val usage: NetReply? = null, val truncated: Boolean = false, val silent: Boolean = false,
-    val officialError: app.resound.official.OfficialError? = null, val diagnosis: ServiceErrorKind? = null) : Exception(detail) {
+    val officialError: app.resound.official.OfficialError? = null, val diagnosis: ServiceErrorKind? = null,
+    val received: String? = null) : Exception(detail) {
     companion object { const val TRUNCATED = "回答没写完就被截断了：模型思考太久，可在设置里关掉深度思考或换个模型" }
 }
 /** client 和已校验的候选地址由平台装配；不会读取设置、时钟、密钥或创建平台实现。 */
@@ -76,7 +78,7 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
                     if (json?.has("error") == true) throw httpError(response.status.value, usage, raw)
                     trace?.finishReason(json?.optJSONArray("choices")?.optJSONObject(0)?.optString("finish_reason")?.takeUnless { it == "null" })
                     val content = json?.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
-                        ?: throw NetLlmException(NetLlmError.Format, usage = usage)
+                        ?: throw NetLlmException(NetLlmError.Format, usage = usage, received = raw.take(4_000))
                     trace?.content(content)
                     usage?.copy(content = content) ?: NetReply(content, 0, 0)
                 }
@@ -151,6 +153,7 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
         }
         fun httpError(status: Int, usage: NetReply? = null, raw: String = ""): NetLlmException {
             val diagnosis = serviceErrorKind(status, raw)
+            val received = raw.ifBlank { null }?.take(4_000)
             if (status in setOf(400, 413, 422)) {
                 val text = raw.lowercase()
                 val detail = when {
@@ -158,14 +161,14 @@ class NetLlmClient(private val client: HttpClient, private val bases: List<Strin
                     listOf("context", "too long", "too large", "maximum", "length", "过长", "超出", "超过").any { it in text } -> "这批原话太长，大模型服务拒收"
                     else -> "大模型服务拒收了这次请求"
                 }
-                return NetLlmException(NetLlmError.Server, status, detail, usage, diagnosis = diagnosis)
+                return NetLlmException(NetLlmError.Server, status, detail, usage, diagnosis = diagnosis, received = received)
             }
             if (status == 429) {
                 // 卡 220：429 不一定是“太频繁”：智谱免费模型并发 1、模型过载、欠费都回 429，读出错误码说清楚
                 val (type, detail) = rateLimitReason(raw)
-                return NetLlmException(type, status, detail, usage, diagnosis = diagnosis)
+                return NetLlmException(type, status, detail, usage, diagnosis = diagnosis, received = received)
             }
-            return NetLlmException(when(status) { 401,403 -> NetLlmError.Auth; 402 -> NetLlmError.Quota; else -> NetLlmError.Server }, status, usage = usage, diagnosis = diagnosis)
+            return NetLlmException(when(status) { 401,403 -> NetLlmError.Auth; 402 -> NetLlmError.Quota; else -> NetLlmError.Server }, status, usage = usage, diagnosis = diagnosis, received = received)
         }
     }
 }

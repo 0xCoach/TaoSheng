@@ -61,10 +61,26 @@ object EnvSoundRules {
             if (settings.enabled && settings.specialSounds && !media) sounds.filterValues(::hit).keys else emptySet(),
         )
     }
+    private const val width = 10 * 16000
+    private const val covered = 30 * 16000
+    /** 模型的临时内存随窗口长度成平方增长，单窗不超过 10 秒。30 秒以内均分并完整覆盖，更长的取首、中、尾三窗。 */
     fun windows(samples: Int): List<IntRange> {
         require(samples > 0)
-        if(samples <= 30 * 16000) return listOf(0 until samples)
-        val width = 10 * 16000
+        if(samples <= covered) {
+            val count = (samples + width - 1) / width
+            return List(count) { (samples.toLong() * it / count).toInt() until (samples.toLong() * (it + 1) / count).toInt() }
+        }
         return listOf(0, (samples-width)/2, samples-width).distinct().map { it until it+width }
+    }
+    /**
+     * 各窗取最大值。均分的窗口里音乐改取平均：前面说话、后面放音乐时，两窗的最大值会拼成影视声，
+     * 选了“不转写”就会漏掉说的话（#103）。取平均最多少标一段影视，照常转写。
+     */
+    fun merge(samples: Int, windows: List<Map<String, Float>>): Map<String, Float> {
+        val merged = mutableMapOf<String, Float>()
+        for (window in windows) for ((name, score) in window) merged[name] = maxOf(merged[name] ?: 0f, score)
+        if (samples <= covered && windows.size > 1 && windows.all { "Music" in it })
+            merged["Music"] = windows.map { it.getValue("Music") }.average().toFloat()
+        return merged
     }
 }

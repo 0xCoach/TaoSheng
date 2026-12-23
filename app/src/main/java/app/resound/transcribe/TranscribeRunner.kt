@@ -41,6 +41,9 @@ class TranscribeRunner(
     private val identity: () -> String = key,
     private val ready: () -> Boolean = { true },
     private val beforeTranscribe: suspend (SegmentEntity) -> Boolean = { false },
+    /** 这段只需要 [mark]，不必等 [beforeTranscribe] 决定要不要转写。 */
+    private val marksOnly: suspend (SegmentEntity) -> Boolean = { false },
+    private val mark: suspend (SegmentEntity) -> Unit = {},
     private val afterImport: suspend () -> Unit = {},
     private val afterRound: () -> Unit = {},
     private val sourceReady: (TranscribeSource) -> Boolean = { true },
@@ -146,7 +149,9 @@ class TranscribeRunner(
                 val redoRequestId = candidate.logId?.takeIf { selected == TranscribeSource.OfficialCloud && candidate.redoPending }
                 try {
                     if (!File(candidate.path).isFile) throw AsrException(AsrError.Audio, detail = "录音文件已不存在")
-                    if (!candidate.redoPending && heavy.withLock { beforeTranscribe(candidate) } && dao.finishEnvSkip(candidate.id, now()) > 0) {
+                    val markDuringCloud = !candidate.redoPending && deferred == null &&
+                        selected != null && selected != TranscribeSource.Local && marksOnly(candidate)
+                    if (!candidate.redoPending && !markDuringCloud && heavy.withLock { beforeTranscribe(candidate) } && dao.finishEnvSkip(candidate.id, now()) > 0) {
                         outcome = "SkippedEnv"
                         return RoundDecision.Continue
                     }
@@ -169,6 +174,17 @@ class TranscribeRunner(
                     }
                     suspend fun recognize() = if (selected != null && provider is SourceAsrProvider)
                         provider.recognize(selected, audio, credential, ::reserve) else provider.recognize(audio, credential, ::reserve)
+                    /** 标记与云端请求同时做。本机识别开始前要先等它（避免两个模型同时占内存），返回前也一定做完（标记先于原话入库）。 */
+                    suspend fun marking(cloud: suspend (awaitMark: suspend () -> Unit) -> AsrResult): AsrResult {
+                        if (!markDuringCloud) return cloud {}
+                        return coroutineScope {
+                            // 官方转写全程持有 heavy，此时本段就是持有者；其余来源另外排队。
+                            val marked = launch { if (selected == TranscribeSource.OfficialCloud) mark(candidate) else heavy.withLock { mark(candidate) } }
+                            val result = runCatching { cloud { marked.join() } }
+                            marked.join()
+                            result
+                        }.getOrThrow()
+                    }
                     var fellBack = deferred
                     suspend fun recognizeFallback(fallback: LocalFallback): AsrResult {
                         primaryAttemptRecorded = true
@@ -190,13 +206,16 @@ class TranscribeRunner(
                                 UUID.nameUUIDFromBytes("asr:${file ?: today()}:${redoRequestId != null}".encodeToByteArray()).toString(),
                                 if (file != null) "import_asr" else null, if (redoRequestId != null) RunAction.Redo else RunAction.Manual)
                             heavy.withLock {
-                                withContext(OfficialAsrInvocation(scope, redoRequestId) {
-                                    usedLocal = true
-                                    localResume?.begin(candidate.id)
-                                } + (run ?: EmptyCoroutineContext)) { recognize() }
+                                marking { awaitMark ->
+                                    withContext(OfficialAsrInvocation(scope, redoRequestId) {
+                                        awaitMark()
+                                        usedLocal = true
+                                        localResume?.begin(candidate.id)
+                                    } + (run ?: EmptyCoroutineContext)) { recognize() }
+                                }
                             }
                         }
-                        else -> recognize()
+                        else -> marking { recognize() }
                     } } catch (cloudError: AsrException) {
                         if (selected == null || provider !is SourceAsrProvider || !TranscribePolicy.shouldFallBackToLocal(selected, candidate.redoPending, cloudError.type, running.attempts)
                             || !localFallbackReady()) throw cloudError

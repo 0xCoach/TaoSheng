@@ -27,8 +27,9 @@ object RecordingKeepRules {
             expired.minOfOrNull { it.day }, expired.any { now - it.expiresAt >= 7 * 86_400_000L })
     }
     fun verified(audio: Boolean, verified: Int?) = audio && (verified == null || verified == 1)
-    fun perSegment(s: PushSubscription) = s.audioText == AudioText.PerSegment || s.audioText == AudioText.Both
-    fun daily(s: PushSubscription) = s.audioText == AudioText.Daily || s.audioText == AudioText.Both
+    fun bundled(s: PushSubscription) = s.audioLayout == AudioLayout.Bundled
+    fun perSegment(s: PushSubscription) = !bundled(s) && (s.audioText == AudioText.PerSegment || s.audioText == AudioText.Both)
+    fun daily(s: PushSubscription) = !bundled(s) && (s.audioText == AudioText.Daily || s.audioText == AudioText.Both)
     fun dailyPath(day: String) = "录音/$day/$day 逐字稿.txt"
     fun dailyText(day: String, sections: List<Pair<String, String>>) = "\uFEFF$day 逐字稿\n" +
         sections.joinToString("\n") { (filename, lines) -> "—— ${filename.substringAfter(' ').take(5).replace('.', ':')}（录音：$filename）——\n$lines\n" }

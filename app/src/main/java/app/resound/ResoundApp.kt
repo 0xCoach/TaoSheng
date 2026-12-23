@@ -152,11 +152,9 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             override fun onReceive(context: android.content.Context, intent: android.content.Intent) { asrSpeed.refresh() }
         }, android.content.IntentFilter(android.content.Intent.ACTION_TIME_CHANGED))
         app.resound.audio.OggGuard.init(this)
-        // 仅回收上个进程遗留的转码/密钥测试临时文件；原录音在 files/segments。
-        cacheDir.listFiles()?.filter { it.name.startsWith("asr-") && it.extension in setOf("pcm", "ogg") }
-            ?.forEach { it.delete() }
-        cacheDir.listFiles()?.filter { it.name.startsWith("todo-voice-") && it.extension == "wav" }
-            ?.forEach { it.delete() }
+        // 仅回收上个进程遗留的临时文件；原录音在 files/segments。
+        val processStartedAt = System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
+        scope.launch(Dispatchers.IO) { app.resound.platform.LeftoverFiles.clean(cacheDir, noBackupFilesDir, processStartedAt) }
         AppGraph.usage = app.resound.usage.RoomUsageRepository(database.memory(), database.transcribe(),
             getSharedPreferences("usage", MODE_PRIVATE))
         val prompts = app.resound.prompts.LocalPromptTemplates(this)
@@ -284,7 +282,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             recordTiming = { PipelineTimes.recordSegment(this, it) },
             defaultSource = { settings.queueSource }, separateSpeakers = asrSpeed::effectiveSeparateSpeakers, topicTraining = database.topics()::trainingAt,
             importTraining = database.topics()::trainingForSource,
-            beforeTranscribe = envSound::beforeTranscribe,
+            beforeTranscribe = envSound::beforeTranscribe, marksOnly = envSound::marksOnly, mark = envSound::mark,
             beginBatch = { envSound.beginBatch() }, endBatch = { envSound.endBatch() }, sharedPcm = sharedPcm,
             afterSegment = { app.resound.topic.TopicWork.enqueue(this) },
             updateProgress = { total, done -> transcripts.updateProgress(total, done); if (total > 0) PipelineProgress.progress(done, total) },

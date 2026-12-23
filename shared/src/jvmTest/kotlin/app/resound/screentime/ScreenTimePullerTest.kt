@@ -16,6 +16,7 @@ private class FakeDao : ScreenTimeDao {
     override suspend fun names() = names.values.sortedBy { it.pkg }
     override suspend fun state(source: String) = states[source]
     override suspend fun gaps(source: String, from: Long, until: Long) = gaps.filter { it.source == source && it.fromAt < until && it.untilAt > from }.sortedBy { it.fromAt }
+    override suspend fun appendEvents(events: List<ScreenEventRow>) { rows += events }
     override suspend fun insertEvents(events: List<ScreenEventRow>) {
         for (e in events) if (rows.none { it.at == e.at && it.pkg == e.pkg && it.type == e.type && it.cls == e.cls }) rows += e
     }

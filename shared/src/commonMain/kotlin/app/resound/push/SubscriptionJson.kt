@@ -22,6 +22,7 @@ object SubscriptionJson {
         put("incremental", s.incremental); put("fullCheckAt", s.fullCheckAt?.let(::JsonPrimitive) ?: JsonNull)
         put("layout", s.layout.name); put("rangeDays", s.rangeDays?.let(::JsonPrimitive) ?: JsonNull); put("excludeMedia", s.excludeMedia)
         put("backfillDays", s.backfillDays?.let(::JsonPrimitive) ?: JsonNull); put("lineContext", s.lineContext)
+        if (s.audioLayout != AudioLayout.PerSegment) put("audioLayout", s.audioLayout.name)
         put("audioText", s.audioText.name); put("audioChargingOnly", s.audioChargingOnly)
         put("audioCalls", s.audioCalls); put("audioPrivacyDelete", s.audioPrivacyDelete); put("audioImports", s.audioImports)
         put("audio", s.audio.name); put("audioWithText", s.audioWithText); put("audioWifiOnly", s.audioWifiOnly)
@@ -76,6 +77,7 @@ object SubscriptionJson {
             audio = AudioPush.entries.find { it.name == j["audio"]?.jsonPrimitive?.content } ?: AudioPush.Off,
             audioText = j["audioText"]?.jsonPrimitive?.content?.let { v -> AudioText.entries.find { it.name == v } }
                 ?: if (j.flag("audioWithText", true)) AudioText.PerSegment else AudioText.None,
+            audioLayout = AudioLayout.entries.find { it.name == j["audioLayout"]?.jsonPrimitive?.content } ?: AudioLayout.PerSegment,
             audioChargingOnly = j.flag("audioChargingOnly", false),
             audioCalls = j.flag("audioCalls", false), audioPrivacyDelete = j.flag("audioPrivacyDelete", false), audioImports = j.flag("audioImports", false),
             audioWithText = j.flag("audioWithText", true), audioWifiOnly = j.flag("audioWifiOnly", true),

@@ -35,10 +35,12 @@ class EnvSound306Test {
     }
 
     @Test fun variedWindowsNeverAccumulatePlansInTheActiveSession() {
+        model.threads = { 1 }
         model.beginBatch()
         try {
             repeat(12) { model.infer(ShortArray(16000 + it * 512)) }
             assertEquals(1, configs.size)
+            assertEquals(1, configs.single().model.numThreads)
             assertEquals(0, openStreams)
             val provider = configs.single().model.provider
             assertTrue("变长推理仍使用默认缓存 $provider", provider.startsWith("cpu:"))
@@ -68,7 +70,8 @@ class EnvSound306Test {
     @Test fun speechThenMusicKeepsTheWhole29984msRecording() {
         val settings = EnvSoundSettings(enabled = true, media = MediaMode.SkipTranscribe)
         val decision = EnvSoundRules.decide(model.infer(ShortArray(479744)), settings, me = false)
-        assertEquals(listOf(479744), sizes)
+        assertTrue("单窗超过 10 秒，临时内存会成倍增长", sizes.all { it <= 160000 })
+        assertEquals(479744, sizes.sum())
         assertEquals(SegmentVerdict.Keep, decision.verdict)
         assertFalse(decision.skip)
     }
@@ -92,8 +95,8 @@ class EnvSound306Test {
         @Implementation fun createStream(ptr: Long) = (++openStreams).toLong()
         @Implementation fun compute(ptr: Long, streamPtr: Long, topK: Int): Array<AudioEvent> {
             if (cancel) throw CancellationException()
-            // #103 的整窗与试拆三窗。跨窗取最大值会把中窗人声和尾窗配乐拼成影视声。
-            val (speech, music) = if (sizes.last() == 479744) .790f to .786f else when (sizes.size) {
+            // #103 的试拆三窗。跨窗取最大值会把中窗人声和尾窗配乐拼成影视声。
+            val (speech, music) = when (sizes.size) {
                 1 -> .963f to .0002f
                 2 -> .964f to .0002f
                 else -> .0003f to .942f

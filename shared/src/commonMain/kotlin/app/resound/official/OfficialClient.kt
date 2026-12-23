@@ -14,8 +14,21 @@ import kotlin.math.ceil
 class OfficialClient(
     private val discovery: OfficialDiscovery, private val requests: OfficialRequests,
     private val dispatcher: CoroutineDispatcher, private val version: Int, internal val runNames: RunNameStore? = null,
+    private val snapshots: OfficialSnapshots? = null,
     private val recentSpeechMillis: suspend () -> Long,
 ) : OfficialService {
+    // 存的内容读不出来（如版本变化）就当没有
+    private fun <T> snapshot(key: String, read: (JsonObject) -> T): T? =
+        runCatching { snapshots?.load(key)?.let { read(Json.parseToJsonElement(it).jsonObject) } }.getOrNull()
+    private fun keep(key: String, value: JsonElement?) { runCatching { snapshots?.save(key, value?.toString()) } }
+    override val lastWallet: Wallet? get() = wallet.value ?: if (removed.value) null else snapshot("wallet") { parseWallet(it) }
+    override val lastCatalog: Catalog? get() = catalog.value ?: snapshot("catalog") { o ->
+        val purchase = o["purchase"]?.jsonPrimitive?.boolean == true
+        payable(parseCatalog(o.getValue("catalog").jsonObject), purchase)
+    }
+    private fun payable(c: Catalog, purchase: Boolean) =
+        c.copy(payments = c.payments.filterTo(mutableSetOf()) { it == PaymentKind.Redeem || purchase })
+
     private val balance = MutableStateFlow<Wallet?>(null)
     override val wallet = balance.asStateFlow()
     private val products = MutableStateFlow<Catalog?>(null)
@@ -109,6 +122,7 @@ class OfficialClient(
 
     override suspend fun startNewIdentity() = operation {
         recoveryLock.withLock {
+            keep("wallet", null)
             val config = resolveConfig()
             if (config.minVersionCode > version) throw OfficialException(OfficialError.UpdateRequired)
             val removedId = requests.removedDevice
@@ -204,9 +218,10 @@ class OfficialClient(
     }
 
     override suspend fun refreshCatalog() = call("catalog", signed = false) { json, config ->
-        val result = parseCatalog(json.jsonObject)
-        result.copy(payments = result.payments.filterTo(mutableSetOf()) { it == PaymentKind.Redeem || config.switches["purchase"] == true },
-            notices = (result.notices + config.notices).distinctBy { it.id }).also { products.value = it }
+        val purchase = config.switches["purchase"] == true
+        val result = payable(parseCatalog(json.jsonObject), purchase)
+        keep("catalog", buildJsonObject { put("purchase", purchase); put("catalog", json) })
+        result.copy(notices = (result.notices + config.notices).distinctBy { it.id }).also { products.value = it }
     }
     private suspend fun <T> readProcessors(read: (JsonObject) -> T) =
         call("processors", signed = false) { json, _ -> read(json.jsonObject) }
@@ -221,7 +236,7 @@ class OfficialClient(
     }
     override suspend fun refreshWallet() = readWallet()
     private suspend fun readWallet(inheritSupportId: Boolean = true) = call("wallet") { json, _ ->
-        accept(parseWallet(json.jsonObject), inheritSupportId)
+        accept(parseWallet(json.jsonObject), inheritSupportId).also { keep("wallet", json) }
     }
     override suspend fun claimTrialIfEligible(): Wallet = try {
         call("trial/claim", fields()) { json, _ -> walletResponse(json) }
@@ -270,7 +285,7 @@ class OfficialClient(
     }
 
     override suspend fun createRecoveryCode() = recover(null) { _, code -> code }
-    override suspend fun restore(code: String) = recover(code) { json, next -> walletResponse(json) to next }
+    override suspend fun restore(code: String) = recover(code) { json, next -> keep("wallet", null); walletResponse(json) to next }
     override suspend fun estimateDailyAsrCredits(): Int = operation {
         val minutes = (catalog.value ?: refreshCatalog()).minutesPerCredit[OfficialFeature.Asr]
         if (minutes == null || minutes <= 0) throw OfficialException(OfficialError.FeatureDisabled)

@@ -141,8 +141,8 @@ internal object DayVolumes {
         val encrypted = passphrase != null
         val target = old?.manifest?.optString("target")?.takeIf { it.isNotEmpty() } ?: UUID.randomUUID().toString()
         val token = UUID.randomUUID().toString()
-        // 日卷版本只反映读取 values 所需的最低结构。52 版的四个字段都在行外。
-        val version = if (CaptureDatabase.VERSION in 47..52) 46 else CaptureDatabase.VERSION
+        // 日卷版本只反映读取 values 所需的最低结构。52 版的四个字段都在行外，53 版只换索引。
+        val version = if (CaptureDatabase.VERSION in 47..53) 46 else CaptureDatabase.VERSION
         val compatible = old?.takeIf { it.encrypted == encrypted && it.manifest.getInt("schema") <= CaptureDatabase.VERSION }
         val featureRoot = File(context.applicationInfo.dataDir, BackupArchive.FEATURES)
         val sealed = app.resound.voiceprint.FeatureChanges.drain(featureRoot) { names ->

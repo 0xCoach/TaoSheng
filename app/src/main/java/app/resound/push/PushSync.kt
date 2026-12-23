@@ -125,7 +125,9 @@ internal class PushSyncState(private val file: File, indexed: Boolean=false, par
         loadedExtraKeys.remove("sleepPush")
         loadedExtraSections.remove("sleepPush")
     }
-    fun loadAll() { index?.all(excluding = extraGroups) }
+    fun loadAll(transcriptBodies: Boolean = true) { index?.all(extraGroups, transcriptBodies) }
+    /** 本轮已核对、与上次发布相同的文件。只留路径不带正文，同步时按“在清单里且没变”处理。 */
+    var unchangedPaths: Set<String> = emptySet()
     fun loadDays(dates: Set<LocalDate>) {
         val days=dates.map(LocalDate::toString)
         index?.keys("timedDays", days)
@@ -293,7 +295,7 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
         val rebuilding = state.json.optBoolean("rebuilding") && (deleteWithin == null || state.json.optBoolean("scopedRebuild"))
         val stale = if (!PushTrace.current()?.skipped.isNullOrEmpty()) emptySet() else state.files.keys().asSequence().filter { path ->
             val scoped = deleteWithin?.let { path in it } ?: !additionalPath(path)
-            scoped && owned(path) && (rebuilding || path !in files) &&
+            scoped && owned(path) && (rebuilding || path !in files && path !in state.unchangedPaths) &&
                 (deleteWithin != null || SLEEP_MARKER !in state.templates.optString(path))
         }.toSet()
         val outgoing = files["README.md"]?.let { readme ->
@@ -320,7 +322,7 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
         if (category) remote.directories("inbox") // my-notes 永不创建、访问或删除。
         state.json.put("directoriesReady", true); state.save()
         var deleted = 0; var updated = 0
-        stale.take(20).forEach { path -> remote.delete(path); state.files.remove(path); state.templates.remove(path); state.save(); deleted++ }
+        stale.take(20).forEach { path -> state.loadPaths(listOf(path)); remote.delete(path); state.files.remove(path); state.templates.remove(path); state.save(); deleted++ }
         if (stale.size > 20) return SyncBatch(0, deleted, true)
         if (rebuilding) { state.json.remove("rebuilding"); state.json.remove("scopedRebuild"); state.save() }
         val changed = files.filter { (path, content) -> state.files.optJSONObject(path)?.optString("sourceHash") != sha256(content) }
@@ -341,6 +343,13 @@ internal object RecordDelta {
     suspend fun records(input: PushSnapshot, s: PushSubscription): Map<String, JSONObject> {
         val data = input.validated()
         return selectedRecords(data, s, data.documentEvents(s))
+    }
+
+    /** 与 [records] 的条数一致，不逐条生成 JSON。 */
+    suspend fun count(input: PushSnapshot, s: PushSubscription, summaryOnly: Boolean): Int {
+        val data = input.validated()
+        val summaries = data.cards.size + data.reviews.size
+        return if (summaryOnly) summaries else summaries + data.documentEvents(s).size + data.items.size + data.lines.size
     }
 
     fun selectedRecords(data: PushSnapshot, s: PushSubscription, timeline: List<app.resound.data.MemoryEventEntity>): Map<String, JSONObject> = buildMap {

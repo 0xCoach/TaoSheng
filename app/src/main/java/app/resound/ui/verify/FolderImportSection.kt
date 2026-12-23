@@ -152,6 +152,9 @@ private fun FolderRow(f: WatchedFolder, onToggle: (Boolean) -> Unit, onClick: ()
     }
 }
 
+/** 有些手机的录音机存在系统保护的 Android/data 里，选不了；打开选择器前就说清另一条路 */
+private const val RECORDER_BLOCKED = "提示“无法使用此文件夹”时（部分小米手机会这样），请在录音机里选中录音，分享给涛声"
+
 /** 第一步：选来源。三个大选项，点了直接往下走 */
 @Composable
 private fun SourceSheet(container: Boolean, onDismiss: () -> Unit, onFiles: () -> Unit, onPick: (Source) -> Unit) {
@@ -168,6 +171,8 @@ private fun SourceSheet(container: Boolean, onDismiss: () -> Unit, onFiles: () -
                 Column(Modifier.weight(1f)) {
                     Text(s.title, style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.text)
                     Text(s.hint, style = RsType.caption, color = c.textSecondary)
+                    if (s == Source.Recorder && !container)
+                        Text(RECORDER_BLOCKED, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp))
                 }
                 Text("›", style = RsType.title, color = c.textTertiary, modifier = Modifier.padding(start = 8.dp))
             }

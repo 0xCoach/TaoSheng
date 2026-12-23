@@ -46,6 +46,7 @@ object PreferenceBackupPolicy {
     )
     val excluded = mapOf(
         "calendar-links" to "待办与手机日历日程的对应关系，日程编号只在本机日历有效，不备份；恢复备份时清空",
+        "official-snapshots" to "官方服务页上次看到的余额等显示缓存，打开页面会重新查询，不备份",
         "official-run-names" to "额度明细里的自定义技能名只留在本机，不备份",
         "official-device" to "官方设备的正式、待确认及归档记录绑定本机密钥，均不备份",
         "official-strategy" to "官方签名策略、本机版本历史与待发匿名回报，不备份",

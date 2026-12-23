@@ -51,6 +51,8 @@ import app.resound.official.MemberReminder
 import app.resound.official.MemberTier
 import app.resound.official.ProductKind
 import app.resound.official.noticeHistory
+import app.resound.ui.link.AgentLinkCard
+import app.resound.ui.link.withWallet
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
 import app.resound.ui.verify.ActionButton
@@ -62,6 +64,8 @@ import app.resound.ui.verify.SheetInput
 import app.resound.ui.verify.springClick
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -71,6 +75,24 @@ import kotlinx.coroutines.withContext
  * 余额以服务端为准；所有价格、点数、换算说明都来自服务端目录，这里不写死。
  * 支付方式 = 渠道包允许的 ∩ 服务端开放的 ∩ 本机装配了拉起器的。
  */
+
+/** 界面上显示的钱包：这次还没拿到时用上次存下的；身份有问题或已被移除时不显示旧余额 */
+@Composable
+internal fun shownWallet(service: OfficialService): Wallet? {
+    val fresh by service.wallet.collectAsStateWithLifecycle()
+    val issue by service.identityIssue.collectAsStateWithLifecycle()
+    val removed by service.removed.collectAsStateWithLifecycle()
+    val last = remember(service, fresh == null, issue, removed) { if (fresh == null && issue == null && !removed) service.lastWallet else null }
+    return fresh ?: last
+}
+
+private class PageMemo(val owner: String?, val usage: List<DailyUsage>, val estimate: UsageEstimate?) {
+    companion object {
+        private var last: PageMemo? = null
+        fun of(owner: String?) = last?.takeIf { owner != null && it.owner == owner } ?: PageMemo(owner, emptyList(), null)
+        fun save(owner: String?, usage: List<DailyUsage>, estimate: UsageEstimate?) { if (owner != null) last = PageMemo(owner, usage, estimate) }
+    }
+}
 
 @Composable
 fun CreditsPage(
@@ -83,15 +105,21 @@ fun CreditsPage(
 ) {
     val c = Rs.colors
     val scope = rememberCoroutineScope()
-    val wallet by service.wallet.collectAsStateWithLifecycle()
-    val catalog by service.catalog.collectAsStateWithLifecycle()
+    // fresh 是这次从服务端拿到的；wallet 还没拿到时先用上次的，只管显示
+    val fresh by service.wallet.collectAsStateWithLifecycle()
+    val wallet = shownWallet(service)
+    val freshCatalog by service.catalog.collectAsStateWithLifecycle()
+    val catalog = freshCatalog ?: remember(service) { service.lastCatalog }
     val available by service.available.collectAsStateWithLifecycle()
     val identityIssue by service.identityIssue.collectAsStateWithLifecycle()
     val saved by service.savedRecovery.collectAsStateWithLifecycle()
     val consented by settings.consentedProcessorsRevision.collectAsStateWithLifecycle()
     var error by remember { mutableStateOf<String?>(null) }
-    var usage by remember { mutableStateOf<List<DailyUsage>>(emptyList()) }
-    var estimate by remember { mutableStateOf<UsageEstimate?>(null) }
+    // 离开再进来先显示刚才的用量，不让下面的卡片每次都重新冒出来
+    val memo = remember { PageMemo.of(wallet?.supportId) }
+    var usage by remember { mutableStateOf(memo.usage) }
+    var estimate by remember { mutableStateOf(memo.estimate) }
+    LaunchedEffect(usage, estimate, wallet?.supportId) { PageMemo.save(wallet?.supportId, usage, estimate) }
     var processors by remember { mutableStateOf<Processors?>(null) }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     // 钱包信息带 miniProgramStore 时才显示涛声工具箱（小程序）入口
@@ -102,29 +130,28 @@ fun CreditsPage(
         if (toolbox) scope.launch { runCatching { service.resumeBinding() } }
     }
 
-    suspend fun reload() {
-        error = try {
-            service.refreshCatalog()
-            null
-        } catch (e: OfficialException) {
-            describe(e)
+    // 查过一轮才知道服务可不可用；没查完就说“不可用”是误报
+    var checked by remember { mutableStateOf(false) }
+    suspend fun reload() = coroutineScope {
+        // 几项互不依赖，一起取：线路慢时排队取要等好几个来回
+        val catalogError = async { try { service.refreshCatalog(); null } catch (e: OfficialException) { describe(e) } }
+        val registered = withContext(Dispatchers.IO) { service.registered }
+        if (registered) {
+            // 今日用量暂不可用时，保留已有数据和流水入口。
+            launch { try { usage = service.dailyUsage(7) } catch (_: OfficialException) { } }
+            launch { estimate = service.usageEstimate() ?: estimate }
         }
-        try {
-            if (!withContext(Dispatchers.IO) { service.registered }) return
-            service.refreshWallet()
+        error = try {
+            if (registered) service.refreshWallet()
+            catalogError.await()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            catalogError.await()
             // 已被移除时上面的卡片已经说清楚了，不再重复报错
-            error = if ((e as? OfficialException)?.error == OfficialError.DeviceRemoved) null else describe(e)
-            return
+            if ((e as? OfficialException)?.error == OfficialError.DeviceRemoved) null else describe(e)
         }
-        try {
-            usage = service.dailyUsage(7)
-        } catch (_: OfficialException) {
-            // 今日用量暂不可用时，保留已有数据和流水入口。
-        }
-        estimate = service.usageEstimate() ?: estimate
+        checked = true
     }
     LaunchedEffect(service) { reload() }
     // 体验点预查：还没领过时才查（查询会注册设备，打开这页说明用户对官方服务有兴趣）
@@ -138,8 +165,8 @@ fun CreditsPage(
     }
     // 有充值点数却还没恢复码（例如在新手引导里兑换的）：进页面时提醒一次存好，否则换机会丢额度
     var recoveryPrompted by remember { mutableStateOf(false) }
-    LaunchedEffect(wallet?.paidMillicredits, wallet?.membership != null, wallet?.hasRecoveryCode) {
-        val w = wallet ?: return@LaunchedEffect
+    LaunchedEffect(fresh?.paidMillicredits, fresh?.membership != null, fresh?.hasRecoveryCode) {
+        val w = fresh ?: return@LaunchedEffect
         if (!recoveryPrompted && (w.paidMillicredits > 0 || w.membership != null) && !w.hasRecoveryCode && sheet == null) {
             recoveryPrompted = true
             sheet = Sheet.SaveRecovery(null)
@@ -147,7 +174,7 @@ fun CreditsPage(
     }
 
     // 处理方名单变了（或从没同意过）：先征求同意，再允许充值和使用
-    val needsConsent = wallet?.processorsRevision?.let { it != consented } ?: (consented == null)
+    val needsConsent = fresh?.processorsRevision?.let { it != consented } ?: (consented == null)
     fun requireConsent(then: Sheet) {
         if (!needsConsent) { sheet = then; return }
         scope.launch {
@@ -164,7 +191,7 @@ fun CreditsPage(
             scope.launch { runCatching { service.dismissFoundRecovery() }.onFailure { error = describe(it) } }
         }
         if (removed) RemovedCard(onRebind = { sheet = Sheet.Toolbox(buy = false) }, onStartNew = { sheet = Sheet.StartNew })
-        if (issue == null && !available) Banner("官方服务暂时不可用。转写会用本机完成，整理稍后自动补做，录音不受影响。")
+        if (issue == null && checked && !available) Banner("官方服务暂时不可用。转写会用本机完成，整理稍后自动补做，录音不受影响。")
         val unbound = binding?.takeIf { toolbox && !removed && issue == null && it.maskedOpenid == null }
         BalanceHero(wallet, catalog, estimate, trialOffer, claiming,
             bindRow = unbound?.let { { BindRow(it.giftCredits?.takeIf { n -> n > 0 }) { requireConsent(Sheet.Toolbox(buy = false)) } } }) {
@@ -177,6 +204,11 @@ fun CreditsPage(
         }
         // 身份有问题时上面的卡片已经说清楚了，不再重复报错
         if (issue == null) error?.let { Text(it, style = RsType.caption, color = c.critical, modifier = Modifier.padding(horizontal = 4.dp)) }
+
+        app.resound.AppGraph.agentLinkOrNull?.takeIf { wallet?.features?.contains("agentLink") == true }?.let { link ->
+            val linkState by link.state.collectAsStateWithLifecycle()
+            AgentLinkCard(linkState.withWallet(wallet)) { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.AgentLink) }
+        }
 
         // 目录没拉到时，渠道允许兑换就照样给兑换入口（兑换不依赖目录）
         val payments = (catalog?.payments ?: setOf(PaymentKind.Redeem)) intersect channelPayments

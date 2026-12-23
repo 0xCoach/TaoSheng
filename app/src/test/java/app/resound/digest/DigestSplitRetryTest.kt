@@ -55,6 +55,15 @@ class DigestSplitRetryTest {
         assertTrue(db.memory().pendingDigests().isEmpty())
     }
 
+    // 卡 358：回复不是整理结果时直接说出原因；原文只留在本机状态里，问题反馈不带
+    @Test fun plainTextReplyIsExplainedButLeftOutOfTheProblemReport() = runBlocking {
+        val said = "您的账户余额不足"
+        assertTrue(runner { _, _, _, _ -> LlmReply(said, 1, 1) }.run())
+        val state = context.getSharedPreferences("digest-state", 0)
+        assertEquals("模型没返回整理结果\n看起来是余额或额度不足。服务返回：“$said”", state.getString("lastError", null))
+        assertFalse(app.resound.diagnostics.LlmProblemDiagnostics(context, db.memory()).dump().contains(said))
+    }
+
     @Test fun failedParentIsNotResentAndLeafKeepsThreeAttempts() = runBlocking {
         val prefs = context.getSharedPreferences("digest-state", 0)
         val calls = mutableListOf<List<Long>>()

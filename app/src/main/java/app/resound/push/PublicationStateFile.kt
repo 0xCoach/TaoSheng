@@ -111,7 +111,7 @@ internal class PublicationStateFile(
         try {
             val batch=newArchive(db,destination)
             db.execSQL("INSERT INTO archive_record SELECT k,?,data FROM receipt WHERE section='records'",arrayOf(batch))
-            db.execSQL("DELETE FROM receipt WHERE section IN ('records','dailyHash')")
+            db.execSQL("DELETE FROM receipt WHERE section IN ('records','dailyHash','bundles')")
             db.execSQL("UPDATE total SET n=0")
             json.put("destination",newDestination)
             for (key in listOf("since","statusCursor","audioCursor","statusSegmentCursor","audioSegmentCursor",
@@ -120,11 +120,11 @@ internal class PublicationStateFile(
             db.execSQL("UPDATE meta SET value=?",arrayOf(meta))
             db.setTransactionSuccessful()
             lastMeta=meta
-            for(section in listOf("records","dailyHash")) {
-                val group=json.getJSONObject(section)
+            for(section in listOf("records","dailyHash","bundles")) {
+                val group=json.optJSONObject(section) ?: continue
                 group.keys().asSequence().toList().forEach(group::remove)
             }
-            original.keys.removeAll { it.first=="records" || it.first=="dailyHash" }
+            original.keys.removeAll { it.first=="records" || it.first=="dailyHash" || it.first=="bundles" }
         } finally { db.endTransaction() }
     }
 
@@ -257,9 +257,11 @@ internal class PublicationStateFile(
             it.getInt(0)
         }
     }
-    fun all(excluding: Set<String> = emptySet()) {
-        if (excluding.isEmpty()) load("1", emptyArray())
-        else load("section NOT IN (${excluding.joinToString { "?" }})", excluding.toTypedArray())
+    /** [transcriptBodies] 为 false 时不读上次发布的原话正文。它只在删除该文件时用到，历史长了能占几十 MB。 */
+    fun all(excluding: Set<String> = emptySet(), transcriptBodies: Boolean = true) {
+        val rows = if (transcriptBodies) "1" else "NOT (section='templates' AND k LIKE 'transcripts/%')"
+        if (excluding.isEmpty()) load(rows, emptyArray())
+        else load("$rows AND section NOT IN (${excluding.joinToString { "?" }})", excluding.toTypedArray())
     }
     fun sectionKeys(section: String): Set<String> = use { db ->
         db.rawQuery("SELECT k FROM receipt WHERE section=?", arrayOf(section)).use { c ->
@@ -291,6 +293,8 @@ internal class PublicationStateFile(
     fun ids(ids: List<Long>) {
         for(batch in ids.chunked(200)) load("section='records' AND k IN (${batch.joinToString { "?" }})",batch.map(Long::toString).toTypedArray())
     }
+    /** 键以 [prefix] 开头的全部条目 */
+    fun prefix(section: String, prefix: String) = load("section=? AND substr(k,1,?)=?", arrayOf(section, prefix.length.toString(), prefix))
     fun month(month: String) = load("section='daily' AND day>=? AND day<?",arrayOf(month,"$month:"))
     fun dirty(): Set<String> = use { db -> db.rawQuery("SELECT k FROM receipt WHERE section='dirtyDays'",null).use { c ->
         buildSet { while(c.moveToNext())add(c.getString(0)) }

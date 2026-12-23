@@ -39,25 +39,25 @@
   ],
   "version": {
     "oldLine": "user_version=33",
-    "newLine": "user_version=52",
+    "newLine": "user_version=53",
     "occurrences": 1
   },
   "identity": {
     "table": "room_master_table",
     "columns": "columns=[\"id\",\"identity_hash\"]",
     "oldRow": "[{\"integer\":42},{\"text\":\"c8e25a89cb4bb9cf5903037158d9d8d3\"}]",
-    "newRow": "[{\"integer\":42},{\"text\":\"e46173d004599e59ed5e40dee6d1ff04\"}]",
+    "newRow": "[{\"integer\":42},{\"text\":\"ae55caa294beb60c0a89a3de667c405c\"}]",
     "occurrences": 1
   },
   "oldIdentityHash": "c8e25a89cb4bb9cf5903037158d9d8d3",
-  "newIdentityHash": "e46173d004599e59ed5e40dee6d1ff04",
+  "newIdentityHash": "ae55caa294beb60c0a89a3de667c405c",
   "oldSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
     "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'c8e25a89cb4bb9cf5903037158d9d8d3')"
   ],
   "newSetupQueries": [
     "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'e46173d004599e59ed5e40dee6d1ff04')"
+    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'ae55caa294beb60c0a89a3de667c405c')"
   ],
   "indices": [
     {
@@ -104,8 +104,8 @@
       }
     },
     {
-      "name": "index_screen_events_at_pkg_type_cls",
-      "row": "[\"index\",\"index_screen_events_at_pkg_type_cls\",\"screen_events\",\"CREATE UNIQUE INDEX `index_screen_events_at_pkg_type_cls` ON `screen_events` (`at`, `pkg`, `type`, `cls`)\"]",
+      "name": "index_screen_events_at",
+      "row": "[\"index\",\"index_screen_events_at\",\"screen_events\",\"CREATE INDEX `index_screen_events_at` ON `screen_events` (`at`)\"]",
       "occurrences": 1
     },
     {
@@ -501,12 +501,6 @@
       "name": "index_reviews_endDate",
       "table": "reviews",
       "row": "[\"index\",\"index_reviews_endDate\",\"reviews\",\"CREATE INDEX `index_reviews_endDate` ON `reviews` (`endDate`)\"]",
-      "occurrences": 1
-    },
-    {
-      "name": "index_screen_events_pkg",
-      "table": "screen_events",
-      "row": "[\"index\",\"index_screen_events_pkg\",\"screen_events\",\"CREATE INDEX `index_screen_events_pkg` ON `screen_events` (`pkg`)\"]",
       "occurrences": 1
     },
     {

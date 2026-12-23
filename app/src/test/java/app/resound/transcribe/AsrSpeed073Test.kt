@@ -1,5 +1,6 @@
 package app.resound.transcribe
 
+import app.resound.testing.cancelAndWait
 import app.resound.data.testSql
 import android.app.Application
 import androidx.room.Room
@@ -23,7 +24,7 @@ class AsrSpeed073Test {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     private val prefs get() = context.getSharedPreferences("test-speed", 0)
     @Before fun prepare() { prefs.edit().clear().commit() }
-    @After fun close() { scope.cancel() }
+    @After fun close() { scope.cancelAndWait() }
 
     @Test fun expiryAndRestartKeepTheRecordingStartDecision() = runBlocking {
         var time = 1000L

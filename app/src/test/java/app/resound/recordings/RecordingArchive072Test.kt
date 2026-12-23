@@ -1,5 +1,6 @@
 package app.resound.recordings
 
+import app.resound.testing.cancelAndWait
 import app.resound.testing.takeRequestOrFail
 import android.app.Application
 import android.content.*
@@ -161,7 +162,7 @@ class RecordingArchive072Test {
             try { packer.run(id) { packer.cancel(id) }; fail("应取消") } catch (_: CancellationException) { }
             assertTrue(provider.deleted); assertFalse(output.exists()); assertEquals(RecordingPackState.Cancelled, packer.current.value?.second)
             assertNull(packer.shareUri(id))
-        } finally { scope.cancel() }
+        } finally { scope.cancelAndWait() }
     }
     @Test fun wifiConstraintsAreIndependentFromTextPush() {
         assertEquals(androidx.work.NetworkType.UNMETERED, RecordingAudioPush.request(1, true).workSpec.constraints.requiredNetworkType)

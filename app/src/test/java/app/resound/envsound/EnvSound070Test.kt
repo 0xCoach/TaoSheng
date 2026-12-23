@@ -1,5 +1,6 @@
 package app.resound.envsound
 
+import app.resound.testing.cancelAndWait
 import kotlinx.datetime.toKotlinLocalDate
 import app.resound.data.testSql
 import kotlinx.datetime.toKotlinLocalDate
@@ -45,7 +46,7 @@ class EnvSound070Test {
         val prefs=context.getSharedPreferences("env070",0);prefs.edit().clear().commit()
         repo=LocalEnvSoundRepository(db,prefs,scope,state,{}, { calls++;EnvSoundEvidence(scores, scores, 32000, 32000) to false }, { queued++ },now={clock},zoneProvider=app.resound.platform.SystemZone, io = kotlinx.coroutines.Dispatchers.IO)
     }
-    @After fun close() { scope.cancel();db.close();dir.deleteRecursively() }
+    @After fun close() { scope.cancelAndWait();db.close();dir.deleteRecursively() }
     private suspend fun segment(id: Long, start: Long=clock, duration: Long=60000): SegmentEntity {
         val f=File(dir,"$id.wav").apply { writeBytes(byteArrayOf(1)) }
         return SegmentEntity(id,start,start+duration,"mic",f.path,1).also { db.capture().segment(it) }

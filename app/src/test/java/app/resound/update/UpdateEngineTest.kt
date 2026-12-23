@@ -1,5 +1,6 @@
 package app.resound.update
 
+import app.resound.testing.cancelAndWait
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.collect
@@ -41,7 +42,7 @@ class UpdateEngineTest {
                 engine.checkNow()
                 assertEquals(before, server.requestCount)
                 assertFalse(engine.autoCheck.value)
-            } finally { scope.cancel() }
+            } finally { scope.cancelAndWait() }
         }
     }
 
@@ -92,7 +93,7 @@ class UpdateEngineTest {
                 restarted.checkNow(startup = true)
                 assertTrue(restarted.state.value is UpdateState.Ready)
                 assertEquals(1, platform.installs)
-            } finally { collector.cancel(); scope.cancel() }
+            } finally { collector.cancel(); scope.cancelAndWait() }
         }
     }
 
@@ -116,7 +117,7 @@ class UpdateEngineTest {
                 assertEquals(manifest.apk.sha256, File(temporary.root, "update/${manifest.apk.sha256}.apk").updateSha256())
                 assertFalse(File(temporary.root, "update/assembled.part").exists())
                 assertEquals(3, server.requestCount)
-            } finally { scope.cancel() }
+            } finally { scope.cancelAndWait() }
         }
     }
 
@@ -145,7 +146,7 @@ class UpdateEngineTest {
                 withTimeout(5000) { platform.submitted.await() }
                 assertEquals(1, platform.installs)
                 assertEquals(3, platform.backups)
-            } finally { scope.cancel() }
+            } finally { scope.cancelAndWait() }
         }
     }
 
@@ -171,7 +172,7 @@ class UpdateEngineTest {
                 apk.writeBytes(apk.readBytes().apply { this[0] = this[0].inc() })
                 assertFalse(updater.handToSystem { fail("校验失败的包不能交给系统") })
                 assertEquals(2, server.requestCount)
-            } finally { scope.cancel() }
+            } finally { scope.cancelAndWait() }
         }
     }
 
@@ -197,7 +198,7 @@ class UpdateEngineTest {
                 withTimeout(5000) { while (platform.installs < 2) delay(20) }
                 assertNull(updater.systemInstallerAvailable.value)
                 assertEquals(2, server.requestCount)
-            } finally { scope.cancel() }
+            } finally { scope.cancelAndWait() }
         }
     }
 
@@ -225,7 +226,7 @@ class UpdateEngineTest {
                 restarted.installResult(51, cancelled = true)
                 assertEquals(release.versionCode, restarted.systemInstallerAvailable.value?.versionCode)
                 assertEquals(2, server.requestCount)
-            } finally { scope.cancel() }
+            } finally { scope.cancelAndWait() }
         }
     }
 
@@ -254,7 +255,7 @@ class UpdateEngineTest {
                 assertTrue(updater.pending(52))
                 updater.installResult(52, cancelled = true, diagnosticStatus = 3)
                 delay(200); assertEquals(2, platform.installs)
-            } finally { scope.cancel() }
+            } finally { scope.cancelAndWait() }
         }
     }
 
@@ -275,7 +276,7 @@ class UpdateEngineTest {
                 assertEquals(1, platform.backups)
                 assertEquals(0, platform.notifications)
                 assertEquals(1, platform.readyNotifications)
-            } finally { scope.cancel() }
+            } finally { scope.cancelAndWait() }
         }
     }
 

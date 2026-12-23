@@ -1,5 +1,6 @@
 package app.resound.transcribe
 
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
@@ -28,7 +29,7 @@ class AudioExport115Test {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         context.getSharedPreferences("export-jobs", 0).edit().clear().commit()
     }
-    @After fun close() { scope.cancel(); root.deleteRecursively() }
+    @After fun close() { scope.cancelAndWait(); root.deleteRecursively() }
     private fun event(id: Long) = MemoryEventEntity(id, id * 10000, id * 10000 + 2000,
         "工作", "事件$id", "摘要$id", "[]", "[\"小王\"]", null, null, null, false, createdAt = 0, model = "test")
     private fun item(id: Long, eventId: Long = 1, status: String = "Accepted", category: String = "待办") =

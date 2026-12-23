@@ -1,5 +1,6 @@
 package app.resound.transcribe
 
+import app.resound.testing.cancelAndWait
 import app.resound.data.testSql
 import android.app.Application
 import android.content.Context
@@ -36,7 +37,7 @@ class OriginalAudio062Test {
         prefs.edit().clear().commit()
         repo = LocalOriginalAudio(db, prefs, scope, playback = PlaybackCaptureHold(scope, {}), now = { now })
     }
-    @After fun close() { scope.cancel(); db.close(); directory.deleteRecursively() }
+    @After fun close() { scope.cancelAndWait(); db.close(); directory.deleteRecursively() }
     private suspend fun segment(id: Long, age: Int, status: String = "Done", processed: Boolean = true, source: String = "mic"): File {
         val file = File(directory, "$id.ogg").apply { writeBytes(ByteArray(10)) }
         db.capture().segment(SegmentEntity(id, now - age * day, now - age * day + 1000, source, file.path, 10,

@@ -1,5 +1,6 @@
 package app.resound.context
 
+import app.resound.testing.cancelAndWait
 import android.Manifest
 import android.app.Application
 import androidx.room.Room
@@ -93,6 +94,6 @@ class SituationAndroid130Test {
             withTimeout(3000) {
                 while (lookup.envDuring(from, to).isNotEmpty()) delay(10)
             }
-        } finally { scope.cancel(); db.close() }
+        } finally { scope.cancelAndWait(); db.close() }
     }
 }

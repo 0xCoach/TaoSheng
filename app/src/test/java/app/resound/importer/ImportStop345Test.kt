@@ -1,5 +1,6 @@
 package app.resound.importer
 
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import android.net.Uri
 import androidx.room.Room
@@ -25,7 +26,7 @@ class ImportStop345Test {
             .setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).allowMainThreadQueries().build()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
-    @After fun finish() { scope.cancel(); db.close() }
+    @After fun finish() { scope.cancelAndWait(); db.close() }
 
     /** 只停导入文件没转完的段：转好的、平时录的、设备同步的都不动；重启恢复与下一轮都不会再捡起来 */
     @Test fun stopsOnlyUnfinishedImportedFiles() = runBlocking {

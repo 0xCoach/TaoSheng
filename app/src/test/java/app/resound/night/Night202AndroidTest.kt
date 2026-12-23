@@ -1,4 +1,5 @@
 package app.resound.night
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import androidx.sqlite.execSQL
@@ -80,7 +81,7 @@ class Night202AndroidTest {
             assertEquals(mapOf(rejected to false, corrected to true), db.night().feedback().associate { it.eventId to it.yes })
             store.deleteNight(night)
             assertNull(db.night().get(night))
-        } finally { scope.cancel(); db.close(); context.deleteDatabase("night-retention.db") }
+        } finally { scope.cancelAndWait(); db.close(); context.deleteDatabase("night-retention.db") }
     }
     /** 11-18：时间线上删录音/事件不再删夜里记录，鼾声和睡眠时间保留，只刷新梦话 */
     @Test fun timelineDeletionKeepsNightAndSnore() = runBlocking(Dispatchers.IO) {
@@ -97,7 +98,7 @@ class Night202AndroidTest {
             assertNotNull(db.night().get(night))
             assertTrue(db.night().events(night).any { it.kind == "Snore" })
             assertTrue(logged.single().contains("保留夜里记录"))
-        } finally { scope.cancel(); db.close(); context.deleteDatabase("night-keep.db") }
+        } finally { scope.cancelAndWait(); db.close(); context.deleteDatabase("night-keep.db") }
     }
     @Test fun backupContainsOnlyConfirmedClipAndSnapshotDropsExpiredPaths()=runBlocking(Dispatchers.IO) {
         val db=CaptureDatabase.open(context,"night-backup.db")

@@ -1,13 +1,14 @@
 package app.resound.digest
 
+import app.resound.testing.cancelAndWait
+import app.resound.testing.closeTestWork
+import app.resound.testing.startTestWork
 import app.resound.transcribe.TranscribeWork
 
 import android.app.AlarmManager
 import android.app.Application
 import android.content.Context
 import androidx.work.*
-import androidx.work.testing.SynchronousExecutor
-import androidx.work.testing.WorkManagerTestInitHelper
 import app.resound.transcribe.AndroidTranscribeSettings
 import app.resound.transcribe.TranscribeScheduler
 import kotlinx.coroutines.*
@@ -74,7 +75,7 @@ class DigestTiming053Test {
     }
 
     @Test fun switchingBackReplacesTimedAlarmWithIntervalFallbackWithoutChangingTranscription() {
-        WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+        startTestWork(context)
         val manager = WorkManager.getInstance(context)
         try {
             val timing = AndroidDigestTiming(context)
@@ -103,11 +104,11 @@ class DigestTiming053Test {
             assertTrue(manager.getWorkInfosForUniqueWork(TranscribeScheduler.DIGEST_PERIODIC).get().all { it.state.isFinished })
             assertTrue(manager.getWorkInfosByTag(TranscribeScheduler.TIMED_TAG).get().all { it.state.isFinished })
             assertEquals(transcribe.id, manager.getWorkInfosForUniqueWork(TranscribeScheduler.PIPELINE_PERIODIC).get().single().id)
-        } finally { manager.cancelAllWork().result.get(); WorkManagerTestInitHelper.closeWorkDatabase() }
+        } finally { closeTestWork() }
     }
 
     @Test fun manualIntentTravelsWithWorkAndSurvivesSettingsUpdate() = runBlocking {
-        WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+        startTestWork(context)
         val manager = WorkManager.getInstance(context)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
@@ -126,7 +127,7 @@ class DigestTiming053Test {
             assertEquals(NetworkType.NOT_REQUIRED, first.constraints.requiredNetworkType)
             assertFalse(TranscribeWork.request(androidx.work.Data.EMPTY, emptySet()).manual)
             assertTrue(TranscribeWork.request(androidx.work.workDataOf(TranscribeWork.MODE to TranscribeWork.MODE_FULL), emptySet()).manual)
-        } finally { scope.cancel(); manager.cancelAllWork().result.get(); WorkManagerTestInitHelper.closeWorkDatabase() }
+        } finally { scope.cancelAndWait(); closeTestWork() }
     }
 
     @Test @Config(sdk = [32]) fun deniedExactPermissionStillSchedulesOneOrdinaryAlarm() {

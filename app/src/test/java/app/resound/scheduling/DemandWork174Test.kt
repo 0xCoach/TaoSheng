@@ -1,11 +1,11 @@
 package app.resound.scheduling
 
+import app.resound.testing.closeTestWork
+import app.resound.testing.startTestWork
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.work.*
-import androidx.work.testing.SynchronousExecutor
-import androidx.work.testing.WorkManagerTestInitHelper
 import app.resound.capture.CaptureWatchdog
 import app.resound.data.*
 import app.resound.privacy.PrivacyCleanupWorker
@@ -42,8 +42,7 @@ class DemandWork174Test {
                     override suspend fun doWork(): Result = awaitCancellation()
                 }
         }
-        WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder()
-            .setExecutor(SynchronousExecutor()).setWorkerFactory(factory).build())
+        startTestWork(context, factory)
         work = WorkManager.getInstance(context)
         db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).allowMainThreadQueries()
             .addCallback(SearchIndex.callback).build()
@@ -54,8 +53,7 @@ class DemandWork174Test {
     }
     @After fun close() = runBlocking {
         scope.coroutineContext[Job]!!.cancelAndJoin()
-        work.cancelAllWork().result.get()
-        WorkManagerTestInitHelper.closeWorkDatabase()
+        closeTestWork()
         db.close()
         files.deleteRecursively()
         File(context.filesDir, "import-segments").deleteRecursively()

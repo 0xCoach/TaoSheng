@@ -1,5 +1,6 @@
 package app.resound.push
 
+import app.resound.testing.cancelAndWait
 import app.resound.data.testSql
 import android.app.Application
 import android.content.Context
@@ -348,6 +349,6 @@ class Todo046Test {
             val repository = RoomMemoryRepository(dao, runner, {}, scope, AndroidAppointmentSettings(context), zoneProvider = app.resound.platform.ZoneProvider { java.time.ZoneId.systemDefault().id }, now = app.resound.platform.SystemNow, io = Dispatchers.IO)
             assertEquals(source.text, repository.ongoing().first().single().doneHint!!.text)
             assertEquals(ItemStatus.Accepted, repository.ongoing().first().single().status)
-        } finally { scope.cancel() }
+        } finally { scope.cancelAndWait() }
     }
 }

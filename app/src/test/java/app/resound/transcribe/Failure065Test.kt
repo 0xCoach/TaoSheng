@@ -1,5 +1,6 @@
 package app.resound.transcribe
 
+import app.resound.testing.cancelAndWait
 import app.resound.data.testSql
 import android.app.Application
 import android.content.Context
@@ -120,7 +121,7 @@ class Failure065Test {
             assertEquals(2, repo.cleanup().segments)
             assertFalse(File(abandoned.path).exists()); assertFalse(File(quiet.path).exists())
             assertTrue(File(recent.path).exists()); assertTrue(File(micWaiting.path).exists())
-        } finally { scope.cancel() }
+        } finally { scope.cancelAndWait() }
     }
     @Test fun deletionRestrictsStatesAndRemovesDerivedRowsWithoutRefundingUsage() = runBlocking {
         for ((index, state) in listOf("Failed", "Quiet", "Abandoned", "Pending", "Running", "Done", "Empty", "SkippedPlayback").withIndex()) {

@@ -1,5 +1,6 @@
 package app.resound.importer
 
+import app.resound.testing.cancelAndWait
 import app.resound.data.testSql
 import android.app.Application
 import android.content.Context
@@ -47,7 +48,7 @@ class ImportKinds077Test {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         context.getSharedPreferences("imports", 0).edit().clear().commit()
     }
-    @After fun close() { scope.cancel(); db.close() }
+    @After fun close() { scope.cancelAndWait(); db.close() }
     private fun template(kind: ImportKind): Pair<Skill, String> {
         val id = "import_${kind.name.lowercase()}"
         return SkillJson.parse(File("src/main/assets/skills/$id/skill.json").readText(), SkillOrigin.Builtin).skill to

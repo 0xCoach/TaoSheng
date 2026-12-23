@@ -1,5 +1,6 @@
 package app.resound.night
 
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import app.resound.data.*
 import app.resound.platform.*
@@ -46,7 +47,7 @@ class Night203AndroidTest {
             assertEquals(0, db.readSql("SELECT COUNT(*) FROM dream_refresh WHERE due<=?",arrayOf(now)) { it.step();it.getInt(0) })
             insights.deleteDream(dream.id);assertTrue(store.detail(id)!!.dreams.isEmpty());assertTrue(refreshes>0)
             insights.initialize();repeat(20) {assertTrue(insights.createTag("自建$it").isSuccess)};assertTrue(insights.createTag("超额").isFailure)
-        } finally {scope.cancel();db.close();context.deleteDatabase("night203-dream.db")}
+        } finally {scope.cancelAndWait();db.close();context.deleteDatabase("night203-dream.db")}
     }
     /** #59：实时外放判定失灵时，“设备播放记录”里在放节目的那段人声不算梦话；旧的误判在重算时清掉 */
     @Test fun voiceDuringRecordedPlaybackIsNotSleepTalk()=runBlocking(Dispatchers.IO) {
@@ -63,7 +64,7 @@ class Night203AndroidTest {
                 fromAt=t,untilAt=t+2_400_000,lastSeenAt=t+2_400_000))
             store.refreshSpeech(id)
             assertEquals(listOf(202L),store.detail(id)!!.events.filter { it.kind==NightEventKind.SleepTalk }.map { it.segmentId })
-        } finally {scope.cancel();db.close();context.deleteDatabase("night220-talk.db")}
+        } finally {scope.cancelAndWait();db.close();context.deleteDatabase("night220-talk.db")}
     }
     @Test fun deletingSourceRemovesDerivedWeekAndPersonalWeightsAtomically()=runBlocking(Dispatchers.IO) {
         val context=RuntimeEnvironment.getApplication();val db=CaptureDatabase.open(context,"night203-privacy.db")
@@ -82,7 +83,7 @@ class Night203AndroidTest {
             db.night().feedback(NightFeedbackRow(nightId=ids.first(),eventId=999,kind="Snore",yes=true,scores=byteArrayOf(),features="{}",at=1))
             store.deleteNight(ids.first())
             assertTrue(db.night().weeks().first().isEmpty());assertTrue(db.night().personal().first().isEmpty())
-        } finally {scope.cancel();db.close();context.deleteDatabase("night203-privacy.db")}
+        } finally {scope.cancelAndWait();db.close();context.deleteDatabase("night203-privacy.db")}
     }
     @Test fun nightlyRecomputeRetainsMedianAfterEditAndDeletion()=runBlocking(Dispatchers.IO) {
         val context=RuntimeEnvironment.getApplication()
@@ -116,7 +117,7 @@ class Night203AndroidTest {
             val changed=store.summary(row).copy(times=original.copy(onset=900L,editedOnset=true))
             db.night().update(row.copy(payload=store.json.encodeToString(changed)))
             assertEquals(645L,measured())
-        } finally {scope.cancel();db.close();context.deleteDatabase("night266-baseline.db")}
+        } finally {scope.cancelAndWait();db.close();context.deleteDatabase("night266-baseline.db")}
     }
 
     @Test fun weekFolderPathAndWebhookContainOnlyText() {

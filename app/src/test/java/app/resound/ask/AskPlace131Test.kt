@@ -1,5 +1,6 @@
 package app.resound.ask
 
+import app.resound.testing.cancelAndWait
 import app.resound.data.testSql
 import android.app.Application
 import androidx.room.Room
@@ -43,7 +44,7 @@ class AskPlace131Test {
         db.testSql.execSQL("INSERT INTO segments(id,startAt,endAt,sourceId,path,sizeBytes,status) VALUES(1,?,?, 'mic','/test',1,'Done')", arrayOf(at("00:00"), at("23:59")))
     }
 
-    @After fun tearDown() { scope.cancel(); db.close() }
+    @After fun tearDown() { scope.cancelAndWait(); db.close() }
 
     private fun tools(embedder: Embedder? = null) = AskTools(db,
         JSONObject(File("src/main/assets/prompts/ask-sql.json").readText()), zone, { embedder })

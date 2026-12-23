@@ -1,5 +1,6 @@
 package app.resound.review
 
+import app.resound.testing.cancelAndWait
 import app.resound.official.LedgerRun
 import kotlinx.coroutines.currentCoroutineContext
 import android.app.Application
@@ -58,7 +59,7 @@ class ReviewInputLimit101Test {
                 override suspend fun send(title: String, body: String, deepLink: String?, topic: PushTopic?) = Unit
             }, {}, now = { at + 22 * 3600000 }, zone = { zone }, io = kotlinx.coroutines.Dispatchers.IO)
         try { db.memory().insertEvent(e); check(repo) }
-        finally { scope.cancel(); db.close() }
+        finally { scope.cancelAndWait(); db.close() }
     }
 
     @Test fun deepseekSends150kIntactThroughRepositoryAndClient() = runBlocking {
@@ -159,7 +160,7 @@ class ReviewInputLimit101Test {
             assertTrue(repo.recent().first().single().sections.flatMap { it.eventIds }.all { it == 1L })
         } finally {
             AppGraph.strategyProvider = previous
-            scope.cancel()
+            scope.cancelAndWait()
             db.close()
         }
     }

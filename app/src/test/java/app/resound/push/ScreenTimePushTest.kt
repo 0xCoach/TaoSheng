@@ -1,13 +1,12 @@
 package app.resound.push
 
+import app.resound.testing.closeTestWork
+import app.resound.testing.startTestWork
 import android.app.Application
 import android.content.Context
-import androidx.work.Configuration
 import androidx.work.ListenableWorker
 import androidx.work.WorkManager
-import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.TestListenableWorkerBuilder
-import androidx.work.testing.WorkManagerTestInitHelper
 import app.resound.AppGraph
 import app.resound.data.MemoryEventEntity
 import app.resound.data.MemoryItemEntity
@@ -361,8 +360,7 @@ class ScreenTimePushTest {
     }
 
     @Test fun generateFailureWorkerReturnsRetry() = runBlocking {
-        WorkManagerTestInitHelper.initializeTestWorkManager(context,
-            Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+        startTestWork(context)
         try {
             val prefs = context.getSharedPreferences(UUID.randomUUID().toString(), 0)
             val repo = AndroidPushChannels(prefs, context.getSharedPreferences(UUID.randomUUID().toString(), 0),
@@ -378,12 +376,11 @@ class ScreenTimePushTest {
             AppGraph.push = repo
             val result = TestListenableWorkerBuilder<ScreenTimePushWork>(context).build().doWork()
             assertTrue(result is ListenableWorker.Result.Retry)
-        } finally { WorkManagerTestInitHelper.closeWorkDatabase() }
+        } finally { closeTestWork() }
     }
 
     @Test fun unavailableScreenTimeWorkerPlansTomorrow() = runBlocking {
-        WorkManagerTestInitHelper.initializeTestWorkManager(context,
-            Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+        startTestWork(context)
         try {
             val prefs = context.getSharedPreferences(UUID.randomUUID().toString(), 0)
             val repo = AndroidPushChannels(prefs, context.getSharedPreferences(UUID.randomUUID().toString(), 0),
@@ -402,7 +399,7 @@ class ScreenTimePushTest {
             val infos = WorkManager.getInstance(context).getWorkInfosForUniqueWork("push-screen-time").get()
             assertTrue(infos.isNotEmpty())
             assertTrue(infos.any { it.state == androidx.work.WorkInfo.State.ENQUEUED || it.state == androidx.work.WorkInfo.State.BLOCKED })
-        } finally { WorkManagerTestInitHelper.closeWorkDatabase() }
+        } finally { closeTestWork() }
     }
 
     @Test fun oldSubscriptionJsonDefaultsScreenTimeOffAt2200() {

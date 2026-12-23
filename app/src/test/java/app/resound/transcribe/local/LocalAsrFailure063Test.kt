@@ -1,5 +1,6 @@
 package app.resound.transcribe.local
 
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import android.content.Context
 import android.os.Bundle
@@ -86,7 +87,7 @@ class LocalAsrFailure063Test {
             val repo = LocalOriginalAudio(db, context.getSharedPreferences("failure063", 0), scope,
                 playback = PlaybackCaptureHold(scope, {}))
             assertEquals(0, repo.clear(true).segments); assertTrue(file.exists())
-        } finally { scope.cancel() }
+        } finally { scope.cancelAndWait() }
     }
 
     @Test fun recognitionAndSpeakerErrorsKeepTheirOriginalMapping() {

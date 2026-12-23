@@ -1,5 +1,6 @@
 package app.resound.redo
 
+import app.resound.testing.cancelAndWait
 import app.resound.data.testSql
 import android.app.Application
 import android.content.Context
@@ -38,7 +39,7 @@ class Redo071Test {
         root = File(context.cacheDir, "redo071-${System.nanoTime()}").apply { mkdirs() }
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
-    @After fun finish() { scope.cancel(); db.close(); root.deleteRecursively() }
+    @After fun finish() { scope.cancelAndWait(); db.close(); root.deleteRecursively() }
     private fun event(id: Long = 1, start: Long = 1000, end: Long = 3000, starred: Boolean = true) = MemoryEventEntity(id,
         start, end, "工作", "旧事件", "旧摘要", "[]", "[]", null, null, null, false, createdAt = 1, model = "old", starred = starred)
     private suspend fun seed(expired: Boolean = false, id: Long = 1) {

@@ -1,5 +1,6 @@
 package app.resound.importer
 
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -36,7 +37,7 @@ class ImportHotwordsTest {
         db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).allowMainThreadQueries().build()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
-    @After fun close() { scope.cancel(); db.close(); AndroidAudioImporter.directory(context).deleteRecursively() }
+    @After fun close() { scope.cancelAndWait(); db.close(); AndroidAudioImporter.directory(context).deleteRecursively() }
     private fun uri(name: String, bytes: ByteArray = ByteArray(96_000) { (it % 127).toByte() }): Uri {
         val uri = Uri.parse("content://recordings/$name")
         shadowOf(context.contentResolver).registerInputStream(uri, ByteArrayInputStream(bytes))

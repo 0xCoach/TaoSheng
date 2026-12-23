@@ -1,5 +1,6 @@
 package app.resound.backup
 
+import app.resound.testing.cancelAndWait
 import app.resound.data.open
 
 import android.app.Application
@@ -72,6 +73,6 @@ class BackupAudit087Test {
             assertFalse(running.effectiveSeparateSpeakers(101))
             running.startClassMode(30)
             assertFalse("后续修改不能覆盖恢复的历史", running.effectiveSeparateSpeakers(99 + 2))
-        } finally { scope.cancel(); prefs.edit().clear().commit(); root.deleteRecursively() }
+        } finally { scope.cancelAndWait(); prefs.edit().clear().commit(); root.deleteRecursively() }
     }
 }

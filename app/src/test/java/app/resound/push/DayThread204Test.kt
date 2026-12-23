@@ -1,11 +1,12 @@
 package app.resound.push
 
+import app.resound.testing.closeTestWork
+import app.resound.testing.startTestWork
 import android.app.Application
 import app.resound.data.*
 import app.resound.platform.ZoneHistory
 import app.resound.privacy.RoomPrivacyActions
 import androidx.work.*
-import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import kotlinx.coroutines.*
 import org.junit.Assert.*
@@ -53,7 +54,7 @@ class DayThread204Test {
         val offset = ZoneOffset.ofHours(12 - ZonedDateTime.now(ZoneOffset.UTC).hour)
         TimeZone.setDefault(TimeZone.getTimeZone(offset))
         HistoricalZones.history = { ZoneHistory(emptyList(),offset.id) }
-        WorkManagerTestInitHelper.initializeTestWorkManager(context,Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+        startTestWork(context)
         val manager = WorkManager.getInstance(context)
         try {
             val payloads = java.util.concurrent.ConcurrentHashMap<String,String>()
@@ -97,8 +98,7 @@ class DayThread204Test {
             deliver()
             assertFalse("待清除" in payloads.getValue(date.toString()))
         } finally {
-            manager.cancelAllWork().result.get()
-            WorkManagerTestInitHelper.closeWorkDatabase()
+            closeTestWork()
             TimeZone.setDefault(originalZone)
             HistoricalZones.history = originalHistory
             db.close()
@@ -110,8 +110,7 @@ class DayThread204Test {
         val context = RuntimeEnvironment.getApplication()
         val db = CaptureDatabase.open(context, "day204.db")
         try {
-            WorkManagerTestInitHelper.initializeTestWorkManager(context,Configuration.Builder()
-                .setExecutor(SynchronousExecutor()).build())
+            startTestWork(context)
             val manager = WorkManager.getInstance(context)
             val observer = launch { AndroidPushChannels(context).observeRecordPush(db) }
             try {
@@ -148,8 +147,7 @@ class DayThread204Test {
                 assertFalse("补录事件" in publish())
             } finally {
                 observer.cancelAndJoin()
-                manager.cancelAllWork().result.get()
-                WorkManagerTestInitHelper.closeWorkDatabase()
+                closeTestWork()
             }
         } finally { db.close(); context.deleteDatabase("day204.db") }
     }

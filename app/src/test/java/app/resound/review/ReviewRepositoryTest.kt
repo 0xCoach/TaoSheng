@@ -1,5 +1,6 @@
 package app.resound.review
 
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
@@ -44,7 +45,7 @@ class ReviewRepositoryTest {
                     actions += "push"
                 }
             }, {}, { at + 22 * 3600000 }, { zone }, io = kotlinx.coroutines.Dispatchers.IO)
-        try { block(db, repo, actions) } finally { scope.cancel(); db.close() }
+        try { block(db, repo, actions) } finally { scope.cancelAndWait(); db.close() }
     }
     private suspend fun seed(db: CaptureDatabase, scene: String = "会议", deleted: Boolean = false, id: Long = 1) {
         db.memory().insertEvent(MemoryEventEntity(id, at + 1000, at + 2000, scene, "方案", "讨论方案", "[]", "[]", null, null, null, false, deleted, at, "test"))

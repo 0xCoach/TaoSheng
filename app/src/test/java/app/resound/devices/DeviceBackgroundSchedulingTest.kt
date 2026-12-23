@@ -1,5 +1,7 @@
 package app.resound.devices
 
+import app.resound.testing.closeTestWork
+import app.resound.testing.startTestWork
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationChannel
@@ -43,13 +45,11 @@ class DeviceBackgroundSchedulingTest {
                     }
                 }
         }
-        WorkManagerTestInitHelper.initializeTestWorkManager(context,Configuration.Builder()
-            .setExecutor(SynchronousExecutor()).setWorkerFactory(factory).build())
+        startTestWork(context, factory)
         work = WorkManager.getInstance(context) as WorkManagerImpl
     }
     @After fun close() {
-        work.cancelAllWork().result.get()
-        WorkManagerTestInitHelper.closeWorkDatabase()
+        closeTestWork()
     }
     private fun active(name: String) = work.getWorkInfosForUniqueWork(name).get().filter { !it.state.isFinished }
     private suspend fun until(predicate: () -> Boolean) = withTimeout(5000) {

@@ -1,5 +1,6 @@
 package app.resound.things
 
+import app.resound.testing.cancelAndWait
 import app.resound.data.testSql
 import android.app.Application
 import android.content.Context
@@ -42,7 +43,7 @@ class Things079Test {
         repo = RoomThingRepository(db, scope, { error("offline") }, { clock }, { error(it) })
         root = File(context.cacheDir, "things072-${UUID.randomUUID()}").apply { mkdirs() }
     }
-    @After fun cleanup() { scope.cancel(); db.close(); root.deleteRecursively() }
+    @After fun cleanup() { scope.cancelAndWait(); db.close(); root.deleteRecursively() }
     private fun row(name: String = "钥匙", action: String = "Placed", place: String? = "鞋柜", at: Long = clock,
         thing: Long? = null, same: Long? = null, source: Long? = null) = ThingRecordRow(thingId = thing, name = name,
         action = action, place = place, who = if (action == "Lent") "老王" else null, owner = "Mine", at = at,

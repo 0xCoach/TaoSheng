@@ -1,5 +1,6 @@
 package app.resound.digest
 
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import androidx.room.Room
 import androidx.sqlite.driver.AndroidSQLiteDriver
@@ -39,7 +40,6 @@ import app.resound.transcribe.TranscribeSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -290,7 +290,7 @@ class OfficialLlmA3Test {
                 }
             }
         } finally {
-            scope.cancel()
+            scope.cancelAndWait()
             AppGraph.strategyProvider = oldProvider
             AppGraph.prompts = oldPrompts ?: prompts
         }

@@ -1,5 +1,6 @@
 package app.resound.transcribe
 
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import android.content.Context
 import androidx.work.OutOfQuotaPolicy
@@ -29,7 +30,7 @@ class AudioExport069Test {
         root = File(context.cacheDir, "export069-${System.nanoTime()}").apply { mkdirs() }
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
-    @After fun cleanup() { scope.cancel(); root.deleteRecursively() }
+    @After fun cleanup() { scope.cancelAndWait(); root.deleteRecursively() }
     private fun source(id: Long): ExportSource {
         val file = File(root, "$id.ogg").apply { writeText("source") }
         return ExportSource(SegmentWithLines(SegmentEntity(id, id * 10000, id * 10000 + 2000,

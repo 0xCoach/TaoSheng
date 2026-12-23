@@ -1,5 +1,6 @@
 package app.resound.onboarding
 
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import android.app.NotificationManager
 import android.content.Context
@@ -36,9 +37,9 @@ class Onboarding132Test {
         private fun create() = LocalOnboarding(prefs, backup, earliest, multiple, needsSpeakers, clock, scope) { at }.also { value ->
             scope.launch { value.tips.collect() } // 本组断言模拟提示正在显示。
         }
-        fun restart() { scope.cancel(); scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined); subject = create() }
+        fun restart() { scope.cancelAndWait(); scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined); subject = create() }
         fun tick(value: Long) { at = value; clock.value = value }
-        override fun close() { scope.cancel() }
+        override fun close() { scope.cancelAndWait() }
     }
 
     @Test fun firstLiveTranscriptIsObservedOnceAndSurvivesDeletionAndRestart() {

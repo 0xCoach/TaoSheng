@@ -1,5 +1,6 @@
 package app.resound.transcribe
 
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import kotlinx.coroutines.*
 import org.junit.Assert.*
@@ -17,7 +18,7 @@ class Training176Test {
         prefs.edit().clear().commit()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try { block(AndroidAsrSpeedSettings(prefs, scope) { 100L }) }
-        finally { scope.cancel(); prefs.edit().clear().commit() }
+        finally { scope.cancelAndWait(); prefs.edit().clear().commit() }
     }
 
     @Test fun waitingForTrainingDoesNotLockSettingsAndKeepsTheEarlierSnapshot() = runBlocking {

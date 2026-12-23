@@ -1,12 +1,12 @@
 package app.resound.review
 
+import app.resound.testing.closeTestWork
+import app.resound.testing.startTestWork
 import kotlinx.datetime.toKotlinLocalDate
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.work.*
-import androidx.work.testing.SynchronousExecutor
-import androidx.work.testing.WorkManagerTestInitHelper
 import app.resound.AppGraph
 import app.resound.data.*
 import app.resound.digest.*
@@ -173,8 +173,7 @@ class ManualReview058Test {
     }
 
     @Test fun expeditedWorkDeduplicatesAndCompletesThroughWorker() = runBlocking {
-        WorkManagerTestInitHelper.initializeTestWorkManager(context,
-            Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+        startTestWork(context)
         val work = WorkManager.getInstance(context)
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -197,8 +196,7 @@ class ManualReview058Test {
         } finally {
             release.complete(Unit)
             scope.coroutineContext[Job]!!.cancelAndJoin()
-            work.cancelAllWork().result.get()
-            WorkManagerTestInitHelper.closeWorkDatabase()
+            closeTestWork()
         }
     }
 

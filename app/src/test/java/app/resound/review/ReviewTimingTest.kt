@@ -1,5 +1,6 @@
 package app.resound.review
 
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import android.content.Context
 import androidx.room.Room
@@ -54,7 +55,7 @@ class ReviewTimingTest {
                     calls.pushes += body
                 }
             }, {}, { at(date, "23:00") }, { zone }, io = kotlinx.coroutines.Dispatchers.IO)
-        try { block(db, repo, calls) } finally { scope.cancel(); db.close() }
+        try { block(db, repo, calls) } finally { scope.cancelAndWait(); db.close() }
     }
 
     private suspend fun seed(db: CaptureDatabase, id: Long, day: LocalDate, time: String) {

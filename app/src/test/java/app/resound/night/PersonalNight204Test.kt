@@ -1,5 +1,6 @@
 package app.resound.night
 
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import app.resound.data.CaptureDatabase
 import app.resound.data.open
@@ -55,7 +56,7 @@ class PersonalNight204Test {
             store.feedback(no,Feedback.Yes)
             assertEquals(no,store.dao.feedback().single().eventId)
             assertTrue(store.dao.feedback().single().yes)
-        } finally { scope.cancel(); db.close(); context.deleteDatabase("personal205.db") }
+        } finally { scope.cancelAndWait(); db.close(); context.deleteDatabase("personal205.db") }
     }
 
     @Test fun onlyChangedNightsAreJudgedAndFlippedAnswerRetrainsWhenCharging() = runBlocking(Dispatchers.IO) {
@@ -104,6 +105,6 @@ class PersonalNight204Test {
             // 去重 SQL 即使两个处理器同时从旧缓存发起插入也只保留一条。
             repeat(2) { dao.insertBreak(id,10,20,store.json.encodeToString(NightEvent(0,NightEventKind.SnoreBreak,10,20))) }
             assertEquals(listOf(10L),dao.breakStarts(id))
-        } finally { scope.cancel();db.close();context.deleteDatabase("personal204.db") }
+        } finally { scope.cancelAndWait();db.close();context.deleteDatabase("personal204.db") }
     }
 }

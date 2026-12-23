@@ -1,5 +1,6 @@
 package app.resound.things
 
+import app.resound.testing.cancelAndWait
 import app.resound.data.testSql
 import android.app.Application
 import androidx.room.Room
@@ -37,7 +38,7 @@ class ThingsSharedTest {
         repo=RoomThingRepository(db,scope,{ error("no manual request") },now={now})
         shared=DigestThingExtraction(db,repo,{context.assets.open("prompts/things.md").bufferedReader().readText()},now={now})
     }
-    @After fun close() { scope.cancel();db.close() }
+    @After fun close() { scope.cancelAndWait();db.close() }
     private suspend fun seed(source: String="mic") {
         db.capture().segment(SegmentEntity(7,now-1000,now,source,"synthetic",0,"Done"))
         db.transcribe().insertLines(listOf(TranscriptLineEntity(42,7,now-1000,now,"钥匙已放在鞋柜第二层",null)))

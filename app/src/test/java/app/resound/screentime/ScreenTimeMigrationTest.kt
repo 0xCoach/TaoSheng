@@ -1,11 +1,10 @@
 package app.resound.screentime
 
+import app.resound.testing.closeTestWork
+import app.resound.testing.startTestWork
 import android.app.Application
 import androidx.room.Room
-import androidx.work.Configuration
-import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.TestListenableWorkerBuilder
-import androidx.work.testing.WorkManagerTestInitHelper
 import app.resound.AppGraph
 import app.resound.data.CaptureDatabase
 import app.resound.data.testSql
@@ -87,8 +86,7 @@ class ScreenTimeMigrationTest {
 
     /** 总开关打开 → Worker.doWork() → pull() → 假事件源的 RESUMED 出现在 events 且覆盖到注入时钟。 */
     @Test fun workerPullRoutesFakeResumedEventIntoDaoAndAdvancesCoverage() = runBlocking(Dispatchers.IO) {
-        WorkManagerTestInitHelper.initializeTestWorkManager(context,
-            Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+        startTestWork(context)
         try {
             var permittedChecked = false
             var savedPull = 0L
@@ -109,7 +107,7 @@ class ScreenTimeMigrationTest {
             assertEquals(listOf(clock - 1_000), db.screenTime().events(0, clock).map { it.at })
             assertEquals(clock, db.screenTime().state(SCREEN_SOURCE)?.coveredUntil)
             assertEquals(clock, savedPull)
-        } finally { WorkManagerTestInitHelper.closeWorkDatabase() }
+        } finally { closeTestWork() }
     }
 }
 

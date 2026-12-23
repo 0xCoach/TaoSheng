@@ -1,13 +1,13 @@
 package app.resound.transcribe
 
+import app.resound.testing.closeTestWork
+import app.resound.testing.startTestWork
 import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.room.Room
 import androidx.work.*
-import androidx.work.testing.SynchronousExecutor
-import androidx.work.testing.WorkManagerTestInitHelper
 import app.resound.data.*
 import app.resound.platform.ZoneProvider
 import kotlinx.coroutines.*
@@ -50,13 +50,13 @@ class TranscriptRepository177Test {
     @Before fun setup() {
         context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("transcribe-queue", 0).edit().clear().commit()
-        WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+        startTestWork(context)
         db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).build()
         dispatcher = StartGate(); scope = CoroutineScope(SupervisorJob() + dispatcher)
     }
     @After fun close() = runBlocking {
         scope.coroutineContext[Job]!!.cancelAndJoin(); db.close()
-        WorkManager.getInstance(context).cancelAllWork().result.get(); WorkManagerTestInitHelper.closeWorkDatabase()
+        closeTestWork()
     }
     private fun fixture(name: String, output: String) {
         val file = File("src/test/resources/repo177/RoomTranscriptRepository/$name.txt")

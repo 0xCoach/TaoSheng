@@ -1,5 +1,6 @@
 package app.resound.envsound
 
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
@@ -35,7 +36,7 @@ class EnvSoundRepository177Test {
                 { error("不推理") }, {}, now = { 0L }, zoneProvider = ZoneProvider { "UTC" }, io = Dispatchers.IO)
             r.downloadModel(); delay(50); assertEquals(0, downloads)
             r.downloadForNight(); withTimeout(5000) { while (downloads != 1) delay(5) }
-        } finally { scope.cancel(); db.close() }
+        } finally { scope.cancelAndWait(); db.close() }
     }
 
     @Test fun queriesAtomicSettingsAndCorrectionsMatchOldRepository() = runBlocking {

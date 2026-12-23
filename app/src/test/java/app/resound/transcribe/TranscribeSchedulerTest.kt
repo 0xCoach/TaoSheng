@@ -1,13 +1,14 @@
 package app.resound.transcribe
 
+import app.resound.testing.cancelAndWait
+import app.resound.testing.closeTestWork
+import app.resound.testing.startTestWork
 import app.resound.data.observeSegments
 import kotlinx.datetime.toKotlinLocalDate
 import app.resound.data.complete
 import android.app.Application
 import android.content.Context
 import androidx.work.*
-import androidx.work.testing.SynchronousExecutor
-import androidx.work.testing.WorkManagerTestInitHelper
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -35,11 +36,10 @@ class TranscribeSchedulerTest {
     }
     @Before fun setup() {
         context = RuntimeEnvironment.getApplication()
-        WorkManagerTestInitHelper.initializeTestWorkManager(context,
-            Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+        startTestWork(context)
         manager = WorkManager.getInstance(context)
     }
-    @After fun close() { manager.cancelAllWork().result.get(); WorkManagerTestInitHelper.closeWorkDatabase() }
+    @After fun close() { closeTestWork() }
     @Test fun playbackSkippedStaysOutOfQueueAndManualOverrideRequeues() = runBlocking {
         val db = androidx.room.Room.inMemoryDatabaseBuilder(context, app.resound.data.CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).allowMainThreadQueries().build()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -58,7 +58,7 @@ class TranscribeSchedulerTest {
             withTimeout(3000) { while (manager.getWorkInfosForUniqueWork(TranscribeScheduler.IMMEDIATE).get().isEmpty()) delay(20) }
             assertEquals(1, db.transcribe().segment(1).playbackDigest)
             Unit
-        } finally { scope.cancel(); db.close(); audio.delete() }
+        } finally { scope.cancelAndWait(); db.close(); audio.delete() }
     }
     @Test fun queueWithDigestRequeuesAndWritesIntent() = runBlocking {
         val db = androidx.room.Room.inMemoryDatabaseBuilder(context, app.resound.data.CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).allowMainThreadQueries().build()
@@ -73,7 +73,7 @@ class TranscribeSchedulerTest {
             withTimeout(3000) { db.transcribe().observeSegments().first { it.single().status == "Pending" } }
             assertEquals(2, db.transcribe().segment(1).playbackDigest)
             assertEquals(1, db.transcribe().candidates(Long.MAX_VALUE).size)
-        } finally { scope.cancel(); db.close(); audio.delete() }
+        } finally { scope.cancelAndWait(); db.close(); audio.delete() }
     }
     @Test fun repositoryPublishesAndResetsRealRoundProgress() = runBlocking {
         val db = androidx.room.Room.inMemoryDatabaseBuilder(context, app.resound.data.CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver())

@@ -1,5 +1,6 @@
 package app.resound.update
 
+import app.resound.testing.cancelAndWait
 import app.resound.testing.takeRequestOrFail
 import kotlinx.coroutines.*
 import okhttp3.mockwebserver.MockResponse
@@ -79,7 +80,7 @@ class PreviewUpdateTest {
                 official.enqueue(MockResponse().setBody(release(30, false).json()))
                 engine.checkNow(manual = true)
                 assertEquals(2, preview.requestCount)
-            } finally { scope.cancel() }
+            } finally { scope.cancelAndWait() }
         } }
     }
 
@@ -106,7 +107,7 @@ class PreviewUpdateTest {
                 assertTrue(restarted.state.value is UpdateState.Idle)
                 assertNull(store.string("manifest"))
                 assertEquals(1, official.requestCount)
-            } finally { scope.cancel() }
+            } finally { scope.cancelAndWait() }
         } }
     }
 }

@@ -1,5 +1,6 @@
 package app.resound.night
 
+import app.resound.testing.cancelAndWait
 import android.app.Application
 import app.resound.data.CaptureDatabase
 import app.resound.data.open
@@ -65,6 +66,6 @@ class NightSignalsCompactTest {
             assertEquals(before.reasons, after.reasons)
             // 已经瘦身过的不再处理
             assertTrue(db.night().nightsWithLegacyBackground().isEmpty())
-        } finally { scope.cancel(); db.close() }
+        } finally { scope.cancelAndWait(); db.close() }
     }
 }

@@ -1,5 +1,7 @@
 package app.resound.skills
 
+import app.resound.testing.closeTestWork
+import app.resound.testing.startTestWork
 import app.resound.data.testSql
 import kotlinx.datetime.toKotlinLocalDate
 import android.app.Application
@@ -57,7 +59,7 @@ class SkillGeneration047Test {
         }, { _, _ -> }, { start + 22 * 3_600_000L }, generation, io = kotlinx.coroutines.Dispatchers.IO)
 
     @Before fun setup() = runBlocking {
-        WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+        startTestWork(context)
         work = WorkManager.getInstance(context)
         root = File(context.cacheDir, "skills047").apply { deleteRecursively(); mkdirs() }
         files = SkillFiles(root) {
@@ -77,8 +79,7 @@ class SkillGeneration047Test {
     }
     @After fun close() = runBlocking {
         scopes.forEach { it.coroutineContext[Job]!!.cancelAndJoin() }
-        work.cancelAllWork().result.get()
-        WorkManagerTestInitHelper.closeWorkDatabase()
+        closeTestWork()
         db.close(); root.deleteRecursively(); Unit
     }
     private fun row(entity: String, at: Long = start + 36_000_000L, end: Long? = null, skill: String = "meeting") = SkillCardRow(

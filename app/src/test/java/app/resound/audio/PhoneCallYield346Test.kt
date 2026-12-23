@@ -10,6 +10,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.*
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(RobolectricTestRunner::class)
@@ -50,6 +52,31 @@ class PhoneCallYield346Test {
         manager.mode = AudioManager.MODE_NORMAL
         delay(800) // 轮询间隔 500 毫秒，此时已退出等待通话、还没开录
         manager.mode = AudioManager.MODE_RINGTONE
+        delay(2_000)
+        assertEquals(0, asked.get())
+        manager.mode = AudioManager.MODE_NORMAL
+        withTimeout(5_000) { while (asked.get() == 0) delay(10) }
+        job.cancelAndJoin()
+    }
+
+    /** 上限按单通电话算：前一通快满上限时挂断、紧接着又来电，新电话重新计时 */
+    @Test fun callReturningAfterHangupGetsItsOwnLimit() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        Shadows.shadowOf(context).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        val manager = context.getSystemService(AudioManager::class.java)
+        manager.mode = AudioManager.MODE_IN_CALL
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val seen = CopyOnWriteArrayList<AudioEvent>()
+        val job = launch(Dispatchers.Default) {
+            runCatching { RoutedRecording(context, { asked.incrementAndGet(); null }, InputKind.Phone) {}.events().collect { seen.add(it) } }
+        }
+        withTimeout(3_000) { while (seen.isEmpty()) delay(10) }
+        ShadowSystemClock.advanceBy(Duration.ofMillis(MicYield.CALL_LIMIT_MS - 60_000))
+        manager.mode = AudioManager.MODE_NORMAL
+        delay(800)
+        manager.mode = AudioManager.MODE_RINGTONE
+        delay(1_500) // 等线路的 1 秒过完，新电话已被看到
+        ShadowSystemClock.advanceBy(Duration.ofMillis(120_000))
         delay(2_000)
         assertEquals(0, asked.get())
         manager.mode = AudioManager.MODE_NORMAL

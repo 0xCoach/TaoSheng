@@ -85,6 +85,9 @@ fun AgentLinkPage(service: AgentLinkService, bottom: Dp, onSubscribe: () -> Unit
     var error by remember { mutableStateOf<String?>(null) }
     var managing by remember { mutableStateOf<String?>(null) }
     var ranging by remember { mutableStateOf(false) }
+    // 第一次同步途中改了范围：进度要等智能体重新取列表才回来，这段时间得说明白
+    var adjusted by remember { mutableStateOf(false) }
+    LaunchedEffect(state.links.any { it.sync != null }, state.opening == null) { if (state.opening == null || state.links.any { it.sync != null }) adjusted = false }
     // 只为显示大小，算不出来就不显示
     var sizes by remember { mutableStateOf<Map<LinkRange, LinkSize>>(emptyMap()) }
     LaunchedEffect(state.loaded, state.range) {
@@ -122,9 +125,11 @@ fun AgentLinkPage(service: AgentLinkService, bottom: Dp, onSubscribe: () -> Unit
         open = { id -> run { service.open(id) } }, close = service::close, share = service::setShare,
         range = { ranging = true }, manage = { managing = it.id }, subscribe = onSubscribe,
         retry = { run { service.refresh() } },
-    ) }, size = sizes[state.range])
-    if (ranging) RangeSheet(state.range, sizes, state.shares[LinkShare.Transcript]?.on == true, state.links.isNotEmpty(),
-        { ranging = false; service.setRange(it) }) { ranging = false }
+    ) }, size = sizes[state.range], adjusted = adjusted)
+    if (ranging) RangeSheet(state.range, sizes, state.transcript, AgentLinkText.rangeNote(state), {
+        ranging = false
+        if (it != state.range) { adjusted = state.opening != null && state.syncingFirst; service.setRange(it) }
+    }) { ranging = false }
     managing?.let { id ->
         val link = state.links.firstOrNull { it.id == id }
         if (link == null) managing = null
@@ -144,7 +149,7 @@ private fun copyPrompt(context: Context, prompt: String) {
 @Composable
 internal fun AgentLinkContent(state: AgentLinkState, busy: Boolean, error: String?, bottom: Dp, actions: AgentLinkActions,
                               now: Long = rememberNow(state.opening != null || state.pending != null || state.links.isNotEmpty(), state.opening?.until, state.pending?.expiresAt),
-                              size: LinkSize? = null) {
+                              size: LinkSize? = null, adjusted: Boolean = false) {
     val c = Rs.colors
     if (!state.loaded) return
     val member = state.access == LinkAccess.Member
@@ -153,8 +158,8 @@ internal fun AgentLinkContent(state: AgentLinkState, busy: Boolean, error: Strin
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottom + 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {
         if (linked) {
-            if (pending != null) WaitingCard(pending, now, actions) else ChannelCard(state, now, busy, actions)
-            LinksCard(state, now, busy, member, pending, actions)
+            if (pending != null) WaitingCard(pending, now, state, size, actions) else ChannelCard(state, now, busy, actions)
+            LinksCard(state, now, busy, member, pending, adjusted, actions)
         } else HeroCard(pending != null)
         error?.let { Text(it, style = RsType.subhead, color = c.critical, modifier = Modifier.padding(horizontal = 6.dp)) }
         when {
@@ -164,8 +169,11 @@ internal fun AgentLinkContent(state: AgentLinkState, busy: Boolean, error: Strin
             else -> {
                 if (pending == null) ShareCard(state, size, actions)
                 AnimatedContent(pending, contentKey = { it != null }, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "connect") { p ->
-                    if (p != null) WaitingCard(p, now, actions)
-                    else ActionButton(if (busy) "正在生成…" else "一键复制提示词", ActionKind.Primary, enabled = !busy, onClick = actions.copy)
+                    if (p != null) WaitingCard(p, now, state, size, actions)
+                    else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        RangeLine(state, size, actions.range)
+                        ActionButton(if (busy) "正在生成…" else "一键复制提示词", ActionKind.Primary, enabled = !busy, onClick = actions.copy)
+                    }
                 }
             }
         }
@@ -240,18 +248,29 @@ private fun RetryCard(busy: Boolean, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun WaitingCard(p: PendingLink, now: Long, actions: AgentLinkActions) {
+private fun WaitingCard(p: PendingLink, now: Long, state: AgentLinkState, size: LinkSize?, actions: AgentLinkActions) {
     val c = Rs.colors
     RsCard {
         Text("提示词已复制", style = RsType.headline, color = c.text)
         Spacer(Modifier.height(12.dp))
         Step(1, "打开你的智能体，粘贴到对话框并发送")
         Step(2, "它连上后，这里会自动开始同步")
+        RangeLine(state, size, actions.range)
         Text("${AgentLinkText.minutesLeft(p.expiresAt, now)} 分钟内有效，只能用一次。可以离开这个页面去发送。\n智能体要能联网、能运行程序，只能聊天的模式连不上。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ActionButton("取消", ActionKind.Secondary, Modifier.weight(1f), onClick = actions.cancel)
             ActionButton("再复制一次", ActionKind.Primary, Modifier.weight(1.6f)) { actions.copyAgain(p) }
         }
+    }
+}
+
+/** 要传多少，在开始之前就让人看到，也能当场改。紧挨着复制按钮，不混在开关里 */
+@Composable
+private fun RangeLine(state: AgentLinkState, size: LinkSize?, onRange: () -> Unit) {
+    val c = Rs.colors
+    Row(Modifier.springClick(onRange).heightIn(min = 40.dp).padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(AgentLinkText.willSync(state, size), style = RsType.subhead, color = c.textSecondary, modifier = Modifier.weight(1f, fill = false))
+        Text("更改 ›", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent, maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 10.dp))
     }
 }
 
@@ -304,7 +323,7 @@ private fun ChannelCard(state: AgentLinkState, now: Long, busy: Boolean, actions
 }
 
 @Composable
-private fun LinksCard(state: AgentLinkState, now: Long, busy: Boolean, member: Boolean, pending: PendingLink?, actions: AgentLinkActions) {
+private fun LinksCard(state: AgentLinkState, now: Long, busy: Boolean, member: Boolean, pending: PendingLink?, adjusted: Boolean, actions: AgentLinkActions) {
     val c = Rs.colors
     RsCard(Modifier.animateContentSize(), PaddingValues(horizontal = 18.dp, vertical = 6.dp)) {
         state.links.forEachIndexed { i, link ->
@@ -314,7 +333,7 @@ private fun LinksCard(state: AgentLinkState, now: Long, busy: Boolean, member: B
                     AgentAvatar(link.name)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(link.name, style = RsType.headline, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(linkLine(link, now, state.opening?.let { it.linkId == null || it.linkId == link.id } == true), style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 1.dp))
+                        Text(linkLine(link, now, state.opening?.let { it.linkId == null || it.linkId == link.id } == true, adjusted), style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 1.dp))
                     }
                     Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary)
                 }
@@ -326,7 +345,7 @@ private fun LinksCard(state: AgentLinkState, now: Long, busy: Boolean, member: B
         if (member && pending == null) {
             Line(start = 0.dp)
             // 新的连接会接管通道，等这一个同步完再来
-            if (state.opening != null && state.links.any { it.sync != null }) Text("同步完成后，可以再连接一个", style = RsType.caption, color = c.textTertiary,
+            if (state.opening != null && (adjusted || state.links.any { it.sync != null })) Text("同步完成后，可以再连接一个", style = RsType.caption, color = c.textTertiary,
                 textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp))
             else if (state.links.size < state.maxLinks) Text(if (busy) "请稍等…" else "＋ 再连接一个", style = RsType.body.copy(fontWeight = FontWeight.Medium), color = c.accent,
                 textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().springClick { if (!busy) actions.copy() }.padding(vertical = 14.dp))
@@ -336,9 +355,9 @@ private fun LinksCard(state: AgentLinkState, now: Long, busy: Boolean, member: B
     }
 }
 
-internal fun linkLine(link: AgentLink, now: Long, opened: Boolean = false): String {
+internal fun linkLine(link: AgentLink, now: Long, opened: Boolean = false, adjusted: Boolean = false): String {
     if (link.sync != null) return if (link.syncedUntil == null) "第一次同步" else if (link.sync.paused) "更新暂停了" else "正在更新"
-    if (link.syncedUntil == null) return if (opened) "正在准备第一次同步，可能要一两分钟" else "第一次同步还没完成，允许后会接着传"
+    if (link.syncedUntil == null) return if (opened && adjusted) "范围改好了，等它重新取列表。如果它停下了，对它说“继续同步”" else if (opened) "正在准备第一次同步，可能要一两分钟" else "第一次同步还没完成，允许后会接着传"
     val read = link.lastReadAt?.let { "上次读取 " + AgentLinkText.ago(it, now) } ?: "还没读取过"
     return listOfNotNull(link.syncedUntil?.let { "记录到" + AgentLinkText.moment(it, now) }, read).joinToString(" · ")
 }
@@ -366,8 +385,9 @@ private fun ShareCard(state: AgentLinkState, size: LinkSize?, actions: AgentLink
             Text("它能读到什么", style = RsType.headline, color = c.text)
             Text("事件、待办、专题和每周回顾，另外几项可以单独开关。", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
         }
-        Line(start = 0.dp)
-        Row(Modifier.fillMaxWidth().springClick(actions.range).heightIn(min = 48.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        // 还没连接时，范围写在复制按钮旁边，这里不重复
+        if (state.links.isNotEmpty()) Line(start = 0.dp)
+        if (state.links.isNotEmpty()) Row(Modifier.fillMaxWidth().springClick(actions.range).heightIn(min = 48.dp).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("同步时间范围", style = RsType.body, color = c.text, maxLines = 1, softWrap = false)
             Text(AgentLinkText.range(state.range) + " ›", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent, textAlign = TextAlign.End, modifier = Modifier.weight(1f).padding(start = 10.dp))
         }
@@ -388,11 +408,11 @@ private fun ShareCard(state: AgentLinkState, size: LinkSize?, actions: AgentLink
 private val PRESETS = listOf(LinkSpan.Month, LinkSpan.Quarter, LinkSpan.HalfYear, LinkSpan.All).map { LinkRange(it) }
 
 @Composable
-private fun RangeSheet(range: LinkRange, sizes: Map<LinkRange, LinkSize>, transcript: Boolean, linked: Boolean, onPick: (LinkRange) -> Unit, onDismiss: () -> Unit) =
-    RsSheet("同步时间范围", "从什么时候的记录开始给，之后每天的都会更新。", onDismiss) { RangeOptions(range, sizes, transcript, linked, onPick) }
+private fun RangeSheet(range: LinkRange, sizes: Map<LinkRange, LinkSize>, transcript: Boolean, note: String, onPick: (LinkRange) -> Unit, onDismiss: () -> Unit) =
+    RsSheet("同步时间范围", "从什么时候的记录开始给，之后每天的都会更新。", onDismiss) { RangeOptions(range, sizes, transcript, note, onPick) }
 
 @Composable
-internal fun RangeOptions(range: LinkRange, sizes: Map<LinkRange, LinkSize>, transcript: Boolean, linked: Boolean, onPick: (LinkRange) -> Unit) {
+internal fun RangeOptions(range: LinkRange, sizes: Map<LinkRange, LinkSize>, transcript: Boolean, note: String, onPick: (LinkRange) -> Unit) {
     val c = Rs.colors
     val context = LocalContext.current
     fun sizeOf(r: LinkRange) = sizes[r]?.let { AgentLinkText.size(it.digest + if (transcript) it.transcript else 0) }
@@ -409,8 +429,7 @@ internal fun RangeOptions(range: LinkRange, sizes: Map<LinkRange, LinkSize>, tra
                 day.year, day.monthValue - 1, day.dayOfMonth).apply { datePicker.maxDate = System.currentTimeMillis() }.show()
         }
     }
-    Text(if (linked) "改好后，对智能体说“更新涛声的记录”。调大只补更早的；调小后，它已经下载的内容要让它自己删除。"
-        else "以后随时能改。调大只补更早的；调小后，智能体已经下载的内容要让它自己删除。", style = RsType.caption, color = c.textTertiary)
+    Text(note, style = RsType.caption, color = c.textTertiary)
 }
 
 @Composable

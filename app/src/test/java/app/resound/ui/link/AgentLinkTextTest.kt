@@ -44,6 +44,21 @@ class AgentLinkTextTest {
         assertEquals("网络断开了，恢复后会接着传", AgentLinkText.opened(o.copy(reconnecting = true)))
     }
 
+    @Test fun rangeIsStatedBeforeAnythingIsSent() {
+        val size = LinkSize(2_800_000, 3_900_000)
+        val s = AgentLinkState()
+        assertEquals("将同步最近 3 个月的记录，约 3 MB", AgentLinkText.willSync(s, size))
+        assertEquals("将同步全部记录", AgentLinkText.willSync(s.copy(range = LinkRange(LinkSpan.All)), null))
+        // 原话打开时要算进去
+        assertEquals("将同步最近 1 个月的记录，约 6 MB", AgentLinkText.willSync(s.copy(range = LinkRange(LinkSpan.Month),
+            shares = mapOf(LinkShare.Transcript to LinkShareState(true))), size))
+        val unfinished = link.copy(syncedUntil = null)
+        assert("继续同步" in AgentLinkText.rangeNote(s.copy(links = listOf(unfinished))))
+        assert("更新涛声的记录" in AgentLinkText.rangeNote(s.copy(links = listOf(link))))
+        assertEquals("第一次同步", linkLine(unfinished.copy(sync = LinkSync(emptyList(), 0)), now, opened = true, adjusted = true))
+        assert("继续同步" in linkLine(unfinished, now, opened = true, adjusted = true))
+    }
+
     @Test fun lastReadIsEasyToRead() {
         assertEquals("3 分钟前", AgentLinkText.ago(now - 3 * 60_000, now, zone))
         assertEquals("昨天", AgentLinkText.ago(now - 20 * 3_600_000L, now, zone))

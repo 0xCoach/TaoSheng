@@ -26,11 +26,17 @@ internal class LinkChannel(
                 delay(1000)
             }
         }
-        if (warm != null) warmup = scope.launch {
-            val keys = owner.key(this@LinkChannel, warm) ?: return@launch
-            runCatching { packs.prepare(warm, keys, owner.state.value.selection, true) }
-        }
+        warm(warm)
         listen(true)
+    }
+
+    /** 趁还没连上先打包，连上就能传。范围改了要按新的范围重来 */
+    fun warm(link: String?) {
+        warmup?.cancel()
+        warmup = if (link == null) null else scope.launch {
+            val keys = owner.key(this@LinkChannel, link) ?: return@launch
+            runCatching { packs.prepare(link, keys, owner.state.value.selection, true) }
+        }
     }
 
     fun stop() { scope.cancel() }

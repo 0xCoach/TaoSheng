@@ -19,6 +19,10 @@ internal fun AgentLinkState.withWallet(wallet: Wallet?, now: Long = System.curre
     if (access != LinkAccess.Unknown || wallet == null) this
     else copy(access = if (wallet.membership != null || wallet.trialExpiresAt > now) LinkAccess.Member else LinkAccess.NonMember)
 
+internal val AgentLinkState.transcript get() = shares[app.resound.link.LinkShare.Transcript]?.on == true
+/** 有智能体第一次同步还没传完 */
+internal val AgentLinkState.syncingFirst get() = links.any { it.syncedUntil == null }
+
 /** 智能体连接的文案规则（卡 349），与界面分开便于测试。 */
 internal object AgentLinkText {
     const val TITLE = "智能体连接"
@@ -59,6 +63,22 @@ internal object AgentLinkText {
         LinkSpan.HalfYear -> "最近半年"
         LinkSpan.All -> "全部"
         LinkSpan.Since -> r.since?.let { "${it.year}年${it.monthValue}月${it.dayOfMonth}日起" } ?: "从某天开始"
+    }
+
+    /** 复制按钮和等待卡片上的一行：开始之前就说清楚要传多少 */
+    fun willSync(s: AgentLinkState, size: app.resound.link.LinkSize?): String {
+        val what = if (s.range.span == LinkSpan.All) "全部记录" else range(s.range) + "的记录"
+        return "将同步$what" + size?.let { "，" + size(it.digest + if (s.transcript) it.transcript else 0) }.orEmpty()
+    }
+
+    /** 范围面板底部的说明 */
+    fun rangeNote(s: AgentLinkState): String {
+        val rule = "改小后，更早的不再传，已经传过去的要让智能体自己删除。"
+        return when {
+            s.links.isEmpty() -> "以后随时能改。$rule"
+            s.syncingFirst -> rule + "如果它停下了，对它说“继续同步”。"
+            else -> "改好后，对智能体说“更新涛声的记录”。改大只补更早的。$rule"
+        }
     }
 
     /** 估算值，只给个量级 */

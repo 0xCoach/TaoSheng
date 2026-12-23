@@ -229,8 +229,8 @@ internal fun WeekGrid(sync: LinkSync, name: String, range: String, onRange: () -
         }
         // 看着进度时最容易想到“怎么只有这些”，在这里就能改范围
         Row(Modifier.springClick(onRange).heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(range, style = RsType.caption, color = c.textSecondary)
-            Text("更改 ›", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.accent, modifier = Modifier.padding(start = 8.dp))
+            Text("同步$range", style = RsType.caption, color = c.textSecondary)
+            Text("调整范围 ›", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.accent, modifier = Modifier.padding(start = 8.dp))
         }
         if (sync.weeks.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))

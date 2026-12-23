@@ -469,7 +469,7 @@ internal class AndroidAgentLink(
         if (current.range == range) return
         // 每周的内容没变，编号和已经打好的包都还能用，不清缓存
         mutable.value = current.copy(range = range, links = current.links.map { it.copy(sync = null) })
-        session?.invalidate()
+        session?.run { invalidate(); warm(current.pending?.id) }
         persist()
     }
 

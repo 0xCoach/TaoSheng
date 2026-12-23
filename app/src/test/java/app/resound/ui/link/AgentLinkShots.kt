@@ -52,8 +52,8 @@ class AgentLinkShots {
     @Test fun ranges() = capture("10-range", ThemeMode.Light, 1f) {
         val sizes = LinkSpan.entries.dropLast(1).associate { LinkRange(it) to LinkSize(700_000L * (it.weeks ?: 60), 3_000_000L * (it.weeks ?: 60)) }
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            app.resound.ui.link.RangeOptions(LinkRange(), sizes, false, true) {}
-            app.resound.ui.link.RangeOptions(LinkRange(LinkSpan.Since, LocalDate.of(2026, 11, 4)), sizes, true, false) {}
+            app.resound.ui.link.RangeOptions(LinkRange(), sizes, false, AgentLinkText.rangeNote(member.copy(links = listOf(muse)))) {}
+            app.resound.ui.link.RangeOptions(LinkRange(LinkSpan.Since, LocalDate.of(2026, 11, 4)), sizes, true, AgentLinkText.rangeNote(member.copy(links = listOf(muse.copy(syncedUntil = null))))) {}
         }
     }
     @Test fun longRange() {
@@ -61,6 +61,7 @@ class AgentLinkShots {
         assert(app.resound.ui.link.shownWeeks(many).any { it.stage == WeekStage.Sending })
         shoot("3e-long", member.copy(range = LinkRange(LinkSpan.All), links = listOf(muse.copy(syncedUntil = null, sync = LinkSync(many, 0))), opening = opening.copy(linkId = "a")))
     }
+    @Test fun adjusted() = shoot("3f-adjusted", member.copy(range = LinkRange(LinkSpan.Month), links = listOf(muse.copy(syncedUntil = null)), opening = opening.copy(linkId = "a")), adjusted = true)
     @Test fun paused() = shoot("3b-paused", member.copy(links = listOf(codex.copy(syncedUntil = null, sync = LinkSync(weeks, 14, paused = true))), opening = opening.copy(linkId = "b")))
     @Test fun closed() = shoot("4-closed", member.copy(links = listOf(muse, codex)))
     @Test fun nonMember() = shoot("5-nonmember", member.copy(access = LinkAccess.NonMember))
@@ -76,8 +77,8 @@ class AgentLinkShots {
         }
     }
 
-    private fun shoot(name: String, state: AgentLinkState, theme: ThemeMode = ThemeMode.Light, scale: Float = 1f, advance: Long = 2_500) =
-        capture(name, theme, scale, advance) { AgentLinkContent(state, false, null, 0.dp, AgentLinkActions(), now) }
+    private fun shoot(name: String, state: AgentLinkState, theme: ThemeMode = ThemeMode.Light, scale: Float = 1f, advance: Long = 2_500, adjusted: Boolean = false) =
+        capture(name, theme, scale, advance) { AgentLinkContent(state, false, null, 0.dp, AgentLinkActions(), now, LinkSize(2_800_000, 3_900_000), adjusted) }
 
     private fun capture(name: String, theme: ThemeMode, scale: Float, advance: Long = 2_500, content: @androidx.compose.runtime.Composable () -> Unit) {
         val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }

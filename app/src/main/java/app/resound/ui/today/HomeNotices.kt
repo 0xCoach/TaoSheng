@@ -404,14 +404,9 @@ private fun saveToGallery(context: Context, image: java.io.File, id: String) {
     android.widget.Toast.makeText(context, if (ok) "已保存到相册，可用微信扫一扫 → 相册识别" else "没保存成功，请稍后再试", android.widget.Toast.LENGTH_SHORT).show()
 }
 
-/** 按系统类型给“保活”提示换说法；界面只说要做什么 */
-internal fun keepAliveHint(context: Context): String =
-    when ((context.applicationContext as? app.resound.ResoundApp)?.pipelineDiagnostics?.system) {
-        BackgroundSystem.Type.Container -> "你在卓易通里用涛声，要在鸿蒙设置里给卓易通开放后台权限，才能全天收音、按时整理。"
-        BackgroundSystem.Type.Huawei, BackgroundSystem.Type.Honor, BackgroundSystem.Type.Harmony ->
-            "华为、荣耀手机要把涛声的“应用启动管理”改成手动、三项全开，才能全天收音、按时整理。"
-        else -> "小米等手机还要打开“自启动”、把电池设为“无限制”，才能全天收音不断。"
-    }
+/** 首页和新手提示共用的“保活”说法 */
+internal fun keepAliveHint(context: Context): String = app.resound.capture.keepAliveText(
+    (context.applicationContext as? app.resound.ResoundApp)?.pipelineDiagnostics?.system, app.resound.capture.PhoneVendor.of())
 
 /**
  * 屏幕时间默认开着，但要用户在系统里亲手给两项权限才真正记录。缺哪项就在首页提醒一次，

@@ -84,6 +84,7 @@ object PreferenceBackupPolicy {
         "platform" to "平台 KeyValueStore 预留；当前没有用户配置键，今后使用需重新审查",
         "privacy-spool" to "待删除录音的本机路径暂存",
         "problem-reports" to "本机闪退提示已读标记",
+        "exit-records" to "本机进程退出记录",
         "push-retries" to "发送失败的发件箱队列，恢复后不能重发旧消息",
         "recording-pack" to "录音打包任务及本机 URI",
         "redo-jobs" to "重做任务和执行进度",

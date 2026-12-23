@@ -25,11 +25,12 @@ class AndroidSetupGuide(private val context: Context) : SetupGuide {
     private val prefs = context.getSharedPreferences("setup", Context.MODE_PRIVATE)
     override fun items(): List<SetupItem> {
         fun manual(key: String): Boolean? = if (prefs.getBoolean(key, false)) true else null
-        // 自启动、省电策略只有小米系（MIUI / 澎湃）有直达页面，别的品牌不显示，免得点进去打不开
-        val xiaomi = Build.MANUFACTURER.lowercase() in setOf("xiaomi", "redmi", "poco")
+        // 自启动、省电策略只有小米系（MIUI / 澎湃）有直达页面；OPPO、vivo 只开到应用详情页并写清去哪找
         val huawei = system != BackgroundSystem.Type.Android
+        val vendor = if (huawei) PhoneVendor.Other else PhoneVendor.of()
+        val xiaomi = PhoneVendor.of() == PhoneVendor.Xiaomi
         val container = system == BackgroundSystem.Type.Container
-        return listOfNotNull(
+        return listOfNotNull<SetupItem>(
             SetupItem("mic", "麦克风权限", "在应用权限里允许使用麦克风。", ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
             SetupItem("notify", "通知权限", "允许通知，并允许录音中断提醒显示。", NotificationManagerCompat.from(context).areNotificationsEnabled() && (Build.VERSION.SDK_INT < 33 ||
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)),
@@ -39,6 +40,7 @@ class AndroidSetupGuide(private val context: Context) : SetupGuide {
             if (!huawei) null else SetupItem("huawei_startup", "应用启动管理：改成手动", "允许自启动、允许关联启动、允许后台活动三项全开；不同版本叫法略有不同，设置后请手动确认。", manual("huawei_startup")),
             if (!huawei) null else SetupItem("huawei_sleep_network", "休眠时保持网络连接", "设置 → 电池 → 更多电池设置；部分系统版本已取消此开关，设置后请手动确认。", manual("huawei_sleep_network")),
             if (!container) null else SetupItem("anco_host", "给卓易通本身也改成手动管理", "请在鸿蒙系统设置里检查卓易通，而不是涛声；HarmonyOS 5及以上部分版本已取消启动管理，找不到时不要照搬旧版路径。设置后请手动确认。", manual("anco_host")),
+            *vendorSetupItems(vendor, context.appName, ::manual).toTypedArray(),
             SetupItem("lock", "最近任务锁定", "打开最近任务，长按${context.appName}卡片并点锁定（不同手机叫法略有不同）；设置后请手动确认。", manual("lock")))
     }
     override fun open(key: String) {
@@ -85,6 +87,6 @@ class AndroidSetupGuide(private val context: Context) : SetupGuide {
         } }
     }
     override fun markDone(key: String) {
-        if (key in setOf("autostart", "powerkeeper", "lock", "huawei_startup", "huawei_sleep_network", "anco_host")) prefs.edit().putBoolean(key, true).apply()
+        if (key in setOf("autostart", "powerkeeper", "lock", "huawei_startup", "huawei_sleep_network", "anco_host", VENDOR_BACKGROUND, VENDOR_AUTOSTART)) prefs.edit().putBoolean(key, true).apply()
     }
 }

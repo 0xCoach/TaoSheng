@@ -99,7 +99,14 @@ data class NightTimes(
     val editedBedtime: Boolean = false,
     val editedOnset: Boolean = false,
     val editedWake: Boolean = false,
-)
+) {
+    /**
+     * 卡 365：睡眠时段开始前就关了屏，上床时间只能从时段开头算起，正好落在整分；真实的关屏时刻带秒和毫秒。
+     * 之后半小时内就算入睡，说明时段一开始已经安静，实际可能更早。
+     */
+    val onsetAtWindowStart: Boolean
+        get() = !editedBedtime && !editedOnset && bedtime % 60_000 == 0L && onset - bedtime <= 1_800_000
+}
 
 @Serializable
 data class NightEvent(
@@ -257,7 +264,9 @@ data class PersonalModelStatus(val kind: PersonalKind, val yes: Int, val no: Int
 @Serializable
 data class NightPoint(val date: LocalDate, val bedtime: Long?, val onset: Long?, val wake: Long?, val sleepMillis: Long?,
     val snoreMillis: Long, val coughCount: Int, val awakeCount: Int, val snoreBreaks: Int,
-    val confidence: NightConfidence?, val tags: List<String>)
+    val confidence: NightConfidence?, val tags: List<String>,
+    /** 见 [NightTimes.onsetAtWindowStart] */
+    val onsetAtWindowStart: Boolean = false)
 
 /** 给医生的一页里画图用的一晚：鼾声和醒来的时段 */
 data class DoctorNight(val summary: NightSummary, val snore: List<NightSpan>, val awake: List<NightSpan>)

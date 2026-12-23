@@ -218,4 +218,13 @@ class NightShots {
         }
     }
     @Test fun settings() = capture("night-settings", scroll = false) { NightSettingsPage(0.dp) }
+    /** 卡 365：时段全关时的提醒、入睡卡在时段开头的说明 */
+    @Test fun settingsAllOff() = capture("night-settings-all-off", scroll = false) {
+        AppGraph.night.update(NightSettings(enabled = true).let { s -> s.copy(windows = s.windows.map { it.copy(enabled = false) }) })
+        NightSettingsPage(0.dp)
+    }
+    @Test fun detailAtWindowStart() = capture("night-detail-window-start") {
+        val start = at(0, 0, 0)
+        RsCard { NightBody(detail.copy(summary = summary.copy(times = NightTimes(start, start, wake, onsetEstimated = true))), sharedRoom = false) {} }
+    }
 }

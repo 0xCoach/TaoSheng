@@ -200,6 +200,13 @@ private fun SleepWindowsEditor(windows: List<SleepWindow>, onAsk: (List<QuietOve
     fun save(next: List<SleepWindow>) { error = onSave(next) }
     Text("睡眠时段", style = RsType.body, color = c.text, modifier = Modifier.padding(top = 10.dp))
     Text("起床后会自动结束，起得早不用改", style = RsType.caption, color = c.textSecondary)
+    // 卡 365：总开关开着、时段全关，等于没开，用户却看不出来
+    if (windows.none { it.enabled }) Row(verticalAlignment = Alignment.CenterVertically) {
+        Note("睡眠时段都关着，现在不会记录", Modifier.weight(1f), c.warning)
+        Text("打开夜里 ›", style = RsType.subhead, color = c.accent, modifier = Modifier.springClick {
+            save(windows.map { if (it.kind == SleepWindowKind.Night) it.copy(enabled = true) else it })
+        }.padding(vertical = 6.dp))
+    }
     windows.forEach { w ->
         val shown = if (w.kind == SleepWindowKind.Night && w.auto) auto else w
         val range = "${clockOf(shown.startMinute)} – ${if (shown.endMinute <= shown.startMinute) "次日 " else ""}${clockOf(shown.endMinute)}"

@@ -48,6 +48,7 @@ internal class LocalProblemReports(
                 appendLine(validSupportId(supportId())?.let { "支持编号 $it" } ?: NO_OFFICIAL_SUPPORT)
                 LlmDiagnostics(context).supportProblems().forEach { appendLine(it.line(ZoneId.systemDefault())) }
                 appendLine("\n最近闪退（最多 10 条）"); appendLine(crashes.dump())
+                appendLine("\n系统记录的退出原因（最近 ${ExitRecords.LIMIT} 次，更新和正常退出也算）"); appendLine(ExitRecords(context).dump())
                 appendLine("\n其他运行日志"); appendLine(diagnostics.readText())
                 appendLine("\n外放判定（最近 60 次状态变化，时间戳为毫秒）")
                 (context.applicationContext as? app.resound.ResoundApp)?.let { appendLine(it.playbackDiagnostics.dump()) }

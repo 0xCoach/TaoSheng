@@ -116,7 +116,7 @@ class NightInsightsStore(val store: NightStore,private val now: ()->Long,private
     override suspend fun loudestClip(nightId: Long)=loudest(nightId)
     override suspend fun exportClip(clipId: Long,name: String)=exporter(clipId,name)
     override suspend fun muteBreakNotice() {dao.notice(NightNoticeRow("break",now(),true));store.notifyChanged()}
-    override fun trend(from: LocalDate,to: LocalDate)=store.nights(from,to).map {n->n.sortedBy {it.date}.map {s->NightPoint(s.date,s.times?.bedtime,s.times?.onset,s.times?.wake,s.sleepMillis,s.snoreMillis,s.coughCount,s.awakeCount,s.snoreBreaks,s.confidence,s.tags.map {it.name})}}
+    override fun trend(from: LocalDate,to: LocalDate)=store.nights(from,to).map {n->n.sortedBy {it.date}.map {s->NightPoint(s.date,s.times?.bedtime,s.times?.onset,s.times?.wake,s.sleepMillis,s.snoreMillis,s.coughCount,s.awakeCount,s.snoreBreaks,s.confidence,s.tags.map {it.name},s.times?.onsetAtWindowStart==true)}}
     override suspend fun doctorReport(from: LocalDate,to: LocalDate): DoctorReport {
         require(from<=to);val all=dao.latestNights(60).map(store::summary);val nights=store.nights(from,to).first().sortedBy {it.date}
         data class Clip(val key: String,val db: Int,val ref: FileRef,val info: DoctorClip)

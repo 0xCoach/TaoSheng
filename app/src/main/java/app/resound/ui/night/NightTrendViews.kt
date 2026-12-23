@@ -115,7 +115,9 @@ internal fun TrendHero(days: Int, valid: List<NightPoint>, previous: List<NightP
         }
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-            HeroStat("入睡", onsetMid?.let(::eveningClock) ?: "—", spread?.let { if (it <= 5) "很规律" else "前后差不多 $it 分" })
+            // 卡 365：多数晚上都卡在时段开头，“很规律”只是时段设得晚
+            val clipped = valid.count { it.onsetAtWindowStart } * 2 > onsets.size
+            HeroStat("入睡", onsetMid?.let(::eveningClock) ?: "—", if (clipped) "实际可能更早" else spread?.let { if (it <= 5) "很规律" else "前后差不多 $it 分" })
             HeroStat("鼾声每晚", if (snore >= 60_000) hours(snore) else "很少", null)
         }
     }

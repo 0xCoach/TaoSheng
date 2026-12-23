@@ -125,6 +125,8 @@ internal fun NightBody(d: NightDetail, sharedRoom: Boolean, onDeleted: () -> Uni
     s.times?.let { t ->
         Spacer(Modifier.height(16.dp))
         TimesEditor(s.id, t)
+        if (t.onsetAtWindowStart) Text("睡眠时段一开始就很安静，实际可能睡得更早。想记得更准，可以在 设置 → 夜间睡眠 里把开始时间提前",
+            style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp))
         Spacer(Modifier.height(12.dp))
         NightSoundDetail(s.id, zoom!!, d.envelope, d.events, selected, onPlay = ::play)
         Spacer(Modifier.height(6.dp))

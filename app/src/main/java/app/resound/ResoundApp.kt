@@ -152,6 +152,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             override fun onReceive(context: android.content.Context, intent: android.content.Intent) { asrSpeed.refresh() }
         }, android.content.IntentFilter(android.content.Intent.ACTION_TIME_CHANGED))
         app.resound.audio.OggGuard.init(this)
+        scope.launch(Dispatchers.IO) { app.resound.diagnostics.ExitRecords(this@ResoundApp).collect() }
         // 仅回收上个进程遗留的临时文件；原录音在 files/segments。
         val processStartedAt = System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
         scope.launch(Dispatchers.IO) { app.resound.platform.LeftoverFiles.clean(cacheDir, noBackupFilesDir, processStartedAt) }

@@ -46,8 +46,19 @@ internal fun parseStorefront(s: JsonObject): Storefront {
         parseDisplay(s["display"] as? JsonObject), parseCommunity(s["community"] as? JsonObject),
         s.optional("redeemLabel")?.takeIf { it.isNotBlank() }, s.optional("usageNote")?.takeIf { it.isNotBlank() },
         (s["digestMinutesPerCredit"] as? JsonPrimitive)?.doubleOrNull?.takeIf { it > 0 }, minutesLine(s, "balanceLine"),
-        (s["rules"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) })
+        (s["rules"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) },
+        parsePurchase(s["purchase"] as? JsonObject))
 }
+
+/** 没下发按小程序；网址不合规或去处不认识，就不显示购买 */
+private fun parsePurchase(o: JsonObject?): StorePurchase = when (o?.optional("target")) {
+    null, "miniProgram" -> StorePurchase.MiniProgram
+    "web" -> o.optional("url")?.takeIf(::isWebLink)?.let { url -> StorePurchase.Web(url, o.optional("note")?.takeIf { it.isNotBlank() }) } ?: StorePurchase.None
+    else -> StorePurchase.None
+}
+
+/** 只打开 https 网页，别的协议当作没配 */
+private fun isWebLink(value: String) = value.startsWith("https://") && value.length > 8 && value.none(Char::isWhitespace)
 
 /** 没有 {minutes} 的句子填不进数字，当作没配 */
 private fun minutesLine(o: JsonObject, key: String) = o.optional(key)?.takeIf { "{minutes}" in it }
@@ -72,7 +83,7 @@ internal fun parseCommunity(o: JsonObject?): Community? {
 /** 服务端图片资源路径：/v1/assets/ 加 32 位十六进制 */
 internal val ASSET_PATH = Regex("/v1/assets/[0-9a-f]{32}")
 
-internal fun parseWallet(o: JsonObject, previous: Wallet? = null): Wallet {
+internal fun parseWallet(o: JsonObject, previous: Wallet? = null, previousFeatures: Set<String> = previous?.features.orEmpty()): Wallet {
     val w = o["wallet"]?.jsonObject ?: o
     val entitlements = "trialTokensRemaining" in w
     val membership = parseMembership(w)
@@ -85,6 +96,10 @@ internal fun parseWallet(o: JsonObject, previous: Wallet? = null): Wallet {
         w["hasRecoveryCode"]?.jsonPrimitive?.boolean ?: previous?.hasRecoveryCode ?: false,
         membership,
         validSupportId((w["supportId"] as? JsonPrimitive)?.contentOrNull) ?: previous?.supportId,
+        (w["features"] as? JsonArray)?.mapNotNull {
+            (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content
+        }?.toSet() ?: previousFeatures,
+        w["trialExpiresAt"]?.jsonPrimitive?.longOrNull ?: previous?.trialExpiresAt ?: 0L,
     )
 }
 

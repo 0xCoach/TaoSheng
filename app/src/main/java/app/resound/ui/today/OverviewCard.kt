@@ -178,8 +178,8 @@ private fun PastDigestRow(memory: MemoryRepository, hasKey: Boolean, waiting: In
     Box(Modifier.fillMaxWidth().height(0.5.dp).background(ink.divider))
     Spacer(Modifier.height(8.dp))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("还有 $waiting 句原话没整理" + (digest.lastError?.takeIf { retry && hasKey }?.let { " · $it" } ?: ""),
-            style = RsType.caption, color = ink.soft, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text("还有 $waiting 句原话没整理" + (digest.lastError?.takeIf { retry && hasKey }?.let { " · " + it.replace("\n", "。") } ?: ""),
+            style = RsType.caption, color = ink.soft, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
         Text(when { !hasKey -> "设置模型"; retry -> "重试整理"; busy -> "整理中…"; else -> "现在整理" },
             style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = ink.primaryText, maxLines = 1,
@@ -350,7 +350,9 @@ private fun ColumnScope.LiveCard(
     val stage = pipeline.stage
     val busy = digest.running || queue.running || stage != null
     val toTranscribe = queue.pending + queue.failed
-    val err = digest.lastError
+    // 第一行是结论，放状态文字里；第二行是服务给的具体原因，另起一行显示全
+    val err = digest.lastError?.substringBefore('\n')
+    val why = digest.lastError?.substringAfter('\n', "").orEmpty()
     val quotaOrAuth = !digest.running && (err == app.resound.digest.LlmError.Quota.human || err == app.resound.digest.LlmError.Auth.human)
     val provider = if (AppGraph.isLlmProvidersReady) AppGraph.llmProviders.let { p ->
         val saved by p.saved.collectAsStateWithLifecycle(); val id by p.activeId.collectAsStateWithLifecycle(); saved.firstOrNull { it.id == id }
@@ -370,7 +372,7 @@ private fun ColumnScope.LiveCard(
                     digest.running -> "按已保存的原话计数"
                     queue.running -> "正在转写录音…"
                     toTranscribe > 0 -> "$toTranscribe 段录音待转写" + (queue.lastError?.let { " · $it" } ?: "")
-                    else -> digestLine(digest.running, digest.pendingLines, digest.lastRunAt, digest.lastError, hasKey, now, nextDigest)
+                    else -> digestLine(digest.running, digest.pendingLines, digest.lastRunAt, err, hasKey, now, nextDigest)
                 },
                 style = RsType.caption, color = ink.soft, maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
@@ -380,6 +382,14 @@ private fun ColumnScope.LiveCard(
             if (hasKey) {
                 // 整理出错或暂停时，转写等后台处理中也能重试整理；正常处理中仍显示进度。
                 val retry = err != null && !digest.running
+                // 整理出错（不是额度或密钥这类自己能处理的）时，旁边给个“反馈”，错误编号若有一并带上
+                if (retry && !quotaOrAuth && AppGraph.feedback != null) {
+                    if (!stacked) Spacer(Modifier.width(6.dp))
+                    Text("反馈", style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = ink.soft, maxLines = 1,
+                        modifier = Modifier.clip(CircleShape).springClick {
+                            app.resound.ui.settings.FeedbackNav.open("digest", Regex("E-[0-9A-Z]{8}|L-[0-9A-HJKMNP-TV-Z]{6}").find(err.orEmpty())?.value)
+                        }.padding(horizontal = 6.dp, vertical = 5.dp))
+                }
                 if (!stacked) Spacer(Modifier.width(8.dp))
                 Row(
                     Modifier.clip(CircleShape).background(ink.primary).springClick {
@@ -437,6 +447,11 @@ private fun ColumnScope.LiveCard(
     } else Row(verticalAlignment = Alignment.CenterVertically) {
         statusText(Modifier.weight(1f))
         actions()
+    }
+    if (hasKey && why.isNotEmpty() && !digest.running && stage == null) {
+        Spacer(Modifier.height(6.dp))
+        // 有待转写时，状态文字在说转写，结论也放到这里
+        Text(if (queue.running || toTranscribe > 0) "$err。$why" else why, style = RsType.caption, color = ink.soft, maxLines = 4, overflow = TextOverflow.Ellipsis)
     }
     // 整理因余额不足 / 密钥无效失败时，直接给出处理入口（DeepSeek 直达充值页，其他去模型设置）
     if (quotaOrAuth) {

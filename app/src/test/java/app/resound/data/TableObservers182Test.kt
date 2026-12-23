@@ -96,7 +96,7 @@ class TableObservers182Test {
         segment(1,start=50,end=110);segment(2,start=100,end=200);segment(3,"Failed",start=150,end=190);segment(4,start=200,end=250)
         val old=db.transcribe().observeSegments().first()
         assertEquals(old.filter { it.startAt<200 && it.endAt>100 }.sortedWith(compareBy({it.startAt},{it.id})),db.transcribe().observeOverlapping(100,200).first())
-        assertEquals(old.filter { it.status=="Done" && it.startAt>=100 },db.transcribe().recentDone(100))
+        assertEquals(old.filter { it.status=="Done" && it.startAt>=100 }.map { it.id },db.transcribe().recentRecognizable(100).map { it.id })
     }
     @Test fun usageTotalsKeepTodayTotalAndEmptyDaySemantics() = runBlocking {
         assertEquals(AsrUsageTotals(0,0),db.transcribe().observeUsageTotals("2026-11-13").first())

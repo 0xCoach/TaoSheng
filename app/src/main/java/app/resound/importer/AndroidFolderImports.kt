@@ -40,7 +40,9 @@ internal class AndroidFolderImports(
     override val state = _state.asStateFlow()
     private var pendingNewFiles = false
     private var scanning = false
-    private var importRunning = false
+    private var waiting = 0
+    private var recheck: Job? = null
+    private var rechecks = 0
     private var lastImported: Int? = if (prefs.contains("lastImported")) prefs.getInt("lastImported", 0) else null
     private var lastImportedAt: Long? = if (prefs.contains("lastImportedAt")) prefs.getLong("lastImportedAt", 0) else null
     private var lastHeartbeat = 0L
@@ -70,11 +72,6 @@ internal class AndroidFolderImports(
                 }
             }
         }
-        scope.launch {
-            importer.progress.collect { progress -> mutex.withLock {
-                importRunning = progress.running || progress.queued > 0; publish()
-            } }
-        }
         schedule(hasEnabled())
     }
     private fun resumeQueue() {
@@ -84,7 +81,7 @@ internal class AndroidFolderImports(
         }
     }
     private fun hasEnabled() = folders.any { it.folder.enabled && it.folder.accessible }
-    private fun publish() { _state.value = FolderImportState(folders.map { it.folder }, scanning || importRunning, lastImported, lastImportedAt) }
+    private fun publish() { _state.value = FolderImportState(folders.map { it.folder }, scanning, lastImported, lastImportedAt, waiting) }
     private fun save() {
         val rows = JSONArray(folders.map { s -> JSONObject().apply {
             val f = s.folder
@@ -123,12 +120,16 @@ internal class AndroidFolderImports(
     } }
     override suspend fun preview(tree: Uri): FolderPreview {
         val files = snapshot(tree)
+        if (files.isEmpty()) FolderImportProblems.recordFolder(context, tree, null)
         val totals = FolderPreviewPolicy.count(files,clock())
         val name = withContext(Dispatchers.IO) { documents.root(tree).name }
         return FolderPreview(name,totals.total,totals.millis,totals.last7,totals.millis7,totals.last30,totals.millis30,
             totals.oldest,totals.callLike,CallRecordingFolders.looksLikeCallFolder(Uri.decode(tree.toString())) || (totals.callLike >= 1 && totals.callLike * 2 >= totals.total))
     }
-    private suspend fun snapshot(tree: Uri): List<FolderMediaSnapshot> = withContext(Dispatchers.IO) { previewLock.withLock {
+    private suspend fun snapshot(tree: Uri): List<FolderMediaSnapshot> = try { readFolder(tree) }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { FolderImportProblems.recordFolder(context, tree, e); throw e }
+    private suspend fun readFolder(tree: Uri): List<FolderMediaSnapshot> = withContext(Dispatchers.IO) { previewLock.withLock {
         documents.acquire(tree)
         check(documents.granted(tree)) { PERMISSION_ERROR }
         val files = documents.files(tree).filter { it.size > 0 }
@@ -205,7 +206,7 @@ internal class AndroidFolderImports(
     }
     internal suspend fun scan() = withContext(Dispatchers.IO) { mutex.withLock { scanLocked() } }
     private suspend fun scanLocked() {
-        pendingNewFiles = false
+        pendingNewFiles = false; waiting = 0
         scanning = true; publish()
         try {
             importer.rememberQueued()
@@ -214,7 +215,17 @@ internal class AndroidFolderImports(
             val count = folders.sumOf { it.folder.imported } - before
             if (count > 0) { lastImported = count; lastImportedAt = clock(); save() }
             recordings.pump(); updateListed()
-        } finally { scanning = false; publish(); schedule(hasEnabled()) }
+        } finally { scanning = false; publish(); schedule(hasEnabled()); recheckLater() }
+    }
+    /**
+     * 新录音要等两分钟没变化才导入。用户多半正看着这一页，进程还在就到点再看一次，不必等下一个 15 分钟；
+     * 不申请唤醒。连续 3 次仍没写完就交回平时的节奏。
+     */
+    private fun recheckLater() {
+        if (waiting == 0) { rechecks = 0; return }
+        if (recheck?.isActive == true || rechecks >= 3) return
+        rechecks++
+        recheck = scope.launch { delay(RECHECK_MS); recheck = null; scanNow() }
     }
     private suspend fun scanFolder(index: Int) {
         var setting = folders[index]
@@ -269,7 +280,7 @@ internal class AndroidFolderImports(
                             val receivedAt = clock()
                             val recording = historyStore.row(f.id,f.kind,media,receivedAt)
                                 .copy(fingerprint=key,pendingId=pending,state="Queued")
-                            val rowId = db.folderRecordings().insert(recording)
+                            val rowId = queueRow(recording)
                             val original = if (file.modified > 0) recording.startAt else media.recordedAt
                             if (importer.receiveFolder(file, f.kind, key, original, pending, receivedAt = receivedAt) {
                                     documents.stat(file.uri) == file && documents.granted(tree)
@@ -281,7 +292,7 @@ internal class AndroidFolderImports(
                         }
                         row = row.copy(fingerprint = key)
                     }
-                    if (!row.ignored && row.fingerprint == null && file.size > 0) pendingNewFiles = true
+                    if (!row.ignored && row.fingerprint == null && file.size > 0) { pendingNewFiles = true; waiting++ }
                     observations += row
                 } catch (e: CancellationException) { throw e }
                 catch (e: SecurityException) { throw e }
@@ -309,6 +320,16 @@ internal class AndroidFolderImports(
             }
         }
     }
+    /** 上次没导成的录音已有一行；沿用它重新排队，否则导入成功后那一行仍显示“未转写”。 */
+    private suspend fun queueRow(recording: FolderRecordingRow): Long {
+        val dao = db.folderRecordings()
+        val inserted = dao.insert(recording)
+        if (inserted > 0) return inserted
+        val old = dao.find(recording.folderId, recording.documentUri) ?: return -1
+        if (old.state == "Imported" || old.importRecordId != null || old.pendingId?.let(importer::entry) != null) return -1
+        dao.update(recording.copy(id = old.id))
+        return old.id
+    }
     /** 复用录音服务现有心跳，不创建计时器/闹钟/额外唤醒锁。 */
     internal fun heartbeat(now: Long) {
         if (state.value.folders.none { it.enabled && it.accessible }) return
@@ -321,5 +342,6 @@ internal class AndroidFolderImports(
     internal fun recordingChanged() { commands.trySend { schedule(hasEnabled()) } }
     companion object {
         private const val BASELINE_MARKER = "" // SAF document URI 不会为空。
+        private const val RECHECK_MS = 130_000L
         const val PERMISSION_ERROR = "文件夹读取授权已失效或目录已删除，请重新选择文件夹" }
 }

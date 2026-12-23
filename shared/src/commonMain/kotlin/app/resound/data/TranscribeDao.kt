@@ -140,8 +140,9 @@ abstract class TranscribeDao {
     @Query("SELECT * FROM segments WHERE status = 'Failed' ORDER BY id")
     abstract fun observeFailedSegments(): Flow<List<SegmentEntity>>
     // Done占绝大多数，近期查询仍按时间范围查，不能改走状态索引。
-    @Query("SELECT * FROM segments INDEXED BY index_segments_startAt WHERE status = 'Done' AND startAt >= :since")
-    abstract suspend fun recentDone(since: Long): List<SegmentEntity>
+    @Query("""SELECT id, path, sourceId = 'import' AS imported FROM segments INDEXED BY index_segments_startAt
+        WHERE status = 'Done' AND startAt >= :since AND $RECOGNIZABLE_SEGMENT""")
+    abstract suspend fun recentRecognizable(since: Long): List<VoiceprintAudioPath>
     @Query("SELECT * FROM segments WHERE startAt >= :start - COALESCE((SELECT duration FROM history_bounds WHERE source='segments'), 1e25) AND startAt < :end AND endAt > :start ORDER BY startAt, id")
     abstract fun observeOverlapping(start: Long, end: Long): Flow<List<SegmentEntity>>
     @Query("""SELECT COALESCE(SUM(CASE WHEN day = :today THEN sentMillis ELSE 0 END), 0) AS todayMillis,
@@ -218,6 +219,15 @@ abstract class TranscribeDao {
         initializeFailureTime(now)
         quietExpired(now)
     }
+    /** 卡 345：停掉导入文件还没转完的段，记成可手动重试的灰色状态。平时录的、设备同步的、重做中的不动。 */
+    @Query("""UPDATE segments SET status = 'Quiet', completedAt = :now, nextRetryAt = NULL, error = '$IMPORT_STOPPED'
+        WHERE sourceId = 'import' AND status IN ('Pending', 'Running', 'Failed') AND redoPending = 0
+            AND importRecordId IN (SELECT id FROM import_records WHERE ${RecordingOrigin.FILE_RECORD})""")
+    abstract suspend fun stopImported(now: Long): Int
+    /** 卡 345：导入文件里还在排队或正在转写的段数 */
+    @Query("""SELECT COUNT(*) FROM segments WHERE sourceId = 'import' AND status IN ('Pending', 'Running') AND redoPending = 0
+        AND importRecordId IN (SELECT id FROM import_records WHERE ${RecordingOrigin.FILE_RECORD})""")
+    abstract fun observeImportedPending(): Flow<Int>
     @Query("UPDATE segments SET status = 'Quiet', completedAt = :now, nextRetryAt = NULL WHERE status = 'Failed'")
     protected abstract suspend fun quietFailed(now: Long)
     @Transaction

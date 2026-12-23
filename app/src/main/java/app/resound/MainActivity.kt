@@ -118,6 +118,10 @@ class MainActivity : ComponentActivity() {
             app.resound.ui.ShellNav.openSettings(SettingsPage.Update)
             return
         }
+        intent?.getStringExtra(app.resound.feedback.EXTRA_FEEDBACK)?.let {
+            app.resound.ui.settings.FeedbackNav.openTicket(it)
+            return
+        }
         val open = intent?.getStringExtra("open")
         // 寻物“已记”通知：回到今天，确认卡就在待确认里
         if (open == "things_pending") { tabRequest = 0 to System.nanoTime(); return }
@@ -235,10 +239,14 @@ class MainActivity : ComponentActivity() {
                                     SettingsPage.Credits -> { val svc = AppGraph.official; val st = AppGraph.officialSettings
                                         if (svc != null && st != null) app.resound.ui.official.CreditsPage(svc, st, AppGraph.paymentLaunchers, AppGraph.channelPayments, bottom,
                                             onOpenTranscript = { app.resound.ui.ShellNav.openSettings(SettingsPage.Transcript) }) }
+                                    SettingsPage.AgentLink -> AppGraph.agentLinkOrNull?.let {
+                                        app.resound.ui.link.AgentLinkPage(it, bottom) { app.resound.ui.ShellNav.openSettings(SettingsPage.Credits) }
+                                    }
                                     SettingsPage.Review -> if (AppGraph.isReviewReady) ReviewSettingsPage(AppGraph.review, bottom)
                                     SettingsPage.Backup -> if (AppGraph.isBackupReady) BackupPage(AppGraph.backup, bottom)
                                         else ComingSoon("坚果云备份", "每晚充电且连 WiFi 时，自动把数据备份到你的坚果云")
                                     SettingsPage.Update -> if (AppGraph.isUpdaterReady && AppGraph.channel.selfUpdateEnabled) app.resound.ui.settings.UpdatePage(AppGraph.updater, bottom)
+                                    SettingsPage.Feedback -> AppGraph.feedback?.let { app.resound.ui.settings.FeedbackPage(it, bottom) }
                                     SettingsPage.About -> app.resound.ui.settings.AboutPage(if (AppGraph.isUpdaterReady) AppGraph.updater.currentVersion else null, bottom)
                                 }
                             }

@@ -1,5 +1,6 @@
 package app.resound.ui
 
+import app.resound.ui.verify.StableBottomSheet
 import androidx.compose.animation.animateColorAsState
 import app.resound.ui.theme.fade
 import androidx.compose.animation.core.tween
@@ -47,7 +48,7 @@ internal fun ReportCopySheet(fullText: String, blocks: List<ReportCopyBlock>, on
     var selected by remember(fullText) { mutableStateOf(emptySet<String>()) }
     val moduleScroll = rememberScrollState()
     val textScroll = rememberScrollState()
-    ModalBottomSheet(onDismissRequest = onDismiss,
+    StableBottomSheet(onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = c.background,
         dragHandle = { Box(Modifier.padding(vertical = 10.dp).size(32.dp, 4.dp).clip(CircleShape).background(c.separator)) }) {

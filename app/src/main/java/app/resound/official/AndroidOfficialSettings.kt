@@ -4,7 +4,7 @@ import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal class AndroidOfficialSettings(private val prefs: SharedPreferences) : OfficialSettings {
+internal class AndroidOfficialSettings(private val prefs: SharedPreferences) : OfficialSettings, OfficialBindingStore {
     private val fallback = MutableStateFlow(prefs.getBoolean("fallback", false))
     private val cloud = MutableStateFlow(prefs.getBoolean("cloud", false))
     private val cap = MutableStateFlow(prefs.getInt("dailyCap", -1).takeIf { it >= 0 })
@@ -42,5 +42,28 @@ internal class AndroidOfficialSettings(private val prefs: SharedPreferences) : O
         require(revision.isNotBlank())
         check(prefs.edit().putString("consent", revision).commit())
         this.revision.value = revision
+    }
+
+    override fun pendingBinding(): PendingBinding? {
+        val id = prefs.getString("miniProgramBindId", null) ?: return null
+        val expiresAt = prefs.getLong("miniProgramBindExpiresAt", 0)
+        return expiresAt.takeIf { it > 0 }?.let { PendingBinding(id, it) }
+    }
+
+    override fun savePendingBinding(binding: PendingBinding?) {
+        val edit = prefs.edit()
+        if (binding == null) {
+            edit.remove("miniProgramBindId").remove("miniProgramBindExpiresAt")
+        } else {
+            edit.putString("miniProgramBindId", binding.bindId)
+                .putLong("miniProgramBindExpiresAt", binding.expiresAt)
+        }
+        check(edit.commit())
+    }
+
+    override fun removedDevice() = prefs.getString("miniProgramRemovedDevice", null)
+
+    override fun saveRemovedDevice(id: String?) {
+        check(prefs.edit().putString("miniProgramRemovedDevice", id).commit())
     }
 }

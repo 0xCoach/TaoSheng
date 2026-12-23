@@ -67,7 +67,9 @@ enum class SettingsPage(val title: String) {
     Skills("整理技能"), Capture("录音管理"), Playback("外放声音"), Devices("硬件设备"), Advanced("高级诊断"),
     Transcript("语音转写"), Model("整理模型"), Voiceprint("人物声纹"), Review("每日回顾"),
     Push("推送通道"), Credits("官方服务"), Prompts("整理指令"), Hotwords("热词识别"), EnvSound("环境声音"), Location("位置足迹"),
-    ScreenTime("屏幕时间"), Night("夜间睡眠"), Backup("备份恢复"), Update("版本更新"), About("关于涛声")
+    ScreenTime("屏幕时间"), Night("夜间睡眠"), Backup("备份恢复"), Update("版本更新"), Feedback("问题反馈"), About("关于涛声"),
+    /** 从官方服务页进入，设置首页不单列 */
+    AgentLink("智能体连接")
 }
 
 /**

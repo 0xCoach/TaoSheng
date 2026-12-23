@@ -4,6 +4,7 @@ import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.serialization.json.*
 import kotlinx.coroutines.sync.Mutex
@@ -13,8 +14,21 @@ import kotlin.math.ceil
 class OfficialClient(
     private val discovery: OfficialDiscovery, private val requests: OfficialRequests,
     private val dispatcher: CoroutineDispatcher, private val version: Int, internal val runNames: RunNameStore? = null,
+    private val snapshots: OfficialSnapshots? = null,
     private val recentSpeechMillis: suspend () -> Long,
 ) : OfficialService {
+    // 存的内容读不出来（如版本变化）就当没有
+    private fun <T> snapshot(key: String, read: (JsonObject) -> T): T? =
+        runCatching { snapshots?.load(key)?.let { read(Json.parseToJsonElement(it).jsonObject) } }.getOrNull()
+    private fun keep(key: String, value: JsonElement?) { runCatching { snapshots?.save(key, value?.toString()) } }
+    override val lastWallet: Wallet? get() = wallet.value ?: if (removed.value) null else snapshot("wallet") { parseWallet(it) }
+    override val lastCatalog: Catalog? get() = catalog.value ?: snapshot("catalog") { o ->
+        val purchase = o["purchase"]?.jsonPrimitive?.boolean == true
+        payable(parseCatalog(o.getValue("catalog").jsonObject), purchase)
+    }
+    private fun payable(c: Catalog, purchase: Boolean) =
+        c.copy(payments = c.payments.filterTo(mutableSetOf()) { it == PaymentKind.Redeem || purchase })
+
     private val balance = MutableStateFlow<Wallet?>(null)
     override val wallet = balance.asStateFlow()
     private val products = MutableStateFlow<Catalog?>(null)
@@ -25,6 +39,13 @@ class OfficialClient(
     override val registered: Boolean get() = requests.registered
     override val identityIssue = requests.identityIssue
     private val recoveryLock = Mutex()
+    private val pollLock = Mutex()
+    private var pendingBinding = requests.bindingStore?.pendingBinding()
+    private val bindingState = MutableStateFlow<BindingState>(pendingBinding?.let {
+        BindingState.Waiting(it.bindId, null, it.expiresAt, null)
+    } ?: BindingState.Idle)
+    override val binding = bindingState.asStateFlow()
+    override val removed = requests.removed
     override val savedRecovery = requests.recovery?.saved ?: MutableStateFlow(SavedRecovery()).asStateFlow()
     override suspend fun dismissFoundRecovery() = operation {
         recoveryLock.withLock { requests.recovery?.dismiss() }
@@ -82,35 +103,125 @@ class OfficialClient(
         result
     }
 
-    internal fun accept(next: Wallet): Wallet = balance.updateAndGet { old ->
+    internal fun accept(next: Wallet): Wallet = accept(next, inheritSupportId = true)
+
+    private fun accept(next: Wallet, inheritSupportId: Boolean): Wallet = balance.updateAndGet { old ->
         when {
             old == null -> next
-            next.revision > old.revision -> next.copy(supportId = next.supportId ?: old.supportId)
+            next.revision > old.revision -> next.copy(supportId = next.supportId ?: old.supportId.takeIf { inheritSupportId })
+            next.revision == old.revision -> old.copy(
+                supportId = next.supportId ?: old.supportId.takeIf { inheritSupportId }, features = next.features,
+            )
             old.supportId == null && next.supportId != null -> old.copy(supportId = next.supportId)
-            next.revision == old.revision && next.supportId != null -> old.copy(supportId = next.supportId)
             else -> old
         }
     }!!
-    private fun walletResponse(json: JsonElement) = accept(parseWallet(json.jsonObject))
+    private fun walletResponse(json: JsonElement) =
+        accept(parseWallet(json.jsonObject, previousFeatures = wallet.value?.features.orEmpty()))
     private fun fields(vararg values: Pair<String, String>) = buildJsonObject { values.forEach { put(it.first, it.second) } }
 
-    override suspend fun startNewIdentity() = recoveryLock.withLock { startIdentity() }
-
-    private suspend fun startIdentity() = operation {
-        val config = resolveConfig()
-        if (config.minVersionCode > version) throw OfficialException(OfficialError.UpdateRequired)
-        requests.observe(OfficialOperation.Recovery) { trace ->
-            requests.device(config.api, trace) {
+    override suspend fun startNewIdentity() = operation {
+        recoveryLock.withLock {
+            keep("wallet", null)
+            val config = resolveConfig()
+            if (config.minVersionCode > version) throw OfficialException(OfficialError.UpdateRequired)
+            val removedId = requests.removedDevice
+            requests.observe(OfficialOperation.Recovery) { trace ->
+                requests.device(config.api, trace, onArchived = { balance.value = null }, replacedDeviceId = removedId)
+            }
+            if (removedId != null) {
                 balance.value = null
+                finishBinding(BindingState.Idle)
+                requests.clearRemoved()
             }
         }
         Unit
     }
 
+    override suspend fun bindStart(deviceName: String, forPurchase: Boolean): BindStart = operation {
+        recoveryLock.withLock {
+            try {
+                val body = if (forPurchase) fields("deviceName" to deviceName, "intent" to "buy") else fields("deviceName" to deviceName)
+                val start = call("bind/start", body) { json, _ -> json.jsonObject.bindStart() }
+                saveBinding(PendingBinding(start.bindId, start.expiresAt))
+                bindingState.value = BindingState.Waiting(start.bindId, start.checkCode, start.expiresAt, start.image)
+                start
+            } catch (e: OfficialException) {
+                if (pendingBinding == null) bindingState.value = BindingState.Failed(e.error.bindingMessage())
+                throw e
+            }
+        }
+    }
+
+    override suspend fun bindStatus(bindId: String?): BindStatus {
+        val query = bindId?.let { "?bindId=${it.encodeURLParameter()}" }.orEmpty()
+        return call("bind/status$query") { json, _ -> json.jsonObject.bindStatus() }
+    }
+
+    override suspend fun storeCode() = call("store/code", fields()) { json, _ -> json.jsonObject.miniProgramCode() }
+
+    override suspend fun resumeBinding() { checkPendingBinding() }
+
+    override suspend fun pollBinding() {
+        if (!pollLock.tryLock()) return
+        try {
+            while (checkPendingBinding()) delay(3_000)
+        } finally {
+            pollLock.unlock()
+        }
+    }
+
+    private suspend fun checkPendingBinding(): Boolean = operation {
+        recoveryLock.withLock {
+            val pending = pendingBinding ?: return@withLock false
+            try {
+                val reply = bindStatus(pending.bindId)
+                when (reply.status) {
+                    BindingStatus.Pending -> {
+                        if (bindingState.value !is BindingState.Waiting) {
+                            bindingState.value = BindingState.Waiting(pending.bindId, null, pending.expiresAt, null)
+                        }
+                        true
+                    }
+                    BindingStatus.Bound -> {
+                        readWallet(inheritSupportId = false)
+                        requests.clearRemoved()
+                        finishBinding(BindingState.Bound(reply.maskedOpenid, reply.grantedCredits))
+                        false
+                    }
+                    BindingStatus.Expired -> finishBinding(BindingState.Expired)
+                    BindingStatus.Cancelled -> finishBinding(BindingState.Failed(OfficialError.BindCancelled.bindingMessage()))
+                }
+            } catch (e: OfficialException) {
+                when (e.error) {
+                    OfficialError.BindExpired -> finishBinding(BindingState.Expired)
+                    OfficialError.BindCancelled -> finishBinding(BindingState.Failed(e.error.bindingMessage()))
+                    else -> {
+                        // 网络失败保留二维码和编号，下一次查询继续同一笔绑定。
+                        if (!e.error.retryable) bindingState.value = BindingState.Failed(e.error.bindingMessage())
+                        e.error.retryable
+                    }
+                }
+            }
+        }
+    }
+
+    private fun saveBinding(pending: PendingBinding?) {
+        requests.bindingStore?.savePendingBinding(pending)
+        pendingBinding = pending
+    }
+
+    private fun finishBinding(state: BindingState): Boolean {
+        saveBinding(null)
+        bindingState.value = state
+        return false
+    }
+
     override suspend fun refreshCatalog() = call("catalog", signed = false) { json, config ->
-        val result = parseCatalog(json.jsonObject)
-        result.copy(payments = result.payments.filterTo(mutableSetOf()) { it == PaymentKind.Redeem || config.switches["purchase"] == true },
-            notices = (result.notices + config.notices).distinctBy { it.id }).also { products.value = it }
+        val purchase = config.switches["purchase"] == true
+        val result = payable(parseCatalog(json.jsonObject), purchase)
+        keep("catalog", buildJsonObject { put("purchase", purchase); put("catalog", json) })
+        result.copy(notices = (result.notices + config.notices).distinctBy { it.id }).also { products.value = it }
     }
     private suspend fun <T> readProcessors(read: (JsonObject) -> T) =
         call("processors", signed = false) { json, _ -> read(json.jsonObject) }
@@ -123,7 +234,10 @@ class OfficialClient(
         val purposes = json["trialAllowedPurposes"]?.jsonArray
         AsrPolicy(parseProcessors(json).revision, purposes == null || purposes.any { it.jsonPrimitive.content == OfficialFeature.Asr.wire })
     }
-    override suspend fun refreshWallet() = call("wallet") { json, _ -> walletResponse(json) }
+    override suspend fun refreshWallet() = readWallet()
+    private suspend fun readWallet(inheritSupportId: Boolean = true) = call("wallet") { json, _ ->
+        accept(parseWallet(json.jsonObject), inheritSupportId).also { keep("wallet", json) }
+    }
     override suspend fun claimTrialIfEligible(): Wallet = try {
         call("trial/claim", fields()) { json, _ -> walletResponse(json) }
     } catch (e: OfficialException) {
@@ -171,7 +285,7 @@ class OfficialClient(
     }
 
     override suspend fun createRecoveryCode() = recover(null) { _, code -> code }
-    override suspend fun restore(code: String) = recover(code) { json, next -> walletResponse(json) to next }
+    override suspend fun restore(code: String) = recover(code) { json, next -> keep("wallet", null); walletResponse(json) to next }
     override suspend fun estimateDailyAsrCredits(): Int = operation {
         val minutes = (catalog.value ?: refreshCatalog()).minutesPerCredit[OfficialFeature.Asr]
         if (minutes == null || minutes <= 0) throw OfficialException(OfficialError.FeatureDisabled)

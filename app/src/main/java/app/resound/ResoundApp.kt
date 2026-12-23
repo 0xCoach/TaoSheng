@@ -1,5 +1,6 @@
 package app.resound
 
+import app.resound.importer.stopImports
 import app.resound.official.installOfficialModule
 import app.resound.data.open
 
@@ -151,11 +152,9 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             override fun onReceive(context: android.content.Context, intent: android.content.Intent) { asrSpeed.refresh() }
         }, android.content.IntentFilter(android.content.Intent.ACTION_TIME_CHANGED))
         app.resound.audio.OggGuard.init(this)
-        // 仅回收上个进程遗留的转码/密钥测试临时文件；原录音在 files/segments。
-        cacheDir.listFiles()?.filter { it.name.startsWith("asr-") && it.extension in setOf("pcm", "ogg") }
-            ?.forEach { it.delete() }
-        cacheDir.listFiles()?.filter { it.name.startsWith("todo-voice-") && it.extension == "wav" }
-            ?.forEach { it.delete() }
+        // 仅回收上个进程遗留的临时文件；原录音在 files/segments。
+        val processStartedAt = System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
+        scope.launch(Dispatchers.IO) { app.resound.platform.LeftoverFiles.clean(cacheDir, noBackupFilesDir, processStartedAt) }
         AppGraph.usage = app.resound.usage.RoomUsageRepository(database.memory(), database.transcribe(),
             getSharedPreferences("usage", MODE_PRIVATE))
         val prompts = app.resound.prompts.LocalPromptTemplates(this)
@@ -188,7 +187,13 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
         val hotwords = AndroidHotwordSettings(this, database.voiceprint(), scope)
         AppGraph.hotwords = hotwords
         hotwords.topicWords = { if (AppGraph.isTopicsReady) app.resound.topic.TopicPolicy.words(AppGraph.topics.current.value?.takeIf { app.resound.topic.TopicPolicy.activeAt(it, System.currentTimeMillis()) }?.name) else emptyList() }
-        AppGraph.importer = app.resound.importer.AndroidAudioImporter(this, scope, fingerprints = database.folderImports())
+        AppGraph.importer = app.resound.importer.AndroidAudioImporter(this, scope, fingerprints = database.folderImports(),
+            imported = speechDao.observeImportedPending(),
+            stopStored = { ids, records ->
+                // 先暂停历史录音补转，免得腾出位置后又补进来
+                if (AppGraph.isCallRecordingReady && AppGraph.folderRecordings.backfill.value.remaining > 0) AppGraph.folderRecordings.pauseBackfill(true)
+                database.stopImports(ids, records, System.currentTimeMillis())
+            })
         // 声纹标注后只重跑声纹；lateinit 的仓库在 run() 被调用时早已赋值
         val voiceprintRerun = app.resound.voiceprint.VoiceprintRerun(scope, { voiceprintRepository.run() }, scheduler::runNow, AppGraph.platform.dispatchers)
         val pcmReader = AsrAudioReader(cacheDir)
@@ -277,7 +282,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             recordTiming = { PipelineTimes.recordSegment(this, it) },
             defaultSource = { settings.queueSource }, separateSpeakers = asrSpeed::effectiveSeparateSpeakers, topicTraining = database.topics()::trainingAt,
             importTraining = database.topics()::trainingForSource,
-            beforeTranscribe = envSound::beforeTranscribe,
+            beforeTranscribe = envSound::beforeTranscribe, marksOnly = envSound::marksOnly, mark = envSound::mark,
             beginBatch = { envSound.beginBatch() }, endBatch = { envSound.endBatch() }, sharedPcm = sharedPcm,
             afterSegment = { app.resound.topic.TopicWork.enqueue(this) },
             updateProgress = { total, done -> transcripts.updateProgress(total, done); if (total > 0) PipelineProgress.progress(done, total) },

@@ -56,6 +56,7 @@ internal class RoutedRecording(
         // 卡 112：蓝牙要占通话模式，占着时别的应用（如语音输入法）拿不到话筒。
         // 发现别人要录音就整轮让出（释放录音和通话路由），等别人用完再接回来；手机麦克风由系统自动礼让，不需要这样做。
         while (true) {
+            waitForCall(manager)
             if (bluetooth) while (CaptureHealth.othersRecording(manager)) { report(MicYield.OTHER_APP); delay(1_000) }
             val yielded = recordOnce(manager, borrowFrames)
             if (!yielded) return@flow
@@ -70,7 +71,24 @@ internal class RoutedRecording(
         }
     }
 
-    /** 录一轮；蓝牙为别的应用让出话筒时返回 true（外层等别人用完再来），其余结束方式照旧抛异常或返回 false。 */
+    /** 普通电话响铃到挂断期间不打开录音。挂断后再等 1 秒，让系统收回通话线路。 */
+    private suspend fun FlowCollector<AudioEvent>.waitForCall(manager: AudioManager) {
+        if (!MicYield.phoneCall(manager.mode)) { ignoreCallUntilNormal = false; return }
+        if (ignoreCallUntilNormal) return
+        val since = SystemClock.elapsedRealtime()
+        CallYieldLog.note("让出", manager.mode, kind)
+        while (MicYield.phoneCall(manager.mode) && SystemClock.elapsedRealtime() - since < MicYield.CALL_LIMIT_MS) {
+            report(MicYield.IN_CALL); delay(500)
+        }
+        delay(1_000)
+        ignoreCallUntilNormal = MicYield.phoneCall(manager.mode)
+        CallYieldLog.note("恢复", manager.mode, kind)
+    }
+
+    /** 等满上限仍显示通话时，按卡住处理照常录，直到模式恢复正常 */
+    private var ignoreCallUntilNormal = false
+
+    /** 录一轮；为电话或（蓝牙）别的应用让出话筒时返回 true（外层等别人用完再来），其余结束方式照旧抛异常或返回 false。 */
     private suspend fun FlowCollector<AudioEvent>.recordOnce(manager: AudioManager, borrowFrames: Boolean): Boolean {
         var record: AudioRecord? = null
         var ownsCommunication = false
@@ -138,6 +156,8 @@ internal class RoutedRecording(
                 try {
                     while (currentCoroutineContext().isActive) {
                         signals.refresh()
+                        if (!signals.phoneCall) ignoreCallUntilNormal = false
+                        if (signals.phoneCall && !ignoreCallUntilNormal) { yielded = true; break }
                         if (bluetooth && signals.othersRecording) { yielded = true; break }
                         val wait = yieldReason()
                         val wasBusy = reported != null
@@ -267,6 +287,9 @@ private class MicSignals(private val manager: AudioManager) : AutoCloseable {
     /** 卡 112：有别的应用在录音（不含本应用自己的录音和系统唤醒词） */
     @Volatile var othersRecording = false
         private set
+    /** 卡 346：普通电话响铃或接通。安卓 12 起由系统立即通知，更早的靠每次核对 */
+    @Volatile var phoneCall = false
+        private set
     private var record: AudioRecord? = null
     private var checkedAt = 0L
     private val handler = Handler(Looper.getMainLooper())
@@ -278,7 +301,12 @@ private class MicSignals(private val manager: AudioManager) : AutoCloseable {
         }
     }
     private val routing = AudioRouting.OnRoutingChangedListener { routed = it.routedDevice }
-    init { manager.registerAudioRecordingCallback(recordings, handler) }
+    private val modes: Any? = if (Build.VERSION.SDK_INT >= 31)
+        AudioManager.OnModeChangedListener { phoneCall = MicYield.phoneCall(it) } else null
+    init {
+        manager.registerAudioRecordingCallback(recordings, handler)
+        if (Build.VERSION.SDK_INT >= 31) manager.addOnModeChangedListener(handler::post, modes as AudioManager.OnModeChangedListener)
+    }
     fun attach(opened: AudioRecord) {
         record = opened
         opened.addOnRoutingChangedListener(routing, handler)
@@ -292,10 +320,12 @@ private class MicSignals(private val manager: AudioManager) : AutoCloseable {
         // 卡 112：查不到配置（null）不等于没被静音，保留回调给的值，免得刚被占就误报“已恢复”
         opened.activeRecordingConfiguration?.let { silenced = it.isClientSilenced }
         routed = opened.routedDevice
+        phoneCall = MicYield.phoneCall(manager.mode)
         othersRecording = CaptureHealth.othersRecording(manager)
     }
     override fun close() {
         manager.unregisterAudioRecordingCallback(recordings)
+        if (Build.VERSION.SDK_INT >= 31) manager.removeOnModeChangedListener(modes as AudioManager.OnModeChangedListener)
         record?.removeOnRoutingChangedListener(routing)
     }
 }

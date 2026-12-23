@@ -14,7 +14,7 @@ import java.nio.ByteOrder
 import java.time.*
 import java.time.format.DateTimeFormatter
 
-internal class ImportFailure(message: String) : Exception(message)
+internal class ImportFailure(message: String, cause: Throwable? = null) : Exception(message, cause)
 internal data class SharedAudio(val name: String, val modified: Long?, val source: String = "")
 internal data class AudioMetadata(val duration: Long, val date: String?, val channels: Int = 1)
 

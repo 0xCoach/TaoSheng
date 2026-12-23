@@ -86,5 +86,9 @@
   "VoiceInputDao.changes/transcript_lines": {
     "reason": "EXISTS 只取首行，以 Room 失效通知读取输入应用摘要。",
     "sqlSha256": "5f1ff9ce89a3c4318b8596389c8d1c7705d3f39737cab198c87b08a7d7a47cdf"
+  },
+  "ScreenTimeDao.deleteUnreferencedNames/screen_events": {
+    "reason": "只在用户删除一段手机使用记录后执行，整表读一遍；为它常驻一个包名索引不划算。",
+    "sqlSha256": "523f23a4c6ff18e8e2f56092b14aef0eb835ef1360be67a4352d0092df1bfa8f"
   }
 }

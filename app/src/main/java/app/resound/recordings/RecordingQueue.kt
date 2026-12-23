@@ -10,12 +10,39 @@ internal class RecordingQueue(private val index: PublicationStateFile) {
             db.execSQL("CREATE TABLE IF NOT EXISTS audio_pending(id INTEGER PRIMARY KEY, at INTEGER NOT NULL)")
             db.execSQL("CREATE INDEX IF NOT EXISTS pending_order ON audio_pending(at)")
             db.execSQL("CREATE TABLE IF NOT EXISTS audio_days(day TEXT PRIMARY KEY)")
+            db.execSQL("CREATE TABLE IF NOT EXISTS audio_slots(at INTEGER, shift INTEGER, due INTEGER NOT NULL, ready INTEGER, PRIMARY KEY(at,shift))")
         }
     }
 
     fun reset() = index.use { db ->
         db.execSQL("DELETE FROM audio_pending")
         db.execSQL("DELETE FROM audio_days")
+        db.execSQL("DELETE FROM audio_slots")
+    }
+
+    /** 有变化的时段。还没结束的等它结束再看，所以正在录音时不用反复处理。 */
+    fun mark(slots: Set<RecordingSlot>) = index.use { db ->
+        // 安卓 10 自带的 SQLite 还没有 ON CONFLICT DO UPDATE
+        for (slot in slots) {
+            db.execSQL("INSERT OR IGNORE INTO audio_slots(at,shift,due) VALUES(?,?,0)", arrayOf<Any>(slot.start, slot.shift))
+            db.execSQL("UPDATE audio_slots SET due=? WHERE at=? AND shift=?", arrayOf<Any>(slot.end, slot.start, slot.shift))
+        }
+    }
+    fun slots(now: Long, limit: Int = 4): List<RecordingSlot> = index.use { db ->
+        db.rawQuery("SELECT at,shift FROM audio_slots WHERE due<=? ORDER BY at LIMIT $limit", arrayOf(now.toString())).use { c ->
+            buildList { while (c.moveToNext()) add(RecordingSlot(c.getLong(0), c.getInt(1))) }
+        }
+    }
+    /** 这个时段第一次全部转写完的时间，等标题从这时算起 */
+    fun ready(slot: RecordingSlot, now: Long): Long = index.use { db ->
+        db.execSQL("UPDATE audio_slots SET ready=? WHERE at=? AND shift=? AND ready IS NULL", arrayOf<Any>(now, slot.start, slot.shift))
+        db.rawQuery("SELECT ready FROM audio_slots WHERE at=? AND shift=?", arrayOf(slot.start.toString(), slot.shift.toString())).use {
+            if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else now
+        }
+    }
+    fun finish(slot: RecordingSlot, retryAt: Long?) = index.use { db ->
+        if (retryAt == null) db.execSQL("DELETE FROM audio_slots WHERE at=? AND shift=?", arrayOf<Any>(slot.start, slot.shift))
+        else db.execSQL("UPDATE audio_slots SET due=? WHERE at=? AND shift=?", arrayOf<Any>(retryAt, slot.start, slot.shift))
     }
 
     suspend fun earlier(since: LocalDate, visit: suspend (Set<Long>) -> Unit) {

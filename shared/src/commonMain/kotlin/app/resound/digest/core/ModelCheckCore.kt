@@ -2,6 +2,7 @@ package app.resound.digest.core
 
 import app.resound.prompts.BuiltinPromptTemplates
 import app.resound.digest.ModelCheckRules
+import app.resound.digest.ServiceReply
 import app.resound.net.*
 import app.resound.net.Obj as JSONObject
 import app.resound.net.Arr as JSONArray
@@ -53,7 +54,7 @@ class ModelCheckCore(
             // 流式不行时，用普通请求确认连接本身是好的
             val plain = checkJson()
             if (plain.ok != true && e.status in REJECTED) {
-                items += CheckItem(CONNECT, false, "服务拒绝了请求，请检查模型名和服务地址"); skip(JSON, STREAM, TOOLS, CITE); return items
+                items += CheckItem(CONNECT, false, ServiceReply.withReason("服务拒绝了请求，请检查模型名和服务地址", e.received)); skip(JSON, STREAM, TOOLS, CITE); return items
             }
             items += CheckItem(CONNECT, true, "可用")
             items += plain
@@ -114,19 +115,19 @@ class ModelCheckCore(
     private suspend fun checkJson(): CheckItem = try {
         val reply = json(BuiltinPromptTemplates.render("probe.json_system"), BuiltinPromptTemplates.render("probe.json_user"))
         if (ModelCheckRules.validJson(reply.content)) CheckItem(JSON, true, "能按格式回答")
-        else CheckItem(JSON, false, "模型没按格式回答，整理、回顾、技能会失败")
+        else CheckItem(JSON, false, ServiceReply.withReason(BAD_FORMAT, reply.content))
     } catch (e: CancellationException) { throw e
     } catch (e: LlmException) {
         CheckItem(JSON, false, when {
-            e.status in REJECTED -> "模型不支持按格式输出（JSON），整理、回顾、技能会失败"
-            e.type == LlmError.Format -> "模型没按格式回答，整理、回顾、技能会失败"
+            e.status in REJECTED -> ServiceReply.withReason("模型不支持按格式输出（JSON），整理、回顾、技能会失败", e.received)
+            e.type == LlmError.Format -> ServiceReply.withReason(BAD_FORMAT, e.received)
             else -> fatal(e) ?: human(e.type)
         })
     }
 
     /** 这些原因跟具体功能无关，后面不用再测 */
     private fun fatal(e: LlmException) = if (e.officialError != null) e.detail ?: human(e.type)
-        else ModelCheckRules.fatal(e.type.name, e.status, e.detail ?: human(e.type), human(e.type))
+        else ModelCheckRules.fatal(e.type.name, e.status, e.detail ?: human(e.type), human(e.type))?.let { ServiceReply.withReason(it, e.received) }
 
     private fun message(role: String, content: String) = JSONObject().put("role", role).put("content", content)
 
@@ -136,6 +137,7 @@ class ModelCheckCore(
         const val STREAM = "问问 · 流式回答"
         const val TOOLS = "问问 · 工具调用"
         const val CITE = "问问 · 标注出处"
+        private const val BAD_FORMAT = "模型没按格式回答，整理、回顾、技能会失败"
         private val REJECTED = ModelCheckRules.rejected
         private val EVIDENCE = JSONObject().put("results", JSONArray().put(JSONObject().put("ref", 1)
             .put("time", "2026-10-28 09:00").put("quote", "我们的暗号是蓝鲸"))).toString()

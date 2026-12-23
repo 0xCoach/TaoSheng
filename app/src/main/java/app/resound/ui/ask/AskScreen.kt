@@ -284,13 +284,21 @@ private fun SourceRow(n: Int, s: AskSource, open: Boolean, onClick: () -> Unit) 
         }
         AnimatedVisibility(open) {
             Column(Modifier.padding(start = 26.dp, top = 6.dp)) {
-                Text("“${s.quote}”", style = RsType.subhead, color = c.text,
-                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(c.fill).padding(10.dp))
+                SourceQuote(s.quote, brief = current != null)
                 if (current != null) Text("查看这件事 ›", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent,
                     modifier = Modifier.padding(top = 6.dp).springClick { detail = true })
             }
         }
     }
+}
+
+/** 能点进“查看这件事”的只露三行（[brief]），完整原话在那里看；没有详情页的出处显示全部。 */
+@Composable
+internal fun SourceQuote(quote: String, brief: Boolean) {
+    val c = Rs.colors
+    Text("“${if (brief) quote.replace('\n', ' ') else quote}”", style = RsType.subhead, color = c.text,
+        maxLines = if (brief) 3 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(c.fill).padding(10.dp))
 }
 
 /** 与原话页一致：临时编号 0 → 说话人 1，uncertain:* → 待确认，有名字直接用。 */

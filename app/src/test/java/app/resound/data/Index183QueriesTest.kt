@@ -35,6 +35,10 @@ class Index183QueriesTest {
         if(old.getString(key).contains("ORDER BY"))assertEquals(key,expected,actual)
         else assertEquals(key,expected.sorted(),actual.sorted())
     }
+    private suspend fun doneInPages(db: CaptureDatabase): List<Long> = buildList {
+        var page=db.voiceprint().doneAudio(Long.MIN_VALUE,2)
+        while(page.isNotEmpty()) { addAll(page.map { it.id });page=db.voiceprint().doneAudio(page.last().id,2) }
+    }
     private fun event(deleted: Boolean=false) = MemoryEventEntity(startAt=0,endAt=500,scene="其他",title="合成",summary="",pointsJson="[]",peopleJson="[]",place=null,emotion=null,intensity=null,important=false,createdAt=0,model="synthetic",deleted=deleted)
 
     @Test fun allRewrittenFiltersAndScansMatchOldSqlOnMixedRows() = runBlocking(Dispatchers.IO) {
@@ -52,10 +56,10 @@ class Index183QueriesTest {
                     speakerPersonId=1,voiceInputJson=if(i==6)"{}" else null)))
             }
             val range=mapOf<String,Any?>("start" to 100L,"end" to 350L)
-            ids(db,"data/TranscribeDao.kt#recentDone",db.transcribe().recentDone(100).map { it.id },mapOf("since" to 100L))
+            ids(db,"data/TranscribeDao.kt#recentDone",db.transcribe().recentRecognizable(100).map { it.id },mapOf("since" to 100L))
             // Failed的声纹时间刻意与id顺序相反，新增索引不能改变旧失败列表的扫描顺序。
             assertEquals(listOf(3L,4L),db.transcribe().observeFailedSegments().first().map { it.id })
-            ids(db,"data/VoiceprintDao.kt#doneSegments",db.voiceprint().doneSegments().map { it.id })
+            ids(db,"data/VoiceprintDao.kt#doneSegments",doneInPages(db))
             ids(db,"data/VoiceInputDao.kt#observed",db.observedInputRows().first().map { it.id })
             ids(db,"data/VoiceprintDao.kt#observePersonLines",db.voiceprint().observePersonLines(1).first().map { it.id },mapOf("id" to 1L))
             ids(db,"data/MemoryDao.kt#undigestedLines",db.memory().undigestedLines().map { it.id })

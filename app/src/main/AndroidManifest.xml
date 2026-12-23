@@ -120,6 +120,9 @@
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/voice_input_service" />
         </service>
+        <service android:name=".link.LinkForegroundService" android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <receiver android:name=".link.LinkActionReceiver" android:exported="false" />
         <service android:name=".capture.CaptureService" android:exported="false"
             android:foregroundServiceType="microphone|location|connectedDevice" android:stopWithTask="false" />
         <service android:name=".screentime.PlaybackListenerService" android:exported="true" android:label="@string/app_name" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">

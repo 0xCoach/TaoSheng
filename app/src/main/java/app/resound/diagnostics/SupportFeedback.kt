@@ -33,7 +33,7 @@ internal enum class SupportFeature(val title: String) {
     Review("回顾"), Skill("技能"), Draft("技能生成"), Topic("专题整理"), Todo("手动待办"), Things("寻物"),
     Digest("整理"), Ask("问问"), Asr("转写"), Wallet("额度查询"), Trial("体验点"),
     Redeem("兑换"), Recovery("恢复码"), Order("订单"), Catalog("官方服务信息"),
-    Processors("处理方名单"), Asset("官方资源"), Other("模型调用");
+    Processors("处理方名单"), Asset("官方资源"), Binding("微信绑定"), Store("小程序购买页"), Other("模型调用");
 
     companion object {
         fun llm(purpose: String) = when (purpose) {
@@ -71,6 +71,7 @@ internal fun supportFailureReason(error: Throwable): String = when (error) {
         OfficialError.IdentityLost -> "找不到本机的官方服务密钥，请用恢复码找回或重新开通"
         OfficialError.IdentityUnavailable -> "暂时无法读取或保存本机官方服务身份，请稍后再试"
         OfficialError.WalletMoved -> "额度已经转到另一台手机上了"
+        OfficialError.DeviceRemoved -> "这台手机已从微信钱包移除"
         OfficialError.WalletFrozen -> "官方服务暂时无法处理这台手机的请求"
         OfficialError.ProcessorsChanged -> "数据处理方有变化，请重新确认"
         OfficialError.RedeemInvalid -> "兑换码不对或已经用过"

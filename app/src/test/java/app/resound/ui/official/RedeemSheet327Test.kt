@@ -54,7 +54,9 @@ class RedeemSheet327Test {
         var done: Wallet? = null
         val after = wallet(150_000)
         compose.setContent { ResoundTheme(ThemeMode.Light) { RedeemSheet(service(wallet(0), after), { done = it }, { fail("不该当成取消") }) } }
-        compose.onNode(hasSetTextAction()).performTextInput("ABCD-EFGH-JKLM")
+        shot("redeem-empty")
+        compose.onNode(hasSetTextAction()).performTextInput("ABCD-EFGH-JKLM-NPQR-STUV")
+        compose.waitForIdle(); shot("redeem-filled")
         compose.mainClock.autoAdvance = false
         compose.onAllNodesWithText("兑换").onLast().performClick()
         listOf(400L, 400L, 600L).forEachIndexed { i, ms -> compose.mainClock.advanceTimeBy(ms); shot("redeem-success-$i") }
@@ -64,6 +66,14 @@ class RedeemSheet327Test {
         assertNull(done)
         swipeAway("兑换成功")
         assertSame(after, done)
+    }
+
+    @Test fun pullsCodeOutOfPastedMessage() {
+        assertEquals("ABCDEFGHJKLMNPQR", redeemCode("你的涛声兑换码：abcd-efgh-jklm-npqr，30 天内有效"))
+        assertEquals("ABCDEFGHJKLMNPQRSTUV", redeemCode("ABCDEFGHJKLMNPQRSTUV"))
+        assertEquals("ABCDEFGHJKLMNPQRSTUV", redeemCode("ABCD EFGH JKLM NPQR STUV\n"))
+        assertEquals("ABCDE", redeemCode("abcd-e"))
+        assertEquals("", redeemCode("兑换码"))
     }
 
     @Test fun gainNeverGuesses() {

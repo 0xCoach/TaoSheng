@@ -73,7 +73,15 @@ class EnvSound070Test {
     }
     @Test fun longAudioUsesThreeTenSecondWindows() {
         assertEquals(listOf(0 until 160000,240000 until 400000,480000 until 640000),EnvSoundRules.windows(640000))
-        assertEquals(listOf(0 until 480000),EnvSoundRules.windows(480000))
+        // 30 秒以内：每窗不超过 10 秒，首尾相接，不漏不重
+        for (size in listOf(1, 160000, 160001, 320000, 479744, 480000)) {
+            val windows = EnvSoundRules.windows(size)
+            assertTrue(windows.all { it.last - it.first + 1 in 1..160000 })
+            assertEquals((0 until size).toList().size, windows.sumOf { it.last - it.first + 1 })
+            assertEquals(0, windows.first().first); assertEquals(size - 1, windows.last().last)
+            windows.zipWithNext { x, y -> assertEquals(x.last + 1, y.first) }
+        }
+        assertEquals(1, EnvSoundRules.windows(160000).size)
     }
     private val tv get()=score("Music" to .95f,"Speech" to .8f)
     private val music get()=score("Music" to .8f)

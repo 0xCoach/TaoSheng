@@ -75,7 +75,8 @@ class CaptureWidget : AppWidgetProvider() {
                 CaptureState.NoPermission -> HomeCapture.NoPermission
             }
             val resumeAt = resumeAt(status.pausedUntil)?.let {
-                Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime().let { t -> "%d:%02d".format(t.hour, t.minute) }
+                if (app.resound.capture.moreThanADay(it)) app.resound.ui.verify.formatUpcoming(it)
+                else Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime().let { t -> "%d:%02d".format(t.hour, t.minute) }
             }
             val view = WidgetRules.view(capture, topic?.let { topicHomeTitle(it) },
                 topic?.status == TopicStatus.Paused, resumeAt, status.quietName)

@@ -32,11 +32,11 @@ class ImportHotwordsTest {
         context = RuntimeEnvironment.getApplication()
         context.getSharedPreferences("imports", 0).edit().clear().commit()
         context.getSharedPreferences("transcribe", 0).edit().clear().commit()
-        File(context.cacheDir, "import").deleteRecursively()
+        AndroidAudioImporter.directory(context).deleteRecursively()
         db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).allowMainThreadQueries().build()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
-    @After fun close() { scope.cancel(); db.close(); File(context.cacheDir, "import").deleteRecursively() }
+    @After fun close() { scope.cancel(); db.close(); AndroidAudioImporter.directory(context).deleteRecursively() }
     private fun uri(name: String, bytes: ByteArray = ByteArray(96_000) { (it % 127).toByte() }): Uri {
         val uri = Uri.parse("content://recordings/$name")
         shadowOf(context.contentResolver).registerInputStream(uri, ByteArrayInputStream(bytes))
@@ -66,7 +66,7 @@ class ImportHotwordsTest {
         val results = importer.receive(listOf(uri("bad", byteArrayOf(1, 2))))
         assertEquals("这个文件里没找到声音", results.single().exceptionOrNull()?.message)
         assertTrue(importer.pending.value.isEmpty())
-        assertEquals(0, File(context.cacheDir, "import").listFiles()!!.size)
+        assertEquals(0, AndroidAudioImporter.directory(context).listFiles()!!.size)
     }
 
     @Test fun resamplerKeepsPhaseAcrossBuffersAndAveragesStereo() {

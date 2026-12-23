@@ -151,10 +151,10 @@ class OfficialIdentity315Test {
     private fun recoveryStore() = AndroidRecoveryStore(context,
         SecretStore(context.getSharedPreferences("official-recovery", 0)) { recoveryKey })
     private fun identity() = AndroidOfficialIdentity(prefs, keys, { id }, diagnostics::recordIdentity, recoveryStore())
-    private fun client(): OfficialClient {
+    private fun client(bindingStore: OfficialBindingStore? = null): OfficialClient {
         val discovery = OfficialDiscovery(emptyList(), { error("禁止联网") }, { _, _ -> false }, { null }, {},
             OfficialConfig.direct("https://fixture.invalid"))
-        val requests = OfficialRequests(transport, identity(), { 123L }, { null })
+        val requests = OfficialRequests(transport, identity(), { 123L }, { null }, bindingStore = bindingStore)
         return OfficialClient(discovery, requests, Dispatchers.Unconfined, 1) { 0L }
     }
 
@@ -190,6 +190,23 @@ class OfficialIdentity315Test {
         assertEquals(listOf("challenges", "devices/register", "challenges", "devices/resume", "wallet"), paths)
         assertTrue("已找回" in diagnostics.identitySummary())
         intact()
+    }
+
+    @Test fun removedDeviceArchivesWorkingKeyAndRegistersOnlyOnce() = runBlocking {
+        val old = legacy()
+        devices.remove(old.spki())
+        val settings = AndroidOfficialSettings(context.getSharedPreferences("official-settings", 0))
+        settings.saveRemovedDevice("legacy")
+        val service = client(settings)
+        assertTrue(service.removed.value)
+        service.startNewIdentity()
+        service.startNewIdentity()
+        assertEquals(listOf("challenges", "devices/register"), paths)
+        assertEquals("device-1", disk.getString("id", null))
+        assertTrue(disk.contains("archive:$LEGACY_ALIAS"))
+        assertEquals(old, entries[LEGACY_ALIAS])
+        assertFalse(service.removed.value)
+        assertNull(settings.removedDevice())
     }
 
     @Test fun failedConfirmationCannotPublishInMemoryId() = runBlocking {

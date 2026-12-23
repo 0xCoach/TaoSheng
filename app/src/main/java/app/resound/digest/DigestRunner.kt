@@ -298,6 +298,13 @@ class DigestRunner(
     internal suspend fun withIdle(block: suspend () -> Unit) { gate.lock(); try { block() } finally { gate.unlock() } }
 
     private var failureDetail: String? = null
+
+    /** 给界面看的失败原因：第一行结论，第二行是服务的原话。只存在本机的状态里，问题反馈不导出。 */
+    private fun reason(e: LlmException, preset: LlmPreset): String = when {
+        preset.id == OfficialLlmProvider.ID || e.officialError != null -> e.detail
+        e.type == LlmError.Format && !e.truncated && e.received != null -> ServiceReply.notDigest(e.received)
+        else -> ServiceReply.withReason(e.detail, e.received)
+    }
     private var retryFailure = true
 
     private fun hash(value: String): String = java.security.MessageDigest.getInstance("SHA-256")
@@ -415,7 +422,7 @@ class DigestRunner(
                             val hint = settings.slowStreak.result(p, e.type == LlmError.TooSlow)
                             // 只换展示文案，保留 silent 等分类字段，失败切换照原错误判断。
                             if (hint != null) throw LlmException(e.type, e.status, hint, e.usage, e.truncated,
-                                silent = e.silent, officialError = e.officialError, diagnosis = e.diagnosis)
+                                silent = e.silent, officialError = e.officialError, diagnosis = e.diagnosis, received = e.received)
                             throw e
                         } finally {
                             if (thinkingChars > 0) settings.batchBudget.observedThinking(p, settings.deepThinking.value)
@@ -463,7 +470,7 @@ class DigestRunner(
                         FailureNotes.record("digest/等待回复/${batchId.takeLast(12)}", it)
                         if (batch.needsConsent) throw BatchInterrupted(DigestOutcome.NeedsUser(UNKNOWN))
                         journal.clearActive()
-                        throw BatchInterrupted(DigestOutcome.Retryable(it.detail))
+                        throw BatchInterrupted(DigestOutcome.Retryable(reason(it, usedPreset)))
                     }
                     if (requested && (e is LlmException || e is LlmInputLimitException || e is ResizeBatch || e is SourceDeleted)) {
                         val splitting = e is LlmException && e.type == LlmError.TooSlow && !batch.received
@@ -495,7 +502,9 @@ class DigestRunner(
                 }
                 return content to DigestPrompt.parse(content, indexed, unseparated = hiddenSpeakers, diagnostics = trace, requireEvidence = requireEvidence)
             }
-            val (content, parsed) = digestAttempt?.parse(reply.content, { it.second.first.isEmpty() && it.second.second.isEmpty() }, ::parse) ?: parse()
+            val (content, parsed) = try {
+                digestAttempt?.parse(reply.content, { it.second.first.isEmpty() && it.second.second.isEmpty() }, ::parse) ?: parse()
+            } catch (e: LlmException) { throw LlmException(e.type, e.status, e.detail, truncated = e.truncated, received = reply.content) }
             stage = "合并事件"
             val (events, items) = coalesceWithStrategy(parsed, settings, preset, key, dao, mergeTemplate, appName,
                 { cached == null && networkAllowed() }, requireEvidence, stored.strategy) { _, actual, secret, system, user ->
@@ -566,7 +575,7 @@ class DigestRunner(
             if (e.type == LlmError.Format) runCatching {
                 DigestHealthLog.record(appContext, actualModels[storedId] ?: usedPreset.model, app.resound.digest.core.DigestHealth.formatFailure())
             }
-            failureDetail = e.detail
+            failureDetail = reason(e, usedPreset)
             // 这一批还在处理或重试太密：只让它等下一轮，后面的批次照常整理。
             if (e.officialError == OfficialError.Concurrency) throw BatchInterrupted(DigestOutcome.Retryable(e.detail))
             if (e.type == LlmError.Format) settings.batchBudget.failed(usedPreset, shrink = false)
@@ -585,7 +594,7 @@ class DigestRunner(
                 when (configAccepts(preset, key)) {
                     null -> return e.type
                     false -> {
-                        failureDetail = "大模型拒收了整理请求，请到设置里点“检测”检查模型配置"
+                        failureDetail = ServiceReply.withReason("大模型拒收了整理请求，请到设置里点“检测”检查模型配置", e.received)
                         retryFailure = false
                         return e.type
                     }

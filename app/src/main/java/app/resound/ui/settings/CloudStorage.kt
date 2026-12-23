@@ -217,8 +217,7 @@ private fun CloudField(value: String, hint: String, type: KeyboardType, secret: 
         modifier = Modifier.fillMaxWidth(),
         decorationBox = { inner ->
             Box(Modifier.clip(RoundedCornerShape(14.dp)).background(c.fill).padding(horizontal = 14.dp, vertical = 12.dp)) {
-                if (value.isEmpty()) Text(hint, style = RsType.body, color = c.textTertiary)
-                inner()
+                PasteKeyBox(value, hint, secret, onChange, inner)
             }
         },
     )

@@ -457,15 +457,21 @@ private fun RequestHost(service: AgentLinkService) {
     var busy by remember { mutableStateOf(false) }
     val request = state.request?.takeIf { state.access == LinkAccess.Member } ?: return
     val unfinished = state.links.firstOrNull { it.id == request.linkId }?.syncedUntil == null
-    RsSheet(if (unfinished) "${request.name} 想继续同步你的记忆" else "${request.name} 想读取你的新记录", (if (unfinished) "会从上次停下的地方接着传。" else "它会读取上次之后的新记录。") + "允许后 30 分钟内不用再确认。", onDismiss = { service.dismissRequest(request.linkId) }) {
-        RequestButtons(busy, error, onLater = { service.dismissRequest(request.linkId) }) {
-            busy = true; error = null
-            scope.launch {
-                try { service.open(request.linkId) } catch (e: CancellationException) { throw e } catch (e: Exception) { error = AgentLinkText.error(e) } finally { busy = false }
-            }
+    RequestSheet(request.name, unfinished, busy, error, onLater = { service.dismissRequest(request.linkId) }) {
+        busy = true; error = null
+        scope.launch {
+            try { service.open(request.linkId) } catch (e: CancellationException) { throw e } catch (e: Exception) { error = AgentLinkText.error(e) } finally { busy = false }
         }
     }
 }
+
+/** 误碰外面不能当成“这次不用”：那会半小时不再问，智能体一直连不上。只有两个按钮能关 */
+@Composable
+internal fun RequestSheet(name: String, unfinished: Boolean, busy: Boolean, error: String?, onLater: () -> Unit, onAllow: () -> Unit) =
+    RsSheet(if (unfinished) "$name 想继续同步你的记忆" else "$name 想读取你的新记录",
+        (if (unfinished) "会从上次停下的地方接着传。" else "它会读取上次之后的新记录。") + "允许后 30 分钟内不用再确认。", onDismiss = null) {
+        RequestButtons(busy, error, onLater, onAllow)
+    }
 
 @Composable
 internal fun RequestButtons(busy: Boolean, error: String?, onLater: () -> Unit, onAllow: () -> Unit) {

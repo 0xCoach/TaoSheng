@@ -143,7 +143,7 @@ private fun copyPrompt(context: Context, prompt: String) {
 
 @Composable
 internal fun AgentLinkContent(state: AgentLinkState, busy: Boolean, error: String?, bottom: Dp, actions: AgentLinkActions,
-                              now: Long = rememberNow(state.opening != null || state.pending != null || state.links.isNotEmpty()),
+                              now: Long = rememberNow(state.opening != null || state.pending != null || state.links.isNotEmpty(), state.opening?.until, state.pending?.expiresAt),
                               size: LinkSize? = null) {
     val c = Rs.colors
     if (!state.loaded) return

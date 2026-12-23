@@ -59,10 +59,12 @@ import kotlin.math.sin
 
 /** 倒计时用的当前时间：只在页面可见、且 [ticking] 时每隔几秒走一次 */
 @Composable
-internal fun rememberNow(ticking: Boolean, everyMs: Long = 5_000): Long {
+internal fun rememberNow(ticking: Boolean, vararg deadlines: Long?, everyMs: Long = 5_000): Long {
     val owner = LocalLifecycleOwner.current
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(owner, ticking) {
+    // 截止时间一变就重新取当前时间：用几秒前的时间算，刚续到 30 分钟会显示成 31
+    val clock = remember(*deadlines) { mutableLongStateOf(System.currentTimeMillis()) }
+    var now by clock
+    LaunchedEffect(owner, ticking, clock) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             now = System.currentTimeMillis()
             while (ticking) { delay(everyMs); now = System.currentTimeMillis() }
@@ -73,7 +75,7 @@ internal fun rememberNow(ticking: Boolean, everyMs: Long = 5_000): Long {
 
 /** 官方服务页里的入口卡片：余额下面、充值上面 */
 @Composable
-internal fun AgentLinkCard(state: AgentLinkState, now: Long = rememberNow(state.opening != null || state.pending != null), onOpen: () -> Unit) {
+internal fun AgentLinkCard(state: AgentLinkState, now: Long = rememberNow(state.opening != null || state.pending != null, state.opening?.until, state.pending?.expiresAt), onOpen: () -> Unit) {
     val c = Rs.colors
     RsCard(Modifier.springClick(onOpen), PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {

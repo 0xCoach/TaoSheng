@@ -130,7 +130,7 @@ internal fun UpdateBanner(version: String, state: UpdateState, onClick: () -> Un
 fun RestoreSuccessNotice(topGap: Dp = 0.dp) {
     val c = Rs.colors
     val prefs = LocalContext.current.let { remember { it.getSharedPreferences("backup", Context.MODE_PRIVATE) } }
-    var show by remember { mutableStateOf(prefs.getBoolean("restoreJustCompleted", false)) }
+    var show by remember { mutableStateOf(prefs.getBoolean(app.resound.backup.BackupRestore.JUST_RESTORED, false)) }
     if (!show) return
     Spacer(Modifier.height(topGap))
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
@@ -139,7 +139,7 @@ fun RestoreSuccessNotice(topGap: Dp = 0.dp) {
         Text("备份里的记录、设置和密钥已还原到这台手机。", style = RsType.caption, color = c.textSecondary)
         Spacer(Modifier.height(12.dp))
         Pill("知道了", filled = true, onClick = {
-            prefs.edit().putBoolean("restoreJustCompleted", false).apply()
+            prefs.edit().putBoolean(app.resound.backup.BackupRestore.JUST_RESTORED, false).apply()
             show = false
         })
     }

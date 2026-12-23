@@ -16,11 +16,7 @@ import java.io.File
 import java.time.LocalDate
 import java.util.UUID
 
-/**
- * 恢复大备份（多个加密分卷）时，"正在校验备份完整性"不能是一整段黑盒：
- * DayVolumes.restore 必须逐步上报进度（读取状态、逐分卷、重建数据库、完整性检查），
- * 界面才能显示"第 N/M 个分卷"和百分比，用户不会误以为卡死。
- */
+/** 恢复大备份时逐卷上报百分比，用户不会误以为卡死 */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE, application = Application::class)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
@@ -53,27 +49,19 @@ class RestoreGranularProgressTest {
         return verified
     }
 
-    /** 多个日分卷备份时，进度要逐卷上报，且带上"第 N/M"和百分比信息。 */
-    @Test fun restoreReportsPerVolumeProgress() {
-        repeat(3) { add(it.toLong() + 1, it.toLong()) }
+    /** 逐卷上报百分比，从 0 往上走；重启前最后说准备好了 */
+    @Test fun restoreReportsPercentThenEachStep() {
+        repeat(4) { add(it.toLong() + 1, it.toLong()) }
         DayVolumes.sync(context, db, store, work(), null, day0 + 10 * 86400000L)
-
         val progress = mutableListOf<String>()
         restoreWith(progress)
+        assertEquals(listOf("正在读取备份 0%…", "正在读取备份 25%…", "正在读取备份 50%…", "正在读取备份 75%…",
+            "正在整理记录…", BackupRestore.CHECKING), progress)
 
-        assertTrue("应上报读取状态阶段: $progress", progress.any { it.contains("状态") })
-        assertTrue("应上报重建数据库阶段: $progress", progress.any { it.contains("数据库") })
-        assertTrue("应上报完整性检查阶段: $progress", progress.any { it.contains("完整性") })
-        assertTrue("应逐卷上报进度（含 N/M）: $progress",
-            progress.any { Regex("""\d+\s*/\s*\d+""").containsMatchIn(it) })
-    }
-
-    /** onProgress 是可选参数，不传时现有调用方不受影响。 */
-    @Test fun restoreWithoutProgressCallbackStillWorks() {
-        add(1, 0)
-        DayVolumes.sync(context, db, store, work(), null, day0 + 10 * 86400000L)
-        val verified = File(root, "verified-plain")
-        DayVolumes.restore(context, store, work(), verified, null, null)
-        assertTrue(verified.isDirectory)
+        progress.clear()
+        var atRestart: String? = null
+        BackupRestore.restoreVolumes(context, store, db, null, null, {}, { atRestart = progress.last() }, onProgress = { progress += it })
+        assertEquals("正在读取备份…", progress.first())
+        assertEquals("准备好了，正在重启…", atRestart)
     }
 }

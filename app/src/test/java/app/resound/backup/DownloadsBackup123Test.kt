@@ -88,7 +88,6 @@ class DownloadsBackup123Test {
         assertTrue(restarted)
         // 走完整应用恢复入口；恢复前先改变当前选择，确认备份里的选择确实生效。
         context.getSharedPreferences("backup", 0).edit().putBoolean("localDownloads", false).commit()
-        BackupRestore.confirmStaged(context)
         BackupRestore.applyPending(context)
         db = CaptureDatabase.open(context)
         db.testSql.query("SELECT title FROM ask_conversations WHERE id=1").use {

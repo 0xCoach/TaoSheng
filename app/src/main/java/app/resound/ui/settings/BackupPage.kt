@@ -73,8 +73,6 @@ fun BackupPage(repo: BackupRepository, bottomPadding: Dp) {
     var cloud by remember(cloudCache) { mutableStateOf(cloudCache.summary) }
     var cloudReadError by remember(cloudCache) { mutableStateOf<String?>(null) }
     var restoringAll by remember { mutableStateOf<String?>(null) }
-    var restoreReady by remember { mutableStateOf(repo.hasStagedRestore()) }
-    var restoreConfirmError by remember { mutableStateOf<String?>(null) }
     val local by repo.local.collectAsStateWithLifecycle()
     var tab by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(if (configured && local.folder == null) 1 else 0) }
     androidx.compose.runtime.LaunchedEffect(cloudCache, s.lastBackupAt, tab) {
@@ -98,7 +96,7 @@ fun BackupPage(repo: BackupRepository, bottomPadding: Dp) {
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         app.resound.ui.skills.Segments(listOf("本机", "云端"), tab) { tab = it }
-        if (tab == 0) LocalBackupSection(repo, cache, local, { restoringAll = "local" }, { restoring = it }) { restoreReady = true }
+        if (tab == 0) LocalBackupSection(repo, cache, local, { restoringAll = "local" }) { restoring = it }
         else {
         // 状态
         RsCard(Modifier.animateContentSize(), padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
@@ -165,26 +163,9 @@ fun BackupPage(repo: BackupRepository, bottomPadding: Dp) {
     restoringAll?.let { from ->
         RestoreSheet(app.resound.backup.RemoteBackup("all", System.currentTimeMillis(), 0, s.encrypted),
             { pass -> if (from == "cloud") repo.restoreAllFromCloud(pass) else repo.restoreAllFromLocal(pass) },
-            title = if (from == "cloud") "从云端恢复全部" else "从本机文件夹恢复全部",
-            progress = repo.restoreProgress,
-            onPrepared = { restoringAll = null; restoreReady = true }) { restoringAll = null }
+            title = if (from == "cloud") "从云端恢复全部" else "从本机文件夹恢复全部", progress = repo.restoreProgress) { restoringAll = null }
     }
-    restoring?.let { b -> RestoreSheet(b, { pass -> if (b.name.startsWith(LOCAL_TAG)) repo.restoreLocal(b.name.removePrefix(LOCAL_TAG), pass) else repo.restore(b.name, pass) },
-        progress = repo.restoreProgress,
-        onPrepared = { restoring = null; restoreReady = true }) { restoring = null } }
-    if (restoreReady) app.resound.ui.verify.RsSheet("备份已解析成功", "点确认后 App 会重启并完成恢复；点取消则放弃这次恢复，手机数据不变。",
-        onDismiss = { repo.cancelRestore(); restoreReady = false; restoreConfirmError = null }) {
-        restoreConfirmError?.let { Text(it, style = RsType.subhead, color = c.critical) }
-        app.resound.ui.verify.ActionButton("确认并重启", app.resound.ui.verify.ActionKind.Danger) {
-            scope.launch {
-                repo.confirmRestore().onSuccess { restoreReady = false }
-                    .onFailure { restoreConfirmError = it.message ?: "确认恢复失败，请重试" }
-            }
-        }
-        app.resound.ui.verify.ActionButton("取消恢复", app.resound.ui.verify.ActionKind.Secondary) {
-            repo.cancelRestore(); restoreReady = false; restoreConfirmError = null
-        }
-    }
+    restoring?.let { b -> RestoreSheet(b, { pass -> if (b.name.startsWith(LOCAL_TAG)) repo.restoreLocal(b.name.removePrefix(LOCAL_TAG), pass) else repo.restore(b.name, pass) }, progress = repo.restoreProgress) { restoring = null } }
 }
 
 @Composable
@@ -234,22 +215,21 @@ private val PASSPHRASE_ERRORS = listOf("这份备份加了密，请输入口令"
 /** 用某一份云端备份恢复：危险操作，点两次；加密的且本机解不开时要输口令 */
 @Composable
 private fun RestoreSheet(b: app.resound.backup.RemoteBackup, restore: suspend (String?) -> Result<Unit>, title: String? = null,
-                         progress: kotlinx.coroutines.flow.StateFlow<app.resound.backup.RestoreProgress>,
-                         onPrepared: () -> Unit, onDismiss: () -> Unit) {
+                         progress: kotlinx.coroutines.flow.StateFlow<String?>, onDismiss: () -> Unit) {
     val c = Rs.colors
     val scope = rememberCoroutineScope()
+    val stage by progress.collectAsStateWithLifecycle()
     var confirm by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var pass by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    val stage by progress.collectAsStateWithLifecycle()
     // 文件名、本机开关都猜不准是否加密（换新手机、文件被改名）；只要恢复时发现要口令，就把口令框补出来。
     var needPass by remember { mutableStateOf(b.encrypted) }
     app.resound.ui.verify.RsSheet(title ?: "恢复到 ${dateTime(b.at)}", "用备份替换手机上的全部记录，设置、密钥和账号也一起还原（备份里没有的保留手机上现在的）。替换前会先在本机留一份快照，恢复后 App 会自动重启。",
         onDismiss = { if (!busy) onDismiss() }) {
         if (needPass) Field(pass, "备份口令（本机记得的话可以不填）", KeyboardType.Password, secret = true) { pass = it }
         error?.let { Text(it, style = RsType.subhead, color = c.critical) }
-        if (busy && stage.stage.isNotEmpty()) Text(stage.stage, style = RsType.subhead, color = c.accent)
+        if (busy) stage?.let { Text(it, style = RsType.subhead, color = c.textSecondary) }
         app.resound.ui.verify.ActionButton(
             when { busy -> "正在恢复…"; confirm -> "确定恢复？再点一次"; else -> "用这份恢复" },
             app.resound.ui.verify.ActionKind.Danger, enabled = !busy,
@@ -262,7 +242,7 @@ private fun RestoreSheet(b: app.resound.backup.RemoteBackup, restore: suspend (S
                     if (message in PASSPHRASE_ERRORS) needPass = true
                     error = if (message == PASSPHRASE_ERRORS.first()) "这份备份加了密，请在上面输入口令后再恢复" else message
                     busy = false; confirm = false
-                }.onSuccess { onPrepared() }
+                }
             }
         }
         app.resound.ui.verify.ActionButton("取消", app.resound.ui.verify.ActionKind.Secondary, enabled = !busy) { onDismiss() }
@@ -339,8 +319,7 @@ private val DOWNLOADS_TAOSHENG: android.net.Uri =
 
 /** 本机备份：选文件夹、每晚自动、只留最新几份、立即备份、导出一份、从文件恢复 */
 @Composable
-private fun LocalBackupSection(repo: BackupRepository, cache: BackupPageCache, l: app.resound.backup.LocalBackupState,
-                               onRestoreAll: () -> Unit, onRestore: (app.resound.backup.RemoteBackup) -> Unit, onPrepared: () -> Unit) {
+private fun LocalBackupSection(repo: BackupRepository, cache: BackupPageCache, l: app.resound.backup.LocalBackupState, onRestoreAll: () -> Unit, onRestore: (app.resound.backup.RemoteBackup) -> Unit) {
     val c = Rs.colors
     val scope = rememberCoroutineScope()
     var folderEpoch by remember { mutableIntStateOf(0) }
@@ -446,9 +425,7 @@ private fun LocalBackupSection(repo: BackupRepository, cache: BackupPageCache, l
     fileRestore?.let { uri ->
         val name = uri.lastPathSegment?.substringAfterLast('/') ?: "所选文件"
         RestoreSheet(app.resound.backup.RemoteBackup(name, System.currentTimeMillis(), 0, name.endsWith(".enc")),
-            { pass -> repo.restoreFrom(uri, pass) }, title = "用所选文件恢复",
-            progress = repo.restoreProgress,
-            onPrepared = onPrepared) { fileRestore = null }
+            { pass -> repo.restoreFrom(uri, pass) }, title = "用所选文件恢复", progress = repo.restoreProgress) { fileRestore = null }
     }
 }
 

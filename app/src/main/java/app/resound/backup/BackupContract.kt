@@ -6,12 +6,7 @@ import kotlinx.coroutines.flow.StateFlow
  * 坚果云（WebDAV）备份与界面之间的约定。界面（Claude）只依赖这里；底层（Codex）实现。
  */
 
-/** 恢复进度：逐阶段上报，界面显示“正在下载/校验/暂存”而不是静态文案 */
-data class RestoreProgress(val stage: String)
-
-/** 未覆写进度的实现共用的空闲状态，避免每次读取都新建 Flow */
-private val IdleRestoreProgress: StateFlow<RestoreProgress> =
-    kotlinx.coroutines.flow.MutableStateFlow(RestoreProgress(""))
+private val NoRestoreProgress: StateFlow<String?> = kotlinx.coroutines.flow.MutableStateFlow(null)
 
 data class BackupState(
     val enabled: Boolean,
@@ -72,8 +67,8 @@ data class S3Preset(
 interface BackupRepository {
     val state: StateFlow<BackupState>
 
-    /** 恢复过程当前阶段，空闲时 stage 为空 */
-    val restoreProgress: StateFlow<RestoreProgress> get() = IdleRestoreProgress
+    /** 正在恢复时给用户看的一句话（在做什么、到百分之几）；没在恢复时为 null */
+    val restoreProgress: StateFlow<String?> get() = NoRestoreProgress
 
     /** 保存坚果云账号和“第三方应用密码”（不是登录密码）；密码只进系统安全区 */
     fun saveCredentials(account: String, appPassword: String)
@@ -109,15 +104,10 @@ interface BackupRepository {
     suspend fun remoteBackups(): Result<List<RemoteBackup>> = Result.success(emptyList())
 
     /**
-     * 用某一份备份恢复：先下载校验并暂存，解析成功后由用户确认才重启完成替换。
+     * 用某一份备份恢复：先下载校验，再替换本机数据库和设置；成功后 App 自动重启。
      * 恢复前会先把本机当前数据做一份本地快照（保留到下次成功备份）。配置与密钥一并恢复；备份里没有的配置保留本机已有值。
      */
     suspend fun restore(name: String, passphrase: String? = null): Result<Unit> = Result.failure(UnsupportedOperationException())
-
-    /** 解析校验通过后，用户点确认才真正关库重启；取消则丢弃暂存数据 */
-    suspend fun confirmRestore(): Result<Unit> = Result.failure(UnsupportedOperationException())
-    fun cancelRestore() {}
-    fun hasStagedRestore(): Boolean = false
 
     /** 备份加密：设了口令就加密之后的备份（AES，口令不上传、忘了无法恢复）；null 关闭。云端和本机共用 */
     fun setEncryption(passphrase: String?) {}

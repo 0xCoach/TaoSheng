@@ -139,6 +139,7 @@ object PreferenceBackupPolicy {
             "app-update" -> key in setOf("autoOff", "previewChannel", "skipVersion", "laterVersion", "laterUntil")
             "backup" -> !key.startsWith("base-") && key !in setOf(
                 "lastAt", "lastBytes", "count", "error", "localLastAt", "localLastBytes", "localCount", "localError", "localFolderError",
+                "restoreJustCompleted",
             )
             "local-asr" -> key !in setOf("actual", "npuCheck") && !key.startsWith("download-")
             "llm-balance" -> !key.startsWith("cached") && !key.startsWith("alerted")

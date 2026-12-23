@@ -304,13 +304,16 @@ internal object DayVolumes {
     }
     fun restore(context: Context, store: VolumeStore, work: File, verified: File, stored: String?, supplied: String?,
                 onProgress: (String) -> Unit = {}) {
-        onProgress("正在读取备份状态…")
         val state = readState(store, work, stored, supplied) ?: throw BackupFailure("还没有按天分卷备份")
         val manifest = state.manifest
         val days = entries(state.days)
         require(days.map { it.getString("date") }.distinct().size == days.size)
-        val rowFiles = days.mapIndexed { index, item ->
-            onProgress("正在校验分卷 ${index + 1}/${days.size}（${(index + 1) * 100 / days.size}%）…")
+        val featureItems = entries(manifest.getJSONArray("features"))
+        var read = 0
+        // 云端分卷是边下载边核对的，合成一个百分比
+        fun next() = onProgress("正在读取备份 ${read++ * 100 / (days.size + featureItems.size)}%…")
+        val rowFiles = days.map { item ->
+            next()
             require(item.getInt("schema") <= manifest.getInt("schema"))
             val source = fetch(store, item, work)
             val dir = File(work, "day-${UUID.randomUUID()}")
@@ -318,9 +321,8 @@ internal object DayVolumes {
             File(dir, "rows.jsonl").also { require(BackupArchive.sha(it) == item.getString("fingerprint")) }
         }
         check(verified.mkdirs())
-        val featureItems = entries(manifest.getJSONArray("features"))
-        featureItems.forEachIndexed { index, item ->
-            onProgress("正在恢复附件 ${index + 1}/${featureItems.size}…")
+        featureItems.forEach { item ->
+            next()
             val dir = File(work, "features-${UUID.randomUUID()}")
             val listing = entries(item.getJSONArray("files"))
             val names = listing.map { it.getString("name") }.toSet()

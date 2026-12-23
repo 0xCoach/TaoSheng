@@ -188,6 +188,20 @@ class LocalFallbackTest {
         assertEquals(listOf(TranscribeSource.Custom to "鉴权失败，请检查密钥"), notices)
     }
 
+    /** 卡 345：云端请求途中点了“全部停止”，随后云端失败，不能再排进本机兜底 */
+    @Test fun stoppedSegmentIsNotRequeuedForDeferredLocalFallback() = runBlocking {
+        val id = insert()
+        cloud = {
+            runBlocking { dao.update(dao.segment(id).copy(status = "Quiet", error = app.resound.data.IMPORT_STOPPED)) }
+            throw AsrException(AsrError.Protocol)
+        }
+        withContext(DeferLocalAsr(enqueue = {})) { runner().run() }
+        runner().run()
+        assertEquals("Quiet", dao.segment(id).status)
+        assertEquals(app.resound.data.IMPORT_STOPPED, dao.segment(id).error)
+        assertEquals(listOf(TranscribeSource.Custom), calls)
+    }
+
     @Test fun enqueueFailureRetriesRoundWithoutOverwritingWaitingMarker() = runBlocking {
         val id = insert()
         cloud = { throw AsrException(AsrError.Protocol) }

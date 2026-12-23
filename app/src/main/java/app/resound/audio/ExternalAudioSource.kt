@@ -75,13 +75,18 @@ internal class RoutedRecording(
     private suspend fun FlowCollector<AudioEvent>.waitForCall(manager: AudioManager) {
         if (!MicYield.phoneCall(manager.mode)) { ignoreCallUntilNormal = false; return }
         if (ignoreCallUntilNormal) return
-        val since = SystemClock.elapsedRealtime()
+        var since = SystemClock.elapsedRealtime()
         CallYieldLog.note("让出", manager.mode, kind)
-        while (MicYield.phoneCall(manager.mode) && SystemClock.elapsedRealtime() - since < MicYield.CALL_LIMIT_MS) {
-            report(MicYield.IN_CALL); delay(500)
+        while (true) {
+            while (MicYield.phoneCall(manager.mode) && SystemClock.elapsedRealtime() - since < MicYield.CALL_LIMIT_MS) {
+                report(MicYield.IN_CALL); delay(500)
+            }
+            // 只有等满上限仍在通话状态才算卡住；等线路的 1 秒里新来的电话照常让出
+            if (MicYield.phoneCall(manager.mode)) { ignoreCallUntilNormal = true; break }
+            delay(1_000)
+            if (!MicYield.phoneCall(manager.mode)) break
+            since = SystemClock.elapsedRealtime() // 上限按单通电话算，新来的电话重新计时
         }
-        delay(1_000)
-        ignoreCallUntilNormal = MicYield.phoneCall(manager.mode)
         CallYieldLog.note("恢复", manager.mode, kind)
     }
 

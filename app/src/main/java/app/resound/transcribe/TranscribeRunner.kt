@@ -16,6 +16,9 @@ private const val WAITING_FOR_LOCAL_FALLBACK = "等待攒批后在本机转写"
 private val SegmentEntity.waitingForLocalFallback: Boolean
     get() = status == "Pending" && error?.substringBefore('|') == WAITING_FOR_LOCAL_FALLBACK
 
+private val SegmentEntity.stoppedByUser: Boolean
+    get() = status == "Quiet" && error == app.resound.data.IMPORT_STOPPED
+
 /** 与云端失败记录一起保存。默认来源可能在两轮之间改变，提示仍应指向出错的服务。 */
 private data class LocalFallback(val source: TranscribeSource?, val failure: AsrException) {
     fun marker() = "$WAITING_FOR_LOCAL_FALLBACK|${source?.name}|${failure.type.name}|${failure.detail}"
@@ -227,7 +230,8 @@ class TranscribeRunner(
                             withContext(NonCancellable) {
                                 dao.transaction {
                                     dao.attempt(attempt)
-                                    dao.findSegment(candidate.id)?.let { current ->
+                                    // 请求途中被用户停掉的（卡 345）不再排进本机兜底
+                                    dao.findSegment(candidate.id)?.takeUnless { it.stoppedByUser }?.let { current ->
                                         dao.update(current.copy(status = "Pending", attempts = candidate.attempts,
                                             error = fallback.marker(), logId = attempt.logId))
                                     }
@@ -289,7 +293,7 @@ class TranscribeRunner(
                     }
                     withContext(NonCancellable) {
                         // 转写途中被用户停掉的（卡 345）保持停止，不再排回队列
-                        dao.findSegment(candidate.id)?.takeUnless { it.status == "Quiet" && it.error == app.resound.data.IMPORT_STOPPED }?.let { current -> dao.update(current.copy(status = outcome, completedAt = if (abandoned || quiet) failedAt else null, error = reason,
+                        dao.findSegment(candidate.id)?.takeUnless { it.stoppedByUser }?.let { current -> dao.update(current.copy(status = outcome, completedAt = if (abandoned || quiet) failedAt else null, error = reason,
                             firstFailedAt = if (resume) candidate.firstFailedAt else current.firstFailedAt ?: failedAt,
                             attempts = attempts, nextRetryAt = if (resume || abandoned || quiet) null else TranscribePolicy.retryAt(error, attempts.coerceAtLeast(1), failedAt), logId = logId)) }
                         updateState(started, (e as? AsrException)?.detail ?: error.human)

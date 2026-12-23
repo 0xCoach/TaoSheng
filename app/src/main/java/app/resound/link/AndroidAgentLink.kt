@@ -32,7 +32,7 @@ internal class AndroidAgentLink(
     private val scope = app.scope
     private val official = checkNotNull(AppGraph.official)
     private val vault = LinkVault(path)
-    private val background = LinkBackground(app)
+    private val background = LinkBackground(app, ::reconnect)
     private val relay = LinkRelay()
     private val packs by lazy { LinkPacks(app.database, cache, File(app.noBackupFilesDir, "link-index")) }
     private val mutable = MutableStateFlow(AgentLinkState())
@@ -144,15 +144,18 @@ internal class AndroidAgentLink(
             catch (e: CancellationException) { throw e }
             catch (e: LinkException) { throw e }
             catch (e: OfficialException) {
-                throw LinkException(if (e.error == OfficialError.Network) LinkError.Offline else LinkError.Unavailable)
+                throw LinkException(if (e.error == OfficialError.Network) unreachable() else LinkError.Unavailable)
             }
             catch (e: RelayFailure) {
                 throw LinkException(if (e.status == 409 || e.status == 429) LinkError.TooMany else LinkError.Unavailable)
             }
-            catch (_: IOException) { throw LinkException(LinkError.Offline) }
+            catch (_: IOException) { throw LinkException(unreachable()) }
             catch (_: Exception) { throw LinkException(LinkError.Unavailable) }
         }
     }
+
+    /** 手机真的没网才说没网，其他时候是到官方服务的线路不通 */
+    private fun unreachable() = if (background.online()) LinkError.Unreachable else LinkError.Offline
 
     fun foreground() {
         scope.launch {
@@ -249,7 +252,7 @@ internal class AndroidAgentLink(
         val pending = PendingLink(id, AgentLinkPrompt.build("${t.public}/$id", code,
             pair.encryption.toHexString(), pair.authentication.toHexString()), gate.until)
         try {
-            try { relay.post(t, "/links", JSONObject().put("id", id).put("pairHash", hash)) }
+            try { relay.register(t, id, hash) }
         // 同一会员的其他手机也占名额，本机数不出来
         catch (e: RelayFailure) { throw if (e.status == 429) LinkException(LinkError.TooMany) else e }
             synchronized(this) {
@@ -368,7 +371,7 @@ internal class AndroidAgentLink(
         current.opening?.let { runCatching { background.show(it, true) }.onFailure { shut() } }
     }
 
-    @Synchronized internal fun reconnect() { session?.restart() }
+    @Synchronized internal fun reconnect() { session?.let { relay.renew(); it.restart() } }
 
     @Synchronized override fun cancelPending() {
         revision++

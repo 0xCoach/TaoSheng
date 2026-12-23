@@ -2,6 +2,9 @@ package app.resound.link
 
 import android.app.*
 import android.content.*
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.IBinder
 import android.os.PowerManager
@@ -20,12 +23,31 @@ private const val NOTICE = 48348
 private const val STOP = "app.resound.link.STOP"
 private const val RETRY = "app.resound.link.RETRY"
 
-internal class LinkBackground(private val app: ResoundApp) {
+internal class LinkBackground(private val app: ResoundApp, private val networkChanged: () -> Unit) {
     private val manager = app.getSystemService(NotificationManager::class.java)
     private val service = Intent(app, LinkForegroundService::class.java)
     private var own = false
     private var wakeLock: PowerManager.WakeLock? = null
     private var last: String? = null
+    private val connectivity = app.getSystemService(ConnectivityManager::class.java)
+    private var watcher: ConnectivityManager.NetworkCallback? = null
+
+    fun online() = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+
+    /** 换了 Wi-Fi、流量或 VPN 就马上重连，不等旧连接自己超时 */
+    private fun watch() {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private var known: Network? = null
+            override fun onAvailable(network: Network) {
+                val changed = known != null && known != network
+                known = network
+                if (changed) networkChanged()
+            }
+        }
+        // 登记不上时仍靠心跳发现断线
+        if (runCatching { connectivity.registerDefaultNetworkCallback(callback) }.isSuccess) watcher = callback
+    }
 
     @Synchronized fun show(opening: LinkOpening, handoff: Boolean = false) {
         if (last == null) {
@@ -35,6 +57,7 @@ internal class LinkBackground(private val app: ResoundApp) {
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "resound:agent-link").apply {
                     acquire((opening.latest - System.currentTimeMillis()).coerceAtLeast(1))
                 }
+            watch()
         }
         if ((handoff || !CaptureService.alive) && !own) {
             ContextCompat.startForegroundService(app, service)
@@ -50,6 +73,8 @@ internal class LinkBackground(private val app: ResoundApp) {
     @Synchronized fun hide() {
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
+        watcher?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
+        watcher = null
         if (own) app.stopService(service)
         own = false
         last = null

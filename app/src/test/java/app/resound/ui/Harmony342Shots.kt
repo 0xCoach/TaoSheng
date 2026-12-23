@@ -44,6 +44,7 @@ class Harmony342Shots {
 
     @Test fun containerLeadsToFiles() {
         open(true)
+        compose.onNodeWithText("分享给涛声", substring = true).assertDoesNotExist()
         shoot("1-选来源")
         compose.onNodeWithText("直接选录音文件").performClick()
         compose.waitForIdle()
@@ -62,6 +63,8 @@ class Harmony342Shots {
     @Test fun ordinaryAndroidUnchanged() {
         open(false)
         compose.onNodeWithText("直接选录音文件").assertDoesNotExist()
+        compose.onNodeWithText("分享给涛声", substring = true).assertExists()
+        shoot("4-普通安卓选来源")
     }
 
     private fun shoot(name: String) {

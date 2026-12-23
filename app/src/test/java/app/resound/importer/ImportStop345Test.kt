@@ -47,8 +47,8 @@ class ImportStop345Test {
         assertEquals("Listed" to null, db.folderRecordings().get(folder)!!.let { it.state to it.pendingId })
     }
 
-    /** 停掉的那个历史录音不再占补转名额：继续补转时接着排下一个 */
-    @Test fun stoppedRecordingDoesNotBlockBackfill() = runBlocking {
+    /** 停掉的那个历史录音不再占补转名额：继续补转时接着排下一个。[healed]：停止时没处理、已经卡住的 */
+    private fun stoppedRecordingLeavesRound(healed: Boolean) = runBlocking {
         suspend fun row(key: String, pending: String?) = db.folderRecordings().insert(FolderRecordingRow(folderId = "f", documentUri = key,
             fileName = key, size = 1, modified = 1, startAt = 1, durationMillis = 1, createdAt = 1, kind = "Normal", state = "Queued",
             pendingId = pending, backfill = true))
@@ -59,6 +59,7 @@ class ImportStop345Test {
         db.folderRecordings().attached("p", record)
         row("b", null)
         db.stopImports(emptySet(), emptySet(), 100)
+        if (healed) db.folderRecordings().run { update(get(stopped)!!.copy(backfill = true, notified = false)) }
 
         val queued = mutableListOf<String>()
         FolderBackfillRunner(db.folderRecordings(), db.imports(), { 1_000_000 }, { false }, { false }, { setOf("f") }, { false }, { null },
@@ -67,6 +68,8 @@ class ImportStop345Test {
         assertEquals(listOf("b"), queued)
         assertEquals("Imported" to record, db.folderRecordings().get(stopped)!!.let { it.state to it.importRecordId })
     }
+    @Test fun stoppedRecordingDoesNotBlockBackfill() = stoppedRecordingLeavesRound(healed = false)
+    @Test fun alreadyBlockedBackfillContinues() = stoppedRecordingLeavesRound(healed = true)
 
     /** 停止后队列清空、副本删掉，重建导入器也不会接着导入；还没确认的文件留着 */
     @Test fun queueStaysEmptyAfterRestart() = runBlocking {

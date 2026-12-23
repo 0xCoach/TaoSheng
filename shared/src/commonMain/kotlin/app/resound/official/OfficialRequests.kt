@@ -251,8 +251,12 @@ class OfficialRequests(
             send(api + path, headers, body, trace, audioTransport)
         }
 
-    suspend fun linkTicket(api: String): String =
-        request(api, "/v1/link/ticket", buildJsonObject {}, true, OfficialResponseTrace()).toString()
+    suspend fun linkTicket(api: String, using: OfficialTransport = transport): String {
+        val path = "/v1/link/ticket"
+        val body = buildJsonObject {}.toString().encodeToByteArray()
+        val trace = OfficialResponseTrace()
+        return signed(api, path, body, commonHeaders(), trace) { _, headers -> send(api + path, headers, body, trace, using) }.toString()
+    }
 
     /** 反馈只需设备签名。保留 HTTP 状态供客户端区分限流和请求过大。 */
     suspend fun feedback(api: String, path: String, payload: String?): OfficialResponse {

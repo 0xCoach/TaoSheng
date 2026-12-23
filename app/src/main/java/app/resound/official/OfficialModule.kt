@@ -5,6 +5,7 @@ import android.provider.Settings
 import app.resound.diagnostics.ServiceDiagnostics
 import app.resound.AppGraph
 import app.resound.link.installAgentLink
+import app.resound.link.spareHttp
 import app.resound.feedback.installFeedback
 import app.resound.BuildConfig
 import app.resound.ResoundApp
@@ -103,7 +104,16 @@ internal fun ResoundApp.installOfficialModule() {
     officialStrategies.start(this)
     AppGraph.officialSettings = settings
     AppGraph.official = service
-    installAgentLink { requests.linkTicket(discovery.resolve().api) }
+    val linkSpareHttp by lazy { spareHttp(apiHttp).callTimeout(8, TimeUnit.SECONDS).build() }
+    val linkSpare = OfficialHttpTransport { androidNetwork(linkSpareHttp) }
+    installAgentLink {
+        val api = discovery.resolve().api
+        try { requests.linkTicket(api) }
+        catch (e: OfficialException) {
+            if (e.error != OfficialError.Network) throw e
+            requests.linkTicket(api, linkSpare)
+        }
+    }
     installFeedback { path, payload -> requests.feedback(discovery.resolve().api, path, payload) }
     scope.launch {
         service.wallet.mapNotNull { it?.supportId }.distinctUntilChanged().collect(settings::rememberSupportId)

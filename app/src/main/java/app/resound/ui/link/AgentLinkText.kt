@@ -139,6 +139,7 @@ internal object AgentLinkText {
 
     fun error(e: Throwable): String = when ((e as? LinkException)?.error) {
         LinkError.Offline -> "现在没有网络，联网后再试。"
+        LinkError.Unreachable -> "连不上官方服务，请再试一次。开着 VPN 的话，可以先关掉。"
         LinkError.NotMember -> "会员或体验点有效期内可用，开通会员后就能用。"
         LinkError.TooMany -> "最多连接 5 个，先断开一个不用的。"
         LinkError.StorageFull -> "手机空间不够打包，清理一些空间后再试。"

@@ -2,7 +2,6 @@ package app.resound.link
 
 import kotlinx.coroutines.*
 import org.json.JSONObject
-import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 
@@ -96,7 +95,7 @@ internal class LinkChannel(
                 val task = scope.launch(start = CoroutineStart.LAZY) {
                     try { serve(job, link, data) }
                     catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { runCatching { fail(job, "preparing") } }
+                    catch (e: Exception) { runCatching { fail(job, "preparing", failureReason(e)) } }
                 }
                 if (active.putIfAbsent(job, task) == null) {
                     task.invokeOnCompletion { active.remove(job, task) }
@@ -118,8 +117,8 @@ internal class LinkChannel(
         }
     }
 
-    private suspend fun fail(job: String, code: String) =
-        relay.post(ticket(false), "/jobs/$job/fail", JSONObject().put("code", code))
+    private suspend fun fail(job: String, code: String, reason: String? = null) =
+        relay.post(ticket(false), "/jobs/$job/fail", JSONObject().put("code", code).putOpt("reason", reason))
 
     private suspend fun serve(job: String, link: String, data: JSONObject) {
         val shares = owner.state.value.selection
@@ -135,7 +134,7 @@ internal class LinkChannel(
                 scope.async { packs.prepare(link, keys, shares, false) }
             }
             try {
-                withTimeoutOrNull(14000) { pending.await() } ?: return fail(job, "preparing")
+                withTimeoutOrNull(14000) { pending.await() } ?: return fail(job, "preparing", "slow")
             } finally {
                 if (pending.isCompleted) preparing.remove(link, pending)
             }
@@ -150,7 +149,7 @@ internal class LinkChannel(
         val t = ticket(false)
         var reported = -1f
         relay.upload(t, job, file, offset) { sent, size ->
-            if (!valid()) throw IOException()
+            if (!valid()) throw LinkChanged()
             val fraction = sent.toFloat() / size
             if (pack != null && fraction - reported >= 0.01f) {
                 owner.progress(this, link, index, pack.id, fraction)

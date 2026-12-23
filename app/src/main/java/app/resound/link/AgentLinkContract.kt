@@ -102,7 +102,8 @@ data class AgentLinkState(
     val range: LinkRange = LinkRange(),
 )
 
-enum class LinkError { Offline, NotMember, TooMany, StorageFull, Unavailable }
+/** [Offline] 手机没有网络；[Unreachable] 有网络，但到官方服务的线路不通 */
+enum class LinkError { Offline, Unreachable, NotMember, TooMany, StorageFull, Unavailable }
 class LinkException(val error: LinkError) : Exception(error.name)
 
 interface AgentLinkService {

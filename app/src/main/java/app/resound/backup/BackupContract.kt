@@ -6,6 +6,8 @@ import kotlinx.coroutines.flow.StateFlow
  * 坚果云（WebDAV）备份与界面之间的约定。界面（Claude）只依赖这里；底层（Codex）实现。
  */
 
+private val NoRestoreProgress: StateFlow<String?> = kotlinx.coroutines.flow.MutableStateFlow(null)
+
 data class BackupState(
     val enabled: Boolean,
     /** 已填账号（邮箱）；没填为 null。应用密码不回显 */
@@ -64,6 +66,9 @@ data class S3Preset(
 
 interface BackupRepository {
     val state: StateFlow<BackupState>
+
+    /** 正在恢复时给用户看的一句话（在做什么、到百分之几）；没在恢复时为 null */
+    val restoreProgress: StateFlow<String?> get() = NoRestoreProgress
 
     /** 保存坚果云账号和“第三方应用密码”（不是登录密码）；密码只进系统安全区 */
     fun saveCredentials(account: String, appPassword: String)

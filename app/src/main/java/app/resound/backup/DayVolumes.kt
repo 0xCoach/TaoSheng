@@ -302,12 +302,18 @@ internal object DayVolumes {
         verifyFile(file, item)
         return file
     }
-    fun restore(context: Context, store: VolumeStore, work: File, verified: File, stored: String?, supplied: String?) {
+    fun restore(context: Context, store: VolumeStore, work: File, verified: File, stored: String?, supplied: String?,
+                onProgress: (String) -> Unit = {}) {
         val state = readState(store, work, stored, supplied) ?: throw BackupFailure("还没有按天分卷备份")
         val manifest = state.manifest
         val days = entries(state.days)
         require(days.map { it.getString("date") }.distinct().size == days.size)
+        val featureItems = entries(manifest.getJSONArray("features"))
+        var read = 0
+        // 云端分卷是边下载边核对的，合成一个百分比
+        fun next() = onProgress("正在读取备份 ${read++ * 100 / (days.size + featureItems.size)}%…")
         val rowFiles = days.map { item ->
+            next()
             require(item.getInt("schema") <= manifest.getInt("schema"))
             val source = fetch(store, item, work)
             val dir = File(work, "day-${UUID.randomUUID()}")
@@ -315,7 +321,8 @@ internal object DayVolumes {
             File(dir, "rows.jsonl").also { require(BackupArchive.sha(it) == item.getString("fingerprint")) }
         }
         check(verified.mkdirs())
-        entries(manifest.getJSONArray("features")).forEach { item ->
+        featureItems.forEach { item ->
+            next()
             val dir = File(work, "features-${UUID.randomUUID()}")
             val listing = entries(item.getJSONArray("files"))
             val names = listing.map { it.getString("name") }.toSet()
@@ -326,7 +333,7 @@ internal object DayVolumes {
                 file.copyTo(File(verified, BackupArchive.FEATURES + name).apply { parentFile!!.mkdirs() })
             }
         }
-        DayVolumeRows.rebuild(context, File(verified, BackupArchive.DATABASE), manifest.getInt("schema"), File(state.directory, "rows.jsonl"), rowFiles)
+        DayVolumeRows.rebuild(context, File(verified, BackupArchive.DATABASE), manifest.getInt("schema"), File(state.directory, "rows.jsonl"), rowFiles, onProgress)
         state.directory.walkTopDown().filter { it.isFile && it.name !in setOf("manifest.json", "rows.jsonl") }.forEach {
             it.copyTo(File(verified, it.relativeTo(state.directory).invariantSeparatorsPath).apply { parentFile!!.mkdirs() })
         }

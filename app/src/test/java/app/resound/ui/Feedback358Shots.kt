@@ -12,7 +12,9 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import app.resound.digest.ModelCheckItem
 import app.resound.ui.ask.SourceQuote
-import app.resound.ui.settings.SettingsInput
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import app.resound.ui.settings.*
 import app.resound.ui.theme.*
 import app.resound.ui.today.ModelCheckRow
 import org.junit.*
@@ -30,6 +32,29 @@ class Feedback358Shots {
     @get:Rule val compose = createAndroidComposeRule<androidx.activity.ComponentActivity>()
     private val clipboard get() = compose.activity.getSystemService(ClipboardManager::class.java)
     private val long = (1..8).joinToString("\n") { "第${it}句合成原话，用来确认很长的一段只露个头，后面的到详情里看。" }
+
+    /** 卡 366：明文时换普通键盘（安全键盘会挡住输入法剪贴板），隐藏后恢复圆点和密码键盘 */
+    @Test fun showRevealsTheKeyAndHideCoversItAgain() {
+        fun drawn(): String {
+            val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+            compose.onNode(hasSetTextAction()).performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            return layouts.single().layoutInput.text.text
+        }
+        page { SettingsInput("synthetic-key", {}, "粘贴 API Key", Modifier.fillMaxWidth(), secret = true) }
+        assertEquals("•".repeat(13), drawn().replace('\u2022', '•'))
+        compose.onNodeWithText("显示").performClick()
+        compose.waitForIdle(); assertEquals("synthetic-key", drawn())
+        compose.onNodeWithText("隐藏").performClick()
+        compose.waitForIdle(); assertNotEquals("synthetic-key", drawn())
+        val plain = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done)
+        val reveal = SecretReveal()
+        assertEquals(KeyboardType.Password, secretKeyboard(true, reveal, plain).keyboardType)
+        reveal.shown = true
+        assertEquals(KeyboardType.Ascii, secretKeyboard(true, reveal, plain).keyboardType)
+        assertEquals(false, secretKeyboard(true, reveal, plain).autoCorrectEnabled)
+        assertEquals(ImeAction.Done, secretKeyboard(true, reveal, plain).imeAction)
+        assertEquals(plain, secretKeyboard(false, reveal, plain))
+    }
 
     @Test fun pasteFillsTheKeyAndThenStepsAside() {
         var key by mutableStateOf("")

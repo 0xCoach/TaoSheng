@@ -329,14 +329,15 @@ private fun PlaceSettings(repo: LocationRepository, lookup: Boolean, hasKey: Boo
             }
             if (editing) {
                 Spacer(Modifier.height(8.dp))
+                val reveal = app.resound.ui.settings.rememberSecretReveal()
                 androidx.compose.foundation.text.BasicTextField(
                     value = key, onValueChange = { key = it.trim() }, singleLine = true,
                     textStyle = RsType.body.copy(color = c.text), cursorBrush = androidx.compose.ui.graphics.SolidColor(c.accent),
-                    visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    visualTransformation = app.resound.ui.settings.secretTransformation(true, reveal),
                     modifier = Modifier.fillMaxWidth(),
                     decorationBox = { inner ->
                         Box(Modifier.clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)).background(c.fill).padding(horizontal = 14.dp, vertical = 12.dp)) {
-                            app.resound.ui.settings.PasteKeyBox(key, "粘贴高德 Web 服务 Key", true, { key = it }, inner)
+                            app.resound.ui.settings.PasteKeyBox(key, "粘贴高德 Web 服务 Key", true, reveal, { key = it }, inner)
                         }
                     },
                 )

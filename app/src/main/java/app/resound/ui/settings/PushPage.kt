@@ -46,8 +46,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -376,11 +374,12 @@ private fun Label(text: String) {
 @Composable
 private fun Field(value: String, hint: String, secret: Boolean, onChange: (String) -> Unit) {
     val c = Rs.colors
+    val reveal = rememberSecretReveal()
     BasicTextField(
         value, onChange, singleLine = true, textStyle = RsType.body.copy(color = c.text), cursorBrush = SolidColor(c.accent),
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
+        visualTransformation = secretTransformation(secret, reveal),
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.fill).padding(horizontal = 14.dp, vertical = 12.dp),
-        decorationBox = { inner -> PasteKeyBox(value, hint, secret, onChange, inner) },
+        decorationBox = { inner -> PasteKeyBox(value, hint, secret, reveal, onChange, inner) },
     )
 }
 

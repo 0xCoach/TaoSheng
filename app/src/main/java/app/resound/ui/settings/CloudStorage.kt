@@ -17,8 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import app.resound.backup.BackupRepository
 import app.resound.backup.BackupState
@@ -196,7 +194,7 @@ private fun CloudEditor(repo: BackupRepository, s: BackupState, kind: CloudKind,
                 Pill("取消", filled = false) { onDone() }
             }
         }
-        Hint("密码和密钥只存在手机安全区，不会显示；会跟着备份加密保存，换手机恢复后不用重填。")
+        Hint("密码和密钥只存在手机安全区，保存后不再显示；会跟着备份加密保存，换手机恢复后不用重填。")
     }
 }
 
@@ -209,15 +207,16 @@ private fun Hint(text: String) = Text(text, style = RsType.caption, color = Rs.c
 @Composable
 private fun CloudField(value: String, hint: String, type: KeyboardType, secret: Boolean = false, onChange: (String) -> Unit) {
     val c = Rs.colors
+    val reveal = rememberSecretReveal()
     BasicTextField(
         value = value, onValueChange = onChange, singleLine = true,
         textStyle = RsType.body.copy(color = c.text), cursorBrush = SolidColor(c.accent),
-        visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions = KeyboardOptions(keyboardType = type),
+        visualTransformation = secretTransformation(secret, reveal),
+        keyboardOptions = secretKeyboard(secret, reveal, KeyboardOptions(keyboardType = type)),
         modifier = Modifier.fillMaxWidth(),
         decorationBox = { inner ->
             Box(Modifier.clip(RoundedCornerShape(14.dp)).background(c.fill).padding(horizontal = 14.dp, vertical = 12.dp)) {
-                PasteKeyBox(value, hint, secret, onChange, inner)
+                PasteKeyBox(value, hint, secret, reveal, onChange, inner)
             }
         },
     )

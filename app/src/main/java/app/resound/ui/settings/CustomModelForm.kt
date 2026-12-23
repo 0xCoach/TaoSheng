@@ -47,13 +47,13 @@ internal fun capabilityText(c: CustomCapability) = when (c) {
 /** 沿用原密钥输入框，不引入另一套 Material 文本框外观。 */
 @Composable
 internal fun SettingsInput(value:String,onChange:(String)->Unit,hint:String,modifier:Modifier=Modifier,secret:Boolean=false) {
-    val c=Rs.colors
+    val c=Rs.colors;val reveal=rememberSecretReveal()
     BasicTextField(value=value,onValueChange=onChange,singleLine=true,
         textStyle=RsType.body.copy(color=c.text),cursorBrush=SolidColor(c.accent),
-        visualTransformation=if(secret)PasswordVisualTransformation() else VisualTransformation.None,
-        keyboardOptions=KeyboardOptions(keyboardType=if(secret)KeyboardType.Password else KeyboardType.Uri,imeAction=ImeAction.Done),modifier=modifier,
+        visualTransformation=secretTransformation(secret,reveal),
+        keyboardOptions=secretKeyboard(secret,reveal,KeyboardOptions(keyboardType=KeyboardType.Uri,imeAction=ImeAction.Done)),modifier=modifier,
         decorationBox={inner->Box(Modifier.clip(RoundedCornerShape(14.dp)).background(c.fill).padding(horizontal=14.dp,vertical=12.dp)) {
-            PasteKeyBox(value,hint,secret,onChange,inner)
+            PasteKeyBox(value,hint,secret,reveal,onChange,inner)
         }})
 }
 

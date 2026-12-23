@@ -60,11 +60,43 @@ class DeviceUiShots {
                 }
             }
         }
+        save(dir, "设备详情")
+    }
+
+    /** 卡 366：试连失败的原因要能在列表里看全 */
+    @Test fun list() {
+        val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
+        val devices = object : app.resound.devices.Devices {
+            override val devices = kotlinx.coroutines.flow.MutableStateFlow(listOf(DeviceState("AA", "录音豆", "d3200", DeviceStatus.Disconnected,
+                lastError = "配对了，但还用不了：设备回的数据看不懂，可能是固件不兼容（固件 03.66）")))
+            override val found = kotlinx.coroutines.flow.MutableStateFlow(listOf(app.resound.devices.FoundDevice("BB", "另一台录音豆", "d3200", true, -50)))
+            override fun startScan() {}
+            override fun stopScan() {}
+            override fun pair(device: app.resound.devices.FoundDevice) {}
+            override fun forget(address: String) {}
+        }
+        val cards = object : app.resound.devices.DeviceCards {
+            override val cards = kotlinx.coroutines.flow.MutableStateFlow(emptyList<app.resound.devices.InstalledCard>())
+            override fun parse(json: String): Result<app.resound.devices.DeviceCard> = Result.failure(UnsupportedOperationException())
+            override fun setEnabled(cardId: String, enabled: Boolean) {}
+        }
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            ResoundTheme(ThemeMode.Light) {
+                Column(Modifier.fillMaxSize().background(Rs.colors.background).padding(16.dp)) {
+                    DeviceSection(devices, cards, kotlinx.coroutines.flow.MutableStateFlow("没搜到支持的设备。把设备从充电盒取出、靠近手机；如果它正连着官方 App 或别的手机，先断开再搜。"))
+                }
+            }
+        }
+        save(dir, "设备列表")
+    }
+
+    private fun save(dir: File, name: String) {
         repeat(4) { compose.mainClock.advanceTimeBy(400); org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle() }
         val bitmap = compose.runOnUiThread {
             val view = compose.activity.window.decorView
             Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(android.graphics.Canvas(it)) }
         }
-        File(dir, "设备详情.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 }

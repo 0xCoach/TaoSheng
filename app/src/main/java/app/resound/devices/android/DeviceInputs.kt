@@ -93,6 +93,12 @@ internal class DeviceInputs(
     private val stream = MutableStateFlow<Feed?>(null)
     private val scanJob = MutableStateFlow<Job?>(null)
     private val pairing = MutableStateFlow<Map<String, Job>>(emptyMap())
+    private val pairingNow = MutableStateFlow<Set<String>>(emptySet())
+    /** 正在配对的设备；配对失败后要能再点一次 */
+    val pairingDevices = pairingNow.asStateFlow()
+    private val checkedNow = MutableStateFlow<Set<String>>(emptySet())
+    /** 配对后已经实际连上过一次的设备；只在内存里，用来告诉用户下一步怎么用 */
+    val checkedDevices = checkedNow.asStateFlow()
     private data class ActiveHub(val handle: String, val hub: DeviceHub)
     private val runningHub = MutableStateFlow<ActiveHub?>(null)
     private val connectionLocks = MutableStateFlow<Map<String, Mutex>>(emptyMap())
@@ -278,7 +284,18 @@ internal class DeviceInputs(
             FailureNotes.record("devices/android/DeviceInputs.kt:261", it)
         }
     }
+    /** 只记驱动、错误码和固件号，不记地址、名称和序列号；自己导入的说明卡统一写成 card。 */
+    private fun noteFailure(address: String, device: HubDevice?, code: ErrorCode) {
+        val driver = remembered.value.firstOrNull { it.address == address }?.cardId
+            ?.takeIf { id -> registered.any { it.driver.meta.id == id } } ?: "card"
+        FailureNotes.note("devices/connect:$driver $code${firmwareText(device?.identity)?.let { " 固件$it" }.orEmpty()}")
+    }
+    private fun firmwareText(identity: DeviceIdentity?): String? =
+        identity?.firmware?.firstOrNull { it.part == 1 }?.version?.takeIf { Regex("[0-9.]{1,12}").matches(it) }
+
     private fun render(address: String, device: HubDevice) {
+        val before = hubStates.value[address]
+        device.lastError?.let { if (before?.lastError != it) noteFailure(address, device, it) }
         hubStates.update { it + (address to device) }
         cacheStatus(address,device.status)
         update(address) { old ->
@@ -294,7 +311,7 @@ internal class DeviceInputs(
                 device.disabledReason != null -> "设备驱动已停用"
                 device.connection == ConnectionState.Connecting -> null
                 device.lastError == ErrorCode.PermissionDenied -> "缺少蓝牙连接权限"
-                device.lastError != null -> old.lastError ?: "设备连接失败"
+                device.lastError != null -> old.lastError ?: requireNotNull(device.lastError).text()
                 else -> old.lastError
             })
         }
@@ -303,7 +320,8 @@ internal class DeviceInputs(
         error is AudioSourceException -> error
         error is DeviceException && error.code == ErrorCode.PermissionDenied -> AudioSourceException(AudioSourceException.Reason.NoPermission, "缺少蓝牙连接权限")
         error is DeviceException && error.detail == "zero-pcm" -> AudioSourceException(AudioSourceException.Reason.Disconnected, CaptureHealth.ZERO_PCM)
-        else -> AudioSourceException(AudioSourceException.Reason.Disconnected, "设备连接或声音协议失败")
+        else -> AudioSourceException(AudioSourceException.Reason.Disconnected,
+            (error as? DeviceException)?.code?.text() ?: "设备连接或声音协议失败")
     }
     /** 卡 144：这台设备当前用的驱动是否被停用（连续出错或用户停用） */
     fun disabledReason(address: String): DisableReason? {
@@ -346,13 +364,19 @@ internal class DeviceInputs(
 
     /** 管理操作与收音共用连接租约；未收音时只短暂连接，不启动声音或补传。 */
     suspend fun <T> withDevice(address: String, action: suspend (DriverConnection) -> T): T {
-        suspend fun use(hub: DeviceHub): T {
+        // 自己开的连接：设备明确拒绝或数据不对时，再等重连也没用，直接给出原因，不攒到自动停用。
+        suspend fun use(hub: DeviceHub, owned: Boolean): T {
             try {
                 withTimeout(20_000) {
-                    val device = hub.devices.first { rows -> rows.any { it.platformHandle == address &&
-                        it.connection in setOf(ConnectionState.Connected, ConnectionState.Backfilling, ConnectionState.Disabled) } }
-                        .first { it.platformHandle == address }
+                    val device = hub.devices.mapNotNull { rows -> rows.firstOrNull { it.platformHandle == address } }.first {
+                        it.connection in setOf(ConnectionState.Connected, ConnectionState.Backfilling, ConnectionState.Disabled) ||
+                            (owned && it.connection == ConnectionState.WaitingReconnect && it.lastError !in setOf(null, ErrorCode.Disconnected, ErrorCode.Timeout))
+                    }
                     if (device.connection == ConnectionState.Disabled) throw DeviceException(ErrorCode.StateConflict)
+                    if (device.connection == ConnectionState.WaitingReconnect) {
+                        noteFailure(address, device, requireNotNull(device.lastError))
+                        throw DeviceException(requireNotNull(device.lastError))
+                    }
                 }
             } catch (e: TimeoutCancellationException) {
                 currentCoroutineContext().ensureActive()
@@ -362,7 +386,7 @@ internal class DeviceInputs(
                 action(connection).also { cacheStatus(address,connection.status.value) }
             }
         }
-        runningHub.value?.takeIf { it.handle == address }?.let { return use(it.hub) }
+        runningHub.value?.takeIf { it.handle == address }?.let { return use(it.hub, owned = false) }
         return coroutineScope {
             val mutex = connectionLock(address)
             val waiter = async(start=CoroutineStart.UNDISPATCHED) { runningHub.first { it?.handle == address }!! }
@@ -372,7 +396,7 @@ internal class DeviceInputs(
                     waiter.onAwait { it }
                 }
             } finally { waiter.cancel() }
-            if (active != null) return@coroutineScope use(active.hub)
+            if (active != null) return@coroutineScope use(active.hub, owned = false)
             try {
             val row = remembered.value.firstOrNull { it.address == address } ?: throw DeviceException(ErrorCode.NotFound)
             val installed = cards.cards.value.filter { it.enabled }
@@ -407,7 +431,7 @@ internal class DeviceInputs(
                         }
                     }
                     hub.connect(address)
-                    use(hub)
+                    use(hub, owned = true)
                 } finally { withContext(NonCancellable) {
                     observer?.cancelAndJoin(); hub.close()
                     hubStates.update { it - address }
@@ -585,7 +609,7 @@ internal class DeviceInputs(
         stopScan(); discoveries.value = emptyList(); discoveryTimes.value = emptyMap(); error.value = null
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
-                withTimeoutOrNull(30_000) {
+                val ended = withTimeoutOrNull(30_000) {
                     scan().collect { ad ->
                         val match = cards.cards.value.firstOrNull { CardDriver(it.card, it.enabled).match(ad) == MatchConfidence.Certain }
                         val plugin = if (match == null) registered.firstOrNull { it.driver.match(ad) == MatchConfidence.Certain } else null
@@ -600,6 +624,10 @@ internal class DeviceInputs(
                         }
                         discoveryTimes.update { times -> (times + (device.address to clock.nowEpochMillis())).filterKeys { handle -> discoveries.value.any { it.address == handle } } }
                     }
+                }
+                if (ended == null && discoveries.value.isEmpty()) {
+                    FailureNotes.note("devices/scan:NothingFound")
+                    error.value = "没搜到支持的设备。把设备从充电盒取出、靠近手机；如果它正连着官方 App 或别的手机，先断开再搜。"
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
@@ -617,6 +645,7 @@ internal class DeviceInputs(
         if (found.value.none { it.address == device.address && it.cardId == device.cardId }) return
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
+                error.value = null
                 bond(device.address, card.link.bond)
                 savedLock.withLock {
                     currentCoroutineContext().ensureActive()
@@ -625,17 +654,42 @@ internal class DeviceInputs(
                     val next = remembered.value.filterNot { it.address == row.address } + row
                     store.write(next); remembered.value = next
                     states.update { it.filterNot { old -> old.address == row.address } + row.state() }
-                    error.value = null
                 }
+                scope.launch { checkPaired(device.address) }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error.value = if (e is SecurityException) "缺少蓝牙连接权限" else "配对失败，请检查设备和系统配对提示" }
+            catch (e: Exception) {
+                FailureNotes.record("devices/DeviceInputs:pair", e)
+                error.value = if (e is SecurityException) "缺少蓝牙连接权限" else "配对失败，请检查蓝牙开关和系统配对提示，再点一次“配对”"
+            }
         }
         while (true) {
             val prior = pairing.value
             if (prior[device.address]?.let { !it.isCompleted } == true) { job.cancel(); return }
             if (pairing.compareAndSet(prior, prior + (device.address to job))) break
         }
+        pairingNow.update { it + device.address }
+        job.invokeOnCompletion { pairingNow.update { it - device.address } }
         job.start()
+    }
+    /** 配对只是记住设备，紧接着真连一次：能不能用、为什么不能用，当场告诉用户。
+     * 内置驱动再读一次文件列表：有的固件连得上，但不认证就拒绝读录音。 */
+    private suspend fun checkPaired(address: String) {
+        checkedNow.update { it - address }
+        val builtin = remembered.value.any { row -> row.address == address && registered.any { it.driver.meta.id == row.cardId } }
+        var firmware: String? = null
+        try {
+            withDevice(address) { connection ->
+                firmware = firmwareText(connection.identity)
+                if (builtin && connection.status.value.recording == RecordingState.Stopped) try { connection.files?.list() }
+                    catch (e: DeviceException) { if (e.code != ErrorCode.Timeout) throw e } // 录音太多读得慢，不算连不上
+            }
+            checkedNow.update { it + address }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            val code = (e as? DeviceException)?.code ?: ErrorCode.ProtocolError
+            noteFailure(address, null, code)
+            update(address) { it.copy(lastError = "配对了，但还用不了：" + code.text() + firmware?.let { v -> "（固件 $v）" }.orEmpty()) }
+        }
     }
     override fun forget(address: String) {
         pauseSyncDevice(address)

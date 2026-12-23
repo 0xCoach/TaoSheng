@@ -18,7 +18,7 @@ object FailureNotes {
         append(line)
     }
 
-    /** 固定代码位置的维护阶段；不传设备标识、路径、用户文本或运行参数。 */
+    /** 固定代码位置的维护阶段；不传设备标识、路径、用户文本；外接设备连接失败可带错误码和固件号。 */
     fun note(site: String) { append(site) }
 
     private fun append(line: String) {

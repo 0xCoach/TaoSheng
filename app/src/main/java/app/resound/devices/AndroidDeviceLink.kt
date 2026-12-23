@@ -10,6 +10,7 @@ import app.resound.audio.AudioSourceException
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import app.resound.devices.driver.DeviceException
+import app.resound.diagnostics.FailureNotes
 import app.resound.devices.driver.ErrorCode
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -28,6 +29,8 @@ internal class AndroidDeviceLink private constructor() : LinkedDevice {
     private val queue = Mutex()
     private var gatt: BluetoothGatt? = null
     private val connected = CompletableDeferred<Unit>()
+    /** 系统给的断开原因码，只用于问题记录 */
+    @Volatile private var lastStatus = 0
     private var pending: Pending? = null
     @Volatile override var disconnectedAt: Long? = null
         private set
@@ -69,6 +72,7 @@ internal class AndroidDeviceLink private constructor() : LinkedDevice {
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (ended != null) return
+            lastStatus = status
             if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) connected.complete(Unit)
             else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) disconnect()
         }
@@ -174,16 +178,19 @@ internal class AndroidDeviceLink private constructor() : LinkedDevice {
         suspend fun connect(context: Context, device: BluetoothDevice, card: DeviceCard): AndroidDeviceLink = connect(context, device, card.link.mtu)
         suspend fun connect(context: Context, device: BluetoothDevice, mtuPreference: Int?): AndroidDeviceLink = withContext(Dispatchers.Main.immediate) {
             val link = AndroidDeviceLink()
+            var stage = "connect"
             try {
                 link.gatt = device.connectGatt(context.applicationContext, false, link.callback, BluetoothDevice.TRANSPORT_LE,
                     BluetoothDevice.PHY_LE_1M_MASK, link.handler) ?: error("无法创建蓝牙连接")
                 withTimeout(15_000) { link.connected.await() }
                 link.serial {
-                    mtuPreference?.let { size -> link.operation("mtu") { it.requestMtu(size) } }
-                    link.operation("services") { it.discoverServices() }
+                    stage = "mtu"; mtuPreference?.let { size -> link.operation("mtu") { it.requestMtu(size) } }
+                    stage = "services"; link.operation("services") { it.discoverServices() }
                 }
                 link
             } catch (e: Exception) {
+                if (e !is CancellationException || e is TimeoutCancellationException)
+                    FailureNotes.note("devices/AndroidDeviceLink:$stage status=${link.lastStatus}")
                 link.disconnect()
                 if (e is TimeoutCancellationException) throw AudioSourceException(AudioSourceException.Reason.Disconnected, "蓝牙连接超时")
                 throw e

@@ -40,6 +40,7 @@ class D3200DriverTest {
         var requests=0
         var deletes=0
         var savedExists=true
+        var refuseFiles=false
         var audioSink: (suspend (ByteArray) -> Unit)? = null
         fun reply(command:Int,p:ByteArray):ByteArray {
             val size=p.size+10
@@ -60,7 +61,7 @@ class D3200DriverTest {
                 }
                 0x2e01 -> notifications.emit(reply(command,byteArrayOf(4)+ByteArray(64)+crypto.shared))
                 0x1a0e -> notifications.emit(reply(command,byteArrayOf(0,0)+D3200Protocol.le32(file)+D3200Protocol.le32(40)))
-                0x1b0e -> notifications.emit(reply(command,if(savedExists) byteArrayOf(1,0)+D3200Protocol.le32(file)+D3200Protocol.le32(file+1)+D3200Protocol.le32(40)+ByteArray(8) else ByteArray(10)))
+                0x1b0e -> notifications.emit(reply(command,if(refuseFiles) byteArrayOf(0xff.toByte()) else if(savedExists) byteArrayOf(1,0)+D3200Protocol.le32(file)+D3200Protocol.le32(file+1)+D3200Protocol.le32(40)+ByteArray(8) else ByteArray(10)))
                 0x1a10 -> { deletes++;savedExists=false;notifications.emit(reply(command,byteArrayOf())) }
                 0x1a05 -> notifications.emit(reply(command,byteArrayOf(1,4,168.toByte(),192.toByte(),0xbb.toByte(),1)))
                 0x1a0f -> notifications.emit(reply(command,byteArrayOf()))
@@ -183,6 +184,14 @@ class D3200DriverTest {
         session.fakeLink.recording=true
         try { connection.files!!.list(); fail("recording must prevent backfill") }
         catch (e:DeviceException) { assertEquals(ErrorCode.StateConflict,e.code) }
+        connection.close()
+    }
+    /** 卡 366：安克国际版 03.56 起不认证就只回一个 0xFF；能连上，但不能当成“没有录音” */
+    @Test fun unauthenticatedFirmwareConnectsButRefusesTheFileList() = runTest {
+        val session=Session(); session.fakeLink.recording=false; session.fakeLink.firmware="03.66"; session.fakeLink.refuseFiles=true
+        val connection=D3200Driver().open(session)
+        assertEquals("03.66",connection.identity.firmware.first { it.part==1 }.version)
+        try { connection.files!!.list(); fail("拒绝不能当成空列表") } catch (_: IllegalArgumentException) {}
         connection.close()
     }
     @Test fun liveAudioOnLightSerialIsNotConsumedAsAReceipt() = runTest {

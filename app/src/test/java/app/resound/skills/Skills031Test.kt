@@ -58,7 +58,8 @@ class Skills031Test {
         db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java).setDriver(androidx.sqlite.driver.AndroidSQLiteDriver()).allowMainThreadQueries().build()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
-    @After fun teardown() { scope.cancel(); db.close(); root.deleteRecursively() }
+    // 等后台读完再关数据库，否则异常会算到后面别的测试头上
+    @After fun teardown() { runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin() }; db.close(); root.deleteRecursively() }
     private fun repo() = LocalSkillRepository(files, db.skills(), db.memory(), scope,
         { LlmPreset(it ?: "deepseek", "test", "https://example.invalid", "test") to key },
         { _, _, system, input -> requests += system; response(system, input) }, { listOf("回响") }, object : Notifier {

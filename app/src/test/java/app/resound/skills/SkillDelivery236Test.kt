@@ -14,10 +14,11 @@ import app.resound.digest.LlmPreset
 import app.resound.digest.LlmReply
 import app.resound.push.Notifier
 import app.resound.push.PushTopic
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -168,7 +169,7 @@ class SkillDelivery236Test {
                 assertEquals(listOf("会议速记 · 2 张新卡\n· 第二张\n· 第一张"), sent)
                 assertTrue(db.skills().pendingPhoneSkills().isEmpty())
             }
-        } finally { scope.cancel(); folder.deleteRecursively() }
+        } finally { scope.coroutineContext[Job]!!.cancelAndJoin(); folder.deleteRecursively() }
     }
 
     @Test fun onlyAfterDigestSkillsAcceptAndRetainAWindow() {

@@ -216,9 +216,10 @@ internal fun TimeRing(minutes: Int, fraction: Float, size: Dp = 62.dp) {
 
 /** 同步进度：按年分段，一行一个月，一格一个自然周，传完一格亮一格 */
 @Composable
-internal fun WeekGrid(sync: LinkSync, name: String, opened: Boolean, range: String, onRange: () -> Unit) {
+internal fun WeekGrid(sync: LinkSync, name: String, opened: Boolean, range: app.resound.link.LinkRange, onRange: () -> Unit) {
     val c = Rs.colors
     val done = sync.weeks.count { it.stage == WeekStage.Done }
+    val columns = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 350) NARROW_COLUMNS else COLUMNS
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             AnimatedContent(AgentLinkText.syncTitle(sync), transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(120)) },
@@ -229,19 +230,23 @@ internal fun WeekGrid(sync: LinkSync, name: String, opened: Boolean, range: Stri
         }
         // 看着进度时最容易想到“怎么只有这些”，在这里就能改范围
         Row(Modifier.springClick(onRange).heightIn(min = 32.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("同步$range", style = RsType.caption, color = c.textSecondary)
-            Text("调整范围 ›", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.accent, modifier = Modifier.padding(start = 8.dp))
+            Text(AgentLinkText.scope(range, sync), style = RsType.caption, color = c.textSecondary, modifier = Modifier.weight(1f, fill = false))
+            Text("调整范围 ›", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.accent, maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 8.dp))
         }
         if (sync.weeks.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))
             Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.clearAndSetSemantics {}) {
-                shownWeeks(sync.weeks).groupBy { it.year }.forEach { (year, weeks) ->
-                    Text("${year}年", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.textTertiary)
-                    weeks.groupBy { it.month }.forEach { (month, row) -> MonthRow(month, row) }
+                shownWeeks(sync.weeks, columns).chunked(columns).forEach { row ->
+                    CapFontScale(1.15f) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            row.forEach { WeekCell(it, Modifier.weight(1f)) }
+                            repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
                 }
             }
         }
-        val hidden = remember(sync.weeks) { sync.weeks.size - shownWeeks(sync.weeks).size }
+        val hidden = remember(sync.weeks, columns) { sync.weeks.size - shownWeeks(sync.weeks, columns).size }
         if (hidden > 0) Text("另有 $hidden 周没有列出", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 8.dp))
         // 手机只能把门打开，要智能体来取才会接着传，这一步得告诉用户
         if (sync.paused) Text(if (opened) "现在对 $name 说“继续同步”，会从这里接着传。" else "已暂停，不会再往外传。", style = RsType.caption, color = if (opened) c.accent else c.textSecondary, modifier = Modifier.padding(top = 10.dp))
@@ -250,30 +255,19 @@ internal fun WeekGrid(sync: LinkSync, name: String, opened: Boolean, range: Stri
     }
 }
 
-/** 范围很大时只列正在传的这几个月，不让进度占满整页 */
-internal fun shownWeeks(weeks: List<WeekSync>): List<WeekSync> {
-    val months = weeks.groupBy { it.year to it.month }.values.toList()
-    if (months.size <= SHOWN_MONTHS) return weeks
-    val at = months.indexOfFirst { month -> month.any { it.stage != WeekStage.Done } }.takeIf { it >= 0 } ?: months.lastIndex
-    val first = (at - 1).coerceIn(0, months.size - SHOWN_MONTHS)
-    return months.subList(first, first + SHOWN_MONTHS).flatten()
-}
-private const val SHOWN_MONTHS = 5
+/** 从最近往前连着排，和传的顺序一致；不按月分行，就不会有的月 4 周、有的月 5 周，参差不齐 */
+private const val COLUMNS = 4
+/** 窄屏一行 4 格放不下“11/30–12/6” */
+private const val NARROW_COLUMNS = 3
+private const val ROWS = 5
 
-@Composable
-private fun MonthRow(month: Int, weeks: List<WeekSync>) {
-    val c = Rs.colors
-    CapFontScale(1.15f) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("${month}月", style = RsType.caption, color = c.textSecondary, maxLines = 1, modifier = Modifier.width(36.dp))
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                for (i in 1..5) {
-                    val w = weeks.firstOrNull { it.index == i }
-                    if (w == null) Spacer(Modifier.weight(1f).height(38.dp)) else WeekCell(w, Modifier.weight(1f))
-                }
-            }
-        }
-    }
+/** 范围很大时只列正在传的这几行，不让进度占满整页 */
+internal fun shownWeeks(weeks: List<WeekSync>, columns: Int = COLUMNS): List<WeekSync> {
+    val rows = weeks.chunked(columns)
+    if (rows.size <= ROWS) return weeks
+    val at = rows.indexOfFirst { row -> row.any { it.stage != WeekStage.Done } }.takeIf { it >= 0 } ?: rows.lastIndex
+    val first = (at - 1).coerceIn(0, rows.size - ROWS)
+    return rows.subList(first, first + ROWS).flatten()
 }
 
 @Composable
@@ -282,14 +276,10 @@ private fun WeekCell(w: WeekSync, modifier: Modifier) {
     val fill by animateFloatAsState(when (w.stage) { WeekStage.Done -> 1f; WeekStage.Sending -> w.progress.coerceIn(0.06f, 1f); WeekStage.Waiting -> 0f },
         spring(stiffness = Spring.StiffnessLow), label = "weekFill")
     val fg by animateColorAsState(when (w.stage) { WeekStage.Done -> c.onAccent; WeekStage.Sending -> c.text; WeekStage.Waiting -> c.textTertiary }, label = "weekText")
-    Box(modifier.height(38.dp).clip(RoundedCornerShape(8.dp)).background(c.fill).drawBehind {
+    Box(modifier.height(34.dp).clip(RoundedCornerShape(9.dp)).background(c.fill).drawBehind {
         if (fill > 0f) drawRect(c.accent.copy(alpha = if (w.stage == WeekStage.Done) 1f else 0.45f), size = Size(size.width * fill, size.height))
     }, contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("第${w.index}周", style = RsType.caption.copy(fontSize = 10.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium), color = fg, maxLines = 1, softWrap = false)
-            Text(AgentLinkText.days(w), style = RsType.caption.copy(fontSize = 9.sp, lineHeight = 12.sp),
-                color = fg.copy(alpha = 0.85f), maxLines = 1, softWrap = false)
-        }
+        Text(AgentLinkText.days(w), style = RsType.caption.copy(fontSize = 11.sp, lineHeight = 14.sp, fontWeight = FontWeight.Medium), color = fg, maxLines = 1, softWrap = false)
     }
 }
 

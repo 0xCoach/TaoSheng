@@ -79,15 +79,23 @@ class AgentLinkTextTest {
 
     @Test fun weekCellShowsItsDates() {
         fun days(day: String) = AgentLinkText.days(app.resound.link.weekOf(LocalDate.parse(day)))
-        assertEquals("14–20", days("2026-12-16"))
-        assertEquals("11/30–6", days("2026-12-01"))
-        assertEquals("28–1/3", days("2027-01-01"))
+        assertEquals("12/14–20", days("2026-12-16"))
+        assertEquals("11/30–12/6", days("2026-12-01"))
+        assertEquals("12/28–1/3", days("2027-01-01"))
         assertEquals(2026, app.resound.link.weekOf(LocalDate.parse("2027-01-01")).year)
+    }
+
+    @Test fun scopeTellsWhereItReallyStarts() {
+        val sync = LinkSync(listOf("2026-12-21", "2026-10-19").map { weekOf(LocalDate.parse(it)) })
+        assertEquals("最近 3 个月 · 2026年10月19日起", AgentLinkText.scope(LinkRange(), sync))
+        assertEquals("最近 3 个月", AgentLinkText.scope(LinkRange(), LinkSync(emptyList())))
+        val day = LinkRange(LinkSpan.Since, LocalDate.parse("2026-11-04"))
+        assertEquals("2026年11月4日起", AgentLinkText.scope(day, sync))
     }
 
     @Test fun syncTitleFollowsTheOrder() {
         fun w(i: Int, stage: WeekStage) = LocalDate.of(2026, 12, 7).plusWeeks(i - 2L).let { WeekSync(12, i, it, it.plusDays(6), stage) }
-        assertEquals("正在同步 12月第2周", AgentLinkText.syncTitle(LinkSync(listOf(w(3, WeekStage.Done), w(2, WeekStage.Sending)))))
+        assertEquals("正在同步 12/7–13", AgentLinkText.syncTitle(LinkSync(listOf(w(3, WeekStage.Done), w(2, WeekStage.Sending)))))
         assertEquals("已暂停", AgentLinkText.syncTitle(LinkSync(listOf(w(3, WeekStage.Done), w(2, WeekStage.Sending)), paused = true)))
         assertEquals("正在补充原话，还剩 5 周", AgentLinkText.syncTitle(LinkSync(listOf(w(3, WeekStage.Done)), 5)))
     }

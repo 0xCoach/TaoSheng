@@ -62,6 +62,7 @@ class AgentLinkShots {
         shoot("3e-long", member.copy(range = LinkRange(LinkSpan.All), links = listOf(muse.copy(syncedUntil = null, sync = LinkSync(many, 0))), opening = opening.copy(linkId = "a")))
     }
     private val halfway = muse.copy(syncedUntil = null, sync = LinkSync(weeks, 0))
+    @Test fun tenWeeks() = shoot("3i-ten", member.copy(links = listOf(muse.copy(syncedUntil = null, sync = LinkSync(weeks.take(10), 0))), opening = opening.copy(linkId = "a")))
     @Test fun held() = shoot("3f-held", member.copy(links = listOf(halfway.held())))
     @Test fun heldShorter() = shoot("3g-held-month", member.copy(range = LinkRange(LinkSpan.Month), links = listOf(halfway.held(LocalDate.of(2026, 11, 23)))))
     @Test fun resumed() = shoot("3h-resumed", member.copy(range = LinkRange(LinkSpan.Month), links = listOf(halfway.held(LocalDate.of(2026, 11, 9))), opening = opening.copy(linkId = "a")))

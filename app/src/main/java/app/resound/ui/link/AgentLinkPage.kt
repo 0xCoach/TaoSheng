@@ -346,7 +346,7 @@ private fun LinksCard(state: AgentLinkState, now: Long, busy: Boolean, member: B
                     Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary)
                 }
                 AnimatedVisibility(link.sync != null && link.syncedUntil == null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
-                    link.sync?.let { Box(Modifier.padding(bottom = 14.dp)) { WeekGrid(it, link.name, state.opening?.let { o -> o.linkId == null || o.linkId == link.id } == true, AgentLinkText.range(state.range), actions.range) } }
+                    link.sync?.let { Box(Modifier.padding(bottom = 14.dp)) { WeekGrid(it, link.name, state.opening?.let { o -> o.linkId == null || o.linkId == link.id } == true, state.range, actions.range) } }
                 }
             }
         }

@@ -55,8 +55,6 @@ internal object AgentLinkText {
         else -> "已到单次最长 2 小时，到点自动关闭"
     }
 
-    fun week(w: WeekSync) = "${w.month}月第${w.index}周"
-
     fun range(r: LinkRange) = when (r.span) {
         LinkSpan.Month -> "最近 1 个月"
         LinkSpan.Quarter -> "最近 3 个月"
@@ -87,10 +85,15 @@ internal object AgentLinkText {
         return when { mb < 1 -> "不到 1 MB"; mb < 10 -> "约 ${Math.round(mb)} MB"; else -> "约 ${Math.round(mb / 5) * 5} MB" }
     }
 
-    /** 一格里的日期：“14–20”；头尾不在这一行的月份时带上月份，如“11/30–6”“28–1/3” */
-    fun days(w: WeekSync): String {
-        fun day(d: java.time.LocalDate) = if (d.monthValue == w.month) "${d.dayOfMonth}" else "${d.monthValue}/${d.dayOfMonth}"
-        return "${day(w.from)}–${day(w.to)}"
+    /** 一周的日期：“12/14–20”；跨月写全，如“11/30–12/6” */
+    fun days(w: WeekSync): String = "${w.from.monthValue}/${w.from.dayOfMonth}–" +
+        (if (w.from.monthValue == w.to.monthValue) "" else "${w.to.monthValue}/") + w.to.dayOfMonth
+
+    /** 进度上方的一行：范围加上真正的起点（没录过的不传，可能比范围短），年份也写在这里 */
+    fun scope(range: LinkRange, sync: LinkSync): String {
+        val first = sync.weeks.lastOrNull()?.from
+        if (first == null || range.span == LinkSpan.Since) return range(range)
+        return "${range(range)} · ${first.year}年${first.monthValue}月${first.dayOfMonth}日起"
     }
 
     /** 首次同步的一行标题 */
@@ -99,7 +102,7 @@ internal object AgentLinkText {
         return when {
             sync.paused -> "已暂停"
             sync.weeks.isEmpty() -> "正在准备第一次同步"
-            sending != null -> "正在同步 ${week(sending)}"
+            sending != null -> "正在同步 ${days(sending)}"
             sync.weeks.any { it.stage == WeekStage.Waiting } -> "正在准备下一周"
             sync.transcriptsLeft > 0 -> "正在补充原话，还剩 ${sync.transcriptsLeft} 周"
             else -> "同步完成"

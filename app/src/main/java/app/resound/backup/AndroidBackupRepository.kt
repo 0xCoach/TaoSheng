@@ -27,6 +27,9 @@ class AndroidBackupRepository internal constructor(
     private val restartProcess: () -> Unit = { BackupRestore.restart(context) },
     private val clientFactory: (() -> RemoteStore)? = null,
 ) : BackupRepository {
+    private val progress = MutableStateFlow<String?>(null)
+    override val restoreProgress = progress.asStateFlow()
+    private val report: (String) -> Unit = { progress.value = it }
     private val prefs = context.getSharedPreferences("backup", Context.MODE_PRIVATE)
     private val secrets = SecretStore(context, "backup-secrets", "resound-backup-aes-v1")
     private val cloud = CloudSettings(prefs, object : CloudSecrets {
@@ -328,7 +331,8 @@ class AndroidBackupRepository internal constructor(
             while (true) {
                 val remaining = until - System.currentTimeMillis()
                 if (remaining <= 0) break
-                error("网盘限制了请求次数，${(remaining + 59_999) / 60_000} 分钟后继续")
+                val wait = "网盘限制了请求次数，${(remaining + 59_999) / 60_000} 分钟后继续"
+                error(wait); report(wait)
                 Thread.sleep(minOf(60_000L, remaining))
             }
             error(null)
@@ -347,13 +351,13 @@ class AndroidBackupRepository internal constructor(
                         storedPassphrase = runCatching { passphrases.read() }.onFailure {
                             FailureNotes.record("backup/AndroidBackupRepository.kt:184", it)
                         }.getOrNull(), suppliedPassphrase = passphrase,
-                        closeDatabase = database::close, restartProcess = restartProcess)
+                        closeDatabase = database::close, restartProcess = restartProcess, onProgress = report)
                 }
                 error(null)
                 Result.success(Unit)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { val failure = backupError(e); error(failure.human); Result.failure(failure) }
-            finally { refresh(false) }
+            finally { progress.value = null; refresh(false) }
         }
     }
     @Synchronized override fun setLocalFolder(tree: Uri) {
@@ -458,7 +462,7 @@ class AndroidBackupRepository internal constructor(
         BackupRestore.restoreVolumes(context, store, database, runCatching { passphrases.read() }.onFailure {
             FailureNotes.record("backup/AndroidBackupRepository.kt:278", it)
         }.getOrNull(),
-            passphrase, database::close, restartProcess, checkpoint)
+            passphrase, database::close, restartProcess, checkpoint, report)
     }
     private suspend fun <T> cloudOperation(readOnly: Boolean = false, block: suspend () -> T): Result<T> = withContext(Dispatchers.IO) {
         gate.withLock {
@@ -466,7 +470,7 @@ class AndroidBackupRepository internal constructor(
             try { ensureActive(); Result.success(block()).also { if (!readOnly) error(null) } }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { val failure = backupError(e); if (!readOnly) error(failure.human); Result.failure(failure) }
-            finally { if (!readOnly) refresh(false) }
+            finally { if (!readOnly) { progress.value = null; refresh(false) } }
         }
     }
     override suspend fun restoreLocal(name: String, passphrase: String?): Result<Unit> = localOperation {
@@ -479,13 +483,14 @@ class AndroidBackupRepository internal constructor(
     private fun restoreSource(source: Uri, passphrase: String?, name: String? = null) {
         val download = File(context.cacheDir, "resound-import-${UUID.randomUUID()}")
         try {
+            report("正在读取备份…")
             localFiles.read(source, download)
             BackupRestore.restoreFile(context, download, database,
                 storedPassphrase = runCatching { passphrases.read() }.onFailure {
                     FailureNotes.record("backup/AndroidBackupRepository.kt:302", it)
                 }.getOrNull(), suppliedPassphrase = passphrase,
                 closeDatabase = database::close, restartProcess = restartProcess,
-                fetchBase = { base, target -> localFiles.read(localSource(base), target) }, expectedName = name)
+                fetchBase = { base, target -> localFiles.read(localSource(base), target) }, expectedName = name, onProgress = report)
         } finally { download.delete() }
     }
     private suspend fun <T> localOperation(readOnly: Boolean = false, folderOperation: Boolean = true, block: () -> T): Result<T> = withContext(Dispatchers.IO) {
@@ -500,7 +505,7 @@ class AndroidBackupRepository internal constructor(
                     else "本机备份处理失败，请重试")
                 if (folderOperation) { folderError(failure.human); refreshLocal() }
                 if (!readOnly) localError(failure.human); Result.failure(failure)
-            } finally { if (!readOnly) refreshLocal(false) }
+            } finally { if (!readOnly) { progress.value = null; refreshLocal(false) } }
         }
     }
     internal companion object {

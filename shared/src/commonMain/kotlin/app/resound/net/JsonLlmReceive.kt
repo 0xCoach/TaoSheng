@@ -28,6 +28,9 @@ class LlmProbeRequest : AbstractCoroutineContextElement(Key) {
 interface JsonStreamSupport {
     fun nonStreaming(preset: LlmPreset): Boolean
     fun rememberNonStreaming(preset: LlmPreset)
+    /** 卡 363：这个模型会自己思考、默认输出上限不够用，而且服务接受更大的上限 */
+    fun roomyOutput(preset: LlmPreset): Boolean = false
+    fun rememberRoomyOutput(preset: LlmPreset, roomy: Boolean) {}
 }
 
 internal class JsonLlmReceive(private val client: HttpClient, private val bases: List<String>,
@@ -81,7 +84,7 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
                                         message?.takeUnless { it.isNull(field) }?.optString(field)?.length ?: 0
                                     }
                                     progress?.update(thinking, content.length); trace?.content(content)
-                                    if (reason == "length") throw truncated(usage)
+                                    if (reason == "length") throw truncated(usage, ranOutThinking(thinking, content))
                                     NetLlmClient.checkRefused(reason, content, usage)
                                     if (message == null || message.isNull("content")) throw NetLlmException(NetLlmError.Format, usage = usage, received = raw.take(4_000))
                                     usage?.copy(content = content) ?: NetReply(content, 0, 0)
@@ -245,7 +248,7 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
                 // 回答已结束，给单独发送的用量和结束标记留一小段接收时间。
                 withTimeoutOrNull(SSE_TAIL_MS) { while (!done && readChunk()) { /* 读尾部事件 */ } }
             }
-            if (finish == "length") throw truncated(tokens)
+            if (finish == "length") throw truncated(tokens, ranOutThinking(reasoningChars, text))
             NetLlmClient.checkRefused(finish, text.toString(), tokens)
             if (!done && finish == null) throw NetLlmException(NetLlmError.Network, detail = "模型响应中断，稍后重试", usage = tokens)
             // 各家结束标记不统一（stop/eos/end_turn…），除截断外交给后面的 JSON 校验判断内容是否完整。
@@ -253,8 +256,11 @@ internal class JsonLlmReceive(private val client: HttpClient, private val bases:
         } finally { trace?.content(text.toString()) }
     }
     private fun usage(json: Obj?) = json?.optJSONObject("usage")?.tokenUsage()
-    private fun truncated(usage: NetReply?) = NetLlmException(NetLlmError.Truncated,
-        detail = "回答没写完就被截断了，正在尝试缩小每批内容", usage = usage, truncated = true)
+    private fun truncated(usage: NetReply?, thinking: Boolean) = NetLlmException(NetLlmError.Truncated,
+        detail = "回答没写完就被截断了，正在尝试缩小每批内容", usage = usage, truncated = true, thinking = thinking)
+    /** 思考过程占掉了输出上限。有的服务把思考写在正文的 <think> 里，有的不返回思考、正文是空的 */
+    private fun ranOutThinking(reasoningChars: Int, content: CharSequence) =
+        reasoningChars > 0 || content.isBlank() || content.trimStart().startsWith("<think>")
     companion object {
         const val IDLE_MS = 90_000L
         const val PLAIN_IDLE_MS = 300_000L

@@ -57,5 +57,8 @@ class LlmSpeed218Test {
         settings.jsonStreamSupport.rememberNonStreaming(settings.preset)
         assertTrue(AndroidJsonStreamSupport(context).nonStreaming(settings.preset))
         assertFalse(AndroidJsonStreamSupport(context).nonStreaming(settings.preset.copy(model = "new")))
+        AndroidJsonStreamSupport(context).rememberRoomyOutput(settings.preset, true)
+        assertTrue(AndroidJsonStreamSupport(context).roomyOutput(settings.preset))
+        assertFalse(AndroidJsonStreamSupport(context).roomyOutput(settings.preset.copy(model = "new")))
     }
 }

@@ -54,7 +54,7 @@ class ReviewPreparation053Test {
             assertTrue(generated); assertNotNull(repo.daily(day).first())
             assertEquals(listOf("超时，使用已有内容"), logs)
             assertTrue(lock.isLocked)
-        } finally { scope.cancel(); db.close() }
+        } finally { scope.coroutineContext[Job]!!.cancelAndJoin(); db.close() }
     }
 
     @Test fun successfulPreparationSuppliesFreshEventsToWeeklyReview() = runBlocking {

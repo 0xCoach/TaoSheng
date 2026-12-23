@@ -34,4 +34,26 @@ class PhoneCallYield346Test {
         withTimeout(5_000) { while (asked.get() == 0) delay(10) }
         job.cancelAndJoin()
     }
+
+    /** 挂断后等线路的 1 秒里又来电：仍要让出，不能当成通话状态卡住而照常录 */
+    @Test fun yieldsAgainWhenCallReturnsRightAfterHangup() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        Shadows.shadowOf(context).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        val manager = context.getSystemService(AudioManager::class.java)
+        manager.mode = AudioManager.MODE_IN_CALL
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val seen = CopyOnWriteArrayList<AudioEvent>()
+        val job = launch(Dispatchers.Default) {
+            runCatching { RoutedRecording(context, { asked.incrementAndGet(); null }, InputKind.Phone) {}.events().collect { seen.add(it) } }
+        }
+        withTimeout(3_000) { while (seen.isEmpty()) delay(10) }
+        manager.mode = AudioManager.MODE_NORMAL
+        delay(800) // 轮询间隔 500 毫秒，此时已退出等待通话、还没开录
+        manager.mode = AudioManager.MODE_RINGTONE
+        delay(2_000)
+        assertEquals(0, asked.get())
+        manager.mode = AudioManager.MODE_NORMAL
+        withTimeout(5_000) { while (asked.get() == 0) delay(10) }
+        job.cancelAndJoin()
+    }
 }

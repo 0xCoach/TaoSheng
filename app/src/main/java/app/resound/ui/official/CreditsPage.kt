@@ -1149,6 +1149,7 @@ internal fun describe(e: Throwable): String = when ((e as? OfficialException)?.e
     OfficialError.OrderInvalid -> "订单有问题，请重新下单"
     OfficialError.UpdateRequired -> "请先更新涛声到最新版"
     OfficialError.ClockSkew -> "手机时间不准，请校准后再试"
-    OfficialError.Network, null -> "网络连接失败，请稍后再试"
+    OfficialError.Network -> "连不上官方服务。别的应用能上网的话，可能是当前网络拦截了，换个 Wi‑Fi 或手机流量再试"
+    null -> "网络连接失败，请稍后再试"
     else -> "出了点问题，请稍后再试"
 }

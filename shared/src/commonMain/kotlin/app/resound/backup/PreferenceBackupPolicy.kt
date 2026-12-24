@@ -49,6 +49,7 @@ object PreferenceBackupPolicy {
         "official-snapshots" to "官方服务页上次看到的余额等显示缓存，打开页面会重新查询，不备份",
         "official-run-names" to "额度明细里的自定义技能名只留在本机，不备份",
         "official-device" to "官方设备的正式、待确认及归档记录绑定本机密钥，均不备份",
+        "official-credit-gate" to "本机点数停用状态与本机句子编号，换手机后不适用",
         "official-strategy" to "官方签名策略、本机版本历史与待发匿名回报，不备份",
         "official-config" to "官方服务发现的签名缓存，启动时重新拉取，不备份",
         "official-settings" to "官方服务的处理方同意、点数兜底与官方转写开关，换机后需重新确认，不备份",

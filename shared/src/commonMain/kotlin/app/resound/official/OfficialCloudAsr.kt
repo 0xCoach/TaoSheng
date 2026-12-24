@@ -20,7 +20,7 @@ import kotlinx.serialization.json.long
 import kotlin.math.ceil
 
 enum class OfficialAsrFallbackReason {
-    Disabled, InsufficientCredits, DailyLimit, ServiceDisabled, Paused, Network,
+    Disabled, InsufficientCredits, TrialNotAccepted, DailyLimit, ServiceDisabled, Paused, Network,
     ConsentRequired, WalletMoved, UpdateRequired, AudioUnavailable, ServiceUnavailable
 }
 
@@ -72,16 +72,17 @@ class OfficialCloudAsr(
             if (issue.expected != null) agreed != issue.expected else agreed == issue.rejected))
     }
 
+    /** [chosen]：用户在导入或重做时亲自选了官方，平时的开关没开也照用；处理方同意、余额和每日上限照常检查 */
     suspend fun recognize(
         id: String, segmentId: Long?, format: String, durationMillis: Long,
         networkAllowed: () -> Boolean, readAudio: suspend () -> ByteArray?,
-        beforeUpload: suspend () -> Unit, local: suspend () -> AsrResult,
+        beforeUpload: suspend () -> Unit, chosen: Boolean = false, local: suspend () -> AsrResult,
     ): AsrResult {
         var identityError: OfficialError? = null
         val reason = try {
             gate.withLock {
                 fun checkAllowed() {
-                    if (!settings.cloudAsrEnabled.value) throw OfficialAsrDeclined(OfficialAsrFallbackReason.Disabled)
+                    if (!chosen && !settings.cloudAsrEnabled.value) throw OfficialAsrDeclined(OfficialAsrFallbackReason.Disabled)
                     if (!networkAllowed()) throw OfficialException(OfficialError.Network)
                 }
                 checkAllowed()
@@ -101,7 +102,10 @@ class OfficialCloudAsr(
                     val estimate = ceil(durationMillis / (60.0 * minutes)).toLong()
                     val wallet = if (client.wallet.value == null) client.claimTrialIfEligible() else client.refreshWallet()
                     val available = if (policy.acceptsTrialCredits) wallet.totalMillicredits
-                        else wallet.paidMillicredits + (wallet.subscriptionMillicredits ?: 0L)
+                        else wallet.paidTotalMillicredits
+                    // 还有体验点却用不上：和“点数不够”分开说，免得用户看着有余额却不明白
+                    if (available < estimate && !policy.acceptsTrialCredits && wallet.trialMillicredits > 0)
+                        throw OfficialAsrDeclined(OfficialAsrFallbackReason.TrialNotAccepted)
                     if (available < estimate) throw OfficialException(OfficialError.InsufficientCredits)
                     val cap = settings.cloudAsrDailyCap.value
                     val remaining = cap?.toLong()?.times(1000)?.minus(estimate)

@@ -104,9 +104,32 @@ fun CreditsNotice(topGap: Dp) {
             onContinue = { alerts.close(stop); CreditsNav.open() },
             onOwnModel = { alerts.close(stop); ShellNav.openSettings(SettingsPage.Model) },
             onClose = { alerts.close(stop) })
-    } else low?.takeIf { official }?.let {
-        Spacer(Modifier.height(topGap))
-        LowCreditsBanner(it) { alerts.closeLow(); CreditsNav.open() }
+    } else {
+        val shown = low?.takeIf { official }
+        if (shown != null) {
+            Spacer(Modifier.height(topGap))
+            LowCreditsBanner(shown) { alerts.closeLow(); CreditsNav.open() }
+        } else TrialAsrNotice(alerts, topGap)
+    }
+}
+
+/** 官方转写开着、手里却只有体验点：首页说一次实际用的是本机转写，关掉后不再出 */
+@Composable
+private fun TrialAsrNotice(alerts: CreditAlerts, topGap: Dp) {
+    val service = AppGraph.official ?: return
+    val on = AppGraph.officialSettings?.cloudAsrEnabled?.collectAsStateWithLifecycle()?.value == true
+    val closed by alerts.asrNoticeClosed.collectAsStateWithLifecycle()
+    if (!on || closed || !rememberTrialBlocked(service)) return
+    val c = Rs.colors
+    Spacer(Modifier.height(topGap))
+    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("录音现在用的是本机转写", style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.text, modifier = Modifier.weight(1f))
+            Text("✕", style = RsType.body, color = c.textTertiary, modifier = Modifier.springClick { alerts.closeAsrNotice() }.padding(start = 14.dp))
+        }
+        Text("你选了官方转写，但体验点暂不支持。充值正式点后自动改用官方转写。",
+            style = RsType.caption.copy(lineHeight = RsType.subhead.lineHeight), color = c.textSecondary, modifier = Modifier.padding(top = 4.dp))
+        PairButtons("去充值", "知道了", { alerts.closeAsrNotice(); CreditsNav.open() }, { alerts.closeAsrNotice() })
     }
 }
 

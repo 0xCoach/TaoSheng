@@ -262,17 +262,20 @@ private fun ImportSheet(importer: AudioImporter, pending: List<PendingImport>) {
         }
         largeImportHint(pending.size, pending.sumOf { it.info.durationMillis })?.let { Text(it, style = RsType.subhead, color = c.warning) }
         Spacer(Modifier.height(4.dp))
+        val official = app.resound.ui.official.rememberOfficialAsrGate()
         ActionButton(if (pending.size == 1) "开始导入" else "全部开始导入", ActionKind.Primary, enabled = kinds == null || kind != null) {
-            val chosen = pending.map { starts.getValue(it.id) }
-            asr?.let { chooser?.remember(it) }
-            // 卡 333：不在今天的，告诉用户放到了哪天，免得在今天的时间线里找不到
-            ImportDayLabels.placed(chosen, LocalDate.now(), ZoneId.systemDefault())
-                ?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() }
-            val k = kind
-            if (kinds != null && k != null) {
-                if (pending.size == 1) kinds.start(pending[0].id, chosen[0], asr, k)
-                else kinds.startBatch(pending.map { it.id }, chosen, asr, k, merge)
-            } else pending.forEachIndexed { i, p -> importer.start(p.id, chosen[i], asr) }
+            official.run(asr == app.resound.transcribe.TranscribeSource.OfficialCloud) {
+                val chosen = pending.map { starts.getValue(it.id) }
+                asr?.let { chooser?.remember(it) }
+                // 卡 333：不在今天的，告诉用户放到了哪天，免得在今天的时间线里找不到
+                ImportDayLabels.placed(chosen, LocalDate.now(), ZoneId.systemDefault())
+                    ?.let { android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show() }
+                val k = kind
+                if (kinds != null && k != null) {
+                    if (pending.size == 1) kinds.start(pending[0].id, chosen[0], asr, k)
+                    else kinds.startBatch(pending.map { it.id }, chosen, asr, k, merge)
+                } else pending.forEachIndexed { i, p -> importer.start(p.id, chosen[i], asr) }
+            }
         }
     }
 }

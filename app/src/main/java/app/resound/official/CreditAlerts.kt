@@ -40,6 +40,11 @@ class CreditAlerts(
 
     fun close(stop: CreditStop) { prefs.edit().putLong("closedStop", stop.since).apply(); mutableClosed.value = stop.since }
 
+    /** 首页“体验点暂不支持官方转写”关掉后不再出 */
+    private val mutableAsrClosed = MutableStateFlow(prefs.getBoolean("asrNoticeClosed", false))
+    val asrNoticeClosed = mutableAsrClosed.asStateFlow()
+    fun closeAsrNotice() { prefs.edit().putBoolean("asrNoticeClosed", true).apply(); mutableAsrClosed.value = true }
+
     /** 只领过体验、没充过值。有恢复码的一般充过值；体验期间自己生成的除外（见 [noteTrialCode]） */
     fun trialOnly(w: Wallet?) = w != null && w.trialExpiresAt > 0 && w.membership == null && w.paidMillicredits == 0L &&
         (!w.hasRecoveryCode || prefs.getBoolean("trialCode", false))

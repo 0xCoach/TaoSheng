@@ -234,6 +234,13 @@ class OfficialClient(
         val purposes = json["trialAllowedPurposes"]?.jsonArray
         AsrPolicy(parseProcessors(json).revision, purposes == null || purposes.any { it.jsonPrimitive.content == OfficialFeature.Asr.wire })
     }
+    override suspend fun trialCannotTranscribe(): Boolean {
+        val known = lastWallet ?: return false
+        if (known.paidTotalMillicredits > 0) return false
+        // 可能刚充值，按最新余额判断
+        val latest = refreshWallet()
+        return latest.trialMillicredits > 0 && latest.paidTotalMillicredits <= 0 && !asrPolicy().acceptsTrialCredits
+    }
     override suspend fun refreshWallet() = readWallet()
     private suspend fun readWallet(inheritSupportId: Boolean = true) = call("wallet") { json, _ ->
         accept(parseWallet(json.jsonObject), inheritSupportId).also { keep("wallet", json) }

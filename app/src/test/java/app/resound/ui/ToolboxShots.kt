@@ -102,7 +102,7 @@ class ToolboxShots {
         compose.setContent {
             ResoundTheme(theme) {
                 Box(Modifier.fillMaxSize().background(Rs.colors.background).padding(16.dp)) {
-                    TopUpCard(web, emptySet(), emptySet(), null, service(BindingState.Idle, null), false, { _, _ -> }, {}, transcribeHint = { app.resound.ui.official.TranscribeHint(false) {} })
+                    TopUpCard(web, emptySet(), emptySet(), null, service(BindingState.Idle, null), false, { _, _ -> }, {}, transcribeHint = { app.resound.ui.official.TranscribeHint(false, false) {} })
                 }
             }
         }
@@ -121,8 +121,8 @@ class ToolboxShots {
                 Column(Modifier.fillMaxSize().background(Rs.colors.background).padding(16.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     BalanceHero(wallet, cat, null, null, false, bindRow = { BindRow(100) {} }) {}
-                    TopUpCard(cat, emptySet(), emptySet(), null, s, false, { _, _ -> }, {}, onToolbox = {}, transcribeHint = { app.resound.ui.official.TranscribeHint(false) {} })
-                    app.resound.ui.official.TranscribeHint(true) {}
+                    TopUpCard(cat, emptySet(), emptySet(), null, s, false, { _, _ -> }, {}, onToolbox = {}, transcribeHint = { app.resound.ui.official.TranscribeHint(false, false) {} })
+                    app.resound.ui.official.TranscribeHint(true, false) {}
                     ToolboxCard()
                     BalanceHero(wallet, cat, null, 500, false, bindRow = { BindRow(null) {} }) {}
                     RemovedCard({}, {})

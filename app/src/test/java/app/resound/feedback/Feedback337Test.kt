@@ -45,7 +45,7 @@ class Feedback337Test {
     @Test fun retryRestoresIdenticalRequestAfterRestartAndDropsAttachmentsOnSuccess() = runBlocking {
         val draft = FeedbackDraft(FeedbackSource.official, "E-4F2K9A7C", "", listOf("ZmFrZQ=="), "假记录")
         val requests = mutableListOf<String>()
-        fun repo() = FeedbackRepository(file, {}, {}) { path, payload ->
+        fun repo() = FeedbackRepository(file, {}, {}, { true }) { path, payload ->
             assertEquals("/v1/feedback", path)
             requests += payload!!
             if (requests.size == 1) OfficialResponse(429, """{"error":{"code":"RATE_LIMITED"}}""") else created
@@ -68,7 +68,7 @@ class Feedback337Test {
     @Test fun syncMergesRepliesAndPersistsReadPositionAndCursor() = runBlocking {
         val notices = mutableListOf<String>()
         val checks = mutableListOf<String>()
-        fun repo() = FeedbackRepository(file, {}, { notices += it }) { path, payload ->
+        fun repo() = FeedbackRepository(file, {}, { notices += it.id }, { true }) { path, payload ->
             when {
                 path.endsWith("/messages") -> {
                     assertFalse(JSONObject(payload!!).has("app"))
@@ -85,7 +85,6 @@ class Feedback337Test {
             }
         }
         val repository = repo()
-        repository.refresh(foreground = true)
         val id = repository.submit(null, FeedbackDraft(text = "测试"))
         repository.refresh()
         assertTrue(repository.state.value.unread)
@@ -99,13 +98,13 @@ class Feedback337Test {
         assertFalse(reopened.state.value.unread)
         assertEquals(listOf("m1","m2","m3"), reopened.state.value.tickets.single().messages.map { it.id })
         val closed = reopened.state.value.tickets.single().copy(closed = true)
-        assertFalse(FeedbackState(listOf(closed)).needsWork(130 + 30 * 86_400_000L))
+        assertFalse(FeedbackState(listOf(closed)).active(130 + 30 * 86_400_000L))
     }
 
     @Test fun deleteKeepsTicketUntilServerConfirms() = runBlocking {
         var online = false
         val scheduled = mutableListOf<Boolean>()
-        val repository = FeedbackRepository(file, { scheduled += it }, {}) { path, body ->
+        val repository = FeedbackRepository(file, { scheduled += it }, {}, { true }) { path, body ->
             if (path == "/v1/feedback") created else {
                 assertEquals("/v1/feedback/FB-12345678/delete", path)
                 assertEquals("{}", body)
@@ -118,14 +117,14 @@ class Feedback337Test {
         online = true
         repository.delete(id)
         assertTrue(repository.state.value.tickets.isEmpty())
-        assertFalse(scheduled.last())
+        assertTrue("删完反馈也要能收到团队留言", scheduled.last())
         assertFalse(id in file.readText())
     }
 
     @Test fun previewShowsRecordTaskAndOnlySubmitShowsSending() = runBlocking {
         val seen = mutableListOf<FeedbackTask?>()
         lateinit var editor: FeedbackEditor
-        val repository = FeedbackRepository(file, {}, {}) { _, _ -> seen += editor.state.value.task; created }
+        val repository = FeedbackRepository(file, {}, {}, { true }) { _, _ -> seen += editor.state.value.task; created }
         editor = FeedbackEditor(repository) { seen += editor.state.value.task; "记录" }
         editor.text("测试")
         editor.preview()
@@ -138,7 +137,7 @@ class Feedback337Test {
     @Test fun previewAndRetryShareSnapshotAndEditsGetNewId() = runBlocking {
         var count = 0
         val bodies = mutableListOf<JSONObject>()
-        val repository = FeedbackRepository(file, {}, {}) { _, body ->
+        val repository = FeedbackRepository(file, {}, {}, { true }) { _, body ->
             bodies += JSONObject(body!!)
             if (bodies.size < 3) throw java.io.IOException()
             created

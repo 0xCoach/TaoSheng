@@ -114,7 +114,7 @@ internal fun ResoundApp.installOfficialModule() {
             requests.linkTicket(api, linkSpare)
         }
     }
-    installFeedback { path, payload -> requests.feedback(discovery.resolve().api, path, payload) }
+    installFeedback({ requests.registered }) { path, payload -> requests.feedback(discovery.resolve().api, path, payload) }
     scope.launch {
         service.wallet.mapNotNull { it?.supportId }.distinctUntilChanged().collect(settings::rememberSupportId)
     }

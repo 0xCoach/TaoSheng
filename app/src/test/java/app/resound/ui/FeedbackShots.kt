@@ -44,6 +44,8 @@ class FeedbackShots {
 
     private val now = System.currentTimeMillis()
     private fun state() = """{"serverTime":$now,"checkedAt":0,"pending":{},"tickets":[
+      {"id":"FB-9TEAM234","status":"open","createdAt":${now - 300_000},"updatedAt":${now - 300_000},"readCount":0,"messages":[
+        {"id":"21","at":${now - 300_000},"from":"team","text":"谢谢你帮忙测试，送你 3 张兑换码，长按可以复制：\nTEST-AAAA-0001\nTEST-AAAA-0002\nTEST-AAAA-0003","hasDiagnostics":false,"screenshots":0}]},
       {"id":"FB-7KQ2MZ4P","status":"open","createdAt":${now - 7_200_000},"updatedAt":${now - 600_000},"readCount":0,"messages":[
         {"id":"11","at":${now - 7_200_000},"from":"me","text":"昨晚睡前开着聆听，早上起来发现 1 点以后都没录上，手机电量还有 60%。","hasDiagnostics":true,"screenshots":2},
         {"id":"12","at":${now - 600_000},"from":"team","text":"收到，看了问题记录，是系统在 1:12 把录音服务停了。设置里把涛声的电池改成“无限制”就好，下个版本也会自动提醒。","hasDiagnostics":false,"screenshots":0}]},
@@ -53,7 +55,7 @@ class FeedbackShots {
 
     private fun repository(): FeedbackRepository {
         val file = File.createTempFile("feedback", ".json").apply { writeText(state()) }
-        return FeedbackRepository(file, {}, {}) { _, _ -> OfficialResponse(200, """{"serverTime":$now,"tickets":[]}""") }
+        return FeedbackRepository(file, {}, {}, { true }) { _, _ -> OfficialResponse(200, """{"serverTime":$now,"tickets":[]}""") }
             .also { kotlinx.coroutines.runBlocking { it.start() } }
     }
 
@@ -72,6 +74,10 @@ class FeedbackShots {
     }
     @Test @Config(qualifiers = "w393dp-h1100dp-xhdpi") fun detailDark() = shoot("6-反馈详情-暗色", ThemeMode.Dark) {
         FeedbackNav.request.value = FeedbackNav.Request("settings", ticket = "FB-7KQ2MZ4P")
+        FeedbackPage(AppGraph.feedback!!, ShellBottomPadding)
+    }
+    @Test @Config(qualifiers = "w393dp-h1100dp-xhdpi") fun teamMessage() = shoot("8-团队留言") {
+        FeedbackNav.request.value = FeedbackNav.Request("settings", ticket = "FB-9TEAM234")
         FeedbackPage(AppGraph.feedback!!, ShellBottomPadding)
     }
     @Test @Config(qualifiers = "w393dp-h2400dp-xhdpi") fun about() = shoot("7-关于涛声") { AboutPage("0.8.13", ShellBottomPadding) }

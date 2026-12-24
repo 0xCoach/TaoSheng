@@ -299,7 +299,7 @@ internal fun SettingsList(
             GroupSection("帮助与关于") {
                 val unread = AppGraph.feedback?.state?.collectAsStateWithLifecycle()?.value?.unread == true
                 if (AppGraph.feedback != null) {
-                    SRow(SettingsGlyph.Chat, Tints.feedback, SettingsPage.Feedback.title, if (unread) "有新回复" else "",
+                    SRow(SettingsGlyph.Chat, Tints.feedback, SettingsPage.Feedback.title, if (unread) "有新消息" else "",
                         alert = if (unread) c.accent else null) { onOpen(SettingsPage.Feedback) }
                     Divider()
                 }

@@ -171,7 +171,7 @@ private fun HomeView(
         }
         if (tickets.isNotEmpty()) {
             Column(Modifier.settingsAnchor("feedback-list")) {
-                Text("我的反馈", style = RsType.section, color = c.textSecondary, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+                Text(if (tickets.any { it.fromTeam }) "反馈与消息" else "我的反馈", style = RsType.section, color = c.textSecondary, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
                 RsCard(padding = androidx.compose.foundation.layout.PaddingValues(vertical = 2.dp)) {
                     tickets.forEachIndexed { i, t ->
                         if (i > 0) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(c.separator))
@@ -187,7 +187,7 @@ private fun HomeView(
 private fun TicketRow(t: FeedbackTicket, onClick: () -> Unit) {
     val c = Rs.colors
     val first = t.messages.firstOrNull { !it.team }
-    val summary = first?.text?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotBlank() }
+    val summary = (if (t.fromTeam) t.messages.first() else first)?.text?.replace(Regex("\\s+"), " ")?.takeIf { it.isNotBlank() }
         ?: if ((first?.screenshots ?: 0) > 0) "[截图]" else "[问题记录]"
     val last = t.messages.lastOrNull()
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 13.dp),
@@ -197,7 +197,8 @@ private fun TicketRow(t: FeedbackTicket, onClick: () -> Unit) {
             Text(summary, style = RsType.body, color = c.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.height(2.dp))
             val status = when {
-                t.unread -> "有新回复"
+                t.unread -> if (t.fromTeam) "涛声团队 · 新消息" else "有新回复"
+                t.fromTeam -> "涛声团队"
                 t.closed -> "已关闭"
                 last?.team == true -> "已回复"
                 else -> "处理中"
@@ -329,7 +330,7 @@ private fun TicketView(repository: FeedbackRepository, ticket: FeedbackTicket, b
         Modifier.verticalScroll(scroll).padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = bottom + 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("单号 ${ticket.id} · ${if (ticket.closed) "已关闭" else "处理中"}", style = RsType.caption, color = c.textTertiary,
+        Text(if (ticket.fromTeam) "涛声团队发来的消息，可以直接在下面回复" else "单号 ${ticket.id} · ${if (ticket.closed) "已关闭" else "处理中"}", style = RsType.caption, color = c.textTertiary,
             modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         ticket.messages.forEach { m ->
             val mine = !m.team
@@ -351,18 +352,18 @@ private fun TicketView(repository: FeedbackRepository, ticket: FeedbackTicket, b
         }
         Spacer(Modifier.height(4.dp))
         RsCard(Modifier.animateContentSize()) { Composer(repository, ticket.id, FeedbackSource.settings, null, onRecord) }
-        Text("删除这条反馈", style = RsType.subhead, color = c.critical,
+        Text(if (ticket.fromTeam) "删除这条消息" else "删除这条反馈", style = RsType.subhead, color = c.critical,
             modifier = Modifier.align(Alignment.CenterHorizontally).springClick { deleting = true }.padding(horizontal = 12.dp, vertical = 8.dp))
     }
-    if (deleting) DeleteTicketSheet({ repository.delete(ticket.id); onDeleted() }) { deleting = false }
+    if (deleting) DeleteTicketSheet(ticket.fromTeam, { repository.delete(ticket.id); onDeleted() }) { deleting = false }
 }
 
 @Composable
-private fun DeleteTicketSheet(onConfirm: suspend () -> Unit, onDismiss: () -> Unit) {
+private fun DeleteTicketSheet(fromTeam: Boolean, onConfirm: suspend () -> Unit, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     var busy by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf<String?>(null) }
-    RsSheet("删除这条反馈？", "对话、截图和问题记录会从手机和服务器上一起删除，也不会再收到回复；删除后无法恢复", onDismiss = { if (!busy) onDismiss() }) {
+    RsSheet(if (fromTeam) "删除这条消息？" else "删除这条反馈？", "对话、截图和问题记录会从手机和服务器上一起删除，也不会再收到回复；删除后无法恢复", onDismiss = { if (!busy) onDismiss() }) {
         ActionButton(if (busy) "正在删除…" else "删除", ActionKind.Danger, enabled = !busy) {
             busy = true; failure = null
             scope.launch {

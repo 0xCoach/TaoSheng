@@ -73,6 +73,8 @@ internal data class FeedbackTicket(
 ) {
     val replies get() = messages.count { it.team }
     val unread get() = replies > readCount
+    /** 卡 368：涛声团队主动发来的，不是用户提的反馈 */
+    val fromTeam get() = messages.firstOrNull()?.team == true
 
     fun json() = JSONObject().put("id", id).put("status", if (closed) "closed" else "open")
         .put("createdAt", createdAt).put("updatedAt", updatedAt).put("readCount", readCount)
@@ -94,7 +96,8 @@ internal data class FeedbackState(
     val pending: Map<String, FeedbackDraft> = emptyMap(),
 ) {
     val unread get() = tickets.any { it.unread }
-    fun needsWork(now: Long) = tickets.any { !it.closed || now - it.updatedAt < 30 * 86_400_000L }
+    /** 有正在处理的反馈时查得勤一些 */
+    fun active(now: Long) = tickets.any { !it.closed || now - it.updatedAt < 30 * 86_400_000L }
 
     fun merge(changes: List<FeedbackTicket>): FeedbackState {
         val all = tickets.associateByTo(linkedMapOf()) { it.id }
@@ -105,7 +108,7 @@ internal data class FeedbackState(
                 local.id.isEmpty() && ticket.messages.any { !it.team && (it.at == local.at || it.text == local.text) }
             }
             val messages = (kept + ticket.messages).associateBy { it.id }.values.sortedBy { it.at }
-            all[ticket.id] = ticket.copy(messages = messages, readCount = old?.readCount ?: 0)
+            all[ticket.id] = ticket.copy(messages = messages, readCount = old?.readCount ?: ticket.readCount)
         }
         return copy(tickets = all.values.sortedByDescending { it.updatedAt })
     }
@@ -118,7 +121,9 @@ internal const val SEND_FAILED = "没发出去，内容已保留，稍后再试"
 internal class FeedbackRepository(
     file: File,
     private val schedule: (Boolean) -> Unit,
-    private val notifyReply: (String) -> Unit,
+    private val notifyReply: (FeedbackTicket) -> Unit,
+    /** 开通过官方服务才查：没开通的不为此注册身份、不联网 */
+    private val registered: () -> Boolean,
     private val request: suspend (String, String?) -> OfficialResponse,
 ) {
     private val disk = AtomicFile(file)
@@ -157,7 +162,7 @@ internal class FeedbackRepository(
     }
 
     suspend fun start() = serialized {
-        if (current.value.tickets.isNotEmpty()) schedule(current.value.needsWork(System.currentTimeMillis()))
+        schedule(registered())
     }
 
     suspend fun editor(ticketId: String? = null, source: FeedbackSource = FeedbackSource.settings, errorRef: String? = null) =
@@ -197,7 +202,6 @@ internal class FeedbackRepository(
         val old = current.value
         val next = old.copy(tickets = old.tickets.filter { it.id != id }, pending = old.pending - id)
         save(next)
-        runCatching { schedule(next.needsWork(System.currentTimeMillis())) }
     }
 
     suspend fun submit(ticketId: String?, draft: FeedbackDraft): String = serialized {
@@ -220,21 +224,22 @@ internal class FeedbackRepository(
         id
     }
 
-    suspend fun refresh(foreground: Boolean = false, worker: Boolean = false) = serialized {
+    /** 卡 368：没提过反馈也查，涛声团队可以主动留言 */
+    suspend fun refresh(foreground: Boolean = false) = serialized {
         val old = current.value
         val now = System.currentTimeMillis()
-        if (old.tickets.isEmpty() || worker && !old.needsWork(now)) {
-            if (worker) schedule(false)
-            return@serialized
-        }
-        if (foreground && now - old.checkedAt in 0 until 600_000L) return@serialized
+        if (!registered()) { schedule(false); return@serialized }
+        if (foreground && now - old.checkedAt in 0 until (if (old.active(now)) 600_000L else 3_600_000L)) return@serialized
         // 断网时同样限制回前台触发频率。
         if (foreground) save(old.copy(checkedAt = now))
         val data = call("/v1/feedback?since=${old.since}")
-        val next = old.merge(data.tickets()).copy(since = data.getLong("serverTime"), checkedAt = now)
+        // 重装后第一次同步会取回以前的反馈，早就回复过的不再当成新消息提醒
+        val first = old.since == 0L && old.tickets.isEmpty()
+        val changes = data.tickets().map { if (first && now - it.updatedAt > 7 * 86_400_000L) it.copy(readCount = it.replies) else it }
+        val next = old.merge(changes).copy(since = data.getLong("serverTime"), checkedAt = now)
         save(next)
-        next.tickets.filter { ticket -> ticket.replies > (old.tickets.find { it.id == ticket.id }?.replies ?: 0) }
-            .forEach { notifyReply(it.id) }
-        schedule(next.needsWork(now))
+        next.tickets.filter { ticket -> ticket.unread && ticket.replies > (old.tickets.find { it.id == ticket.id }?.replies ?: 0) }
+            .forEach(notifyReply)
+        schedule(true)
     }
 }

@@ -210,7 +210,7 @@ class TranscribeRunner(
                                 if (file != null) "import_asr" else null, if (redoRequestId != null) RunAction.Redo else RunAction.Manual)
                             heavy.withLock {
                                 marking { awaitMark ->
-                                    withContext(OfficialAsrInvocation(scope, redoRequestId) {
+                                    withContext(OfficialAsrInvocation(scope, redoRequestId, chosen = candidate.asrSource == TranscribeSource.OfficialCloud.name) {
                                         awaitMark()
                                         usedLocal = true
                                         localResume?.begin(candidate.id)

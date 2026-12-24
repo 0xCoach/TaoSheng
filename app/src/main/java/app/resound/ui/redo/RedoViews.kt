@@ -83,7 +83,8 @@ fun AsrChoice(chooser: AsrChooser, durationMs: Long, selected: TranscribeSource,
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(o.title, style = RsType.body.copy(fontWeight = FontWeight.Medium), color = if (o.ready) c.text else c.textTertiary)
-                    val line = if (!o.ready) o.note ?: "还没配好" else listOfNotNull(etaText(est?.etaMillis), costText(est?.costYuan)).joinToString(" · ")
+                    val line = if (!o.ready) o.note ?: "还没配好" else listOfNotNull(etaText(est?.etaMillis), costText(est?.costYuan),
+                        if (o.source == TranscribeSource.OfficialCloud) "按点数扣费" else null).joinToString(" · ")
                     if (line.isNotBlank()) Text(line, style = RsType.caption, color = c.textTertiary)
                 }
             }
@@ -197,9 +198,12 @@ fun RedoSheet(eventIds: List<Long> = emptyList(), segmentIds: List<Long> = empty
         val canStart = estimate != null && (!needsAsr || asr in asrOptions.filter { it.ready }.map { it.source }) &&
             (scope == RedoScope.TranscribeOnly || llm != null) && !allExpired &&
             (!merge || (eventIds.size >= 2 && estimate?.let { (it.mergeGapMillis ?: 0) < MERGE_MAX_GAP_MS && !it.mergeTooLong && it.mergeLines > 0 } == true))
+        val official = app.resound.ui.official.rememberOfficialAsrGate()
         ActionButton(if (allExpired) "原声都已过期，无法重新转写" else if (merge) "合并成一件" else "开始", ActionKind.Primary, enabled = canStart) {
-            if (needsAsr) repo.asr.remember(asr)
-            jobId = repo.start(request())
+            official.run(needsAsr && asr == TranscribeSource.OfficialCloud) {
+                if (needsAsr) repo.asr.remember(asr)
+                jobId = repo.start(request())
+            }
         }
     }
 }

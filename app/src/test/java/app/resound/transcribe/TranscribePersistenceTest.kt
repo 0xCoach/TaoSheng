@@ -50,6 +50,7 @@ class TranscribePersistenceTest {
             override suspend fun recognize(source: TranscribeSource, audio: AsrAudio, key: String,
                                            beforeAudio: suspend () -> Unit): AsrResult {
                 assertEquals(TranscribeSource.OfficialCloud, source)
+                assertTrue("指定了官方的录音，不受平时开关限制", currentCoroutineContext()[OfficialAsrInvocation]!!.chosen)
                 currentCoroutineContext()[OfficialAsrInvocation]!!.onFallback()
                 return AsrResult(listOf(AsrSentence(0, 500, "本地结果", null)), 3000, null)
             }

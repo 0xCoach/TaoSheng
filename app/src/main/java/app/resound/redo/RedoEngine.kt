@@ -243,7 +243,7 @@ internal class RedoEngine(
                 val segment = db.transcribe().findSegment(row.segment.id) ?: error("录音已删除，请重新选择")
                 val source = request.asr ?: chooser.lastChoice.value
                 val official = if (source == TranscribeSource.OfficialCloud)
-                    OfficialAsrInvocation("redo:$id:${segment.id}") else null
+                    OfficialAsrInvocation("redo:$id:${segment.id}", chosen = true) else null
                 try {
                     val run = currentCoroutineContext()[LedgerRun]
                         ?.named(if (db.transcribe().originId(segment.id) != null) "import_asr" else null) ?: EmptyCoroutineContext

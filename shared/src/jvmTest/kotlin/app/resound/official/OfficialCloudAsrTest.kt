@@ -109,8 +109,8 @@ class OfficialCloudAsrTest {
         // UTC+1 的两个自然日，避免测试依赖运行机器的时区。
         val cloud = OfficialCloudAsr(client, settings, { now }) { if (it < 82_800_000L) 0L until 82_800_000L else 82_800_000L until 169_200_000L }
 
-        suspend fun recognize(online: Boolean = true, localError: AsrException? = null): AsrResult =
-            cloud.recognize("req-7", 7, "ogg", 1500, { online }, { reads++; bytes }, { sends++ }) {
+        suspend fun recognize(online: Boolean = true, chosen: Boolean = false, localError: AsrException? = null): AsrResult =
+            cloud.recognize("req-7", 7, "ogg", 1500, { online }, { reads++; bytes }, { sends++ }, chosen) {
                 locals++
                 if (localError != null) throw localError
                 local
@@ -231,6 +231,21 @@ class OfficialCloudAsrTest {
             assertEquals(0, server.reads)
             assertEquals(0, server.uploads.size)
             server.assertFallback(OfficialAsrFallbackReason.DailyLimit)
+        }
+    }
+
+    @Test fun chosenForThisRecordingWorksWithSwitchOffButStillNeedsConsent() = runTest {
+        FakeServer().use { server ->
+            server.settings.setCloudAsrEnabled(false)
+            assertEquals("req-7", server.recognize(chosen = true).logId)
+            assertEquals(0, server.locals)
+        }
+        FakeServer().use { server ->
+            server.settings.setCloudAsrEnabled(false)
+            server.settings.consentedProcessorsRevision.value = null
+            assertEquals(server.local, server.recognize(chosen = true))
+            server.assertFallback(OfficialAsrFallbackReason.ConsentRequired)
+            assertTrue(server.uploads.isEmpty())
         }
     }
 

@@ -24,6 +24,7 @@ import app.resound.ui.verify.ActionButton
 import app.resound.ui.verify.ActionKind
 import app.resound.ui.verify.RsSheet
 import app.resound.ui.verify.springClick
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -120,11 +121,57 @@ internal fun rememberTrialBlocked(service: OfficialService): Boolean {
     return produceState(false, service, paid, trial) { value = trialBlocked(service) }.value
 }
 
-/** 导入、重做时选了“官方转写服务”，但手里只有体验点：选的时候就说明实际会用本机转写 */
+/** 导入、重做时选了“官方转写服务”，但手里只有体验点或没有点数：选的时候就说明实际会用本机转写 */
 @Composable
 internal fun TrialAsrChoiceNote() {
     val service = AppGraph.official ?: return
     if (rememberTrialBlocked(service)) Notice("体验点暂不支持官方在线转写，选它实际会用本机转写。充值正式点后可用。", null) {}
+    else if (shownWallet(service)?.let { it.totalMillicredits <= 0 && it.trialClaimed } == true)
+        Notice("点数用完了，选它实际会用本机转写。充值后可用。", null) {}
+}
+
+/** 导入、重做选了官方转写时，开始前的确认：处理方名单没同意过或有更新的，先征求同意。 */
+internal class OfficialAsrGate(private val scope: CoroutineScope) {
+    var consent by mutableStateOf<Processors?>(null)
+    var error by mutableStateOf<String?>(null)
+    var go: () -> Unit = {}
+    private var busy = false
+
+    fun run(official: Boolean, start: () -> Unit) {
+        val service = AppGraph.official
+        val settings = AppGraph.officialSettings
+        if (!official || service == null || settings == null) { start(); return }
+        if (busy) return
+        busy = true; error = null
+        scope.launch {
+            try {
+                // 第一次用官方服务：这时才知道手里只有体验点。先停下，让用户看到选项下面的说明再决定
+                if (service.lastWallet == null) {
+                    service.claimTrialIfEligible()
+                    if (service.trialCannotTranscribe()) return@launch
+                } else if (service.trialCannotTranscribe()) { start(); return@launch }
+                val list = service.processors()
+                if (settings.consentedProcessorsRevision.value == list.revision) start()
+                else { go = start; consent = list }
+            } catch (e: OfficialException) {
+                // 以前同意过的照常开始，由转写时再判断；从没同意过的不能悄悄换成本机
+                if (settings.consentedProcessorsRevision.value != null) start() else error = describe(e)
+            } finally { busy = false }
+        }
+    }
+}
+
+@Composable
+internal fun rememberOfficialAsrGate(): OfficialAsrGate {
+    val scope = rememberCoroutineScope()
+    val gate = remember { OfficialAsrGate(scope) }
+    gate.error?.let { Text(it, style = RsType.caption, color = Rs.colors.critical) }
+    gate.consent?.let { p ->
+        ConsentSheet(p, cloudAsr = true, onAgree = {
+            AppGraph.officialSettings?.consentProcessors(p.revision); gate.consent = null; gate.go()
+        }, onDismiss = { gate.consent = null })
+    }
+    return gate
 }
 
 /** 选中“官方转写服务”后的说明卡内容（放在“转写服务”卡里）。 */

@@ -72,16 +72,17 @@ class OfficialCloudAsr(
             if (issue.expected != null) agreed != issue.expected else agreed == issue.rejected))
     }
 
+    /** [chosen]：用户在导入或重做时亲自选了官方，平时的开关没开也照用；处理方同意、余额和每日上限照常检查 */
     suspend fun recognize(
         id: String, segmentId: Long?, format: String, durationMillis: Long,
         networkAllowed: () -> Boolean, readAudio: suspend () -> ByteArray?,
-        beforeUpload: suspend () -> Unit, local: suspend () -> AsrResult,
+        beforeUpload: suspend () -> Unit, chosen: Boolean = false, local: suspend () -> AsrResult,
     ): AsrResult {
         var identityError: OfficialError? = null
         val reason = try {
             gate.withLock {
                 fun checkAllowed() {
-                    if (!settings.cloudAsrEnabled.value) throw OfficialAsrDeclined(OfficialAsrFallbackReason.Disabled)
+                    if (!chosen && !settings.cloudAsrEnabled.value) throw OfficialAsrDeclined(OfficialAsrFallbackReason.Disabled)
                     if (!networkAllowed()) throw OfficialException(OfficialError.Network)
                 }
                 checkAllowed()

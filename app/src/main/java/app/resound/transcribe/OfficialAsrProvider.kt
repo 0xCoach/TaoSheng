@@ -12,6 +12,8 @@ import kotlinx.coroutines.withContext
 internal class OfficialAsrInvocation(
     scope: String,
     persistedId: String? = null,
+    /** 这段录音在导入或重做时指定了官方转写 */
+    val chosen: Boolean = false,
     val onFallback: suspend () -> Unit = {},
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<OfficialAsrInvocation>
@@ -35,6 +37,7 @@ internal class OfficialAsrProvider(
                     catch (_: IOException) { null }
                 },
                 beforeUpload = beforeAudio,
+                chosen = invocation?.chosen == true,
                 local = {
                     invocation?.onFallback?.invoke()
                     local.recognize(audio, "", beforeAudio)

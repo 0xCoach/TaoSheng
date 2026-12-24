@@ -314,6 +314,7 @@ fun TodayScreen(
                     app.resound.ui.settings.CrashNotice(topGap = 20.dp)
                     RestoreSuccessNotice(topGap = 16.dp)
                     UpdatePrompt(topGap = 16.dp)
+                    app.resound.ui.official.CreditsNotice(topGap = 12.dp)
                     FoundRecoveryNotice(topGap = 12.dp)
                     BackgroundLimitNotice(topGap = 12.dp)
                     HeldRecordingsNotice(topGap = 12.dp)

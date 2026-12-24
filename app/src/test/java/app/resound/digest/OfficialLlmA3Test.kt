@@ -105,7 +105,11 @@ class OfficialLlmA3Test {
         }
         private val discovery = OfficialDiscovery(emptyList(), { error("意外发现") }, { _, _ -> false }, { null }, {}, config)
         val official = OfficialClient(discovery, requests, Dispatchers.Unconfined, 10) { 0L }
-        val llm = OfficialLlm(official, requests, settings, Dispatchers.Unconfined, { 1000L }) { "ask-id" }
+        val gate = app.resound.official.CreditGate(official.wallet, {}, object : app.resound.official.CreditGateStore {
+            override fun load(): String? = null
+            override fun save(value: String) {}
+        }) { 1000L }
+        val llm = OfficialLlm(official, requests, settings, Dispatchers.Unconfined, { 1000L }, credits = gate) { "ask-id" }
         val client = LlmClient(http = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
             val labels = request.headers("X-TS-Strategy")
@@ -312,6 +316,26 @@ class OfficialLlmA3Test {
         assertEquals(listOf("ask_suggestion", "ask_suggestion", ""), runs.drop(1).map { it.optString("name") })
         assertEquals(listOf("auto", "auto", "manual"), runs.drop(1).map { it.getString("action") })
         assertEquals(4, runs.map { it.getString("id") }.distinct().size)
+    }
+
+    /** 卡 369：点数用完后自动任务不再反复请求，直接用自己的备用模型；用户亲手点的照常发 */
+    @Test fun autoRequestsStopAfterCreditsRunOutButManualOnesStillTry() = runBlocking {
+        val f = Fixture()
+        f.selectOfficial()
+        f.settings.consentProcessors("p1")
+        val auto = app.resound.official.LedgerRun("0123456789abcdef", null, app.resound.official.RunAction.Auto)
+        f.code = OfficialError.InsufficientCredits
+        repeat(3) { kotlinx.coroutines.withContext(auto) { f.run() } }
+        assertEquals("只有第一次真的发出去", 1, f.sent.size)
+        assertEquals("每次都由备用模型接着整理", 3, f.seen.count { it != OfficialLlmProvider.ID })
+        f.byokFails = true
+        try { kotlinx.coroutines.withContext(auto) { f.run() }; fail() } catch (e: LlmException) { assertEquals(OUT_OF_CREDITS, e.detail) }
+        f.code = null
+        f.run()
+        assertEquals("亲手点的照常请求", 2, f.sent.size)
+        assertNull(f.gate.state.value.digestStop)
+        kotlinx.coroutines.withContext(auto) { f.run() }
+        assertEquals("成功过一次，自动任务也恢复", 3, f.sent.size)
     }
 
     @Test fun officialWirePurposeForEveryCallSite() = runBlocking {

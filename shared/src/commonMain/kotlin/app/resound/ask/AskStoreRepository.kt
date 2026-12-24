@@ -29,8 +29,9 @@ class AskStoreRepository(
     private val failureMessage: (Exception) -> String,
 ) : AskRepository {
     private sealed interface Command {
-        data class Ask(val question: String, val source: AskSource? = null) : Command
+        data class Ask(val question: String, val source: AskSource? = null, val again: Boolean = false) : Command
         data class Resolve(val id: Long, val confirm: Boolean) : Command
+        data class Retry(val id: Long) : Command
         data object Stop : Command
         data object New : Command
         data class Open(val id: Long) : Command
@@ -57,12 +58,23 @@ class AskStoreRepository(
             select(conversation?.id)
             state.value = conversation?.let { dao.messages(it.id).map { row -> row.model() } }.orEmpty()
             var active: Job? = null
-            for (command in commands) {
+            for (received in commands) {
+                var command = received
                 if (command is Command.Rename) { dao.rename(command.id, command.title); continue }
                 if (command is Command.Delete && command.id != conversation?.id) { dao.delete(command.id); continue }
                 active?.cancelAndJoin()
                 active = null
+                if (command is Command.Retry) {
+                    // 停下上一次之后再看：只有最后那次没答成的才换掉
+                    val failed = state.value.takeLast(2)
+                    val (question, answer) = failed.takeIf { it.size == 2 } ?: continue
+                    if (answer.id != command.id || answer.error == null || question.role != AskRole.User) continue
+                    dao.deleteMessages(failed.map { it.id })
+                    state.value = state.value.dropLast(2)
+                    command = Command.Ask(question.text, question.sources.firstOrNull(), again = true)
+                }
                 when (command) {
+                    is Command.Retry -> Unit
                     is Command.Resolve -> {
                         resolve?.invoke(command.id, command.confirm)
                         state.value = conversation?.let { dao.messages(it.id).map { row -> row.model() } }.orEmpty()
@@ -88,7 +100,7 @@ class AskStoreRepository(
                         }
                     }
                     is Command.Ask -> {
-                        if (command.source != null) {
+                        if (command.source != null && !command.again) {
                             conversation = null
                             select(null)
                             state.value = emptyList()
@@ -118,6 +130,7 @@ class AskStoreRepository(
         val value = question.trim()
         if (value.isNotEmpty()) commands.trySend(Command.Ask(value.take(4000)))
     }
+    override fun retry(messageId: Long) { commands.trySend(Command.Retry(messageId)) }
     override fun confirmAction(messageId: Long) { commands.trySend(Command.Resolve(messageId, true)) }
     override fun cancelAction(messageId: Long) { commands.trySend(Command.Resolve(messageId, false)) }
     override fun askAbout(source: AskSource, question: String) {

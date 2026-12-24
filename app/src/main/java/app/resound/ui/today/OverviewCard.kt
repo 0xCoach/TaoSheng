@@ -150,7 +150,7 @@ internal fun OverviewCard(
     Column(Modifier.fillMaxWidth().then(background).padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 12.dp).animateContentSize()) {
         if (pastDate != null) {
             PastDayCard(pastDate, speechMillis, eventCount, ink, screenMinutes, onScreen)
-            if (waitingLines > 0) PastDigestRow(memory, hasKey, waitingLines, ink)
+            if (waitingLines > 0) PastDigestRow(memory, hasKey, waitingLines, ink, pastDate)
             return@Column
         }
         LiveCard(capture, memory, transcripts, hasKey, speechMillis, eventCount, pendingCount, ink, onPending, onPaused, screenMinutes, onScreen)
@@ -167,25 +167,45 @@ private fun PastDayCard(date: LocalDate, speechMillis: Long?, eventCount: Int?, 
     Spacer(Modifier.height(4.dp))
 }
 
+private enum class CreditLine { Stopped, CardShown, Ready }
+
+/** 上次整理报“点数不够”之后，现在是还停着、上面已有卡片说明，还是已经能继续了 */
+@Composable
+private fun creditLine(): CreditLine {
+    val alerts = AppGraph.creditAlerts ?: return CreditLine.Stopped
+    val gate by alerts.gate.state.collectAsStateWithLifecycle()
+    return when {
+        gate.digestStop == null || !app.resound.ui.official.usingOfficial() -> CreditLine.Ready
+        app.resound.ui.official.usedUpNotice() != null -> CreditLine.CardShown
+        else -> CreditLine.Stopped
+    }
+}
+
 /** 前几天还有原话没整理时才出现：说明差多少、卡在哪，并能直接开始，不用先切回今天 */
 @Composable
-private fun PastDigestRow(memory: MemoryRepository, hasKey: Boolean, waiting: Int, ink: CardInk) {
+private fun PastDigestRow(memory: MemoryRepository, hasKey: Boolean, waiting: Int, ink: CardInk, date: LocalDate) {
+    val scope = rememberCoroutineScope()
+    val credits = creditLine()
     val digest by memory.state.collectAsStateWithLifecycle()
     val pipeline by app.resound.PipelineProgress.state.collectAsStateWithLifecycle()
     val busy = digest.running || pipeline.stage != null
-    val retry = digest.lastError != null && !digest.running
+    val outOfCredits = digest.lastError == app.resound.digest.OUT_OF_CREDITS
+    val stopped = outOfCredits && credits != CreditLine.Ready && !digest.running
+    val retry = digest.lastError != null && !digest.running && !outOfCredits
     Spacer(Modifier.height(6.dp))
     Box(Modifier.fillMaxWidth().height(0.5.dp).background(ink.divider))
     Spacer(Modifier.height(8.dp))
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("还有 $waiting 句原话没整理" + (digest.lastError?.takeIf { retry && hasKey }?.let { " · " + it.replace("\n", "。") } ?: ""),
+        Text("还有 $waiting 句原话没整理" + (if (stopped) " · 点数用完了" else digest.lastError?.takeIf { retry && hasKey }?.let { " · " + it.replace("\n", "。") } ?: ""),
             style = RsType.caption, color = ink.soft, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
-        Text(when { !hasKey -> "设置模型"; retry -> "重试整理"; busy -> "整理中…"; else -> "现在整理" },
+        Text(when { !hasKey -> "设置模型"; stopped -> "继续使用"; retry -> "重试整理"; busy -> "整理中…"; else -> "现在整理" },
             style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = ink.primaryText, maxLines = 1,
             modifier = Modifier.clip(CircleShape).background(ink.primary).springClick {
                 if (!hasKey) app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Model)
-                else if (!busy || retry) memory.runNow()
+                else if (stopped) app.resound.ui.official.CreditsNav.open()
+                // 点数到账时选过“从今天开始”的，到这一天里点了就照常整理
+                else if (!busy || retry) scope.launch { AppGraph.creditAlerts?.backlog?.allow(date); memory.runNow() }
             }.padding(horizontal = 12.dp, vertical = 5.dp))
     }
 }
@@ -351,7 +371,11 @@ private fun ColumnScope.LiveCard(
     val busy = digest.running || queue.running || stage != null
     val toTranscribe = queue.pending + queue.failed
     // 第一行是结论，放状态文字里；第二行是服务给的具体原因，另起一行显示全
-    val err = digest.lastError?.substringBefore('\n')
+    val credits = creditLine()
+    val outOfCredits = digest.lastError == app.resound.digest.OUT_OF_CREDITS
+    // 点数用完：换成说明和入口；已经到账的旧错误不再显示
+    val creditStopped = outOfCredits && credits != CreditLine.Ready && !digest.running
+    val err = digest.lastError?.substringBefore('\n')?.takeUnless { outOfCredits }
     val why = digest.lastError?.substringAfter('\n', "").orEmpty()
     val quotaOrAuth = !digest.running && (err == app.resound.digest.LlmError.Quota.human || err == app.resound.digest.LlmError.Auth.human)
     val provider = if (AppGraph.isLlmProvidersReady) AppGraph.llmProviders.let { p ->
@@ -371,6 +395,7 @@ private fun ColumnScope.LiveCard(
                     stage != null -> stageLine(pipeline, queue.runDone, queue.runTotal)
                     digest.running -> "按已保存的原话计数"
                     queue.running -> "正在转写录音…"
+                    creditStopped -> "点数用完，整理已停"
                     toTranscribe > 0 -> "$toTranscribe 段录音待转写" + (queue.lastError?.let { " · $it" } ?: "")
                     else -> digestLine(digest.running, digest.pendingLines, digest.lastRunAt, err, hasKey, now, nextDigest)
                 },
@@ -379,6 +404,15 @@ private fun ColumnScope.LiveCard(
             }
     }
     val actions: @Composable () -> Unit = {
+            if (creditStopped) {
+                // 上面已经有“用完了”的卡片时，这里不重复放按钮
+                if (credits != CreditLine.CardShown) {
+                    if (!stacked) Spacer(Modifier.width(8.dp))
+                    Text("继续使用", style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = ink.primaryText, maxLines = 1,
+                        modifier = Modifier.clip(CircleShape).background(ink.primary).springClick { app.resound.ui.official.CreditsNav.open() }
+                            .padding(horizontal = 12.dp, vertical = 5.dp))
+                }
+            } else {
             if (hasKey) {
                 // 整理出错或暂停时，转写等后台处理中也能重试整理；正常处理中仍显示进度。
                 val retry = err != null && !digest.running
@@ -435,6 +469,7 @@ private fun ColumnScope.LiveCard(
                         .padding(horizontal = 12.dp, vertical = 5.dp))
                 if (model.alertDot) Box(Modifier.align(Alignment.TopEnd).offset(x = 1.dp, y = (-1).dp).size(8.dp).clip(CircleShape)
                     .background(Rs.colors.critical).border(1.5.dp, if (Rs.colors.isDark) Rs.colors.card else Color(0xFFE2632A), CircleShape))
+            }
             }
     }
     if (stacked) {

@@ -88,6 +88,8 @@ class LlmFailover(
     fun hasBackup(primary: LlmPreset, feature: OfficialPurpose = OfficialFeature.Digest): Boolean = enabled.value && synchronized(providers.guard) {
         backups(primary).any { eligible(it.id, primary, feature) }
     }
+    /** 现在选着的模型停了，有没有别的能接着整理 */
+    fun backupReady() = hasBackup(providers.selected().preset())
     @Synchronized private fun ready(id: String) = (cooling[id]?.until ?: 0) <= now()
 
     /** 仅跟随本轮这一批。备用的明确失败不能抹掉前一次请求仍未确定的事实。 */

@@ -331,6 +331,9 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             isMedia = database.envSound()::media,
             hotwords = hotwords::merged,
             afterDigest = { manual -> skillScheduler.afterDigest(manual) },
+            parked = { lines, official ->
+                AppGraph.creditAlerts?.let { it.gate.recheck(); it.backlog.parked(lines, official) }.orEmpty()
+            },
         )
         AppGraph.importKinds = app.resound.importer.AndroidImportKinds.create(this, database,
             AppGraph.importer as app.resound.importer.AndroidAudioImporter, scope, digestSettings, llm,

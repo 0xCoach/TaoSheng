@@ -64,6 +64,9 @@ abstract class AskDao {
     @Query("UPDATE ask_messages SET actionJson = :action WHERE id = :id")
     abstract suspend fun setAction(id: Long, action: String)
 
+    @Query("DELETE FROM ask_messages WHERE id IN (:ids)")
+    abstract suspend fun deleteMessages(ids: List<Long>)
+
     @Insert abstract suspend fun insertConversation(row: AskConversationEntity): Long
     @Insert abstract suspend fun insertMessage(row: AskMessageEntity): Long
 

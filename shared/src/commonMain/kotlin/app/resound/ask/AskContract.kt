@@ -72,6 +72,9 @@ interface AskRepository {
     /** 提一个问题；回答以流式更新到 messages */
     fun ask(question: String)
 
+    /** 把没答成的那个问题重新问一次，旧的那条换成新的；不是最后一条或没有失败时不动 */
+    fun retry(messageId: Long) {}
+
     /** 停止正在输出的回答 */
     fun stop()
 

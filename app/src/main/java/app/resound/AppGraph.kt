@@ -87,6 +87,8 @@ object AppGraph {
     var officialSettings: app.resound.official.OfficialSettings? = null
     internal val officialSupportId get() = (officialSettings as? app.resound.official.AndroidOfficialSettings)?.supportId
     var officialLlm: app.resound.official.OfficialLlm? = null
+    /** 点数快用完、用完、到账后的提醒；没装官方服务时为 null */
+    var creditAlerts: app.resound.official.CreditAlerts? = null
     /** 支付拉起器（卡 A5 装配）：只有装配了的支付方式才会显示 */
     var paymentLaunchers: Map<app.resound.official.PaymentKind, app.resound.official.PaymentLauncher> = emptyMap()
     /** 渠道包允许的支付方式（来自 AppChannel） */

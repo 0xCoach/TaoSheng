@@ -118,10 +118,27 @@ internal fun ResoundApp.installOfficialModule() {
     scope.launch {
         service.wallet.mapNotNull { it?.supportId }.distinctUntilChanged().collect(settings::rememberSupportId)
     }
+    val gatePrefs = getSharedPreferences("official-credit-gate", Context.MODE_PRIVATE)
+    val gate = CreditGate(service.wallet, { service.refreshWallet() }, object : CreditGateStore {
+        override fun load() = gatePrefs.getString("state", null)
+        override fun save(value: String) = gatePrefs.edit().putString("state", value).apply()
+    }, System::currentTimeMillis)
+    AppGraph.creditAlerts = CreditAlerts(service, gate, CreditBacklog(gatePrefs, gate,
+        balance = { service.wallet.value?.totalMillicredits },
+        minutesPerCredit = {
+            val catalog = service.catalog.value ?: service.lastCatalog
+            service.usageEstimate()?.minutesPerCredit ?: catalog?.storefront?.digestMinutesPerCredit
+                ?: catalog?.minutesPerCredit?.get(OfficialFeature.Digest)?.toDouble()
+        }), gatePrefs, counts = { from, to ->
+            val zone = ZoneId.systemDefault()
+            val start = from.atStartOfDay(zone).toInstant().toEpochMilli()
+            val end = to.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            Triple(database.transcribe().recordedSpeechMillis(start, end), database.memory().eventCount(start, end), database.memory().todoCount(start, end))
+        }, waiting = { database.memory().undigestedLines() })
     AppGraph.officialLlm = OfficialLlm(service, requests, settings, Dispatchers.IO, System::currentTimeMillis,
         experienceChannel = true, socketTimedOut = {
             it is SocketTimeoutException || (it is InterruptedIOException && it.message == "timeout")
-        }) { UUID.randomUUID().toString() }
+        }, credits = gate) { UUID.randomUUID().toString() }
     AppGraph.officialCloudAsr = OfficialCloudAsr(service, settings, System::currentTimeMillis) { millis ->
         val zone = ZoneId.systemDefault()
         val date = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()

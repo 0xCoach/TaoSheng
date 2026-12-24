@@ -66,6 +66,8 @@ class DigestRunner(
     private val marks: suspend (Long, Long) -> List<app.resound.marks.MarkRow> = { _, _ -> emptyList() },
     /** 合并提示词；空表示相邻碎事件只机械拼接，不请模型重写 */
     private val mergeTemplate: () -> String = { "" },
+    /** 这一轮先不整理的句子编号（点数到账后还没决定补不补的旧原话）。第二个参数：这一轮会不会用官方点数 */
+    private val parked: suspend (List<TranscriptLineEntity>, Boolean) -> Set<Long> = { _, _ -> emptySet() },
 ) {
     private val diagnostics = app.resound.diagnostics.LlmDiagnostics(context)
     private val responseTraces = mutableMapOf<String, app.resound.diagnostics.LlmResponseTrace>()
@@ -116,6 +118,7 @@ class DigestRunner(
             val (held, retries, recent) = journal.holds(consent, release = official(preset))
             val undigested = dao.undigestedLines()
             val activeIds = undigested.mapTo(hashSetOf()) { it.id }
+            val skipped = parked(undigested, official(preset))
             val staleSplits = prefs.all.filter { (key, first) -> key.startsWith("split-batch-v2:") && (first as? Long)?.let { kotlin.math.abs(it) } !in activeIds }
             if (staleSplits.isNotEmpty()) prefs.edit().also { editor -> staleSplits.keys.forEach(editor::remove) }.apply()
             val origins = dao.originsOf(undigested)
@@ -125,7 +128,7 @@ class DigestRunner(
                 return origin to (origin != null && line.eventId != null)
             }
             val chunks = verifiedPendingChunks(preset, activeIds)
-            val available = undigested.filter { it.segmentId in origins && it.id !in held && it.id !in restoring }
+            val available = undigested.filter { it.segmentId in origins && it.id !in held && it.id !in restoring && it.id !in skipped }
             val remaining = available.associateBy { it.id }.toMutableMap()
             chunks.flatten().forEach { remaining.remove(it.id) }
             // 发出过的批次先按原样续做，句子和任务编号都不变。

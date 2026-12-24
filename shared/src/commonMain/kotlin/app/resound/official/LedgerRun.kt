@@ -19,6 +19,7 @@ class LedgerRun(
     private val stage: String? = null, private val part: Int? = null, private val total: Int? = null,
 ) : AbstractCoroutineContextElement(Key) {
     /** 长录音的第 [part] 段（从 1 开始），按录音时间编号，与并发完成的先后无关。 */
+    val auto: Boolean get() = action == RunAction.Auto
     fun part(part: Int, total: Int) = LedgerRun(id, name, action, localName, "part", part, total)
     /** 同一次使用里换一个功能名，编号和触发方式不变（如重新整理一份导入的文件）。 */
     fun named(name: String?) = LedgerRun(id, name, action, localName)

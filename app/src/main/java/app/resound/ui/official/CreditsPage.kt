@@ -42,7 +42,10 @@ import app.resound.official.Processors
 import app.resound.official.Product
 import app.resound.official.RecoveryCodeFile
 import app.resound.official.RecoveryCodeFormat
+import app.resound.official.TrialReport
 import app.resound.official.UsageEstimate
+import app.resound.official.suitablePlan
+import app.resound.official.worthShowing
 import app.resound.official.Wallet
 import app.resound.official.StorePurchase
 import app.resound.official.Storefront
@@ -124,6 +127,10 @@ fun CreditsPage(
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     // 钱包信息带 miniProgramStore 时才显示涛声工具箱（小程序）入口
     val toolbox = wallet?.miniProgramStore == true
+    // 点数用完时：报告和套餐放最前面，标出适合的一档，并给出“用自己的模型”
+    val alerts = app.resound.AppGraph.creditAlerts
+    val gate = alerts?.gate?.state?.collectAsStateWithLifecycle()?.value
+    val report = alerts?.report?.collectAsStateWithLifecycle()?.value
     val removed by service.removed.collectAsStateWithLifecycle()
     val binding by rememberToolboxBinding(service, if (toolbox) wallet?.supportId to (sheet is Sheet.Toolbox) else null)
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
@@ -173,6 +180,8 @@ fun CreditsPage(
         }
     }
 
+    // 从问问的“已有兑换码”进来：直接打开兑换面板
+    val wantsRedeem by CreditsNav.redeem.collectAsStateWithLifecycle()
     // 处理方名单变了（或从没同意过）：先征求同意，再允许充值和使用
     val needsConsent = fresh?.processorsRevision?.let { it != consented } ?: (consented == null)
     fun requireConsent(then: Sheet) {
@@ -181,6 +190,8 @@ fun CreditsPage(
             runCatching { service.processors() }.onSuccess { processors = it; sheet = Sheet.Consent(then) }.onFailure { error = describe(it) }
         }
     }
+
+    LaunchedEffect(wantsRedeem) { if (wantsRedeem) { CreditsNav.redeem.value = false; if (PaymentKind.Redeem in channelPayments) requireConsent(Sheet.Redeem) } }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottom + 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -193,7 +204,11 @@ fun CreditsPage(
         if (removed) RemovedCard(onRebind = { sheet = Sheet.Toolbox(buy = false) }, onStartNew = { sheet = Sheet.StartNew })
         if (issue == null && checked && !available) Banner("官方服务暂时不可用。转写会用本机完成，整理稍后自动补做，录音不受影响。")
         val unbound = binding?.takeIf { toolbox && !removed && issue == null && it.maskedOpenid == null }
-        BalanceHero(wallet, catalog, estimate, trialOffer, claiming,
+        val usedUp = gate?.digestStop != null && issue == null && !removed && trialOffer == null
+        val trialReport = report?.takeIf { usedUp && alerts?.trialOnly(wallet) == true }
+        trialReport?.takeIf { it.worthShowing() }?.let { TrialReportCard(it) }
+        // 用完时余额写在套餐那张卡里；还要绑定工具箱的，绑定入口仍在余额卡里
+        if (!usedUp || unbound != null) BalanceHero(wallet, catalog, estimate, trialOffer, claiming,
             bindRow = unbound?.let { { BindRow(it.giftCredits?.takeIf { n -> n > 0 }) { requireConsent(Sheet.Toolbox(buy = false)) } } }) {
             claiming = true
             scope.launch {
@@ -217,6 +232,7 @@ fun CreditsPage(
             onBuy = { product, kind -> requireConsent(Sheet.Pay(product, kind)) },
             onRedeem = if (PaymentKind.Redeem in payments) ({ requireConsent(Sheet.Redeem) }) else null,
             onToolbox = if (toolbox && (catalog?.storefront?.purchase ?: StorePurchase.MiniProgram) == StorePurchase.MiniProgram) ({ requireConsent(Sheet.Toolbox(buy = true)) }) else null,
+            usedUp = if (usedUp) UsedUpStore(wallet?.totalMillicredits, trialReport, gate?.digestStop?.let { alerts?.expiredUnused(wallet, it) } == true) { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Model) } else null,
             transcribeHint = { TranscribeHint(settings.cloudAsrEnabled.collectAsStateWithLifecycle().value, onOpenTranscript) })
 
         if (usage.any { d -> d.byFeature.values.any { it > 0 } }) UsageCard(usage) { sheet = Sheet.Ledger }
@@ -346,10 +362,14 @@ private fun day(at: Long): String = java.time.Instant.ofEpochMilli(at).atZone(ja
 
 // ---------- 充值 ----------
 
+/** 点数用完时套餐卡要多说的：余额、按用量推荐、用自己的模型 */
+internal class UsedUpStore(val left: Long?, val report: TrialReport?, val expired: Boolean, val onOwnModel: () -> Unit)
+
 @Composable
 internal fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<PaymentKind>, membership: Membership?,
                       service: OfficialService, member: Boolean,
                       onBuy: (Product, PaymentKind) -> Unit, onRedeem: (() -> Unit)?, onToolbox: (() -> Unit)? = null,
+                      usedUp: UsedUpStore? = null,
                       transcribeHint: (@Composable () -> Unit)? = null) {
     val c = Rs.colors
     val store = cat?.storefront
@@ -378,18 +398,34 @@ internal fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Payme
         // 默认选中后台标的主推档（主推的可能是季卡，不分期数时落到同档那张）
         ?: shownPlans.firstOrNull { p -> plans.any { it.featured && it.tier == p.tier } } ?: shownPlans.firstOrNull()
         ?: packs.firstOrNull { it.featured } ?: packs.firstOrNull()
+    val showPacks = packs.isNotEmpty() && (payable.isNotEmpty() || plans.isNotEmpty())
+    // 点数用完时先看会员和购买，加量包收成下面单独一行，点开再看；能在这里直接选着买时不收，免得选不到
+    val foldPacks = usedUp != null && plans.isNotEmpty() && !selectable
+    val packList: @Composable () -> Unit = {
+        store?.packNote?.takeIf { it.isNotBlank() }?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp)) }
+        // 加量包与会员同一种行样式
+        if (cat != null) StoreGroup(Modifier.padding(top = 10.dp), packs) { p ->
+            ProductTile(p, cat, selectable && p == choice, selectable, display, onClick = if (selectable) ({ picked = p }) else null)
+        }
+    }
+    val advice = usedUp?.report?.monthly?.let { suitablePlan(it, shownPlans) }
     RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
         if (cat != null && plans.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(store?.planTitle.orEmpty(), style = RsType.headline, color = c.text, modifier = Modifier.weight(1f))
+                usedUp?.left?.let { Text(if (usedUp.expired) "体验点已到期" else "余额 ${points(it)} 点", style = RsType.caption, color = c.textTertiary) }
                 if (display.showPeriods && periodOptions.size > 1) app.resound.ui.skills.Segments(
                     periodOptions.map { n -> store?.periodLabels?.get(n) ?: plans.first { it.periods == n }.periodLabel ?: "$n" },
                     periodOptions.indexOf(period).coerceAtLeast(0)) { period = periodOptions[it] }
             }
+            advice?.let { (plan, days) ->
+                Text("按你${usedUp?.report?.span}的用法，30 天大约用 %,d 点，".format(usedUp?.report?.monthly) + (plan.tierName ?: plan.name) +
+                    if (days == null) " 够用。" else " 大约够用 $days 天。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp))
+            }
             store?.planNote?.takeIf { it.isNotBlank() }?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp)) }
             // 分组列表：一档一行，细线分隔（成熟订阅页的做法），点数是主角、分钟数是辅助
             StoreGroup(Modifier.padding(top = 10.dp), shownPlans.sortedBy { it.tierRank }) { p ->
-                PlanTile(p, cat, selectable && p == choice, selectable, current = membership?.tier == p.tier,
+                PlanTile(p, cat, if (selectable) p == choice else p.tier != null && p.tier == advice?.first?.tier, selectable, suits = p.tier != null && p.tier == advice?.first?.tier, current = membership?.tier == p.tier,
                     featured = plans.any { it.featured && it.tier == p.tier }, display,
                     onClick = if (selectable) ({ picked = p }) else null)
             }
@@ -397,15 +433,11 @@ internal fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Payme
                 store?.upgradeNote?.takeIf { it.isNotBlank() }?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 8.dp)) }
             Spacer(Modifier.height(16.dp))
         }
-        if (cat != null && packs.isNotEmpty() && (payable.isNotEmpty() || plans.isNotEmpty())) {
+        if (cat != null && showPacks && !foldPacks) {
             Text(store?.packTitle.orEmpty(), style = RsType.headline, color = c.text)
-            store?.packNote?.takeIf { it.isNotBlank() }?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 4.dp)) }
-            // 加量包与会员同一种行样式
-            StoreGroup(Modifier.padding(top = 10.dp), packs) { p ->
-                ProductTile(p, cat, selectable && p == choice, selectable, display, onClick = if (selectable) ({ picked = p }) else null)
-            }
+            packList()
         }
-        if (plans.isNotEmpty()) transcribeHint?.invoke()
+        if (plans.isNotEmpty() && usedUp == null) transcribeHint?.invoke()
         store?.usageNote?.let { Text(it, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 10.dp)) }
         if (payable.isNotEmpty()) {
             if (payable.size > 1) Row(Modifier.padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -440,9 +472,24 @@ internal fun TopUpCard(cat: Catalog?, online: Set<PaymentKind>, wired: Set<Payme
             } else Text("使用兑换码", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.accent,
                 modifier = Modifier.padding(top = 12.dp).align(Alignment.CenterHorizontally).springClick(it).padding(6.dp))
         }
+        usedUp?.let { OwnModelRow(it.onOwnModel) }
         store?.refundNote?.takeIf { it.isNotBlank() && display.showPurchase }?.let {
             Text(it, style = RsType.caption, color = c.textTertiary, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 6.dp))
         }
+    }
+    if (showPacks && foldPacks) FoldedPacks(store?.packTitle?.ifBlank { null } ?: "加量包", packList)
+}
+
+@Composable
+private fun FoldedPacks(title: String, list: @Composable () -> Unit) {
+    val c = Rs.colors
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
+        Row(Modifier.fillMaxWidth().springClick { open = !open }, verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = RsType.body, color = c.text, modifier = Modifier.weight(1f))
+            Text(if (open) "收起" else "长期有效，不含智能体连接 ›", style = RsType.caption, color = c.textTertiary)
+        }
+        if (open) list()
     }
 }
 
@@ -464,8 +511,8 @@ internal fun TranscribeHint(cloud: Boolean, onSwitch: () -> Unit) {
 private fun StoreButtons(onRedeem: (() -> Unit)?, onBuy: () -> Unit, note: String?) {
     Spacer(Modifier.height(14.dp))
     Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        onRedeem?.let { StoreButton("使用兑换码", app.resound.R.drawable.ic_redeem, Modifier.weight(1f), it) }
-        StoreButton("购买", app.resound.R.drawable.ic_buy, Modifier.weight(1f), onBuy)
+        StoreButton("购买", app.resound.R.drawable.ic_buy, Modifier.weight(1f), primary = true, onBuy)
+        onRedeem?.let { StoreButton("使用兑换码", app.resound.R.drawable.ic_redeem, Modifier.weight(1f), primary = false, it) }
     }
     if (note != null) Text(note, style = RsType.caption, color = Rs.colors.textTertiary, textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
@@ -473,14 +520,14 @@ private fun StoreButtons(onRedeem: (() -> Unit)?, onBuy: () -> Unit, note: Strin
 
 /** 两个按钮同样式、等宽等高 */
 @Composable
-private fun StoreButton(text: String, icon: Int, modifier: Modifier, onClick: () -> Unit) {
+private fun StoreButton(text: String, icon: Int, modifier: Modifier, primary: Boolean, onClick: () -> Unit) {
     val c = Rs.colors
-    Row(modifier.fillMaxHeight().springClick(onClick).clip(RoundedCornerShape(16.dp)).background(c.accentSoft).padding(horizontal = 8.dp, vertical = 14.dp),
+    Row(modifier.fillMaxHeight().springClick(onClick).clip(RoundedCornerShape(16.dp)).background(if (primary) c.accent else c.accentSoft).padding(horizontal = 8.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
         androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(icon), null, Modifier.size(20.dp),
-            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(c.accent))
+            colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(if (primary) c.onAccent else c.accent))
         Spacer(Modifier.width(7.dp))
-        Text(text, style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.accent)
+        Text(text, style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = if (primary) c.onAccent else c.accent, maxLines = 1)
     }
 }
 
@@ -565,14 +612,14 @@ private fun minutesLine(local: String?, cloud: String?) = local?.let { listOfNot
 internal fun rowParts(row: String?) = row?.split("·")?.map { it.trim() }?.filter { it.isNotEmpty() }?.takeIf { it.isNotEmpty() }
 
 @Composable
-private fun PlanTile(p: Product, cat: Catalog, selected: Boolean, selectable: Boolean, current: Boolean, featured: Boolean,
+private fun PlanTile(p: Product, cat: Catalog, selected: Boolean, selectable: Boolean, suits: Boolean, current: Boolean, featured: Boolean,
                      display: app.resound.official.StoreDisplay, onClick: (() -> Unit)?) {
     val digest = cat.minutesPerCredit[OfficialFeature.Digest]
     val asr = cat.minutesPerCredit[OfficialFeature.Asr]
     val per = perPeriod(p.periodDays)
     val m = usageMinutes(p.usageLine)
         ?: digest?.let { minutesText(p.creditsPerPeriod * it.toDouble()).removeSuffix(" 分钟") to asr?.let { a -> minutesText(p.creditsPerPeriod * a.toDouble()).removeSuffix(" 分钟") } }
-    val tag = if (current) "当前" else p.badge?.takeIf { display.showBadges } ?: if (featured && display.showBadges) "推荐" else null
+    val tag = if (current) "当前" else if (suits) "适合你" else p.badge?.takeIf { display.showBadges } ?: if (featured && display.showBadges) "推荐" else null
     val sub = if (display.showPrices) yuan(p.priceFen) + (if (p.periods > 1 && cat.storefront?.monthlyEquivalent == true) " · 折合${per} ${yuan(p.priceFen / p.periods)}" else " / ${per.removePrefix("每").trim()}")
         else per
     StoreRow(p.tierName ?: p.name, tag, rowParts(p.usageRow) ?: minutesLine(m?.first, m?.second), "%,d 点".format(p.creditsPerPeriod), sub, selected, selectable, onClick)

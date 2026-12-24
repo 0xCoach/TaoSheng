@@ -118,7 +118,8 @@ fun AskScreen(repo: AskRepository, bottomPadding: Dp) {
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     items(messages, key = { it.id }) { m ->
-                        if (m.role == AskRole.User) UserBubble(m.text) else AnswerCard(m, onConfirm = { repo.confirmAction(m.id) }, onCancel = { repo.cancelAction(m.id) })
+                        if (m.role == AskRole.User) UserBubble(m.text) else AnswerCard(m, onConfirm = { repo.confirmAction(m.id) }, onCancel = { repo.cancelAction(m.id) },
+                            onRetry = if (m.id == messages.last().id && !m.streaming) ({ repo.retry(m.id) }) else null)
                     }
                     item { Spacer(Modifier.height(1.dp)) }
                 }
@@ -155,13 +156,15 @@ internal fun UserBubble(text: String) {
 }
 
 @Composable
-internal fun AnswerCard(m: AskMessage, onConfirm: () -> Unit, onCancel: () -> Unit) {
+internal fun AnswerCard(m: AskMessage, onConfirm: () -> Unit, onCancel: () -> Unit, onRetry: (() -> Unit)? = null) {
     val c = Rs.colors
     var openSource by remember(m.id) { mutableStateOf<Int?>(null) }
     RsCard(Modifier.animateContentSize(), padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
         val error = m.error
         val progress = m.progress
         when {
+            app.resound.ui.official.outOfCredits(error) -> app.resound.ui.official.NoCreditsAnswer(app.resound.ui.official.canAskAgain(), onRetry,
+                app.resound.ui.official.CreditsNav::open, app.resound.ui.official.CreditsNav::openRedeem)
             error != null -> Text(error, style = RsType.body, color = c.critical)
             m.text.isEmpty() && progress != null -> Progress(progress)
             else -> {

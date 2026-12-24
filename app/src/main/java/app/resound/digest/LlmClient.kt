@@ -49,10 +49,13 @@ class LlmException(val type: LlmError, val status: Int = 0, val detail: String =
     }
 }
 
+/** 界面靠它认出“点数用完”，换成带入口的说明；存在旧问答里的也认得 */
+internal const val OUT_OF_CREDITS = "官方整理服务点数不足"
+
 internal fun OfficialError.toLlmException(): LlmException {
     val type = if (needsUser || !retryable) LlmError.OfficialNeedsUser else LlmError.OfficialTemporary
     val detail = when (this) {
-        OfficialError.InsufficientCredits -> "官方整理服务点数不足"
+        OfficialError.InsufficientCredits -> OUT_OF_CREDITS
         OfficialError.DailyLimit -> "已达到官方整理服务每日用量上限"
         OfficialError.IdentityLost -> "找不到本机的官方服务密钥，请用恢复码找回或重新开通"
         OfficialError.IdentityUnavailable -> "暂时无法读取或保存本机官方服务身份，请稍后再试"

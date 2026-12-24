@@ -58,6 +58,8 @@ class OfficialLlm(
     /** 服务端开了体验通道时，体验点走单独的服务商：按处理方名单判断，用体验点的请求带上 experienceConsent */
     private val experienceChannel: Boolean = false,
     private val socketTimedOut: (IOException) -> Boolean = { false },
+    /** 点数用完后自动任务先停、到账自动恢复；null 时不拦 */
+    val credits: CreditGate? = null,
     private val newRequestId: () -> String,
 ) {
     val featureBlockers = client.featureBlockers
@@ -145,6 +147,7 @@ class OfficialLlm(
         tools: JsonArray? = null,
         read: suspend (String?, ByteReadChannel, (String) -> JsonObject) -> T,
     ): T = withContext(dispatcher) {
+        credits?.admit(feature.wire, auto = coroutineContext[LedgerRun]?.auto == true)
         val config = client.resolveConfig()
         client.featureBlocker(config, feature)?.let { throw OfficialException(it) }
         val policy = if (experienceChannel) currentPolicy() else null
@@ -224,8 +227,9 @@ class OfficialLlm(
                         frame
                     }
                 }
-            }
+            }.also { credits?.passed(feature.wire) }
         } catch (e: OfficialException) {
+            if (e.error == OfficialError.InsufficientCredits) credits?.refused(feature.wire)
             if (e.error == OfficialError.ProcessorsChanged) {
                 if (submittedRevision != null) policyCache = null
                 (submittedRevision ?: initialRevision?.takeIf { policy != null && policy.revision != it })?.let { revision ->

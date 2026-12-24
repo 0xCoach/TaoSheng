@@ -93,6 +93,12 @@ abstract class MemoryDao {
     @Query("SELECT * FROM memory_events WHERE startAt >= :start AND startAt < :end AND deleted = 0")
     abstract suspend fun dayEvents(start: Long, end: Long): List<MemoryEventEntity>
 
+    @Query("SELECT COUNT(*) FROM memory_events WHERE startAt >= :start AND startAt < :end AND deleted = 0")
+    abstract suspend fun eventCount(start: Long, end: Long): Int
+
+    @Query("SELECT COUNT(*) FROM memory_items WHERE category = '待办' AND createdAt >= :start AND createdAt < :end AND deleted = 0 AND mergedInto IS NULL")
+    abstract suspend fun todoCount(start: Long, end: Long): Int
+
     @Query("UPDATE memory_events SET peopleJson = :people, peopleEditsJson = :edits WHERE id = :id")
     abstract suspend fun updatePeople(id: Long, people: String, edits: String)
 

@@ -88,6 +88,7 @@ fun AsrChoice(chooser: AsrChooser, durationMs: Long, selected: TranscribeSource,
                 }
             }
         }
+        if (selected == TranscribeSource.OfficialCloud) app.resound.ui.official.TrialAsrChoiceNote()
     }
 }
 

@@ -173,10 +173,34 @@ class OfficialCloudAsrTest {
             server.trialPurposes = listOf("digest", "ask")
             server.deviceWallet = """{"trialMillicredits":1000,"paidMillicredits":1,"revision":1,"trialClaimed":true}"""
             assertEquals(server.local, server.recognize())
-            server.assertFallback(OfficialAsrFallbackReason.InsufficientCredits)
+            server.assertFallback(OfficialAsrFallbackReason.TrialNotAccepted)
             assertEquals(0, server.reads)
             assertEquals(0, server.sends)
             assertTrue(server.uploads.isEmpty())
+        }
+    }
+
+    @Test fun trialOnlyIsReportedUntilPaidCreditsArrive() = runTest {
+        FakeServer().use { server ->
+            server.trialPurposes = listOf("digest", "ask")
+            assertFalse("还没用过官方服务，不发请求", server.client.trialCannotTranscribe())
+            assertTrue(server.paths.isEmpty())
+            server.deviceWallet = """{"trialMillicredits":1000,"paidMillicredits":0,"revision":1,"trialClaimed":true}"""
+            server.client.claimTrialIfEligible()
+            assertTrue(server.client.trialCannotTranscribe())
+            server.trialPurposes = listOf("digest", "ask", "asr")
+            assertFalse("服务端放开后不再提醒", server.client.trialCannotTranscribe())
+            server.trialPurposes = listOf("digest", "ask")
+            server.deviceWallet = """{"trialMillicredits":1000,"paidMillicredits":1000,"revision":2,"trialClaimed":true}"""
+            assertFalse("刚充值，按最新余额", server.client.trialCannotTranscribe())
+        }
+        FakeServer().use { server ->
+            server.trialPurposes = listOf("digest", "ask")
+            server.deviceWallet = """{"trialMillicredits":0,"paidMillicredits":0,"revision":1,"trialClaimed":true}"""
+            server.client.claimTrialIfEligible()
+            assertFalse("体验点用完是另一回事", server.client.trialCannotTranscribe())
+            server.recognize()
+            server.assertFallback(OfficialAsrFallbackReason.InsufficientCredits)
         }
     }
 

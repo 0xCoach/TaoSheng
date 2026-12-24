@@ -54,6 +54,8 @@ data class Wallet(
     val trialExpiresAt: Long = 0,
 ) {
     val totalMillicredits: Long get() = trialMillicredits + paidMillicredits + (subscriptionMillicredits ?: 0)
+    /** 除体验点以外的：会员和加量包 */
+    val paidTotalMillicredits: Long get() = paidMillicredits + (subscriptionMillicredits ?: 0)
     val miniProgramStore: Boolean get() = "miniProgramStore" in features
 }
 
@@ -436,6 +438,9 @@ interface OfficialService {
     suspend fun createRecoveryCode(): String
     /** 用恢复码把钱包迁到本机；成功后返回新的恢复码（旧码作废），界面要求用户重新保存 */
     suspend fun restore(code: String): Pair<Wallet, String>
+
+    /** 手里只有体验点，而体验点不能用于官方转写（由服务端决定）。还没用过官方服务时为 false；查不到时抛 [OfficialException] */
+    suspend fun trialCannotTranscribe(): Boolean = false
 
     /** 云端转写预计每天扣多少点（按最近 7 天本机录音估算） */
     suspend fun estimateDailyAsrCredits(): Int

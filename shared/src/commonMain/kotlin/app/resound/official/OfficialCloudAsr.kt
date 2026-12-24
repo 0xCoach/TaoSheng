@@ -20,7 +20,7 @@ import kotlinx.serialization.json.long
 import kotlin.math.ceil
 
 enum class OfficialAsrFallbackReason {
-    Disabled, InsufficientCredits, DailyLimit, ServiceDisabled, Paused, Network,
+    Disabled, InsufficientCredits, TrialNotAccepted, DailyLimit, ServiceDisabled, Paused, Network,
     ConsentRequired, WalletMoved, UpdateRequired, AudioUnavailable, ServiceUnavailable
 }
 
@@ -101,7 +101,10 @@ class OfficialCloudAsr(
                     val estimate = ceil(durationMillis / (60.0 * minutes)).toLong()
                     val wallet = if (client.wallet.value == null) client.claimTrialIfEligible() else client.refreshWallet()
                     val available = if (policy.acceptsTrialCredits) wallet.totalMillicredits
-                        else wallet.paidMillicredits + (wallet.subscriptionMillicredits ?: 0L)
+                        else wallet.paidTotalMillicredits
+                    // 还有体验点却用不上：和“点数不够”分开说，免得用户看着有余额却不明白
+                    if (available < estimate && !policy.acceptsTrialCredits && wallet.trialMillicredits > 0)
+                        throw OfficialAsrDeclined(OfficialAsrFallbackReason.TrialNotAccepted)
                     if (available < estimate) throw OfficialException(OfficialError.InsufficientCredits)
                     val cap = settings.cloudAsrDailyCap.value
                     val remaining = cap?.toLong()?.times(1000)?.minus(estimate)

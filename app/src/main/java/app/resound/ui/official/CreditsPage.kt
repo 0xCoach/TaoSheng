@@ -233,7 +233,7 @@ fun CreditsPage(
             onRedeem = if (PaymentKind.Redeem in payments) ({ requireConsent(Sheet.Redeem) }) else null,
             onToolbox = if (toolbox && (catalog?.storefront?.purchase ?: StorePurchase.MiniProgram) == StorePurchase.MiniProgram) ({ requireConsent(Sheet.Toolbox(buy = true)) }) else null,
             usedUp = if (usedUp) UsedUpStore(wallet?.totalMillicredits, trialReport, gate?.digestStop?.let { alerts?.expiredUnused(wallet, it) } == true) { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Model) } else null,
-            transcribeHint = { TranscribeHint(settings.cloudAsrEnabled.collectAsStateWithLifecycle().value, onOpenTranscript) })
+            transcribeHint = { TranscribeHint(settings.cloudAsrEnabled.collectAsStateWithLifecycle().value, rememberTrialBlocked(service), onOpenTranscript) })
 
         if (usage.any { d -> d.byFeature.values.any { it > 0 } }) UsageCard(usage) { sheet = Sheet.Ledger }
         else if (wallet != null) Link("额度明细") { sheet = Sheet.Ledger }
@@ -495,12 +495,16 @@ private fun FoldedPacks(title: String, list: @Composable () -> Unit) {
 
 /** 两种转写方式的差别，紧跟在分钟数后面；点了去转写设置 */
 @Composable
-internal fun TranscribeHint(cloud: Boolean, onSwitch: () -> Unit) {
+internal fun TranscribeHint(cloud: Boolean, trialBlocked: Boolean, onSwitch: () -> Unit) {
     val c = Rs.colors
     Row(Modifier.fillMaxWidth().springClick(onSwitch).padding(top = 14.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("本机转写免费，云端转写更准确但会扣点", style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.text)
-            Text(if (cloud) "现在用的是云端转写" else "默认用本机转写", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 2.dp))
+            Text(when {
+                trialBlocked -> "体验点暂不支持云端转写" + if (cloud) "，现在实际用的是本机转写" else ""
+                cloud -> "现在用的是云端转写"
+                else -> "默认用本机转写"
+            }, style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 2.dp))
         }
         Text("切换 ›", style = RsType.subhead, color = c.accent, modifier = Modifier.padding(start = 10.dp))
     }

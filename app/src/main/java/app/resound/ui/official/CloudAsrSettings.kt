@@ -14,14 +14,19 @@ import app.resound.AppGraph
 import app.resound.official.OfficialAsrFallbackReason
 import app.resound.official.OfficialError
 import app.resound.official.OfficialException
+import app.resound.official.OfficialService
 import app.resound.official.Processors
+import app.resound.ui.ShellNav
+import app.resound.ui.settings.SettingsPage
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
 import app.resound.ui.verify.ActionButton
 import app.resound.ui.verify.ActionKind
 import app.resound.ui.verify.RsSheet
 import app.resound.ui.verify.springClick
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /*
  * 卡 U5、U6：转写设置里的“官方转写服务”。
@@ -44,23 +49,40 @@ internal fun CloudAsrEnableSheet(onEnabled: () -> Unit, onDismiss: () -> Unit) {
     var processors by remember { mutableStateOf<Processors?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var trialBlocked by remember { mutableStateOf(false) }
+    // 说明只在第一次开启时看；之后再切回官方直接打开。处理方名单若有更新，由转写服务卡里的“查看并确认”接手。
+    val introSeen = remember { settings.cloudAsrIntroSeen }
+    var slow by remember { mutableStateOf(false) }
+    fun enable() { settings.markCloudAsrIntroSeen(); settings.setCloudAsrEnabled(true); onEnabled() }
     LaunchedEffect(Unit) {
+        // 只有体验点时不打开，先说清楚；没网或查得太久就照常打开，由转写时再判断
+        trialBlocked = withTimeoutOrNull(5_000) { trialBlocked(service) } == true
+        if (introSeen && !trialBlocked) enable()
+    }
+    LaunchedEffect(Unit) {
+        if (introSeen) { delay(300); slow = true; return@LaunchedEffect }
         runCatching { if (catalog == null) service.refreshCatalog() }
         estimate = runCatching { service.estimateDailyAsrCredits() }.getOrNull()
     }
-    // 说明只在第一次开启时看；之后再切回官方直接打开。处理方名单若有更新，由转写服务卡里的“查看并确认”接手。
-    if (settings.cloudAsrIntroSeen) {
-        LaunchedEffect(Unit) { settings.setCloudAsrEnabled(true); onEnabled() }
-        return
-    }
-    fun enable() { settings.markCloudAsrIntroSeen(); settings.setCloudAsrEnabled(true); onEnabled() }
+    // 充过值的马上就能打开，不闪面板
+    if (introSeen && !trialBlocked && !slow) return
     val p = processors
     if (p != null) {
         ConsentSheet(p, cloudAsr = true, onAgree = { settings.consentProcessors(p.revision); enable() }, onDismiss = onDismiss)
         return
     }
-    RsSheet("用官方转写服务转写", "录音会上传到官方服务器，由云端模型识别，只用来完成这次转写：官方服务器不保存，也不会被用来训练模型。" +
-        "比本机识别更准，但每段都要扣点，比整理扣得多。", onDismiss = onDismiss) {
+    RsSheet(if (trialBlocked) "体验点暂不支持官方在线转写" else "用官方转写服务转写", when {
+        trialBlocked -> "请先充值正式点（会员或加量包），再打开官方转写。现在没有打开，录音仍按原来的方式转写。"
+        introSeen -> "正在查询点数…"
+        else -> "录音会上传到官方服务器，由云端模型识别，只用来完成这次转写：官方服务器不保存，也不会被用来训练模型。" +
+            "比本机识别更准，但每段都要扣点，比整理扣得多。"
+    }, onDismiss = onDismiss) {
+        if (trialBlocked) {
+            ActionButton("去充值", ActionKind.Primary) { onDismiss(); ShellNav.openSettings(SettingsPage.Credits) }
+            ActionButton("先不用", ActionKind.Secondary, onClick = onDismiss)
+            return@RsSheet
+        }
+        if (introSeen) return@RsSheet
         Text(buildString {
             estimate?.let { append(if (it > 0) "按你最近 7 天的录音，预计每天约扣 $it 点。" else "最近 7 天录音很少，预计每天扣点不多。") }
             append("点数用完、到了你设的每日上限或网络不通时，会自动改回本机转写，录音不会丢。")
@@ -72,6 +94,8 @@ internal fun CloudAsrEnableSheet(onEnabled: () -> Unit, onDismiss: () -> Unit) {
             scope.launch {
                 try {
                     service.claimTrialIfEligible()
+                    // 第一次用官方服务的人，到这里才领到体验点，再判断一次
+                    if (service.trialCannotTranscribe()) { trialBlocked = true; return@launch }
                     val list = service.processors()
                     if (settings.consentedProcessorsRevision.value == list.revision) {
                         enable()
@@ -82,6 +106,25 @@ internal fun CloudAsrEnableSheet(onEnabled: () -> Unit, onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+private suspend fun trialBlocked(service: OfficialService): Boolean =
+    try { service.trialCannotTranscribe() } catch (_: OfficialException) { false }
+
+/** 只有体验点、用不了官方转写。查到之前和查不到时为 false；充值到账后自动变回来 */
+@Composable
+internal fun rememberTrialBlocked(service: OfficialService): Boolean {
+    val wallet by service.wallet.collectAsStateWithLifecycle()
+    val paid = (wallet?.paidTotalMillicredits ?: 0) > 0
+    val trial = (wallet?.trialMillicredits ?: 0) > 0
+    return produceState(false, service, paid, trial) { value = trialBlocked(service) }.value
+}
+
+/** 导入、重做时选了“官方转写服务”，但手里只有体验点：选的时候就说明实际会用本机转写 */
+@Composable
+internal fun TrialAsrChoiceNote() {
+    val service = AppGraph.official ?: return
+    if (rememberTrialBlocked(service)) Notice("体验点暂不支持官方在线转写，选它实际会用本机转写。充值正式点后可用。", null) {}
 }
 
 /** 选中“官方转写服务”后的说明卡内容（放在“转写服务”卡里）。 */
@@ -97,6 +140,7 @@ internal fun CloudAsrDetails(onOpenCredits: () -> Unit) {
     var estimate by remember { mutableStateOf<Int?>(null) }
     var consent by remember { mutableStateOf<Processors?>(null) }
     val scope = rememberCoroutineScope()
+    val trialBlocked = rememberTrialBlocked(service)
     LaunchedEffect(Unit) {
         runCatching { service.refreshWallet() }
         estimate = runCatching { service.estimateDailyAsrCredits() }.getOrNull()
@@ -110,6 +154,11 @@ internal fun CloudAsrDetails(onOpenCredits: () -> Unit) {
                     style = RsType.caption, color = c.textTertiary)
             }
             Text("›", style = RsType.headline, color = c.textTertiary)
+        }
+        // 用不了时只说这件事，不再给预计扣点和每日上限
+        if (trialBlocked) {
+            Notice(TRIAL_NOT_ACCEPTED, "去充值", onOpenCredits)
+            return@Column
         }
         estimate?.let {
             Text(if (it > 0) "按最近 7 天的录音，预计每天约扣 $it 点" else "最近 7 天录音很少，预计每天扣点不多",
@@ -125,7 +174,7 @@ internal fun CloudAsrDetails(onOpenCredits: () -> Unit) {
         } else fallback?.let { f ->
             if (f.identityError == OfficialError.IdentityLost)
                 Notice("这台手机的额度凭证失效了，最近的录音改用本机转写。找回后自动恢复官方转写。", "去找回", onOpenCredits)
-            else fallbackText(f.reason)?.let { text -> Notice(text, if (f.reason == OfficialAsrFallbackReason.InsufficientCredits) "去充值" else null, onOpenCredits) }
+            else fallbackText(f.reason)?.let { text -> Notice(text, if (f.reason == OfficialAsrFallbackReason.InsufficientCredits || f.reason == OfficialAsrFallbackReason.TrialNotAccepted) "去充值" else null, onOpenCredits) }
         }
     }
     consent?.let { p ->
@@ -167,10 +216,13 @@ private fun DailyCapPicker(cap: Int?, onChange: (Int?) -> Unit) {
     if (input.isNotEmpty() && !valid) Text("请填 1～9999 之间的数", style = RsType.caption, color = c.warning)
 }
 
+private const val TRIAL_NOT_ACCEPTED = "体验点暂不支持官方在线转写，现在实际用的是本机转写。充值正式点（会员或加量包）后自动改用官方转写。"
+
 /** 退回本地的原因 → 一句人话。用户主动关闭不提示。 */
 private fun fallbackText(reason: OfficialAsrFallbackReason): String? = when (reason) {
     OfficialAsrFallbackReason.Disabled -> null
     OfficialAsrFallbackReason.InsufficientCredits -> "点数不够了，最近的录音改用本机转写。充值后自动恢复官方转写。"
+    OfficialAsrFallbackReason.TrialNotAccepted -> TRIAL_NOT_ACCEPTED
     OfficialAsrFallbackReason.DailyLimit -> "今天的官方转写已到上限，剩下的录音用本机转写，明天自动恢复。"
     OfficialAsrFallbackReason.ServiceDisabled, OfficialAsrFallbackReason.ServiceUnavailable -> "官方转写暂时不可用，最近的录音改用本机转写。"
     OfficialAsrFallbackReason.Paused -> "官方服务暂时无法处理这台手机的请求，一般会在 24 小时内恢复，期间用本机转写，点数不受影响。"

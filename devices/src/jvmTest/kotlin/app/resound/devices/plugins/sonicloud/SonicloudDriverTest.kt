@@ -158,6 +158,24 @@ class SonicloudDriverTest {
         connection.close()
     }
 
+    @Test fun lostWavDataAndLostLastFrameAreFetchedAgain() = runTest {
+        val card = Card(mutableListOf(item("note20261224-090000", 20))).apply { opus = false }
+        val connection = open(card); val file = connection.files!!.list().single(); val whole = card.wav(card.items.single())
+        for (from in listOf(0L, 9_000L)) {
+            card.requests.clear(); card.loseAt = 30_100
+            assertArrayEquals(whole.copyOfRange(from.toInt(), whole.size), connection.take(file, from))
+            // 现转的 WAV 只能从头要，已经收到的部分跳过
+            assertEquals(listOf(0L, 0L), card.requests.map { it.second })
+        }
+        connection.close()
+        // 丢的正好是最后一帧：结束帧的序号接不上，也要补
+        val raw = Card(mutableListOf(item("note20261224-090000", 20)))
+        val other = open(raw); val compressed = other.files!!.list().single(); raw.requests.clear(); raw.loseAt = 39_900
+        assertArrayEquals(raw.items.single().data, other.take(compressed))
+        assertEquals(listOf(0L, 39_800L), raw.requests.map { it.second })
+        other.close()
+    }
+
     @Test fun fallsBackToWavWhenCompressedIsUnavailable() = runTest {
         val card = Card(mutableListOf(item("note20261224-090000", 20))).apply { opus = false }
         val store = Store(); val connection = open(card, store); val file = connection.files!!.list().single()

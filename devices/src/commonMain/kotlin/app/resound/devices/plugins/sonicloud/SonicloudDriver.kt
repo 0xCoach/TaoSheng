@@ -246,8 +246,6 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
         val entry = listed[file.id] ?: throw DeviceException(ErrorCode.NotFound)
         val raw = file.format == AudioFileFormat.Opus20
         val name = entry.name + if (raw) ".opus" else ".wav"
-        // 现转的 WAV 不能确定续传位置算的是哪边，从头要，跳过已有的
-        var skip = if (raw) 0L else fromOffset
         var at = fromOffset
         var retries = 0
         var buffer = ByteArray(0)
@@ -255,12 +253,21 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
         try {
             while (!finished) {
                 drain()
+                // 现转的 WAV 不能确定续传位置算的是哪边，从头要，跳过已有的
+                var skip = if (raw) 0L else at
                 send(SonicloudProtocol.FILES, 2, SonicloudProtocol.download(name, if (raw) at else 0))
                 var started = false
                 var progressed = false
                 while (true) {
                     val frame = withTimeoutOrNull(12_000) { transfer.receive() } ?: throw DeviceException(ErrorCode.Timeout, "no data")
                     if (frame.command == 3) { started = true; continue }
+                    // 中间丢了数据（丢的是最后一帧时，缺口出现在结束帧上）：停下，从丢的地方接着要
+                    val ended = frame.command == 5 && frame.body.firstOrNull()?.toInt() == 0
+                    if (started && frame.gap && (frame.command == 4 || ended && (!raw || at < entry.size))) {
+                        retries = if (progressed) 1 else retries + 1
+                        if (retries > 5) throw DeviceException(ErrorCode.Timeout, "too many gaps")
+                        stop(); break
+                    }
                     if (frame.command == 5) {
                         when (frame.body.firstOrNull()?.toInt()) {
                             0 -> finished = true
@@ -270,15 +277,9 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
                         break
                     }
                     if (!started) continue // 上一次停下前还在路上的
-                    if (frame.gap && raw) {
-                        // 中间丢了数据：停下，从丢的地方接着要
-                        retries = if (progressed) 1 else retries + 1
-                        if (retries > 5) throw DeviceException(ErrorCode.Timeout, "too many gaps")
-                        stop(); break
-                    }
-                    progressed = true
                     var data = frame.body
                     if (skip > 0) { val drop = minOf(skip, data.size.toLong()).toInt(); skip -= drop; data = data.copyOfRange(drop, data.size) }
+                    if (data.isNotEmpty()) progressed = true
                     if (raw && at + data.size > entry.size) throw DeviceException(ErrorCode.ProtocolError, "past end")
                     buffer += data; at += data.size
                     if (buffer.size >= BLOCK) { val ready = buffer; buffer = ByteArray(0); emit(ready) }

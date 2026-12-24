@@ -124,8 +124,9 @@ fun RedoSheet(eventIds: List<Long> = emptyList(), segmentIds: List<Long> = empty
     val asrOptions by repo.asr.options.collectAsStateWithLifecycle()
     var asr by remember { mutableStateOf(last) }
     val llms by repo.llmOptions.collectAsStateWithLifecycle()
-    var llm by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(llms) { if (llm == null || llms.none { it.presetId == llm && it.ready }) llm = app.resound.redo.defaultLlm(llms) }
+    // 列表打开面板后才刷新：没手动选过就一直跟着最新的默认值
+    var picked by remember { mutableStateOf<String?>(null) }
+    val llm = picked?.takeIf { id -> llms.any { it.presetId == id && it.ready } } ?: app.resound.redo.defaultLlm(llms)
     val needsAsr = scope.transcribes
     fun request() = RedoRequest(eventIds, segmentIds, scope, if (needsAsr) asr else null, if (scope != RedoScope.TranscribeOnly) llm else null)
     val estimate by produceState<RedoEstimate?>(null, scope, asr, llm) { value = runCatching { repo.estimate(request()) }.getOrNull() }
@@ -155,7 +156,7 @@ fun RedoSheet(eventIds: List<Long> = emptyList(), segmentIds: List<Long> = empty
                     val on = o.presetId == llm
                     val bg by animateColorAsState(if (on) c.accentSoft else c.fill, label = "llm")
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(bg)
-                        .then(if (o.ready) Modifier.springClick { llm = o.presetId } else Modifier)
+                        .then(if (o.ready) Modifier.springClick { picked = o.presetId } else Modifier)
                         .padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(18.dp).clip(CircleShape).background(if (on) c.selected else c.separator), contentAlignment = Alignment.Center) {
                             if (on) Box(Modifier.size(7.dp).clip(CircleShape).background(c.onSelected))

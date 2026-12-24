@@ -140,6 +140,7 @@ class ProblemReportsTest {
             assertFalse(text.contains("测试原话不能导出")); assertFalse(text.contains("private-header-value"))
             assertFalse(text.contains("X-Private-Header"))
             assertTrue(text.contains("新手上手（仅本地计数与耗时）"))
+            assertTrue(text.contains("收音情况（最近 48 小时，只有音量数字）"))
             assertTrue(text.contains("wizard_shown count=2"))
             assertTrue(text.contains("first_transcript_after_wizard_ms=1500"))
             reports.dismissCrashNotice()

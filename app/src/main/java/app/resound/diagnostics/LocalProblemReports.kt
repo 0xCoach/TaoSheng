@@ -54,6 +54,8 @@ internal class LocalProblemReports(
                 (context.applicationContext as? app.resound.ResoundApp)?.let { appendLine(it.playbackDiagnostics.dump()) }
                 appendLine("\n自动转写/整理记录（最近7天，最多2000行）")
                 (context.applicationContext as? app.resound.ResoundApp)?.let { appendLine(it.pipelineDiagnostics.dump()) }
+                appendLine("\n收音情况（最近 48 小时，只有音量数字）")
+                appendLine(app.resound.capture.ThreadCpuDiagnostics.dumpSound(context))
                 appendLine("\n各线程 CPU 时间（最近 1008 次；DefaultDispatcher/IO 合并）")
                 appendLine(app.resound.capture.ThreadCpuDiagnostics.dump(context))
                 appendLine("\n数据库查询来源（最近 6 个 10 分钟）")

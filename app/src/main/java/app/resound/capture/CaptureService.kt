@@ -73,6 +73,8 @@ class CaptureService : Service() {
         }
     }
     private val threadCpuDiagnostics = ThreadCpuDiagnostics()
+    /** 卡 371：这 10 分钟收到的声音有多大，只记数字 */
+    private val soundLevel = SoundLevelMeter()
     private suspend fun samplePower() {
         val epoch = chargeEpoch.get()
         val (percent, charging) = store.battery()
@@ -85,7 +87,7 @@ class CaptureService : Service() {
             rxBytes = android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid()),
             micMs = micClock.totalMillis(), charging = charging.takeIf { epoch == chargeEpoch.get() }, chargeEpoch = epoch,
             capacityMah = AppPowerModel.capacityMah(charge, percent)))
-        threadCpuDiagnostics.record(this, charging.takeIf { epoch == chargeEpoch.get() }, state.name)
+        threadCpuDiagnostics.record(this, charging.takeIf { epoch == chargeEpoch.get() }, state.name, soundLevel.take())
     }
     private var nightCapture: app.resound.night.NightCapture? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -419,6 +421,7 @@ class CaptureService : Service() {
                             nightCapture?.accept(pcm, speech, sampleAt)
                             sampleAt += pcm.size * 1000L / AudioSource.SAMPLE_RATE
                         }
+                        soundLevel.accept(route.device.kind.name, pcm.size, level, sensitivity.rmsGate, speech)
                         val cutter = checkNotNull(segmenter)
                         cutter.accept(pcm, speech, speakerSource)
                         val next = if (cutter.active) CaptureState.Recording else CaptureState.Listening

@@ -28,6 +28,9 @@ class SonicloudDriverTest {
         var fixed = true; var endMark = true; var zeroCrc = false; var batteryOnKeys = false; var answersBattery = true; var opus = true
         var state: Int? = 2; var writing = ""
         var loseAt = -1L; var shortOnce = false
+        /** 删除：认哪种写法、回不回结果、会不会误删 */
+        var deleteByName = false; var answersDelete = true; var refuses = false; var wipes = false
+        val deletes = mutableListOf<ByteArray>()
         val requests = mutableListOf<Pair<String, Long>>(); val acks = mutableListOf<Int>(); var clock: List<Int> = emptyList(); val commands = mutableListOf<Pair<Int, Int>>()
         private var seq = 0
         private fun say(type: Int, command: Int, body: ByteArray, lost: Boolean = false, channel: Channel<ByteArray> = main) {
@@ -59,6 +62,13 @@ class SonicloudDriverTest {
                     if (endMark) say(2, 18, byteArrayOf(0))
                 }
                 2 to 2 -> send(body.drop(4).takeWhile { it != 0.toByte() }.toByteArray().decodeToString(), le(body, 0, 4))
+                2 to 8 -> {
+                    deletes += body
+                    val hit = items.firstOrNull { file -> !refuses && if (deleteByName) body.copyOf(4).all { it == 0.toByte() } && body.drop(4).toByteArray().decodeToString() == "${file.name}.opus"
+                        else body.size == 28 && body.drop(8).takeWhile { it != 0.toByte() }.toByteArray().decodeToString() == "${file.name}." }
+                    if (hit != null) { items -= hit; if (wipes) items.clear() }
+                    if (answersDelete) say(2, 13, byteArrayOf(if (hit != null) 0 else 1))
+                }
                 2 to 7 -> say(2, 11, byteArrayOf(0))
                 else -> error("unexpected $type-$command")
             }
@@ -110,7 +120,8 @@ class SonicloudDriverTest {
         assertEquals(at("2026-02-09T08:01:02"), SonicloudProtocol.localTime("call 2026-02-09_08-01-02"))
         assertNull(SonicloudProtocol.localTime("note 2070-00-00_00-02-08")); assertNull(SonicloudProtocol.localTime("REC001"))
         val ad = Advertisement("h", "CB08", setOf(SonicloudProtocol.SERVICE), emptyMap(), -50)
-        assertEquals(MatchConfidence.Certain, SonicloudDriver().match(ad)); assertEquals("录音卡 CB08", SonicloudDriver().label(ad))
+        assertEquals(MatchConfidence.Certain, SonicloudDriver().match(ad)); assertEquals("SoniCloud 录音卡 CB08", SonicloudDriver().label(ad))
+        assertEquals("QS668 录音卡", SonicloudDriver().label(ad.copy(name = "QS668"))); assertEquals("SoniCloud 录音卡", SonicloudDriver().label(ad.copy(name = null)))
         assertEquals(MatchConfidence.None, SonicloudDriver().match(ad.copy(services = emptySet())))
     }
 
@@ -193,6 +204,39 @@ class SonicloudDriverTest {
         val last = open(card, store); val final = last.files!!.list().associate { it.id to it.start.epochMillis!! }
         assertEquals(at("2026-12-25T12:50:00"), final["note20261225-215000"]); assertEquals(after["note 2070-00-00_00-09-00"], final["note 2070-00-00_00-09-00"])
         last.close()
+    }
+
+    @Test fun deletesOnlyTheChosenOneAndChecksTheListAfterwards() = runTest {
+        val names = listOf("note20261224-090000", "note20261224-100000", "note20261224-110000")
+        // 两种固件各自的写法，都是一次就对；老固件不回结果也行
+        for (variable in listOf(false, true)) for (answers in listOf(true, false)) {
+            val names = if (variable) listOf("note 2026-12-24_09-00-00", "note 2026-12-24_10-00-00", "note 2026-12-24_11-00-00") else names
+            val card = Card(names.map { item(it, 10) }.toMutableList()).apply { fixed = !variable; deleteByName = variable; answersDelete = answers }
+            val connection = open(card); val files = connection.files!!; assertTrue(files.caps.delete)
+            files.delete(files.list().first { it.id == names[1] })
+            assertEquals(listOf(names[0], names[2]), card.items.map { it.name }); assertEquals(1, card.deletes.size)
+            assertEquals(listOf(names[0], names[2]), files.list().map { it.id }); connection.close()
+        }
+        // 固件和列表格式不搭：换另一种写法
+        val odd = Card(names.map { item(it, 10) }.toMutableList()).apply { deleteByName = true }
+        val connection = open(odd); connection.files!!.run { delete(list().first()) }
+        assertEquals(names.drop(1), odd.items.map { it.name }); assertEquals(2, odd.deletes.size); connection.close()
+    }
+
+    @Test fun deletionStopsWheneverSomethingIsOff() = runTest {
+        val names = listOf("note20261224-090000", "note20261224-100000")
+        suspend fun attempt(change: Card.() -> Unit, before: Card.() -> Unit = {}): Pair<ErrorCode?, Card> {
+            val card = Card(names.map { item(it, 10) }.toMutableList()).apply(change); val connection = open(card)
+            val file = connection.files!!.list().first(); card.before()
+            val code = try { connection.files!!.delete(file); null } catch (e: DeviceException) { e.code }
+            connection.close(); return code to card
+        }
+        attempt({ refuses = true }).let { (code, card) -> assertEquals(ErrorCode.VendorError, code); assertEquals(2, card.items.size) }
+        assertEquals("别的也没了要停下", ErrorCode.ProtocolError, attempt({ wipes = true }).first)
+        attempt({}) { items[0] = item(names[0], 20) }.let { (code, card) -> assertEquals(ErrorCode.StateConflict, code); assertTrue(card.deletes.isEmpty()) }
+        attempt({}) { state = 1; writing = names[0] }.let { (code, card) -> assertEquals(ErrorCode.StateConflict, code); assertTrue(card.deletes.isEmpty()) }
+        assertEquals("只剩一份又没答复，不敢说删掉了", ErrorCode.Timeout, attempt({ items.removeAt(1); answersDelete = false; endMark = false }).first)
+        assertNull(attempt({ items.removeAt(1) }).first)
     }
 
     @Test fun anEmptyCardIsNotAnError() = runTest {

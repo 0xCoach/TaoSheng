@@ -74,6 +74,7 @@ internal class DeviceInputs(
     val archives: DeviceArchiveRepository? = null,
     private val scheduleManual: ((String,Set<String>?,Boolean) -> Unit)? = null,
     private val cancelManual: (String) -> Unit = {},
+    private val synced: suspend (String, List<RecordingFile>) -> Set<String> = { _, _ -> emptySet() },
 ) : Devices {
     private val savedLock = Mutex()
     private val remembered = MutableStateFlow(store.read())
@@ -481,6 +482,24 @@ internal class DeviceInputs(
     }
 
     /** 手动补传由应用持有；关闭详情不取消，暂停则等待连接清理并保留续传记录。[quiet]：自动同步，连不上不报错。 */
+    /** 列表里哪些已经整份存进涛声 */
+    suspend fun syncedRecordings(address: String, files: List<RecordingFile>): Set<String> = synced(address, files)
+
+    /**
+     * 删除用户勾选并确认过的录音，一份一份删，出错就停，后面的不动。
+     * 删之前重新列一次，和用户看到的对不上的跳过。[deleted] 每确认删掉一份回报一次。
+     */
+    suspend fun deleteRecordings(address: String, files: List<RecordingFile>, deleted: (RecordingFile) -> Unit) = withDevice(address) { connection ->
+        val source = connection.files?.takeIf { it.caps.delete } ?: throw DeviceException(ErrorCode.Unsupported)
+        val now = source.list().associateBy { it.id }
+        for (file in files) {
+            val current = now[file.id] ?: continue
+            if (current.bytes != file.bytes || current.start != file.start || current.durationMillis != file.durationMillis) continue
+            source.delete(current); deleted(file)
+        }
+        try { connection.controls.refresh() } catch (e: CancellationException) { throw e } catch (_: Exception) { /* 已经删好，剩余空间下次再读 */ }
+    }
+
     fun startSyncDevice(address: String, fileIds: Set<String>? = null, quiet: Boolean = false) {
         require(fileIds == null || fileIds.isNotEmpty())
         if (scheduleManual != null) scheduleManual.invoke(address,fileIds,quiet)

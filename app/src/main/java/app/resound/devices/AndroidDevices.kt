@@ -112,6 +112,7 @@ internal fun createDevices(app: ResoundApp, cards: DeviceCards): DeviceInputs {
         fileNetworkStates = platform.fileNetworkStates,archives = archives,
         scheduleManual = { address,ids,quiet -> DeviceSyncScheduler.enqueue(app,address,ids,quiet) },
         cancelManual = { address -> DeviceSyncScheduler.cancel(app,address) },
+        synced = { address,files -> syncedFiles(app.database.deviceSync().rows(address),files) },
         onDriverLinked = { row, connection, link, manual, selectedIds, progress ->
             val auto = connection.settings?.schema()?.firstOrNull { it.key == "autoSync" }?.value as? SettingValue.Bool
             if (manual || auto?.value != false) {

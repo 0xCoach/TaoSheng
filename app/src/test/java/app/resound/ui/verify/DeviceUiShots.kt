@@ -144,7 +144,7 @@ class DeviceUiShots {
     @Test fun recorderCard() {
         val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
         val meta = app.resound.devices.android.DriverCatalog.registered().first { !it.liveInput && it.pickFiles }.driver.meta
-        val d = DeviceState("AA", "录音卡 CB08", meta.id, DeviceStatus.Disconnected)
+        val d = DeviceState("AA", "SoniCloud 录音卡 CB08", meta.id, DeviceStatus.Disconnected)
         val status = DeviceStatusModel(listOf(BatteryPart(1, percent = 88, charging = false, readAtMillis = System.currentTimeMillis() - 60_000)), StorageInfo(32L shl 30, 27L shl 30), RecordingState.Stopped)
         val info = LiveInfo(setOf(Capability.Battery, Capability.Storage, Capability.Files), emptyList(), null, emptyList(), status)
         compose.mainClock.autoAdvance = false
@@ -158,6 +158,24 @@ class DeviceUiShots {
             }
         }
         save(dir, "录音卡")
+    }
+
+    @Test fun recorderFiles() {
+        val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
+        val now = java.time.LocalDateTime.of(2026, 12, 24, 15, 30).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val files = listOf(1L to 45L, 5L to 118L, 26L to 9L, 50L to 73L).mapIndexed { i, (hours, minutes) ->
+            RecordingFile("n$i", FileState.Complete, minutes * 120_000, AudioFileFormat.Opus20, DeviceTime(now - hours * 3_600_000), minutes * 60_000) }
+        val list = DeviceFileList(files, setOf("n0", "n1", "n2"), true)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            ResoundTheme(ThemeMode.Light) {
+                Column(Modifier.fillMaxSize().background(Rs.colors.card).padding(20.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) {
+                    DeviceFilesBody(list, setOf("n1", "n3")) {}
+                    DeviceDeleteWarning(listOf(files[1], files[3]), list.synced, 7)
+                }
+            }
+        }
+        save(dir, "录音卡文件")
     }
 
     private fun save(dir: File, name: String) {

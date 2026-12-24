@@ -5,6 +5,7 @@ import app.resound.diagnostics.FailureNotes
 import app.resound.data.CaptureDatabase
 import app.resound.data.EventEntity
 import app.resound.importer.audioFingerprint
+import app.resound.devices.driver.RecordingFile
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -36,6 +37,12 @@ internal fun deviceSlice(file: DeviceFile, gapStart: Long?, gapEnd: Long?, offse
 /** 用户挑了就只取挑的；没挑时取 [from] 以后开始的，加上以前挑过、还没传完的。[from] 为 null 表示都取 */
 internal fun filesToSync(files: List<DeviceFile>, selected: Set<String>?, from: Long?, unfinished: Set<String>): List<DeviceFile> =
     files.filter { if (selected != null) it.id in selected else from == null || (it.startedAt ?: 0) >= from || it.id in unfinished }
+
+/** 整份都已经存进涛声的录音；只存了一部分、或只是和别处导入的文件相同的不算 */
+internal fun syncedFiles(rows: List<DeviceTransfer>, files: List<RecordingFile>): Set<String> = files.filter { file ->
+    rows.any { it.imported && !it.deleted && !it.key.startsWith("archive-") && it.fileId == file.id && it.size == file.bytes &&
+        it.startedAt == file.start.epochMillis && it.duration == file.durationMillis && it.fromMillis == 0L && it.toMillis == file.durationMillis }
+}.map { it.id }.toSet()
 
 /** 每个物理设备一个实例，deviceKey 传地址；所有实例共享串行传输锁。调用方在断开时取消调用协程。 */
 internal class DeviceSync(

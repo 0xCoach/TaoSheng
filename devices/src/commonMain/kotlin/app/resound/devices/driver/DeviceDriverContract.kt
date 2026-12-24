@@ -313,7 +313,7 @@ interface DeviceFiles {
     fun read(file: RecordingFile, fromOffset: Long): Flow<ByteArray>
     /** 核心已安全保存且校验通过后调用（TaoEcho FILE_CONFIRM）。caps.confirm=false 时不调用 */
     suspend fun confirm(file: RecordingFile, checksum: ByteArray?)
-    /** 只会在 confirm 成功之后调用；caps.delete=false 时不调用 */
+    /** 归档清理时只在 confirm 成功之后调用；用户自己勾选并确认删除时也会调用。caps.delete=false 时不调用。返回即表示已确认删掉 */
     suspend fun delete(file: RecordingFile)
     /** 设备里大约还有几份没传，只用来显示进度；说不准返回 null */
     suspend fun remaining(): Int? = null
@@ -335,6 +335,8 @@ data class FileCaps(
     val sequential: Boolean = false,
     /** 没有校验值，但列表里的大小就是文件的准确大小：收到的长度不一致时核心丢掉重取 */
     val exactSize: Boolean = false,
+    /** 列一次目录最多要多久；null 用默认时限 */
+    val listMillis: Long? = null,
 )
 
 enum class ChecksumAlgo { Crc32, Sha256 }

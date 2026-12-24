@@ -10,16 +10,24 @@ import kotlinx.coroutines.flow.*
 /**
  * 声云录音卡、QS668（CB08）。卡自己录音，这里只取回存好的文件。
  * 不做实时收音：让卡开始实时收音时它自己也会存一份，会出现两份内容。
- * 卡没有“已存好”的概念，涛声也从不删卡里的录音。
+ * 卡没有“已存好”的概念，涛声不会自动删；只有用户自己勾选并确认才删，一份一份删，删完重新列目录核对。
  */
 class SonicloudDriver : DeviceDriver {
-    override val meta = DriverMeta("sonicloud", DriverTier.Plugin, Stability.Trial, LocalizedText("声云 / QS668 录音卡", "SoniCloud / QS668 recorder card"),
+    override val meta = DriverMeta("sonicloud", DriverTier.Plugin, Stability.Trial, LocalizedText("SoniCloud / QS668 录音卡", "SoniCloud / QS668 recorder card"),
         aliases = listOf("声云", "QS668", "CB08", "SoniCloud"))
 
     override fun match(ad: Advertisement): MatchConfidence =
         if (SonicloudProtocol.SERVICE in ad.services) MatchConfidence.Certain else MatchConfidence.None
 
-    override fun label(ad: Advertisement): String = ad.name?.trim()?.takeIf { it.isNotEmpty() }?.let { "录音卡 $it" } ?: "录音卡"
+    /** 广播名就是型号：QS668 直接用型号，其余（如 CB08）前面加品牌 */
+    override fun label(ad: Advertisement): String {
+        val model = ad.name?.trim().orEmpty()
+        return when {
+            model.contains("QS668", ignoreCase = true) -> "$model 录音卡"
+            model.contains("SoniCloud", ignoreCase = true) -> model
+            else -> "SoniCloud 录音卡 $model".trim()
+        }
+    }
 
     override suspend fun open(session: DriverSession): DriverConnection {
         val identity = session.store.getString("platformIdentity") ?: throw DeviceException(ErrorCode.BadArgs, "platform identity missing")
@@ -51,7 +59,7 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
     override val policy = DriverPolicy(newestFirst = true)
     override val binding: DeviceBinding? = null
     override val closed = failures.asSharedFlow()
-    override val caps = FileCaps(resume = true, confirm = false, delete = false, checksum = null, reclaim = Reclaim.Never, exactSize = true)
+    override val caps = FileCaps(resume = true, confirm = false, delete = true, checksum = null, reclaim = Reclaim.Never, exactSize = true, listMillis = 45_000)
 
     suspend fun initialize() {
         scope = CoroutineScope(currentCoroutineContext().minusKey(Job) + SupervisorJob())
@@ -97,10 +105,10 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
         session.link.write(SonicloudProtocol.SERVICE, SonicloudProtocol.WRITE, bytes, withResponse = false)
     }
     private suspend fun send(type: Int, command: Int, body: ByteArray = ByteArray(0)) = write(SonicloudProtocol.frame(sequence++ and 255, type, command, body))
-    private suspend fun ask(type: Int, command: Int, reply: Int, attempts: Int = 1): Frame? = coroutineScope {
+    private suspend fun ask(type: Int, command: Int, reply: Int, attempts: Int = 1, body: ByteArray = ByteArray(0)): Frame? = coroutineScope {
         repeat(attempts) {
             val answer = async(start = CoroutineStart.UNDISPATCHED) { frames.first { it.type == type && it.command == reply && it.body.isNotEmpty() } }
-            try { send(type, command); withTimeoutOrNull(4_000) { answer.await() }?.let { return@coroutineScope it } } finally { answer.cancel() }
+            try { send(type, command, body); withTimeoutOrNull(4_000) { answer.await() }?.let { return@coroutineScope it } } finally { answer.cancel() }
         }
         null
     }
@@ -164,8 +172,7 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
 
     override suspend fun list(): List<RecordingFile> {
         val state = readRecording()
-        val writing = if (state != null && state != RecordingState.Stopped)
-            ask(SonicloudProtocol.KEY, 23, 24)?.let { SonicloudProtocol.clean(it.body) } else null
+        val writing = writing(state)
         val entries = readList()
         if (session.store.getString(FORMAT) == null) entries.lastOrNull { it.size > MINIMUM && it.name != writing }?.let { probe(it) }
         val wavOnly = session.store.getString(FORMAT) == "wav"
@@ -187,6 +194,9 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
         if (entries.isNotEmpty()) session.store.putString(LISTED, "1")
         return result
     }
+
+    private suspend fun writing(state: RecordingState?): String? = if (state == null || state == RecordingState.Stopped) null
+        else ask(SonicloudProtocol.KEY, 23, 24)?.let { SonicloudProtocol.clean(it.body) }
 
     private suspend fun readList(): List<Entry> = coroutineScope {
         val replies = Channel<Frame>(Channel.UNLIMITED)
@@ -280,7 +290,34 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
         }
     }
     override suspend fun confirm(file: RecordingFile, checksum: ByteArray?): Unit = throw DeviceException(ErrorCode.Unsupported)
-    override suspend fun delete(file: RecordingFile): Unit = throw DeviceException(ErrorCode.Unsupported)
+
+    /**
+     * 删一份。老固件不回结果，两种公开写法又分不清固件，所以不信应答，只看重新列出来的目录：
+     * 这份没了、别的都还在，才算删掉。
+     */
+    override suspend fun delete(file: RecordingFile) {
+        val state = readRecording()
+        if (state != null && state != RecordingState.Stopped && writing(state).let { it == null || it == file.id }) throw DeviceException(ErrorCode.StateConflict)
+        val before = readList()
+        val entry = before.firstOrNull { it.name == file.id } ?: throw DeviceException(ErrorCode.NotFound)
+        // 列表之后内容变了（同名的新录音），不删
+        if (entry.size != listed[file.id]?.size) throw DeviceException(ErrorCode.StateConflict)
+        val others = before.map { it.name }.toSet() - entry.name
+        for (body in SonicloudProtocol.deletions(entry)) {
+            val answer = ask(SonicloudProtocol.FILES, 8, 13, body = body)?.body?.first()?.toInt()
+            var left = readList().map { it.name }.toSet()
+            // 目录偶尔会丢一帧：少了别的，再列一次才下结论
+            if (!left.containsAll(others)) left = readList().map { it.name }.toSet()
+            if (!left.containsAll(others)) throw DeviceException(ErrorCode.ProtocolError, "list changed after delete")
+            if (entry.name in left) continue
+            // 只剩这一份时目录是空的，和“没答”分不开，要有明确答复
+            if (left.isEmpty() && answer != 0) throw DeviceException(ErrorCode.Timeout, "delete not confirmed")
+            listed = listed - entry.name
+            session.store.putString("start:${entry.name}:${entry.size}", null)
+            return
+        }
+        throw DeviceException(ErrorCode.VendorError, "not deleted")
+    }
 
     override suspend fun close() {
         if (::scope.isInitialized) scope.coroutineContext.job.cancelAndJoin()

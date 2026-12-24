@@ -21,7 +21,8 @@ internal object SonicloudProtocol {
 
     /** [gap]：序号和上一帧接不上，中间丢了东西 */
     class Frame(val seq: Int, val type: Int, val command: Int, val body: ByteArray, val gap: Boolean)
-    data class Entry(val name: String, val seconds: Long, val size: Long)
+    /** [raw]：列表里的原始记录；[fixed]：名字是固定 20 字节的那种列表 */
+    class Entry(val name: String, val seconds: Long, val size: Long, val raw: ByteArray, val fixed: Boolean)
 
     fun frame(seq: Int, type: Int, command: Int?, body: ByteArray = ByteArray(0)): ByteArray {
         val content = (if (command == null) byteArrayOf(type.toByte()) else byteArrayOf(type.toByte(), command.toByte())) + body
@@ -34,6 +35,10 @@ internal object SonicloudProtocol {
         val bytes = name.encodeToByteArray()
         return le(offset, 4) + if (bytes.size < 24) bytes.copyOf(24) else bytes
     }
+
+    /** 删除一份的两种公开写法：固定长度列表的固件收原始记录，变长列表的固件收 4 个空字节加带后缀的名字 */
+    fun deletions(entry: Entry): List<ByteArray> =
+        listOf(entry.raw, ByteArray(4) + "${entry.name}.opus".encodeToByteArray()).let { if (entry.fixed) it else it.reversed() }
 
     fun time(epochMillis: Long, zoneOffsetMinutes: Int): ByteArray {
         val local = epochMillis + zoneOffsetMinutes * 60_000L
@@ -73,13 +78,14 @@ internal object SonicloudProtocol {
         if (count == 0L || count > body.size / 9) return emptyList()
         if (body.size - 4L == count * 28) return (0 until count.toInt()).map { i ->
             val at = 4 + i * 28
-            Entry(clean(body.copyOfRange(at + 8, at + 28)), be(body, at), be(body, at + 4))
+            Entry(clean(body.copyOfRange(at + 8, at + 28)), be(body, at), be(body, at + 4), body.copyOfRange(at, at + 28), true)
         }.filter { it.name.isNotEmpty() }
         val result = mutableListOf<Entry>(); var at = 4
         while (result.size < count && at + 8 < body.size) {
             var end = at + 8
             while (end < body.size && body[end] != DOT) end++
-            clean(body.copyOfRange(at + 8, end)).takeIf { it.isNotEmpty() }?.let { result += Entry(it, be(body, at), be(body, at + 4)) }
+            clean(body.copyOfRange(at + 8, end)).takeIf { it.isNotEmpty() }?.let {
+                result += Entry(it, be(body, at), be(body, at + 4), body.copyOfRange(at, minOf(end + 1, body.size)), false) }
             at = end + 1
         }
         return result

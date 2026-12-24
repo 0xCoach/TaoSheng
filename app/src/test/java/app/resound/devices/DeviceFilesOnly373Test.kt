@@ -32,6 +32,7 @@ class DeviceFilesOnly373Test {
 
     /** bound：设备认这部手机；others：还绑着别的 App */
     private class Tag(guided: Boolean = true) : DeviceDriver {
+        var canDelete = false; var stubborn = ""; val stored = mutableListOf<RecordingFile>()
         var bound = false; var others = false; var press = true; var unbinds = 0; var opens = 0
         val release = CompletableDeferred<Unit>()
         val lost = MutableSharedFlow<DeviceException>(extraBufferCapacity = 1)
@@ -45,11 +46,11 @@ class DeviceFilesOnly373Test {
                 override val capabilities = setOf(Capability.Files)
                 override val live: LiveAudio? = null
                 override val files = object : DeviceFiles {
-                    override val caps = app.resound.devices.driver.FileCaps(true, true, false, ChecksumAlgo.Crc32, Reclaim.Auto, true)
-                    override suspend fun list(): List<RecordingFile> { if (!bound) throw DeviceException(ErrorCode.NotBound); return emptyList() }
+                    override val caps = app.resound.devices.driver.FileCaps(true, true, canDelete, ChecksumAlgo.Crc32, Reclaim.Auto, true)
+                    override suspend fun list(): List<RecordingFile> { if (!bound) throw DeviceException(ErrorCode.NotBound); return stored.toList() }
                     override fun read(file: RecordingFile, fromOffset: Long) = emptyFlow<ByteArray>()
                     override suspend fun confirm(file: RecordingFile, checksum: ByteArray?) {}
-                    override suspend fun delete(file: RecordingFile) {}
+                    override suspend fun delete(file: RecordingFile) { if (file.id == stubborn) throw DeviceException(ErrorCode.VendorError); stored.removeAll { it.id == file.id } }
                 }
                 override val status = MutableStateFlow(DeviceStatusModel(recording = RecordingState.Stopped))
                 override val controls = object : DeviceControls {}
@@ -191,6 +192,26 @@ class DeviceFilesOnly373Test {
         assertEquals("以前挑过、没传完的接着传", listOf("f1000", "f9000"), ids(null, 6_000, setOf("f1000")))
         assertEquals(listOf("f1000"), ids(setOf("f1000"), 5_000))
         assertEquals(3, ids(null, null).size)
+    }
+
+    @Test fun onlyWholeImportsCountAsSynced() {
+        val file = RecordingFile("a", FileState.Complete, 80, AudioFileFormat.Opus20, DeviceTime(1_000), 40)
+        val row = DeviceTransfer("k", address, "a", "a", 80, 1_000, 40, "Opus", 0, 40, 1_000, imported = true)
+        fun synced(row: DeviceTransfer) = syncedFiles(listOf(row), listOf(file)) == setOf("a")
+        assertTrue(synced(row))
+        for (other in listOf(row.copy(imported = false), row.copy(deleted = true), row.copy(toMillis = 20), row.copy(size = 81), row.copy(startedAt = 2_000), row.copy(key = "archive-k"))) assertFalse(synced(other))
+    }
+
+    @Test fun deletingStopsAtTheFirstFailureAndSkipsChangedOnes() = runTest {
+        val tag = Tag(guided = false).apply { bound = true; canDelete = true }; val target = inputs(tag)
+        connect(target); advanceTimeBy(3_000)
+        fun file(id: String, bytes: Long = 10) = RecordingFile(id, FileState.Complete, bytes, AudioFileFormat.Opus20, DeviceTime(1_000), 1_000)
+        tag.stored += listOf(file("a"), file("b", 99), file("c"), file("d"), file("e")); tag.stubborn = "d"
+        val done = mutableListOf<String>()
+        val code = try { target.deleteRecordings(address, listOf("a", "b", "c", "d", "e").map { file(it) }) { done += it.id }; null } catch (e: DeviceException) { e.code }
+        assertEquals(ErrorCode.VendorError, code); assertEquals(listOf("a", "c"), done); assertEquals(listOf("b", "d", "e"), tag.stored.map { it.id })
+        tag.canDelete = false
+        assertEquals(ErrorCode.Unsupported, try { target.deleteRecordings(address, listOf(file("e"))) {}; null } catch (e: DeviceException) { e.code })
     }
 
     @Test fun wrongLengthIsThrownAwayAndFetchedAgain() = runBlocking {

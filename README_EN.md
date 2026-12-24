@@ -23,7 +23,7 @@ No hardware to buy. No account. Your data stays on your phone.
 ![On-device](https://img.shields.io/badge/VAD%20%2F%20voiceprint-on--device-F07B2E)
 [![Stars](https://img.shields.io/github/stars/0xCoach/TaoSheng?style=social)](https://github.com/0xCoach/TaoSheng/stargazers)
 
-[![Download APK](https://img.shields.io/badge/Download%20APK-v0.9.2-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.2/TaoSheng-v0.9.2-arm64.apk)
+[![Download APK](https://img.shields.io/badge/Download%20APK-v0.9.3-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.3/TaoSheng-v0.9.3-arm64.apk)
 
 [简体中文](README.md) | English
 
@@ -77,7 +77,7 @@ TaoSheng can use the phone mic or any Bluetooth audio input as its source. Hang 
 
 - The phone mic works out of the box; lavalier mics, Bluetooth earbuds and DJI Mic switch automatically when plugged in or out
 - A Bluetooth mic yields to video playback so sound plays normally, and recording continues on the phone mic
-- Dedicated recorders such as Omi, ADeus ESP32-C3 and the Anker / Feishu D3200 are supported (beta)
+- Dedicated recorders such as Omi, ADeus ESP32-C3, the Anker / Feishu D3200, DayoTag, SoniCloud and QS668 are supported (beta)
 - Your phone's own call recordings are imported automatically with the other party and time; contacts are never read and numbers are never sent to any model
 
 **🗣️ Offline transcription + on-device voiceprints**
@@ -266,7 +266,8 @@ What can be pushed: daily reviews, to-do reminders, newly digested events, skill
 
 | Version | Date | Download | Notes |
 | --- | --- | --- | --- |
-| **v0.9.2** (latest) | 2026-12-24 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.2/TaoSheng-v0.9.2-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.2-arm64.apk) | Releases the microphone during WeChat and other internet calls and resumes after you hang up, to stay out of the way of the phone's own call recorder; recorder connection failures now say why; keys and passwords can be shown to check them; background setup steps for OPPO and vivo. Installs over the previous version. [Full changelog](CHANGELOG.md#092--2026-12-24) |
+| **v0.9.3** (latest) | 2026-12-24 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.3/TaoSheng-v0.9.3-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.3-arm64.apk) | Corrects recording times automatically when they drift from the phone clock; explains what to do when credits run out and resumes digesting once they arrive; redo uses your usual model and says why it failed; beta support for DayoTag, SoniCloud and QS668 recorders. Installs over the previous version. [Full changelog](CHANGELOG.md#093--2026-12-24) |
+| **v0.9.2** | 2026-12-24 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.2/TaoSheng-v0.9.2-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.2-arm64.apk) | Releases the microphone during WeChat and other internet calls and resumes after you hang up, to stay out of the way of the phone's own call recorder; recorder connection failures now say why; keys and passwords can be shown to check them; background setup steps for OPPO and vivo. Installs over the previous version. [Full changelog](CHANGELOG.md#092--2026-12-24) |
 | **v0.9.1** | 2026-12-23 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.1/TaoSheng-v0.9.1-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.1-arm64.apk) | Agent connection switches routes automatically when a network blocks the service, and says so; restoring a backup shows progress; stopping an import no longer leaves other recordings stuck; answers cut off by long thinking are retried with more room. Installs over the previous version. [Full changelog](CHANGELOG.md#091--2026-12-23) |
 | **v0.9.0** | 2026-12-23 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.0/TaoSheng-v0.9.0-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.0-arm64.apk) | New agent connection: copy one prompt and your own AI agent can read your memory, encrypted on the phone before it leaves; pushed recordings can be joined into one file every two hours with a transcript; pause until a time you choose; failed digests say why; lower memory use. Installs directly over 0.8.14. [Changelog (Chinese)](CHANGELOG.md#090--2026-12-23) |
 | **v0.8.14** | 2026-12-21 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.14/TaoSheng-v0.8.14-arm64.apk) | On HarmonyOS phones running TaoSheng inside Zhuoyitong, you can pick recordings directly, with directions to where the phone keeps them; it no longer opens an empty folder. Installs directly over 0.8.13. [Changelog (Chinese)](CHANGELOG.md#0814--2026-12-21) |
@@ -367,7 +368,7 @@ Switching phones? Tap "换手机了？从备份恢复" (restore from backup) on 
 
 Besides the phone, recorder pods, recording cards and open-source pendants can feed TaoSheng, reusing the same transcription, digest, to-do and memory features.
 
-- **Supported today** — ordinary Bluetooth earbuds and wired / USB mics go through the system audio input; dedicated devices connect through device cards or driver plugins per their protocol. Device cards for Omi and ADeus ESP32-C3 and a beta driver for the Anker / Feishu D3200 are available. Live capture, offline transfer and controls differ by device (0.3.0 removed the legacy built-in Sonicloud adapter; Sonicloud users should defer upgrading).
+- **Supported today** — ordinary Bluetooth earbuds and wired / USB mics go through the system audio input; dedicated devices connect through device cards or driver plugins per their protocol. Device cards for Omi and ADeus ESP32-C3 and beta drivers for the Anker / Feishu D3200, DayoTag, SoniCloud and QS668 are available. Live capture, offline transfer and controls differ by device (SoniCloud support returned in 0.9.3 for offline recordings; not yet verified on hardware).
 - **D3200** — the driver covers live capture, offline transfer, recording control, and battery / storage for the pod and case. A contributor verified the 0.3.1 fixes on realme Android with firmware 04.92 / case 1.2.2; the official build has not been re-verified on hardware, and other firmware needs separate testing.
 - **One adaptation spec** — TaoSheng publishes a spec for device cards and driver plugins. Vendors and developers who follow it reuse device management, transcription, digest and memory instead of rebuilding them; device-specific logic stays in its own module, keeping the core untouched. Protocol docs, SDKs, firmware details and test units are welcome.
 

@@ -893,7 +893,7 @@ internal fun RecoveryCard(wallet: Wallet?, saved: Boolean, onRestore: () -> Unit
             saved -> "恢复码已记在这台手机里，每次数据备份都会带上。换手机或重装后恢复备份，就能把额度转回来。"
             wallet?.hasRecoveryCode == true -> "恢复码没有记在这台手机里，备份里也没有。以前存好的可以继续用；找不到了，或想让备份自动带上，就重新生成一个，旧的会作废。"
             paid -> "你已经充值了，生成一个恢复码存好：换手机、重装时用它把额度转过来。"
-            canCreate -> "想在换手机或重装后接着用现在的额度，可以先生成一个恢复码存好。"
+            canCreate -> "涛声没有账号，体验点跟着这台手机走。卸载重装或换手机后会变成 0，也不能再领。要重装或换手机，请先生成恢复码存好。"
             else -> "以前用过官方服务的，用恢复码把额度转过来。没有恢复码但充过值，请到“问题反馈”留言核实。"
         },
             style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 6.dp))

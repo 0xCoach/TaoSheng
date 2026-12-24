@@ -115,6 +115,17 @@ class CreditBacklog369Test {
         assertFalse("到期前就用完了，照常提醒", a.expiredUnused(wallet.value, stop))
     }
 
+    /** 体验期间自己生成过恢复码的，用完后仍算体验用户；充过值的不算 */
+    @Test fun recoveryCodeMadeDuringTheTrialIsNotAPurchase() = runBlocking {
+        val a = alerts(emptyList())
+        val trial = Wallet(300_000, 0, null, 1, null, true, true, trialExpiresAt = now + 1)
+        val spent = trial.copy(trialMillicredits = 0)
+        assertFalse(a.trialOnly(spent))
+        wallet.value = trial; a.refresh(true); assertTrue(a.trialOnly(spent))
+        wallet.value = trial.copy(paidMillicredits = 5_000); a.refresh(true); assertFalse(a.trialOnly(spent))
+        wallet.value = trial; a.refresh(true); assertFalse(a.trialOnly(spent))
+    }
+
     @Test fun lowBannerOnlyInTheLastFifthOfATrial() = runBlocking {
         val a = alerts(listOf("2026-12-22" to 200_000L, "2026-12-30" to 205_000L))
         wallet.value = Wallet(150_000, 0, null, 1, null, true, false, trialExpiresAt = now + 9_000_000); a.refresh(true); assertNull(a.low.value)

@@ -40,8 +40,18 @@ class CreditAlerts(
 
     fun close(stop: CreditStop) { prefs.edit().putLong("closedStop", stop.since).apply(); mutableClosed.value = stop.since }
 
-    /** 只领过体验、没充过值。充值后都会有恢复码，据此区分 */
-    fun trialOnly(w: Wallet?) = w != null && w.trialExpiresAt > 0 && w.membership == null && w.paidMillicredits == 0L && !w.hasRecoveryCode
+    /** 只领过体验、没充过值。有恢复码的一般充过值；体验期间自己生成的除外（见 [noteTrialCode]） */
+    fun trialOnly(w: Wallet?) = w != null && w.trialExpiresAt > 0 && w.membership == null && w.paidMillicredits == 0L &&
+        (!w.hasRecoveryCode || prefs.getBoolean("trialCode", false))
+
+    /** 还有体验点、没充过值时就有了恢复码：记下来，用完后仍按体验用户说明 */
+    private fun noteTrialCode(w: Wallet?) {
+        if (w == null || !w.hasRecoveryCode) return
+        val paid = w.paidMillicredits > 0 || w.membership != null
+        if (paid && !prefs.getBoolean("everPaid", false)) prefs.edit().putBoolean("everPaid", true).remove("trialCode").apply()
+        else if (!paid && w.trialMillicredits > 0 && !prefs.getBoolean("everPaid", false) && !prefs.getBoolean("trialCode", false))
+            prefs.edit().putBoolean("trialCode", true).apply()
+    }
 
     /**
      * 用户亲手点了整理：停着时先查一次余额（最多等几秒），认出到账；查不到也照常发，由服务端判断。
@@ -59,6 +69,7 @@ class CreditAlerts(
         if (gate.state.value.toppedUpAt > 0) backlog.parked(waiting(), official)
         val stop = gate.state.value.digestStop
         val wallet = service.wallet.value ?: service.lastWallet
+        noteTrialCode(wallet)
         if (stop != null) { mutableLow.value = null; if (trialOnly(wallet)) loadReport(stop) }
         else mutableLow.value = if (official) lowCredits(wallet) else null
         val toppedUp = gate.state.value.toppedUpAt

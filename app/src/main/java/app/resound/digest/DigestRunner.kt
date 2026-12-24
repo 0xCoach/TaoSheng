@@ -303,11 +303,7 @@ class DigestRunner(
     private var failureDetail: String? = null
 
     /** 给界面看的失败原因：第一行结论，第二行是服务的原话。只存在本机的状态里，问题反馈不导出。 */
-    private fun reason(e: LlmException, preset: LlmPreset): String = when {
-        preset.id == OfficialLlmProvider.ID || e.officialError != null -> e.detail
-        e.type == LlmError.Format && !e.truncated && e.received != null -> ServiceReply.notDigest(e.received)
-        else -> ServiceReply.withReason(e.detail, e.received)
-    }
+    private fun reason(e: LlmException, preset: LlmPreset): String = explain(e, preset.id == OfficialLlmProvider.ID)
     private var retryFailure = true
 
     private fun hash(value: String): String = java.security.MessageDigest.getInstance("SHA-256")

@@ -33,7 +33,6 @@ internal class AndroidRedoService(
     private val now: () -> Long = System::currentTimeMillis,
 ) : RedoService {
     private val prefs = context.getSharedPreferences("redo-jobs", Context.MODE_PRIVATE)
-    private val choices = context.getSharedPreferences("redo-choices", Context.MODE_PRIVATE)
     private val mutableJobs = MutableStateFlow(load())
     override val jobs = mutableJobs.asStateFlow()
     private val mutableOptions = MutableStateFlow(options())
@@ -84,9 +83,8 @@ internal class AndroidRedoService(
         (asr as? AndroidAsrChooser)?.refresh()
         val normalized = request.copy(eventIds = request.eventIds.distinct(), segmentIds = request.segmentIds.distinct(),
             asr = request.asr ?: asr.lastChoice.value,
-            llmPresetId = request.llmPresetId ?: choices.getString("llm", null)?.takeIf { id -> options().any { it.presetId == id && it.ready } } ?: currentLlm())
+            llmPresetId = request.llmPresetId ?: currentLlm())
         val id = UUID.randomUUID().toString()
-        if (request.scope.digests) check(choices.edit().putString("llm", normalized.llmPresetId).commit())
         publish(jobs.value + RedoJob(id, when (request.scope) {
             RedoScope.TranscribeOnly -> "重新转写"
             RedoScope.Merge -> "合并事件"
@@ -157,7 +155,7 @@ internal class AndroidRedoService(
                         }
                     } catch (e: CancellationException) { throw e }
                     catch (e: Exception) { update(next.id, RedoJobState.Failed(when (e) {
-                        is LlmException -> e.type.human
+                        is LlmException -> app.resound.digest.explain(e)
                         is AsrException -> e.type.human
                         is IllegalArgumentException, is IllegalStateException -> e.message ?: "重做失败，请重试"
                         else -> "重做失败，请重试"

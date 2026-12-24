@@ -10,8 +10,13 @@ import kotlinx.coroutines.flow.StateFlow
 /** 一种转写方式；只有 ready 的能选。note 写不能用的原因（如“未填密钥”“模型未下载”） */
 data class AsrOption(val source: TranscribeSource, val title: String, val ready: Boolean, val note: String? = null)
 
-/** 一个整理模型；ready = 已填密钥（检测过且通过时 checked = true） */
-data class LlmOption(val presetId: String, val title: String, val ready: Boolean, val checked: Boolean = false, val note: String? = null)
+/** 一个整理模型；ready = 已填密钥（检测过且通过时 checked = true）；current = 平时整理正在用的那个 */
+data class LlmOption(val presetId: String, val title: String, val ready: Boolean, val checked: Boolean = false, val note: String? = null, val current: Boolean = false)
+
+/** 重做默认用平时正在用的模型；它用不了时先选别的自己的模型，官方服务放最后，不替用户决定花点数 */
+internal fun defaultLlm(options: List<LlmOption>): String? = options.filter { it.ready }.let { ready ->
+    (ready.firstOrNull { it.current } ?: ready.firstOrNull { it.presetId != app.resound.digest.OfficialLlmProvider.ID } ?: ready.firstOrNull())?.presetId
+}
 
 /** 按时长估算：用时按本机实测（本机识别）或经验值（云端），花费按各自单价；估不出为 null */
 data class AsrEstimate(val etaMillis: Long?, val costYuan: Double?)

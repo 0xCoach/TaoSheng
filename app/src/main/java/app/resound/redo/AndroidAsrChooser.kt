@@ -57,7 +57,8 @@ internal class AndroidAsrChooser(context: Context, private val settings: Android
 internal fun llmOptions(settings: AndroidDigestSettings) = settings.presets.map { preset ->
     val ready = llmOptionReady(preset, settings.skillCredentials(preset.id).second, settings.canUseWithoutKey(preset),
         app.resound.AppGraph.official != null)
-    LlmOption(preset.id, preset.name, ready, note = if (ready) null else if (preset.id == app.resound.digest.OfficialLlmProvider.ID) "官方服务暂不可用" else "未填密钥或服务未配置")
+    LlmOption(preset.id, preset.name, ready, note = if (ready) null else if (preset.id == app.resound.digest.OfficialLlmProvider.ID) "官方服务暂不可用" else "未填密钥或服务未配置",
+        current = preset.id == settings.presetId.value)
 }
 
 /** 官方整理服务没有地址、模型和密钥，由服务端选模：官方服务可用就能选。 */

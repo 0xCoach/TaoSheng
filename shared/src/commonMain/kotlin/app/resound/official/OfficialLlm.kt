@@ -173,7 +173,9 @@ class OfficialLlm(
             }
             val revision = settings.consentedProcessorsRevision.value
             if (revision.isNullOrBlank() || revision in rejectedRevisions.value || (policy != null && policy.revision != revision)) {
-                throw OfficialException(OfficialError.ProcessorsChanged)
+                // 一点都没有时，确认了名单也用不了：直接说点数，不让人白确认一次
+                throw OfficialException(if (isExperiencePolicy && (client.wallet.value?.totalMillicredits ?: 1) <= 0) OfficialError.InsufficientCredits
+                    else OfficialError.ProcessorsChanged)
             }
             val body = buildJsonObject {
                 put("purpose", feature.wire)

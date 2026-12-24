@@ -183,6 +183,25 @@ class OfficialClientTest {
         assertEquals(listOf("task-1", "task-1", null), tasks)
     }
 
+    /** 卡 370：重装后领不到体验点、一点都没有：直接说点数用完，不让人去确认名单 */
+    @Test fun emptyWalletSaysCreditsInsteadOfAskingForConsent() = runBlocking {
+        val engine = MockEngine { request ->
+            when (val path = request.url.fullPath) {
+                "/v1/processors" -> respond("""{"revision":"trial-v1","processors":[],"trainingUse":"unverified"}""")
+                "/v1/trial/claim" -> respond("""{"error":{"code":"TRIAL_UNAVAILABLE"}}""", HttpStatusCode.Forbidden)
+                "/v1/wallet" -> respond("""{"trialMillicredits":0,"paidMillicredits":0,"revision":1,"trialClaimed":false}""")
+                else -> error("意外请求：$path")
+            }
+        }
+        val http = networkClient(engine, NetworkTimeouts(1000, 1000, 1000))
+        val requests = OfficialRequests(OfficialHttpTransport { http }, Device("phone"), { 1000L }, { "p1" })
+        val llm = chat(service(requests), requests, experienceChannel = true)
+        try {
+            try { llm.json("整理", "原话", null); fail() }
+            catch (e: OfficialException) { assertEquals(OfficialError.InsufficientCredits, e.error) }
+        } finally { http.close() }
+    }
+
     @Test fun experienceTrialIsUsedRightAwayWithoutConfirmation() = runBlocking {
         var processorCalls = 0
         val sent = mutableListOf<String>()

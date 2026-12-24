@@ -332,6 +332,33 @@ class Redo071Test {
         assertFalse((restored.job(a)!!.state as RedoJobState.Done).undoable)
         assertTrue(restored.undo(b).isSuccess)
     }
+    /** 卡 370：默认用平时正在用的模型；它用不了时先选别的自己的模型，官方服务放最后 */
+    @Test fun defaultModelIsTheOneInUse() {
+        val official = LlmOption(app.resound.digest.OfficialLlmProvider.ID, "官方", true)
+        val mine = LlmOption("mine", "我的", true); val other = LlmOption("other", "另一个", true)
+        assertEquals("mine", defaultLlm(listOf(official, other, mine.copy(current = true))))
+        assertEquals(official.presetId, defaultLlm(listOf(official.copy(current = true), mine)))
+        assertEquals("other", defaultLlm(listOf(official, mine.copy(ready = false, current = true), other)))
+        assertEquals(official.presetId, defaultLlm(listOf(official, mine.copy(ready = false, current = true))))
+        assertNull(defaultLlm(listOf(mine.copy(ready = false))))
+    }
+    /** 卡 370：以前选过的不再悄悄沿用；失败时说清原因 */
+    @Test fun redoUsesTheCurrentModelAndSaysWhyItFailed() = runBlocking {
+        seed()
+        context.getSharedPreferences("redo-choices", 0).edit().putString("llm", "old").commit()
+        var error: LlmException = LlmException(LlmError.OfficialNeedsUser, detail = OUT_OF_CREDITS, officialError = app.resound.official.OfficialError.InsufficientCredits)
+        val service = AndroidRedoService(context, db, chooser, engine(onDigest = { throw error }), scope,
+            { listOf(LlmOption("old", "旧", true), LlmOption("mine", "我的", true, current = true)) }, { "mine" }, enqueue = {}, now = { 100 })
+        suspend fun fail(): String {
+            val id = service.start(RedoRequest(eventIds = listOf(1), scope = RedoScope.DigestOnly))
+            assertEquals("mine", service.job(id)!!.request.llmPresetId)
+            service.drain { }
+            return (service.job(id)!!.state as RedoJobState.Failed).message
+        }
+        assertEquals(OUT_OF_CREDITS, fail())
+        error = LlmException(LlmError.Quota, received = """{"error":{"message":"余额不足"}}""")
+        assertTrue(fail().contains("看起来是余额或额度不足"))
+    }
     /** 卡 219（#61）：点“好”关掉任务后，撤销入口仍按快照保留；0.5.4 关掉的（没留类型）也能撤；撤完入口消失 */
     @Test fun dismissedJobStaysUndoableUntilUndone() = runBlocking {
         seed()

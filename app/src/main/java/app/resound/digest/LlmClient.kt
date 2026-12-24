@@ -72,6 +72,13 @@ internal fun OfficialError.toLlmException(): LlmException {
     return LlmException(type, detail = detail, officialError = this)
 }
 
+/** 整理、重做没成时给界面看的原因：官方服务用固定说明；自己的模型第一行结论，第二行是服务的原话。只留在本机 */
+internal fun explain(e: LlmException, official: Boolean = false): String = when {
+    official || e.officialError != null -> e.detail
+    e.type == LlmError.Format && !e.truncated && e.received != null -> ServiceReply.notDigest(e.received)
+    else -> ServiceReply.withReason(e.detail, e.received)
+}
+
 data class LlmReply(val content: String, val promptTokens: Long, val completionTokens: Long, val actualModel: String? = null, val diagnostics: LlmResponseTrace? = null, val reasoningChars: Int = 0, val cachedTokens: Long = 0)
 /** 400 类拒收：换个时间重发同样内容也不会成功。 */
 val LlmException.rejected: Boolean get() = type == LlmError.Server && status in LlmClient.REJECTED_STATUS

@@ -125,7 +125,7 @@ fun RedoSheet(eventIds: List<Long> = emptyList(), segmentIds: List<Long> = empty
     var asr by remember { mutableStateOf(last) }
     val llms by repo.llmOptions.collectAsStateWithLifecycle()
     var llm by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(llms) { if (llm == null || llms.none { it.presetId == llm && it.ready }) llm = llms.firstOrNull { it.ready }?.presetId }
+    LaunchedEffect(llms) { if (llm == null || llms.none { it.presetId == llm && it.ready }) llm = app.resound.redo.defaultLlm(llms) }
     val needsAsr = scope.transcribes
     fun request() = RedoRequest(eventIds, segmentIds, scope, if (needsAsr) asr else null, if (scope != RedoScope.TranscribeOnly) llm else null)
     val estimate by produceState<RedoEstimate?>(null, scope, asr, llm) { value = runCatching { repo.estimate(request()) }.getOrNull() }
@@ -164,6 +164,7 @@ fun RedoSheet(eventIds: List<Long> = emptyList(), segmentIds: List<Long> = empty
                         Column(Modifier.weight(1f)) {
                             Text(o.title, style = RsType.body.copy(fontWeight = FontWeight.Medium), color = if (o.ready) c.text else c.textTertiary)
                             if (!o.ready) Text(o.note ?: "未填密钥", style = RsType.caption, color = c.textTertiary)
+                            else if (o.current) Text("平时整理用的", style = RsType.caption, color = c.textTertiary)
                         }
                     }
                 }

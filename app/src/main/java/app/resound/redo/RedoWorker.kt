@@ -47,7 +47,7 @@ internal object RedoNotifications {
     fun finished(context: Context, job: RedoJob) {
         val text = when (val state = job.state) {
             is RedoJobState.Done -> state.summary
-            is RedoJobState.Failed -> state.message
+            is RedoJobState.Failed -> state.message.substringBefore('\n')
             else -> return
         }
         val open = PendingIntent.getActivity(context, resultId(job.id), Intent(context, MainActivity::class.java)

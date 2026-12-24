@@ -31,11 +31,11 @@ class DeviceFilesOnly373Test {
     private val address = "AA:BB:CC:DD:EE:FF"
 
     /** bound：设备认这部手机；others：还绑着别的 App */
-    private class Tag : DeviceDriver {
+    private class Tag(guided: Boolean = true) : DeviceDriver {
         var bound = false; var others = false; var press = true; var unbinds = 0; var opens = 0
         val release = CompletableDeferred<Unit>()
         val lost = MutableSharedFlow<DeviceException>(extraBufferCapacity = 1)
-        override val meta = DriverMeta("tag", DriverTier.Plugin, Stability.Trial, LocalizedText("Tag"), bindingGuide = BindingGuide(LocalizedText("按一下")))
+        override val meta = DriverMeta("tag", DriverTier.Plugin, Stability.Trial, LocalizedText("Tag"), bindingGuide = if (guided) BindingGuide(LocalizedText("按一下")) else null)
         override fun match(ad: Advertisement) = MatchConfidence.Certain
         override fun label(ad: Advertisement) = "Tag 1A2B"
         override suspend fun open(session: DriverSession): DriverConnection {
@@ -51,7 +51,7 @@ class DeviceFilesOnly373Test {
                     override suspend fun confirm(file: RecordingFile, checksum: ByteArray?) {}
                     override suspend fun delete(file: RecordingFile) {}
                 }
-                override val status = MutableStateFlow(DeviceStatusModel())
+                override val status = MutableStateFlow(DeviceStatusModel(recording = RecordingState.Stopped))
                 override val controls = object : DeviceControls {}
                 override val settings: DeviceSettings? = null
                 override val policy = DriverPolicy()
@@ -170,6 +170,48 @@ class DeviceFilesOnly373Test {
         assertEquals(1, target.devices.value.size)
         target.startBinding(address); advanceTimeBy(8_000)
         assertTrue(target.unboundDevices.value.isEmpty()); assertTrue(tag.bound)
+    }
+
+    // ---------- 能列全的录音卡（卡 374） ----------
+
+    @Test fun aCardWithoutBindingSyncsRightAfterItIsChecked() = runTest {
+        val target = inputs(Tag(guided = false).apply { bound = true })
+        connect(target); advanceTimeBy(3_000)
+        assertTrue(target.bindSteps.value.isEmpty()); assertEquals(listOf(false), scheduled); assertNull(target.devices.value.single().lastError)
+        // 连得上但读不了录音：说明原因，不去同步
+        scheduled.clear()
+        val broken = inputs(Tag(guided = false)); connect(broken); advanceTimeBy(3_000)
+        assertTrue(scheduled.isEmpty()); assertNotNull(broken.devices.value.single().lastError)
+    }
+
+    @Test fun onlyRecentRecordingsSyncOnTheirOwn() {
+        val files = listOf(1_000L, 5_000L, 9_000L).map { DeviceFile("f$it", "f$it", 1, it, 1, FileFormat.Opus) }
+        fun ids(selected: Set<String>?, from: Long?, unfinished: Set<String> = emptySet()) = filesToSync(files, selected, from, unfinished).map { it.id }
+        assertEquals(listOf("f5000", "f9000"), ids(null, 5_000))
+        assertEquals("以前挑过、没传完的接着传", listOf("f1000", "f9000"), ids(null, 6_000, setOf("f1000")))
+        assertEquals(listOf("f1000"), ids(setOf("f1000"), 5_000))
+        assertEquals(3, ids(null, null).size)
+    }
+
+    @Test fun wrongLengthIsThrownAwayAndFetchedAgain() = runBlocking {
+        val root = File.createTempFile("card", "").apply { delete(); mkdirs() }
+        try {
+            suspend fun valid(format: AudioFileFormat, bytes: Long?, content: ByteArray): Boolean {
+                val file = RecordingFile("a", FileState.Complete, bytes, format, DeviceTime(1_000), 1_000)
+                val adapter = DriverFileAdapter("x", object : DeviceFiles {
+                    override val caps = app.resound.devices.driver.FileCaps(true, false, false, null, Reclaim.Never, exactSize = true)
+                    override suspend fun list() = listOf(file)
+                    override fun read(file: RecordingFile, fromOffset: Long) = flowOf(content)
+                    override suspend fun confirm(file: RecordingFile, checksum: ByteArray?) {}
+                    override suspend fun delete(file: RecordingFile) {}
+                })
+                val local = File(root, "a").apply { writeBytes(content) }; val row = adapter.list(NoDeviceLink).single()
+                adapter.download(NoDeviceLink, row, 0).collect(); return adapter.validSize(row, local)
+            }
+            assertTrue(valid(AudioFileFormat.Opus20, 80, ByteArray(80))); assertFalse(valid(AudioFileFormat.Opus20, 80, ByteArray(40)))
+            val wav = "RIFF".toByteArray() + byteArrayOf(92, 0, 0, 0) + "WAVE".toByteArray() + ByteArray(88)
+            assertTrue(valid(AudioFileFormat.Wav, null, wav)); assertFalse(valid(AudioFileFormat.Wav, null, wav.copyOf(90)))
+        } finally { root.deleteRecursively() }
     }
 
     // ---------- 逐份同步 ----------

@@ -133,12 +133,19 @@ internal fun createDevices(app: ResoundApp, cards: DeviceCards): DeviceInputs {
                     check(failed == 0) { "有录音没能导入，设备里还留着" }
                 } else if (files != null) {
                     val adapter = DriverFileAdapter(row.cardId, files)
-                    val listed = adapter.list(link).filter { selectedIds == null || it.id in selectedIds }
+                    // 有起点的设备（卡里可能存着几百小时旧录音）只自动取起点以后的，加上用户挑过、还没传完的
+                    val from = files.autoFrom()
+                    val unfinished = if (from == null) emptySet() else app.database.deviceSync().rows(row.address).filter { !it.imported }.map { it.fileId }.toSet()
+                    val listed = filesToSync(adapter.list(link),selectedIds,from,unfinished)
+                    val wanted = selectedIds ?: if (from == null) null else listed.map { it.id }.toSet()
+                    if (wanted != null && listed.isEmpty() && registration.autoSync) {
+                        detail(row.address,DeviceSyncDetail(DeviceSyncPhase.Completed)); return@DeviceInputs
+                    }
                     val selection = platform.repository.selections().first { it.platformHandle == row.address }
                     val storeKey = selection.deviceId?.let { "id:${it.value}" } ?: "handle:${row.address}"
                     val driverStore = platform.repository.store(selection.driverId,storeKey)
                     app.segmentFiles.awaitReady()
-                    for (file in listed) {
+                    if (registration.liveInput) for (file in listed) {
                         val covered = adapter.original(file).liveCovered + recoverDriverCoverage(app.database,File(app.filesDir,"segment-spool"),file,driverStore)
                         seedLiveCoverage(app.database,row.address,file,covered)
                     }
@@ -154,19 +161,20 @@ internal fun createDevices(app: ResoundApp, cards: DeviceCards): DeviceInputs {
                                 } else ingest(source,file,slice,key)
                             } finally { converted.delete() }
                         },newestFirst=connection.policy.newestFirst,elapsedMillis=platform.clock::monotonicMillis,
-                        onDetail = { detail(row.address,it) },
-                        onVerifiedSource = { file,source,hash -> archives.archive(row.cardId,connection.identity.id.value,row.address,file,source,hash) },
+                        onDetail = { detail(row.address,if (registration.liveInput || it.tasks == 0) it
+                            else it.copy(position = (it.doneTasks+1).coerceAtMost(it.tasks),expected = it.tasks)) },
+                        onVerifiedSource = { file,source,hash -> if (registration.archive) archives.archive(row.cardId,connection.identity.id.value,row.address,file,source,hash) },
                         onImportedSource = { file -> archives.refreshImports(connection.identity.id.value,file.id) },
-                        needsArchive = { file -> archives.needsArchive(connection.identity.id.value,file) },
+                        needsArchive = { file -> registration.archive && archives.needsArchive(connection.identity.id.value,file) },
                         mayImportSource = archives::allowsSource)
                     coroutineScope {
                         val observer = launch { sync.progress.collect(progress) }
                         try {
-                            if (selectedIds == null) sync.importAll(card,link,row.clockOffset)
-                            else sync.importSelected(card,link,row.clockOffset,selectedIds)
+                            if (wanted == null) sync.importAll(card,link,row.clockOffset)
+                            else sync.importSelected(card,link,row.clockOffset,wanted)
                             check(app.database.deviceSync().rows(row.address).none { !it.imported &&
-                                (selectedIds == null || it.fileId in selectedIds) }) { "设备文件尚未完成导入" }
-                            if (platform.fileNetworkStates.value[row.address]?.phase != LocalFileNetworkPhase.Transferring)
+                                (wanted == null || it.fileId in wanted) }) { "设备文件尚未完成导入" }
+                            if (registration.archive && platform.fileNetworkStates.value[row.address]?.phase != LocalFileNetworkPhase.Transferring)
                                 archives.cleanup(connection,selectedIds = selectedIds?.let { ids -> archives.records.value.filter {
                                     it.deviceIdentity == connection.identity.id.value && it.fileId in ids }.map { it.id }.toSet() })
                         }

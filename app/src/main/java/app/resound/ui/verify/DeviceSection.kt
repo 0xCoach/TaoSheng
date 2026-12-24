@@ -104,7 +104,7 @@ fun DeviceSection(devices: Devices, cards: DeviceCards, scanError: kotlinx.corou
                 ScanHeader(scanning, found.isEmpty())
                 found.filter { f -> paired.none { it.address == f.address } }.forEach { f ->
                     Divider64()
-                    FoundRow(f,discoveredAt[f.address],f.address in pairingNow, if (metaFor(f.cardId)?.bindingGuide != null) "连接" else "配对") { devices.pair(f) }
+                    FoundRow(f,discoveredAt[f.address],f.address in pairingNow, if (f.cardId in filesOnly) "连接" else "配对") { devices.pair(f) }
                 }
             }
             if (paired.isEmpty() && !scanning && found.isEmpty()) {

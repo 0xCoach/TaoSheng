@@ -33,6 +33,10 @@ internal fun deviceSlice(file: DeviceFile, gapStart: Long?, gapEnd: Long?, offse
     return DeviceSlice(from, to, start + from)
 }
 
+/** 用户挑了就只取挑的；没挑时取 [from] 以后开始的，加上以前挑过、还没传完的。[from] 为 null 表示都取 */
+internal fun filesToSync(files: List<DeviceFile>, selected: Set<String>?, from: Long?, unfinished: Set<String>): List<DeviceFile> =
+    files.filter { if (selected != null) it.id in selected else from == null || (it.startedAt ?: 0) >= from || it.id in unfinished }
+
 /** 每个物理设备一个实例，deviceKey 传地址；所有实例共享串行传输锁。调用方在断开时取消调用协程。 */
 internal class DeviceSync(
     private val deviceKey: String,

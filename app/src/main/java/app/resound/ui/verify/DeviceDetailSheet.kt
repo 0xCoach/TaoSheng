@@ -223,7 +223,7 @@ internal fun DeviceDetailBody(d: DeviceState, inputs: DeviceInputs?, meta: Drive
             }
             // 离线录音
             if ((inputs != null || previewInfo != null) && meta?.tier == DriverTier.Plugin && (info == null || Capability.Files in info.capabilities)) {
-                if (!filesOnly) ActionButton("选择离线录音",ActionKind.Secondary,enabled = busy == null && manual?.running != true) {
+                if (traits?.pickFiles != false) ActionButton(if (filesOnly) "选择以前的录音" else "选择离线录音",ActionKind.Secondary,enabled = busy == null && manual?.running != true) {
                     run("正在读取文件列表…") { conn ->
                         conn.controls.refresh()
                         if (conn.status.value.recording != RecordingState.Stopped) throw DeviceException(ErrorCode.StateConflict)
@@ -287,7 +287,8 @@ internal fun DeviceDetailBody(d: DeviceState, inputs: DeviceInputs?, meta: Drive
                     "试用：这款设备由${if (m.tier == DriverTier.Plugin) "社区" else "公开资料"}适配" + (m.maintainer?.let { "，维护人 $it" } ?: "") + "，可能有不稳定的地方，有问题请反馈。",
                     style = RsType.caption, color = c.textTertiary)
             }
-            Text(if (filesOnly) "它自己录音，不用在“录音输入”里选。打开涛声时，它在附近就会自动同步。" else "要用它录音，到上面“录音输入”里点它。", style = RsType.caption, color = c.textTertiary)
+            Text(if (filesOnly) "它自己录音，不用在“录音输入”里选。打开涛声时，它在附近就会自动同步。" +
+                (if (traits?.pickFiles == true) "只自动同步连接前一天起的录音，更早的点“选择以前的录音”。卡里的录音不会被删除。" else "") else "要用它录音，到上面“录音输入”里点它。", style = RsType.caption, color = c.textTertiary)
             ActionButton(if (confirmForget) "确定忘记？再点一次" else "忘记这台设备", ActionKind.Danger, enabled = manual?.running != true) {
                 if (!confirmForget) { confirmForget = true; return@ActionButton }
                 onForget()
@@ -297,10 +298,10 @@ internal fun DeviceDetailBody(d: DeviceState, inputs: DeviceInputs?, meta: Drive
         }
     }
     selectableFiles?.let { files ->
-        AlertDialog(onDismissRequest = { selectableFiles = null },title = { Text("选择离线录音") },
+        AlertDialog(onDismissRequest = { selectableFiles = null },title = { Text(if (filesOnly) "选择以前的录音" else "选择离线录音") },
             text = {
                 Column {
-                    Text("只补传勾选的已保存文件，其余历史队列保留。已选 ${selectedFiles.size} 条。")
+                    Text(if (filesOnly) "只同步勾选的录音。已选 ${selectedFiles.size} 条。" else "只补传勾选的已保存文件，其余历史队列保留。已选 ${selectedFiles.size} 条。")
                     if (selectedFiles.sumOf { it.encodeToByteArray().size } > 6000) Text("本次选择较多，请分批补传。")
                     LazyColumn(Modifier.heightIn(max = 380.dp)) {
                         items(files,key = { it.id }) { file ->
@@ -309,7 +310,7 @@ internal fun DeviceDetailBody(d: DeviceState, inputs: DeviceInputs?, meta: Drive
                                     selectedFiles = if(checked) selectedFiles+file.id else selectedFiles-file.id
                                 })
                                 val started = file.start.epochMillis?.let { android.text.format.DateFormat.format("MM-dd HH:mm",it) } ?: "时间未知"
-                                Text("$started · ${(file.durationMillis ?: 0)/1000} 秒 · ${formatBytes(file.bytes ?: 0)}")
+                                Text("$started · ${(file.durationMillis ?: 0)/1000} 秒" + (file.bytes?.let { " · ${formatBytes(it)}" } ?: ""))
                             }
                         }
                     }
@@ -317,7 +318,7 @@ internal fun DeviceDetailBody(d: DeviceState, inputs: DeviceInputs?, meta: Drive
             },confirmButton = {
                 TextButton(enabled = selectedFiles.isNotEmpty() && selectedFiles.sumOf { it.encodeToByteArray().size } <= 6000,onClick = {
                     inputs?.startSyncDevice(d.address,selectedFiles.toSet());selectableFiles = null
-                }) { Text("补传所选") }
+                }) { Text(if (filesOnly) "同步所选" else "补传所选") }
             },dismissButton = { TextButton(onClick = { selectableFiles = null }) { Text("取消") } })
     }
 }

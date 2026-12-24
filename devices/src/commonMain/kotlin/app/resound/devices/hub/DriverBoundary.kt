@@ -104,6 +104,7 @@ internal class GuardedConnection private constructor(
                     // 逐份给的设备要先收尾当前录音再翻卡，比列目录慢
                     override suspend fun list() = if (caps.sequential) b.call(90_000) { files.list() } else b.call { files.list() }
                     override suspend fun remaining() = b.call { files.remaining() }
+                    override fun autoFrom() = files.autoFrom()
                     override fun read(file: RecordingFile, fromOffset: Long) = b.stream(30_000,
                         initialTimeout = if ((raw as? LocalFileTransferConnection)?.preparingFileNetwork == true) 120_000 else 30_000) { files.read(file, fromOffset) }
                     override suspend fun confirm(file: RecordingFile, checksum: ByteArray?) = if (caps.sequential) b.call(60_000) { files.confirm(file, checksum) } else b.call { files.confirm(file, checksum) }

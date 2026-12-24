@@ -39,7 +39,14 @@ internal class DriverFileAdapter(override val id: String, private val files: Dev
         files.read(original(file), fromOffset).collect { chunk -> total += chunk.size; emit(chunk) }
         completed[file.id] = total
     }
-    override fun validSize(file: DeviceFile, local: File) = completed[file.id] == local.length()
+    override fun validSize(file: DeviceFile, local: File) = completed[file.id] == local.length() &&
+        (!files.caps.exactSize || (file.bytes == null || file.bytes == local.length()) && (file.format != FileFormat.Wav || wholeWav(local)))
+    /** 设备现转的 WAV 事先不知道大小，看文件头声明的长度够不够 */
+    private fun wholeWav(local: File) = local.length() >= 44 && java.io.RandomAccessFile(local, "r").use { input ->
+        val head = ByteArray(12).also(input::readFully)
+        String(head, 0, 4, Charsets.US_ASCII) == "RIFF" && String(head, 8, 4, Charsets.US_ASCII) == "WAVE" &&
+            (java.nio.ByteBuffer.wrap(head, 4, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xffffffffL) + 8 == input.length()
+    }
     override suspend fun delete(link: DeviceLink, file: DeviceFile) = files.delete(original(file))
     override suspend fun checksum(link: DeviceLink, file: DeviceFile) = original(file).checksum
     override fun checksumAlgorithm(file: DeviceFile) = when (files.caps.checksum) {

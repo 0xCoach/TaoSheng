@@ -140,6 +140,26 @@ class DeviceUiShots {
         save(dir, "只同步录音的设备")
     }
 
+    /** 卡 374：能挑以前录音的录音卡 */
+    @Test fun recorderCard() {
+        val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
+        val meta = app.resound.devices.android.DriverCatalog.registered().first { !it.liveInput && it.pickFiles }.driver.meta
+        val d = DeviceState("AA", "录音卡 CB08", meta.id, DeviceStatus.Disconnected)
+        val status = DeviceStatusModel(listOf(BatteryPart(1, percent = 88, charging = false, readAtMillis = System.currentTimeMillis() - 60_000)), StorageInfo(32L shl 30, 27L shl 30), RecordingState.Stopped)
+        val info = LiveInfo(setOf(Capability.Battery, Capability.Storage, Capability.Files), emptyList(), null, emptyList(), status)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            ResoundTheme(ThemeMode.Light) {
+                Column(Modifier.fillMaxSize().background(Rs.colors.card).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PairedRow(d, status, null, true, fileDeviceLine(d, false, false, false, null)) {}
+                    PairedRow(d, status, null, true, fileDeviceLine(d, false, false, true, app.resound.devices.DeviceSyncDetail(app.resound.devices.DeviceSyncPhase.Downloading, position = 2, expected = 6))) {}
+                    DeviceDetailBody(d, null, meta, {}, status, info)
+                }
+            }
+        }
+        save(dir, "录音卡")
+    }
+
     private fun save(dir: File, name: String) {
         repeat(4) { compose.mainClock.advanceTimeBy(400); org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle() }
         val bitmap = compose.runOnUiThread {

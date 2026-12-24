@@ -317,6 +317,8 @@ interface DeviceFiles {
     suspend fun delete(file: RecordingFile)
     /** 设备里大约还有几份没传，只用来显示进度；说不准返回 null */
     suspend fun remaining(): Int? = null
+    /** 自动同步只取这个时刻以后开始的录音，更早的由用户自己挑；null 表示都取 */
+    fun autoFrom(): Long? = null
 }
 
 data class FileCaps(
@@ -331,6 +333,8 @@ data class FileCaps(
      * 核心存好后调用 confirm 再要下一份。没有 confirm 就再次 list，表示这份这次先跳过，下次连接再试。
      */
     val sequential: Boolean = false,
+    /** 没有校验值，但列表里的大小就是文件的准确大小：收到的长度不一致时核心丢掉重取 */
+    val exactSize: Boolean = false,
 )
 
 enum class ChecksumAlgo { Crc32, Sha256 }

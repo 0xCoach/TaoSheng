@@ -34,6 +34,8 @@ internal data class RegisteredDriver(
     val archive: Boolean = true,
     /** 打开涛声时设备在附近就自动同步 */
     val autoSync: Boolean = false,
+    /** 能一次列出全部录音，让用户自己挑以前的 */
+    val pickFiles: Boolean = liveInput,
 )
 
 /** 绑定走到哪一步；界面照着提示用户 */
@@ -734,7 +736,10 @@ internal class DeviceInputs(
                     states.update { it.filterNot { old -> old.address == row.address } + row.state() }
                 }
                 if (registration(device.address)?.driver?.meta?.bindingGuide != null) startBinding(device.address)
-                else scope.launch { checkPaired(device.address) }
+                else scope.launch {
+                    checkPaired(device.address)
+                    if (device.address in checkedNow.value && registration(device.address)?.autoSync == true) startSyncDevice(device.address)
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 FailureNotes.record("devices/DeviceInputs:pair", e)

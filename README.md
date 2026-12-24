@@ -23,7 +23,7 @@
 ![On-device](https://img.shields.io/badge/声纹%20%2F%20人声检测-本机运行-F07B2E)
 [![Stars](https://img.shields.io/github/stars/0xCoach/TaoSheng?style=social)](https://github.com/0xCoach/TaoSheng/stargazers)
 
-[![下载 APK](https://img.shields.io/badge/下载安装包-v0.9.1-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.1/TaoSheng-v0.9.1-arm64.apk)
+[![下载 APK](https://img.shields.io/badge/下载安装包-v0.9.2-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.2/TaoSheng-v0.9.2-arm64.apk)
 
 简体中文 | [English](README_EN.md)
 
@@ -264,7 +264,8 @@ PushPlus · 企业微信机器人 · Server 酱 · 飞书 · 钉钉 · Telegram 
 
 | 版本 | 发布日期 | 下载 | 说明 |
 | --- | --- | --- | --- |
-| **v0.9.1**（最新） | 2026-12-23 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.1/TaoSheng-v0.9.1-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.1-arm64.apk) | 手机网络连不上涛声服务时自动换路重试，并说明是不是网络拦截；恢复备份显示进度；修复停止导入后其余录音卡住；思考太长被截断时自动再试。可直接覆盖安装。[详细更新日志](CHANGELOG.md#091--2026-12-23) |
+| **v0.9.2**（最新） | 2026-12-24 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.2/TaoSheng-v0.9.2-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.2-arm64.apk) | 微信等网络通话时完全放开麦克风，挂断后自动接着录，减少对手机自带通话录音的影响；录音设备连不上会说明原因；密钥和密码可以显示出来核对；补充 OPPO、vivo 后台设置步骤。可直接覆盖安装。 [详细更新日志](CHANGELOG.md#092--2026-12-24) |
+| **v0.9.1** | 2026-12-23 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.1/TaoSheng-v0.9.1-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.1-arm64.apk) | 手机网络连不上涛声服务时自动换路重试，并说明是不是网络拦截；恢复备份显示进度；修复停止导入后其余录音卡住；思考太长被截断时自动再试。可直接覆盖安装。[详细更新日志](CHANGELOG.md#091--2026-12-23) |
 | **v0.9.0** | 2026-12-23 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.0/TaoSheng-v0.9.0-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.0-arm64.apk) | 新增“智能体连接”：一键复制提示词，让你的智能体读懂你的记忆，记录在手机上加密后发出；推送的录音可每 2 小时拼成一个并附逐字稿；暂停可自定义到几点恢复；整理失败直接说明原因；减少内存占用。可直接覆盖安装。[详细更新日志](CHANGELOG.md#090--2026-12-23) |
 | **v0.8.14** | 2026-12-21 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.14/TaoSheng-v0.8.14-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.8.14-arm64.apk) | 鸿蒙手机在卓易通里导入录音，可以直接选录音文件，并说明去哪里找到手机里的录音；不再自动打开空文件夹。可直接覆盖安装。[详细更新日志](CHANGELOG.md#0814--2026-12-21) |
 | **v0.8.13** | 2026-12-20 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.13/TaoSheng-v0.8.13-arm64.apk) | 新增应用内问题反馈，可附截图，回复直接显示在涛声里；修复导入录音误报“原文件不在了”，失败原因分开说明；官方服务页更简洁，兑换码可一键粘贴。可直接覆盖安装。[详细更新日志](CHANGELOG.md#0813--2026-12-20) |

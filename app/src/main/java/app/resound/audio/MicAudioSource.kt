@@ -21,14 +21,16 @@ internal class MicAudioSource(
     override val displayName = "手机麦克风"
     override var frameEpochMillis: Long? = null
         private set
+    override var clockRevision = 0
+        private set
     override fun events() = events(false)
     override fun captureEvents() = events(true)
     private fun events(borrowFrames: Boolean): Flow<AudioEvent> {
         val recording = RoutedRecording(context, {
             context.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_INPUTS)
                 .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
-        }, InputKind.Phone, readDurationMillis, onOpenChanged)
-        return recording.events(borrowFrames).onEach { frameEpochMillis = recording.frameEpochMillis }
+        }, InputKind.Phone, readDurationMillis, onOpenChanged = onOpenChanged)
+        return recording.events(borrowFrames).onEach { frameEpochMillis = recording.frameEpochMillis; clockRevision = recording.clockRevision }
     }
     override val frameArchiveId: String? get() = null
     override fun processed(samples: Int) {}

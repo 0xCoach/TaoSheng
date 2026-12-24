@@ -12,6 +12,8 @@ package app.resound.audio
 interface AudioTimeline {
     /** 刚发出的这一帧第一个采样的真实时间（UTC 毫秒）；null 表示用手机收到的时间 */
     val frameEpochMillis: Long?
+    /** 每重新对时一次加一；变了说明这一帧和上一帧的时间接不上，要另起一段 */
+    val clockRevision: Int get() = 0
     /** 刚发出的这一帧对应的存档来源；null 表示用音源编号 */
     val frameArchiveId: String?
     /** 人声检测已处理完刚发出的这一帧，共 [samples] 个采样 */

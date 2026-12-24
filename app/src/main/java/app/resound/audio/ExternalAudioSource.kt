@@ -25,11 +25,13 @@ internal class ExternalAudioSource(
     override val displayName = device.name
     override var frameEpochMillis: Long? = null
         private set
+    override var clockRevision = 0
+        private set
     override fun events() = events(false)
     override fun captureEvents() = events(true)
     private fun events(borrowFrames: Boolean): Flow<AudioEvent> {
-        val recording = RoutedRecording(context, { port }, device.kind, readDurationMillis, onOpenChanged)
-        return recording.events(borrowFrames).onEach { frameEpochMillis = recording.frameEpochMillis }
+        val recording = RoutedRecording(context, { port }, device.kind, readDurationMillis, onOpenChanged = onOpenChanged)
+        return recording.events(borrowFrames).onEach { frameEpochMillis = recording.frameEpochMillis; clockRevision = recording.clockRevision }
     }
     override val frameArchiveId: String? get() = null
     override fun processed(samples: Int) {}
@@ -42,10 +44,14 @@ internal class RoutedRecording(
     private val target: () -> AudioDeviceInfo?,
     private val kind: InputKind,
     private val readDurationMillis: () -> Int = { CaptureReadPolicy.INTERACTIVE_MS },
+    private val wallMillis: () -> Long = System::currentTimeMillis,
     private val onOpenChanged: (Boolean) -> Unit,
 ) {
     private val bluetooth = kind == InputKind.BluetoothCall || kind == InputKind.BluetoothLe
     var frameEpochMillis: Long? = null
+        private set
+    /** 卡 372：见 [AudioTimeline.clockRevision] */
+    @Volatile var clockRevision = 0
         private set
     fun events(borrowFrames: Boolean = false): Flow<AudioEvent> = flow {
         fun permitted(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
@@ -140,7 +146,7 @@ internal class RoutedRecording(
             val converter = PcmInputConverter(opened.sampleRate, opened.channelCount)
             // 阻塞读每批切换一次 IO；转换和帧消费在同一协程，帧缓冲可在回调返回后复用。
             val buffer = ShortArray(CaptureReadPolicy.samples(opened.sampleRate, opened.channelCount, CaptureReadPolicy.BATCH_MS))
-            val clock = PcmBatchClock(opened.sampleRate, opened.channelCount, System::currentTimeMillis)
+            val clock = PcmBatchClock(opened.sampleRate, opened.channelCount, wallMillis)
             var borrowed: AudioEvent.Frame? = null
             val consume: suspend (ShortArray) -> Unit = { samples ->
                 val frame = if (borrowFrames) borrowed ?: AudioEvent.Frame(samples).also { borrowed = it }
@@ -195,7 +201,10 @@ internal class RoutedRecording(
                             readStartedAt.set(SystemClock.elapsedRealtime())
                             try {
                                 opened.read(buffer, 0, count, AudioRecord.READ_BLOCKING).also { read ->
-                                    if (read > 0 && wait == null) clock.readCompleted(read)
+                                    if (read > 0 && wait == null && clock.readCompleted(read)) {
+                                        clockRevision++
+                                        CaptureClockLog.note(clock.lastDriftMillis, kind)
+                                    }
                                 }
                             } finally { readStartedAt.set(0) }
                         }

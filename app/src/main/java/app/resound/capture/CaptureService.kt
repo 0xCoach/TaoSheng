@@ -406,6 +406,7 @@ class CaptureService : Service() {
                         ?: throw AudioSourceException(AudioSourceException.Reason.Disconnected), micClock::setOpen, readMillis)
                 // 卡 143：设备音源可带设备时间和存档来源，并在人声检测后回报“已处理”
                 timeline = source as? AudioTimeline
+                var clockRevision = timeline?.clockRevision ?: 0
                 val sensitivity = VadSensitivity.forInput(route.device.kind)
                 SileroVad(this, sensitivity).use { vad ->
                     var levelAt = 0L
@@ -478,6 +479,9 @@ class CaptureService : Service() {
                             zeroAlerted = false; zeroFails = 0
                             CaptureNotifications.cancelSilentMic(this@CaptureService)
                         }
+                        // 卡 372：中间少收了声音，重新对过时间：前一段先收尾，从这一帧起按新时间另记
+                        val revision = timeline?.clockRevision ?: 0
+                        if (revision != clockRevision) { clockRevision = revision; segmenter?.finish(); segmenter = null }
                         if (segmenter == null) {
                             sampleAt = timeline?.frameEpochMillis ?: (System.currentTimeMillis() - frame.size * 1000L / AudioSource.SAMPLE_RATE)
                             segmenter = SpeechSegmenter(app.segmentFiles.sink(sampleAt,

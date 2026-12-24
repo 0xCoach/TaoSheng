@@ -86,6 +86,7 @@ class RoomCaptureStatsRepository(private val context: Context, private val dao: 
             out.appendLine("自身模型 a=${AppPowerModel.CPU_MAH_PER_SECOND} mAh/CPU秒 b=${AppPowerModel.MIC_MAH_PER_HOUR} mA c=${AppPowerModel
                 .NETWORK_MAH_PER_MB} mAh/MB；MB=1000000字节；容量由剩余电荷/电量比例估算，失败回退4880mAh")
             app.resound.audio.CallYieldLog.lines().forEach { out.appendLine("来电 $it") }
+            app.resound.audio.CaptureClockLog.lines().forEach { out.appendLine("重新对时 $it") }
             repeat(3) { offset ->
                 val date = LocalDate.now().minusDays(offset.toLong())
                 val (a, b) = bounds(date)

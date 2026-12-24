@@ -54,8 +54,9 @@ internal class RoutedRecording(
             throw AudioSourceException(AudioSourceException.Reason.NoPermission)
         val manager = context.getSystemService(AudioManager::class.java)
         // 卡 112：蓝牙要占通话模式，占着时别的应用（如语音输入法）拿不到话筒。
-        // 发现别人要录音就整轮让出（释放录音和通话路由），等别人用完再接回来；手机麦克风由系统自动礼让，不需要这样做。
+        // 发现别人要录音就整轮让出（释放录音和通话路由），等别人用完再接回来；手机麦克风由系统自动礼让，只在电话和网络通话被静音时才整轮放开。
         while (true) {
+            waitForNetworkCall(manager)
             waitForCall(manager)
             if (bluetooth) while (CaptureHealth.othersRecording(manager)) { report(MicYield.OTHER_APP); delay(1_000) }
             val yielded = recordOnce(manager, borrowFrames)
@@ -89,6 +90,20 @@ internal class RoutedRecording(
         }
         CallYieldLog.note("恢复", manager.mode, kind)
     }
+
+    /** 卡 367：网络通话里被系统静音而放开麦克风后，等通话结束再接着录 */
+    private suspend fun FlowCollector<AudioEvent>.waitForNetworkCall(manager: AudioManager) {
+        if (!releasedForNetworkCall) return
+        releasedForNetworkCall = false
+        CallYieldLog.note("网络通话让出", manager.mode, kind)
+        val hold = NetworkCallHold(SystemClock.elapsedRealtime())
+        report(MicYield.IN_CALL)
+        while (hold.waiting(manager.mode, CaptureHealth.othersRecording(manager), SystemClock.elapsedRealtime())) delay(500)
+        delay(1_000)
+        CallYieldLog.note("网络通话恢复", manager.mode, kind)
+    }
+
+    private var releasedForNetworkCall = false
 
     /** 等满上限仍显示通话时，按卡住处理照常录，直到模式恢复正常 */
     private var ignoreCallUntilNormal = false
@@ -167,6 +182,9 @@ internal class RoutedRecording(
                         val wait = yieldReason()
                         val wasBusy = reported != null
                         report(wait)
+                        if (!bluetooth && wait == MicYield.IN_CALL && manager.mode == AudioManager.MODE_IN_COMMUNICATION) {
+                            releasedForNetworkCall = true; yielded = true; break
+                        }
                         if (wait != null) {
                             converter.reset(); clock.reset(); verified = false; zeros.reset()
                             routeDeadline = SystemClock.elapsedRealtime() + 2_000

@@ -6,6 +6,7 @@ package app.resound.audio
  * 系统把涛声静音（例如前台 App 独占）时才算让出，此时收到的只是静音。
  * 卡 346：普通电话例外。响铃起就整轮放开麦克风和通话线路，挂断后再接回来；通话中系统本来也只给静音，
  * 占着不放、约 2 秒没数据又重开录音，会和电话抢线路。
+ * 卡 367：微信等网络通话里被静音时，也整轮放开。反正只收得到静音，占着却会让有的手机（荣耀）自带的通话录音录不了。
  */
 object MicYield {
     /** 只有本次录音申请的通信模式可豁免，真实响铃/电话始终算通话。只在被静音时用来区分原因，不用来决定让不让。 */
@@ -22,10 +23,31 @@ object MicYield {
     const val IN_CALL = "通话中"
     const val OTHER_APP = "别的应用在用麦克风"
 
-    /** 被系统静音就丢弃声音、保持设备打开，等系统恢复；[inCall] 只在被静音时才去问。 */
+    /** 被系统静音就丢弃声音，等系统恢复（网络通话另外放开设备，见 [NetworkCallHold]）；[inCall] 只在被静音时才去问。 */
     fun whileOpen(silenced: Boolean, inCall: () -> Boolean): String? = when {
         !silenced -> null
         inCall() -> IN_CALL
         else -> OTHER_APP
+    }
+}
+
+/**
+ * 卡 367：网络通话里被系统静音、已放开麦克风后，还要不要继续等。
+ * 通话状态结束就接着录；有的应用挂断后不退出通话状态，所以别的应用都不录音了也接着录，不会一直停着。
+ * 每次通话新建一个。
+ */
+internal class NetworkCallHold(private val startedAt: Long) {
+    private var othersSeen = false
+    private var quietSince: Long? = null
+    fun waiting(mode: Int, othersRecording: Boolean, now: Long): Boolean {
+        if (mode != android.media.AudioManager.MODE_IN_COMMUNICATION || now - startedAt >= MicYield.CALL_LIMIT_MS) return false
+        if (othersRecording) { othersSeen = true; quietSince = null; return true }
+        // 有的系统不告诉我们谁在录：隔一会儿试着接回来，仍被静音就会再放开
+        if (!othersSeen) return now - startedAt < UNSEEN_RETRY_MS
+        return now - (quietSince ?: now.also { quietSince = it }) < QUIET_MS
+    }
+    companion object {
+        const val QUIET_MS = 2_000L
+        const val UNSEEN_RETRY_MS = 5 * 60_000L
     }
 }

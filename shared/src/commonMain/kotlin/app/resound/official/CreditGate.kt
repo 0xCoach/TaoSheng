@@ -96,10 +96,11 @@ class CreditGate(
         change { s -> s.copy(stops = s.stops + (purpose to CreditStop(purpose, s.stops[purpose]?.since ?: at, at, left))) }
     }
 
+    /** 有一次成功，说明并没有见底：因见底停下的一并放开，不等余额查到 */
     internal fun passed(purpose: String) {
         if (mutable.value.stops.isEmpty()) return
         settle()
-        change { s -> if (purpose in s.stops) s.copy(stops = s.stops - purpose) else s }
+        change { s -> s.stops.filterValues { it.purpose != purpose && it.left >= EMPTY }.let { if (it.size == s.stops.size) s else s.copy(stops = it) } }
     }
 
     companion object {

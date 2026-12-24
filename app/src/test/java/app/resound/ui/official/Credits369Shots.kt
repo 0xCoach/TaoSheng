@@ -70,8 +70,10 @@ class Credits369Shots {
         override fun load() = CreditGate.encode(CreditGateState(mapOf("digest" to CreditStop("digest", now - 1000, now - 1000, 0))))
         override fun save(value: String) {}
     }, System::currentTimeMillis)
+    private var runs = 0
     private val memory = object : MemoryRepository by FakeMemoryRepository() {
         override val state = MutableStateFlow(DigestState(42, false, null, OUT_OF_CREDITS, 0))
+        override fun runNow() { runs++ }
     }
 
     @Before fun install() {
@@ -104,7 +106,10 @@ class Credits369Shots {
         compose.onNodeWithText("体验点用完了").assertExists()
         compose.onNodeWithText("这 9 天记下了 26 小时的话、143 件事", substring = true).assertExists()
         compose.onAllNodesWithText("继续使用").assertCountEquals(1)
-        compose.onNodeWithText("重试整理").assertDoesNotExist()
+        // 停着也能自己点，真的会去试
+        compose.onNodeWithText("重试整理").performClick()
+        compose.mainClock.advanceTimeBy(800)
+        compose.waitUntil(5000) { runs == 1 }
         save(name)
         compose.onNodeWithText("✕").performClick()
         compose.mainClock.advanceTimeBy(800)
@@ -143,10 +148,12 @@ class Credits369Shots {
         }
         compose.onNodeWithText("重新提问").assertDoesNotExist()
         compose.onNodeWithText("已有兑换码").assertExists()
+        compose.onNodeWithText("已经到账？重新提问").performClick()
+        compose.runOnIdle { assertEquals("没认出到账也能自己再问", 1, asked) }
         save("3-问问")
         wallet.value = wallet.value!!.copy(paidMillicredits = 1_000_000, revision = 2); compose.runOnIdle { gate.settle() }
         compose.onNodeWithText("重新提问").performClick()
-        compose.runOnIdle { assertEquals(1, asked) }
+        compose.runOnIdle { assertEquals(2, asked) }
         save("3-问问-到账后")
     }
 

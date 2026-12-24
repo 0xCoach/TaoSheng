@@ -5,6 +5,7 @@ import app.resound.data.TranscriptLineEntity
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.time.LocalDate
 import java.time.temporal.ChronoUnit
@@ -42,14 +43,28 @@ class CreditAlerts(
     /** 只领过体验、没充过值。充值后都会有恢复码，据此区分 */
     fun trialOnly(w: Wallet?) = w != null && w.trialExpiresAt > 0 && w.membership == null && w.paidMillicredits == 0L && !w.hasRecoveryCode
 
-    /** 首页回到前台时调用：看点数到账没有、该不该提醒快用完、体验报告算好没有 */
-    suspend fun refresh(official: Boolean) {
+    /**
+     * 用户亲手点了整理：停着时先查一次余额（最多等几秒），认出到账；查不到也照常发，由服务端判断。
+     * [date] 是在某一天里点的：那天不再跳过，也不再问。返回 false 表示先问了要不要补，不用马上开始。
+     */
+    suspend fun startByHand(official: Boolean, date: LocalDate? = null): Boolean {
+        withTimeoutOrNull(HAND_WAIT_MS) { gate.recheck(force = true) }
+        if (date != null) { backlog.allow(date); return true }
+        return !backlog.reopen(waiting(), official)
+    }
+
+    /** 首页回到前台、余额变化时调用：看点数到账没有、该不该提醒快用完、体验报告算好没有。返回 true 表示刚到账，该接着整理了 */
+    suspend fun refresh(official: Boolean): Boolean {
         gate.recheck(force = true)
         if (gate.state.value.toppedUpAt > 0) backlog.parked(waiting(), official)
         val stop = gate.state.value.digestStop
         val wallet = service.wallet.value ?: service.lastWallet
         if (stop != null) { mutableLow.value = null; if (trialOnly(wallet)) loadReport(stop) }
         else mutableLow.value = if (official) lowCredits(wallet) else null
+        val toppedUp = gate.state.value.toppedUpAt
+        if (stop != null || toppedUp <= prefs.getLong("resumedTopUp", 0)) return false
+        prefs.edit().putLong("resumedTopUp", toppedUp).apply()
+        return official
     }
 
     private suspend fun usage(): List<Pair<LocalDate, Long>>? = try {
@@ -107,6 +122,7 @@ class CreditAlerts(
 
     private companion object {
         const val USAGE_DAYS = 31
+        const val HAND_WAIT_MS = 4_000L
         /** 一直没点也不长挂着 */
         const val LOW_SHOWN_MS = 24 * 3600_000L
     }

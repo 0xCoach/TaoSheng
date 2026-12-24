@@ -19,6 +19,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import app.resound.AppGraph
+import app.resound.digest.MemoryRepository
 import app.resound.digest.OUT_OF_CREDITS
 import app.resound.digest.OfficialLlmProvider
 import app.resound.official.*
@@ -34,6 +35,7 @@ import app.resound.ui.verify.RsSheet
 import app.resound.ui.verify.springClick
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 /** 从别处进官方服务页：[openRedeem] 进去后直接打开兑换面板 */
 object CreditsNav {
@@ -48,6 +50,13 @@ internal fun usingOfficial(): Boolean {
     if (!AppGraph.isLlmProvidersReady) return false
     val active by AppGraph.llmProviders.activeId.collectAsStateWithLifecycle()
     return active == OfficialLlmProvider.ID
+}
+
+/** 用户亲手点整理都走这里：停着时也真的去试一次。[date] 在某一天里点的，那天不再跳过 */
+internal suspend fun digestByHand(memory: MemoryRepository, date: LocalDate? = null) {
+    val alerts = AppGraph.creditAlerts
+    val official = AppGraph.isLlmProvidersReady && AppGraph.llmProviders.activeId.value == OfficialLlmProvider.ID
+    if (alerts == null || alerts.startByHand(official, date)) memory.runNow()
 }
 
 /** 首页该不该出“用完了”的卡片；null 表示不出 */
@@ -71,7 +80,11 @@ fun CreditsNotice(topGap: Dp) {
     val alerts = AppGraph.creditAlerts ?: return
     val official = usingOfficial()
     val owner = LocalLifecycleOwner.current
-    LaunchedEffect(alerts, official) { owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { alerts.refresh(official) } }
+    // 兑换面板就在同一个页面里，回来时不一定有“回到前台”，所以余额变了也看一次
+    val total = AppGraph.official?.let { shownWallet(it) }?.totalMillicredits
+    LaunchedEffect(alerts, official, total) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { if (alerts.refresh(official)) AppGraph.memory.runNow() }
+    }
     val scope = rememberCoroutineScope()
     val question by alerts.backlog.question.collectAsStateWithLifecycle()
     question?.takeIf { official }?.let { q ->
@@ -112,14 +125,14 @@ internal fun LowCreditsBanner(low: LowCredits, onClick: () -> Unit) {
     }
 }
 
-/** 两个并排按钮：等宽铺满，文字居中；字大屏窄放不下时改成上下两行，不折行 */
+/** 两个并排按钮：等宽铺满，文字居中，主按钮（first）在右边，和别处一致；字大屏窄放不下时改成上下两行，主按钮在上 */
 @Composable
 internal fun PairButtons(first: String, second: String, onFirst: () -> Unit, onSecond: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 14.dp)) {
         val text = with(LocalDensity.current) { RsType.subhead.fontSize.toDp() } * maxOf(first.length, second.length)
         if ((maxWidth - 10.dp) / 2 >= text + 34.dp) Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Pill(first, filled = true, Modifier.weight(1f), onFirst)
             Pill(second, filled = false, Modifier.weight(1f), onSecond)
+            Pill(first, filled = true, Modifier.weight(1f), onFirst)
         } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Pill(first, filled = true, Modifier.fillMaxWidth(), onFirst)
             Pill(second, filled = false, Modifier.fillMaxWidth(), onSecond)
@@ -208,6 +221,9 @@ internal fun outOfCredits(error: String?) = error?.startsWith(OUT_OF_CREDITS) ==
 internal fun canAskAgain(): Boolean {
     val alerts = AppGraph.creditAlerts ?: return true
     val gate by alerts.gate.state.collectAsStateWithLifecycle()
+    // 在别处买好、兑换好再回到问问，也马上认出来
+    val owner = LocalLifecycleOwner.current
+    LaunchedEffect(alerts) { owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { alerts.gate.recheck(force = true) } }
     return !usingOfficial() || !gate.askStopped
 }
 
@@ -223,6 +239,9 @@ internal fun NoCreditsAnswer(ready: Boolean, onRetry: (() -> Unit)?, onContinue:
         if (onRetry != null) {
             Text("问题已经留好，继续使用后点一下就能重新提问。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp))
             PairButtons("继续使用", "已有兑换码", onContinue, onRedeem)
+            // 兜底：到账了却没认出来时，用户自己也能再问一次
+            Text("已经到账？重新提问", style = RsType.caption, color = c.accent, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().springClick(onRetry).padding(top = 12.dp))
         }
     }
 }

@@ -511,8 +511,8 @@ internal fun TranscribeHint(cloud: Boolean, onSwitch: () -> Unit) {
 private fun StoreButtons(onRedeem: (() -> Unit)?, onBuy: () -> Unit, note: String?) {
     Spacer(Modifier.height(14.dp))
     Row(Modifier.fillMaxWidth().height(androidx.compose.foundation.layout.IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        StoreButton("购买", app.resound.R.drawable.ic_buy, Modifier.weight(1f), primary = true, onBuy)
         onRedeem?.let { StoreButton("使用兑换码", app.resound.R.drawable.ic_redeem, Modifier.weight(1f), primary = false, it) }
+        StoreButton("购买", app.resound.R.drawable.ic_buy, Modifier.weight(1f), primary = true, onBuy)
     }
     if (note != null) Text(note, style = RsType.caption, color = Rs.colors.textTertiary, textAlign = TextAlign.Center,
         modifier = Modifier.fillMaxWidth().padding(top = 10.dp))

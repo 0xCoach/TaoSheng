@@ -60,5 +60,12 @@ class CreditGate369Test {
         assertTrue(g.open("digest")); assertEquals(now, g.state.value.toppedUpAt)
     }
 
+    /** 余额没查到，但用户亲手点的成功了：别的自动任务也跟着恢复 */
+    @Test fun aSuccessfulManualRequestFreesEverythingStoppedForBeingEmpty() = runTest {
+        val g = gate(); g.rejected("digest"); g.rejected("ask")
+        assertTrue(g.open("digest", auto = false)); g.passed("digest")
+        assertTrue(g.state.value.stops.isEmpty()); assertTrue(g.open("skill"))
+    }
+
     @Test fun brokenRecordStartsClean() { saved = "{"; assertEquals(CreditGateState(), gate().state.value) }
 }

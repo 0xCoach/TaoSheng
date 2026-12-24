@@ -53,6 +53,37 @@ class CreditBacklog369Test {
         wallet.value = wallet(0); topUp(1_000_000); b.parked(lines, true); assertNull(b.question.value)
     }
 
+    /** 选了“从今天开始”，之后在首页点整理：新的先整理，只剩当时没补的就再问一次 */
+    @Test fun tappingDigestLaterOffersTheSkippedOnesAgain() = runBlocking {
+        val b = backlog(); topUp(1_000_000); b.parked(lines, true); b.answer(all = false)
+        val old = lines.dropLast(1)
+        assertFalse("还有今天的，先整理今天的", b.reopen(lines, true)); assertNull(b.question.value)
+        assertTrue(b.reopen(old, true)); assertEquals(240, b.question.value!!.cost)
+        assertEquals("没回答前不动", (1L..6L).toSet(), b.parked(old, true))
+        b.answer(all = false); assertEquals((1L..6L).toSet(), b.parked(old, true))
+        assertTrue(b.reopen(old, true)); b.answer(all = true); assertEquals(emptySet<Long>(), b.parked(old, true))
+    }
+
+    @Test fun ownModelNeedsNoQuestionForTheSkippedOnes() = runBlocking {
+        val b = backlog(); topUp(1_000_000); b.parked(lines, true); b.answer(all = false)
+        assertFalse(b.reopen(lines.dropLast(1), false)); assertNull(b.question.value)
+        assertEquals(emptySet<Long>(), b.parked(lines, false))
+    }
+
+    @Test fun tappingInsideOneDayDigestsThatDayWithoutAsking() = runBlocking {
+        val a = alerts(emptyList()); topUp(1_000_000); a.backlog.parked(lines, true); a.backlog.answer(all = false)
+        assertTrue(a.startByHand(true, today.minusDays(2)))
+        assertNull(a.backlog.question.value); assertEquals(setOf(1L, 2L, 3L, 4L, 6L), a.backlog.parked(lines, true))
+    }
+
+    /** 到账后回到首页：接着整理一次，只触发一次 */
+    @Test fun topUpStartsDigestOnce() = runBlocking {
+        val a = alerts(emptyList()); assertFalse(a.refresh(true))
+        gate.rejected("digest"); assertFalse(a.refresh(true))
+        now += 1000; wallet.value = wallet(1_000_000)
+        assertTrue(a.refresh(true)); assertFalse(a.refresh(true))
+    }
+
     @Test fun smallBacklogIsFilledQuietly() = runBlocking {
         val b = backlog(); topUp(4_000_000)
         assertEquals(emptySet<Long>(), b.parked(lines, true)); assertNull(b.question.value)

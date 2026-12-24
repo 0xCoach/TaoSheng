@@ -181,6 +181,13 @@ private fun creditLine(): CreditLine {
     }
 }
 
+/** 点数停着时也留着：到账没认出来，或者想再试一次，用户自己能点 */
+@Composable
+private fun RetryDigest(ink: CardInk, onClick: () -> Unit) {
+    Text("重试整理", style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = ink.pillText, maxLines = 1,
+        modifier = Modifier.clip(CircleShape).background(ink.pill).springClick(onClick).padding(horizontal = 12.dp, vertical = 5.dp))
+}
+
 /** 前几天还有原话没整理时才出现：说明差多少、卡在哪，并能直接开始，不用先切回今天 */
 @Composable
 private fun PastDigestRow(memory: MemoryRepository, hasKey: Boolean, waiting: Int, ink: CardInk, date: LocalDate) {
@@ -199,13 +206,17 @@ private fun PastDigestRow(memory: MemoryRepository, hasKey: Boolean, waiting: In
         Text("还有 $waiting 句原话没整理" + (if (stopped) " · 点数用完了" else digest.lastError?.takeIf { retry && hasKey }?.let { " · " + it.replace("\n", "。") } ?: ""),
             style = RsType.caption, color = ink.soft, maxLines = 4, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
+        if (stopped && hasKey) {
+            RetryDigest(ink) { scope.launch { app.resound.ui.official.digestByHand(memory, date) } }
+            Spacer(Modifier.width(6.dp))
+        }
         Text(when { !hasKey -> "设置模型"; stopped -> "继续使用"; retry -> "重试整理"; busy -> "整理中…"; else -> "现在整理" },
             style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = ink.primaryText, maxLines = 1,
             modifier = Modifier.clip(CircleShape).background(ink.primary).springClick {
                 if (!hasKey) app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.Model)
                 else if (stopped) app.resound.ui.official.CreditsNav.open()
                 // 点数到账时选过“从今天开始”的，到这一天里点了就照常整理
-                else if (!busy || retry) scope.launch { AppGraph.creditAlerts?.backlog?.allow(date); memory.runNow() }
+                else if (!busy || retry) scope.launch { app.resound.ui.official.digestByHand(memory, date) }
             }.padding(horizontal = 12.dp, vertical = 5.dp))
     }
 }
@@ -405,9 +416,14 @@ private fun ColumnScope.LiveCard(
     }
     val actions: @Composable () -> Unit = {
             if (creditStopped) {
-                // 上面已经有“用完了”的卡片时，这里不重复放按钮
+                if (!stacked) Spacer(Modifier.width(8.dp))
+                RetryDigest(ink) {
+                    if (busy) Toast.makeText(context, "正在后台处理，请稍等", Toast.LENGTH_SHORT).show()
+                    else scope.launch { app.resound.ui.official.digestByHand(memory) }
+                }
+                // 上面已经有“用完了”的卡片时，“继续使用”不重复放
                 if (credits != CreditLine.CardShown) {
-                    if (!stacked) Spacer(Modifier.width(8.dp))
+                    if (!stacked) Spacer(Modifier.width(6.dp))
                     Text("继续使用", style = RsType.caption.copy(fontWeight = FontWeight.SemiBold), color = ink.primaryText, maxLines = 1,
                         modifier = Modifier.clip(CircleShape).background(ink.primary).springClick { app.resound.ui.official.CreditsNav.open() }
                             .padding(horizontal = 12.dp, vertical = 5.dp))
@@ -427,7 +443,8 @@ private fun ColumnScope.LiveCard(
                 if (!stacked) Spacer(Modifier.width(8.dp))
                 Row(
                     Modifier.clip(CircleShape).background(ink.primary).springClick {
-                        if (busy && !retry) Toast.makeText(context, "正在后台处理，请稍等", Toast.LENGTH_SHORT).show() else memory.runNow()
+                        if (busy && !retry) Toast.makeText(context, "正在后台处理，请稍等", Toast.LENGTH_SHORT).show()
+                        else scope.launch { app.resound.ui.official.digestByHand(memory) }
                     }.padding(horizontal = 12.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

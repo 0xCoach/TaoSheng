@@ -65,13 +65,27 @@ class CreditBacklog(
 
     private suspend fun ask(lines: List<TranscriptLineEntity>) {
         val today = Instant.ofEpochMilli(now()).atZone(zone()).toLocalDate().atStartOfDay(zone()).toInstant().toEpochMilli()
-        val old = lines.filter { it.startAt < today }
+        write(estimate(lines.filter { it.startAt < today }, today)?.takeIf { it.cost >= MIN_COST && it.cost > it.balance * SHARE })
+    }
+
+    private suspend fun estimate(old: List<TranscriptLineEntity>, before: Long): BacklogQuestion? {
         val rate = if (old.isEmpty()) null else minutesPerCredit()?.takeIf { it > 0 }
-        val credits = (balance() ?: 0) / 1000.0
         val minutes = old.sumOf { (it.endAt - it.startAt).coerceAtLeast(0) } / 60_000.0
-        val cost = rate?.let { ceil(minutes / it).toInt() } ?: 0
-        write(if (cost < MIN_COST || cost <= credits * SHARE) null
-            else BacklogQuestion(old.maxOf { it.id }, today, old.map { day(it.startAt) }.distinct().size, minutes.toInt(), cost, credits.toInt()))
+        return rate?.let { BacklogQuestion(old.maxOf { l -> l.id }, before, old.map { l -> day(l.startAt) }.distinct().size, minutes.toInt(),
+            ceil(minutes / it).toInt(), ((balance() ?: 0) / 1000).toInt()) }
+    }
+
+    /**
+     * 选过“从今天开始”，后来又在首页点整理，而剩下的只有当时没补的：再问一次，不让这一下没有反应。
+     * 返回 true 表示问了，先别开始；用自己的模型或估不出点数时直接放行。
+     */
+    suspend fun reopen(lines: List<TranscriptLineEntity>, official: Boolean): Boolean = lock.withLock {
+        val s = skipped() ?: return@withLock false
+        if (mutable.value != null || lines.isEmpty() || lines.any { !covers(s.maxId, s.before, it) }) return@withLock false
+        val again = if (official) estimate(lines, s.before) else null
+        prefs.edit().remove("skippedId").remove("skippedBefore").remove("allowedDays").apply()
+        write(again)
+        again != null
     }
 
     suspend fun answer(all: Boolean) = lock.withLock {

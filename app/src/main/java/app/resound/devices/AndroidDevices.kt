@@ -110,13 +110,28 @@ internal fun createDevices(app: ResoundApp, cards: DeviceCards): DeviceInputs {
                 "device_link 设备 $label 收包=${stats.received} 丢包=${stats.lost} 校验失败=${stats.crcFailures} 解码失败=${stats.decodeFailures}")
         }, registered = registered, extrasFor = platform::extrasFor, transferDetails = transferDetails,
         fileNetworkStates = platform.fileNetworkStates,archives = archives,
-        scheduleManual = { address,ids -> DeviceSyncScheduler.enqueue(app,address,ids) },
+        scheduleManual = { address,ids,quiet -> DeviceSyncScheduler.enqueue(app,address,ids,quiet) },
         cancelManual = { address -> DeviceSyncScheduler.cancel(app,address) },
         onDriverLinked = { row, connection, link, manual, selectedIds, progress ->
             val auto = connection.settings?.schema()?.firstOrNull { it.key == "autoSync" }?.value as? SettingValue.Bool
             if (manual || auto?.value != false) {
                 val files = connection.files
-                if (files != null) {
+                val registration = registered.first { it.driver.meta.id == row.cardId }
+                if (files != null && files.caps.sequential) {
+                    app.segmentFiles.awaitReady()
+                    var at = 0; var expected: Int? = null
+                    val failed = DeviceOneByOneSync(row.address,row.cardId,files,app.database,archives::allowsSource,
+                        position = { position,total -> at = position; expected = total }) { adapter,file ->
+                        DeviceSync(row.address,File(app.filesDir,"device-sync/downloads"),app.database,listOf(adapter),ingest,
+                            elapsedMillis = platform.clock::monotonicMillis,
+                            onDetail = { if (it.phase !in setOf(DeviceSyncPhase.Waiting,DeviceSyncPhase.Listing,DeviceSyncPhase.Completed))
+                                detail(row.address,it.copy(position = at,expected = expected)) },
+                            mayImportSource = archives::allowsSource)
+                            .importSelected(registration.transport.copy(filePlugin = adapter.id),link,row.clockOffset,setOf(file.id))
+                    }.also { detail(row.address,DeviceSyncDetail(DeviceSyncPhase.Listing)) }.run()
+                    detail(row.address,DeviceSyncDetail(if (failed == 0) DeviceSyncPhase.Completed else DeviceSyncPhase.Failed,doneTasks = at-failed))
+                    check(failed == 0) { "有录音没能导入，设备里还留着" }
+                } else if (files != null) {
                     val adapter = DriverFileAdapter(row.cardId, files)
                     val listed = adapter.list(link).filter { selectedIds == null || it.id in selectedIds }
                     val selection = platform.repository.selections().first { it.platformHandle == row.address }
@@ -127,7 +142,7 @@ internal fun createDevices(app: ResoundApp, cards: DeviceCards): DeviceInputs {
                         val covered = adapter.original(file).liveCovered + recoverDriverCoverage(app.database,File(app.filesDir,"segment-spool"),file,driverStore)
                         seedLiveCoverage(app.database,row.address,file,covered)
                     }
-                    val card = registered.first { it.driver.meta.id == row.cardId }.transport.copy(filePlugin = adapter.id)
+                    val card = registration.transport.copy(filePlugin = adapter.id)
                     val sync = DeviceSync(row.address,File(app.filesDir,"device-sync/downloads"),app.database,listOf(adapter),
                         ingest = { source,file,slice,key ->
                             val converted = File(app.cacheDir,"device-import-$key.ogg")

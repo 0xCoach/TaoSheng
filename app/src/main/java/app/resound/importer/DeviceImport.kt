@@ -4,6 +4,7 @@ import android.content.Context
 import app.resound.data.CaptureDatabase
 import app.resound.data.RecordingOrigin
 import app.resound.devices.*
+import app.resound.devices.driver.AudioSpan
 import kotlinx.coroutines.*
 import java.io.File
 import java.io.RandomAccessFile
@@ -19,9 +20,9 @@ internal fun deviceImport(context: Context, db: CaptureDatabase, importer: Andro
                 converted.parentFile!!.mkdirs()
                 try {
                     // 列表时长可能只有整秒；全量导入必须保留实际音频尾部。
-                    val actualDuration = if (file.format == FileFormat.Pcm16) source.length() / 32 else ImportMedia(context).inspect(source).duration
+                    val actualDuration = if (file.timeline.isNotEmpty()) requireNotNull(file.durationMillis) else if (file.format == FileFormat.Pcm16) source.length() / 32 else ImportMedia(context).inspect(source).duration
                     val effective = if (slice.from == 0L && slice.to == file.durationMillis) slice.copy(to = actualDuration) else slice
-                    deviceWav(source, converted, file.format, effective)
+                    deviceWav(source, converted, file.format, effective, file.timeline)
                     if (old != null) db.imports().update(old.copy(error = null, ingestComplete = false))
                     importer.receiveDevice(converted, id, file.name, effective.start, effective.to - effective.from, RecordingOrigin.DEVICE_PREFIX + key)
                 } finally { converted.delete() }
@@ -42,8 +43,37 @@ internal fun deviceImport(context: Context, db: CaptureDatabase, importer: Andro
         }
     }
 
+/**
+ * 设备只存了有声音的部分时，按时间表把每段放回真实时刻，空档补静音，这样后面切段、排时间都和普通录音一样。
+ * 采样率固定 16 kHz。表外多出来的尾巴接在最后一段后面；声音比表短时，缺的地方是静音。
+ */
+internal class TimelineSpreader(private val timeline: List<AudioSpan>, private val write: suspend (ShortArray) -> Unit) {
+    private var written = 0L
+    private var index = 0
+    private var left = timeline.first().durationMillis * 16
+    private suspend fun silence(until: Long) {
+        while (written < until) {
+            val count = minOf(until - written, SILENCE.size.toLong()).toInt()
+            write(if (count == SILENCE.size) SILENCE else ShortArray(count)); written += count
+        }
+    }
+    suspend fun accept(samples: ShortArray) {
+        var at = 0
+        while (at < samples.size) {
+            if (left == 0L && index < timeline.lastIndex) { index++; left = timeline[index].durationMillis * 16 }
+            silence(timeline[index].atMillis * 16)
+            val count = if (index == timeline.lastIndex) samples.size - at else minOf(left, (samples.size - at).toLong()).toInt()
+            write(if (at == 0 && count == samples.size) samples else samples.copyOfRange(at, at + count))
+            at += count; written += count; left = (left - count).coerceAtLeast(0)
+        }
+    }
+    suspend fun finish(total: Long) = silence(total)
+    private companion object { val SILENCE = ShortArray(16_000) }
+}
+
 /** 所有封装格式复用系统解码；裸 PCM16 约定为 16kHz 单声道小端。 */
-internal suspend fun deviceWav(source: File, target: File, format: FileFormat, slice: DeviceSlice) {
+internal suspend fun deviceWav(source: File, target: File, format: FileFormat, slice: DeviceSlice,
+                               timeline: List<AudioSpan> = emptyList()) {
     RandomAccessFile(target, "rw").use { out ->
         out.setLength(0); out.write(ByteArray(44))
         var index = 0L
@@ -61,6 +91,8 @@ internal suspend fun deviceWav(source: File, target: File, format: FileFormat, s
             }
             index += samples.size
         }
+        val spread = if (timeline.isEmpty()) null else TimelineSpreader(timeline, ::consume)
+        val sink: suspend (ShortArray) -> Unit = spread?.let { it::accept } ?: ::consume
         if (format == FileFormat.Pcm16) {
             require(source.length() % 2 == 0L)
             source.inputStream().buffered().use { input ->
@@ -69,10 +101,11 @@ internal suspend fun deviceWav(source: File, target: File, format: FileFormat, s
                     var n = 0
                     while (n < bytes.size) { val read = input.read(bytes, n, bytes.size - n); if (read < 0) break; n += read }
                     if (n == 0) break
-                    consume(ShortArray(n / 2) { ((bytes[it * 2].toInt() and 255) or (bytes[it * 2 + 1].toInt() shl 8)).toShort() })
+                    sink(ShortArray(n / 2) { ((bytes[it * 2].toInt() and 255) or (bytes[it * 2 + 1].toInt() shl 8)).toShort() })
                 }
             }
-        } else ImportDecoder().decode(source, consume = ::consume)
+        } else ImportDecoder().decode(source, consume = sink)
+        spread?.finish(slice.to * 16)
         require(index >= slice.to * 16) { "音频短于声明时长" }
         val size = out.length() - 44
         require(size in 1..0xffffffffL - 36)

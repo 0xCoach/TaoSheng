@@ -52,6 +52,8 @@ interface DeviceDriver {
     val meta: DriverMeta
     /** 看一条广播，回答是不是我的设备。只能看广播内容，不能自己扫描或连接 */
     fun match(ad: Advertisement): MatchConfidence
+    /** 搜索结果和设备列表里显示的名字，用来在几台同款设备里认出自己那台；null 用广播名 */
+    fun label(ad: Advertisement): String? = null
     /** 核心连上设备后调用；返回的连接由核心持有，断开或出错时核心调用 [DriverConnection.close] */
     suspend fun open(session: DriverSession): DriverConnection
 }
@@ -73,9 +75,23 @@ data class DriverMeta(
     val maintainer: String? = null,
     /** 能在哪些平台工作；用到 [PlatformExtras] 的功能另在 [Capability] 层面标注 */
     val platforms: Set<Platform> = setOf(Platform.Android, Platform.Ios),
+    /** 要在设备上按键确认才能绑定的设备填这一项，界面照着提示用户；null 表示配对后直接能用 */
+    val bindingGuide: BindingGuide? = null,
 ) {
     init { require(Regex("[a-z0-9:-]{1,64}").matches(id)) { "驱动编号不合法：$id" } }
 }
+
+/** 绑定时给用户看的提示。每台设备按键方式不同，由驱动写清楚 */
+data class BindingGuide(
+    /** 要用户做的那一下，如“按一下设备上的按键” */
+    val press: LocalizedText,
+    /** 补充说明，如“屏幕刷新慢，不用等” */
+    val pressNote: LocalizedText? = null,
+    /** 设备还绑着别的 App 时怎么解开，一步一条 */
+    val release: List<LocalizedText> = emptyList(),
+    /** 开始用之前要知道的事，如“同一时间只能连一个 App” */
+    val notes: List<LocalizedText> = emptyList(),
+)
 
 /** 平台无关的广播内容。iOS 拿不到地址，[platformHandle] 只在本机本平台有意义 */
 data class Advertisement(
@@ -268,6 +284,11 @@ data class MillisRange(val fromMillis: Long, val toMillis: Long) {
     init { require(fromMillis in 0..toMillis) { "区间不合法：$fromMillis..$toMillis" } }
 }
 
+/** 一段连续的声音：从录音开头算起过了 [atMillis] 开始，长 [durationMillis] */
+data class AudioSpan(val atMillis: Long, val durationMillis: Long) {
+    init { require(atMillis >= 0 && durationMillis > 0) { "声音片段不合法：$atMillis+$durationMillis" } }
+}
+
 data class AudioChunk(
     val pcm: ShortArray,
     /** 这一块第一个采样的设备时间；不知道为 null */
@@ -294,6 +315,8 @@ interface DeviceFiles {
     suspend fun confirm(file: RecordingFile, checksum: ByteArray?)
     /** 只会在 confirm 成功之后调用；caps.delete=false 时不调用 */
     suspend fun delete(file: RecordingFile)
+    /** 设备里大约还有几份没传，只用来显示进度；说不准返回 null */
+    suspend fun remaining(): Int? = null
 }
 
 data class FileCaps(
@@ -303,6 +326,11 @@ data class FileCaps(
     val delete: Boolean,
     val checksum: ChecksumAlgo?,
     val reclaim: Reclaim,
+    /**
+     * 设备自己决定先传哪份、一次只给一份（不能一次列全）。[DeviceFiles.list] 每次返回当前这一份，没有了返回空；
+     * 核心存好后调用 confirm 再要下一份。没有 confirm 就再次 list，表示这份这次先跳过，下次连接再试。
+     */
+    val sequential: Boolean = false,
 )
 
 enum class ChecksumAlgo { Crc32, Sha256 }
@@ -321,10 +349,18 @@ data class RecordingFile(
     val checksum: ByteArray? = null,
     /** 这份录音里已经实时收到并处理过的区间（相对录音开头的毫秒）；核心补传时跳过这些部分 */
     val liveCovered: List<MillisRange> = emptyList(),
+    /** 给人看的名字；null 用 [id] */
+    val name: String? = null,
+    /**
+     * 设备跳过了安静的时候、只存有声音的部分时，每段声音在真实时间里的位置，按先后排列、不重叠。
+     * 空表示从头到尾连续。有这一项时 [durationMillis] 是真实经过的时间，核心导入时在空档处补上静音。
+     */
+    val timeline: List<AudioSpan> = emptyList(),
 ) {
     override fun equals(other: Any?) = other is RecordingFile && id == other.id && state == other.state &&
         bytes == other.bytes && format == other.format && start == other.start &&
-        durationMillis == other.durationMillis && sameBytes(checksum, other.checksum) && liveCovered == other.liveCovered
+        durationMillis == other.durationMillis && sameBytes(checksum, other.checksum) && liveCovered == other.liveCovered &&
+        name == other.name && timeline == other.timeline
     override fun hashCode() = id.hashCode()
 }
 
@@ -412,13 +448,17 @@ interface DeviceBinding {
     suspend fun isBound(): Boolean
     /**
      * 绑定。驱动在需要用户动作时调用 [prompt]：PressButton 时界面提示“按一下设备上的键”，
-     * ConfirmBlink 时界面问“设备在闪灯吗？”并返回用户的回答。
+     * ConfirmBlink 时界面问“设备在闪灯吗？”并返回用户的回答；ReleaseOldOwner 时界面提示先解开原来的绑定，
+     * 驱动自己接着等，用户做完后自动继续。返回 false 表示用户取消。
+     * 绑定过程中设备可能断开重连，核心重连后会再次调用，驱动从头开始即可。
      */
     suspend fun bind(prompt: suspend (BindPrompt) -> Boolean)
     suspend fun unbind()
+    /** 提示按键后，设备最多等多久 */
+    val confirmMillis: Long get() = 30_000
 }
 
-enum class BindPrompt { PressButton, ConfirmBlink }
+enum class BindPrompt { PressButton, ConfirmBlink, ReleaseOldOwner }
 
 // ---------- 驱动偏好 ----------
 
@@ -437,7 +477,7 @@ data class DriverPolicy(
 enum class ErrorCode {
     Unsupported, BadArgs, NotBound, AlreadyBound, BindTimeout, BusyRetry, NotFound, NotConfirmed,
     ChecksumMismatch, StorageFull, LowBattery, StateConflict, VendorError,
-    Disconnected, Timeout, ProtocolError, CryptoFailed, WriteTooLong, PermissionDenied,
+    Disconnected, Timeout, ProtocolError, CryptoFailed, WriteTooLong, PermissionDenied, FirmwareTooOld,
 }
 
 /** 驱动和平台层只抛这一种异常；界面文字由核心按 [code] 翻译，[detail] 只进诊断日志 */

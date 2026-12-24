@@ -195,6 +195,8 @@ data class DeviceFile(
     val startedAt: Long?,
     val durationMillis: Long?,
     val format: FileFormat,
+    /** 设备跳过安静部分时，每段声音在真实时间里的位置；空表示连续。见 driver 包的 RecordingFile.timeline */
+    val timeline: List<app.resound.devices.driver.AudioSpan> = emptyList(),
 )
 
 enum class FileFormat { Wav, Opus, Ogg, Mp3, M4a, Aac, Pcm16 }

@@ -242,17 +242,21 @@ internal class DeviceSync(
         val details = plugin as? DeviceFileDetails
         if (!plugin.caps.checksum) return details?.validSize(file, local) ?: (file.bytes == local.length())
         val algorithm = requireNotNull(details?.checksumAlgorithm(file)) { "缺少校验算法" }
-        val digest = MessageDigest.getInstance(algorithm)
-        local.inputStream().use { input ->
-            val block = ByteArray(65_536)
-            var count = input.read(block)
-            while (count >= 0) {
-                digest.update(block, 0, count)
-                count = input.read(block)
-            }
+        val actual = if (algorithm == DriverFileAdapter.CRC32) {
+            val crc = java.util.zip.CRC32()
+            local.eachBlock { block, count -> crc.update(block, 0, count) }
+            java.nio.ByteBuffer.allocate(4).putInt(crc.value.toInt()).array()
+        } else {
+            val digest = MessageDigest.getInstance(algorithm)
+            local.eachBlock { block, count -> digest.update(block, 0, count) }
+            digest.digest()
         }
         val expected = plugin.checksum(link, file)
-        return expected?.contentEquals(digest.digest()) == true
+        return expected?.contentEquals(actual) == true
+    }
+    private inline fun File.eachBlock(use: (ByteArray, Int) -> Unit) = inputStream().use { input ->
+        val block = ByteArray(65_536)
+        while (true) { val count = input.read(block); if (count < 0) break; use(block, count) }
     }
 
     private suspend fun discardIfFinished(cache: DeviceSourceCache, file: DeviceFile) {

@@ -15,6 +15,10 @@ data class DeviceSyncDetail(
     val remainingAudioMillis: Long = 0,
     val downloadEtaMillis: Long? = null,
     val fromCache: Boolean = false,
+    /** 设备一份一份给时，正在传第几份；一次列全的设备为 null */
+    val position: Int? = null,
+    /** 大约一共几份；设备说不准时为 null */
+    val expected: Int? = null,
 )
 
 /** Counts physical source bytes once while keeping per-range import tasks independent. */

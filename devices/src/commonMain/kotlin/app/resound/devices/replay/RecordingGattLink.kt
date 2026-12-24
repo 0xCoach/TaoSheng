@@ -38,13 +38,13 @@ class RecordingGattLink(
     } catch (e: Throwable) { error('M', "-", "-", e); throw e }
 
     override suspend fun read(service: String, characteristic: String): ByteArray = try {
-        inner.read(service, characteristic).also { bytes -> record { "${at()} R $service $characteristic ${bytes.hex()}" } }
+        inner.read(service, characteristic).also { bytes -> record { "${at()} R $service $characteristic ${redactSecrets(bytes).hex()}" } }
     } catch (e: Throwable) { error('R', service, characteristic, e); throw e }
 
     override suspend fun write(service: String, characteristic: String, bytes: ByteArray, withResponse: Boolean) {
         val direction = if (withResponse) 'W' else 'w'
         // 先记请求，保证在 write 尚未返回时收到的通知仍位于命令之后。
-        record { "${at()} $direction $service $characteristic ${bytes.hex()}" }
+        record { "${at()} $direction $service $characteristic ${redactSecrets(bytes).hex()}" }
         try { inner.write(service, characteristic, bytes, withResponse) }
         catch (e: Throwable) { error(direction, service, characteristic, e); throw e }
     }
@@ -56,7 +56,7 @@ class RecordingGattLink(
             var downstreamFailure: Throwable? = null
             try {
                 source.collect { bytes ->
-                    record { "${at()} N $service $characteristic ${bytes.hex()}" }
+                    record { "${at()} N $service $characteristic ${redactSecrets(bytes).hex()}" }
                     try { emit(bytes) }
                     catch (e: Throwable) { downstreamFailure = e; throw e }
                 }
@@ -72,4 +72,18 @@ class RecordingGattLink(
     fun recordDisconnected() {
         if (disconnected.compareAndSet(false, true)) record { "${at()} D - - -" }
     }
+}
+
+/** 绑定时设备会把长期密钥用明文 JSON 发过来；录包要能分享，把 "token" 的值换成等长的 0。 */
+internal fun redactSecrets(bytes: ByteArray): ByteArray {
+    val key = "\"token\":\"".encodeToByteArray()
+    var out = bytes
+    var at = 0
+    while (at + key.size <= bytes.size) {
+        if (key.indices.any { bytes[at + it] != key[it] }) { at++; continue }
+        if (out === bytes) out = bytes.copyOf()
+        at += key.size
+        while (at < bytes.size && bytes[at] != '"'.code.toByte()) out[at++] = '0'.code.toByte()
+    }
+    return out
 }

@@ -3,6 +3,7 @@ package app.resound.devices.android
 import app.resound.devices.*
 import app.resound.devices.plugins.d3200.D3200Driver
 import app.resound.devices.plugins.d3200.D3200Ogg
+import app.resound.devices.plugins.dayotag.DayoTagDriver
 import java.io.File
 import java.io.RandomAccessFile
 
@@ -12,7 +13,11 @@ internal object DriverCatalog {
         val driver = D3200Driver()
         val transport = DeviceCard(driver.meta.id, driver.meta.name.zh, 1, "0.2.22", CardStatus.Trial, Transport.Ble,
             CardMatch(), link = LinkParams(mtu = 517), offline = OfflineMode.Files, filePlugin = driver.meta.id)
-        return listOf(RegisteredDriver(driver, transport))
+        val tag = DayoTagDriver()
+        val tagTransport = DeviceCard(tag.meta.id, tag.meta.name.zh, 1, "0.9.3", CardStatus.Trial, Transport.Ble,
+            CardMatch(), link = LinkParams(mtu = 517), offline = OfflineMode.Files, filePlugin = tag.meta.id)
+        return listOf(RegisteredDriver(driver, transport),
+            RegisteredDriver(tag, tagTransport, liveInput = false, archive = false, autoSync = true))
     }
     /** 裸 160 字节 Opus 包按原协议封装到 Ogg，队列仍持久化原始数据以支持精确续传。 */
     fun encode(driverId: String, input: File, output: File): Boolean {

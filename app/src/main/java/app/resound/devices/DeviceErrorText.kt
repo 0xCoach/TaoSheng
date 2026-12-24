@@ -23,4 +23,5 @@ internal fun ErrorCode.text(): String = when (this) {
     ErrorCode.CryptoFailed -> "和设备的加密握手失败"
     ErrorCode.WriteTooLong -> "命令太长，设备收不下"
     ErrorCode.PermissionDenied -> "缺少蓝牙权限"
+    ErrorCode.FirmwareTooOld -> "设备固件太旧，请先在它原来的 App 里升级固件"
 }

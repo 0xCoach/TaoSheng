@@ -463,6 +463,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
         cardDevices = cards
         AppGraph.devices = cards
         AppGraph.deviceScanError = cards.lastError
+        registerActivityLifecycleCallbacks(app.resound.devices.DeviceForegroundSync(cards))
         inputs.attachCards(cards, AppGraph.deviceCards, scope)
         app.resound.devices.DeviceCardsWork.schedule(this)
         app.resound.notice.NoticeWork.schedule(this)

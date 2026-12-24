@@ -55,7 +55,14 @@ fun DeviceSection(devices: Devices, cards: DeviceCards, scanError: kotlinx.corou
     val discoveredAt by (inputs?.discoverySeenAt ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String,Long>()) }).collectAsStateWithLifecycle()
     val pairingNow by (inputs?.pairingDevices ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>()) }).collectAsStateWithLifecycle()
     val checked by (inputs?.checkedDevices ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>()) }).collectAsStateWithLifecycle()
-    val plugins = remember { app.resound.devices.android.DriverCatalog.registered().map { it.driver.meta } }
+    val registered = remember { app.resound.devices.android.DriverCatalog.registered() }
+    val plugins = remember { registered.map { it.driver.meta } }
+    val filesOnly = remember { registered.filter { !it.liveInput }.map { it.driver.meta.id }.toSet() }
+    val binding by (inputs?.bindSteps ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, app.resound.devices.android.BindStep>()) }).collectAsStateWithLifecycle()
+    val unbound by (inputs?.unboundDevices ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>()) }).collectAsStateWithLifecycle()
+    val leaving by (inputs?.leavingDevices ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>()) }).collectAsStateWithLifecycle()
+    val transfers by (inputs?.transferDetails ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, app.resound.devices.DeviceSyncDetail>()) }).collectAsStateWithLifecycle()
+    val syncing by (inputs?.manualSyncStates ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, app.resound.devices.android.ManualSyncState>()) }).collectAsStateWithLifecycle()
     fun metaFor(cardId: String): app.resound.devices.driver.DriverMeta? = plugins.firstOrNull { it.id == cardId }
         ?: installed.firstOrNull { it.card.id == cardId }?.card?.let { card ->
             app.resound.devices.driver.DriverMeta("card:${card.id}", app.resound.devices.driver.DriverTier.Card,
@@ -86,14 +93,18 @@ fun DeviceSection(devices: Devices, cards: DeviceCards, scanError: kotlinx.corou
         RsCard(Modifier.animateContentSize(), padding = PaddingValues(vertical = 4.dp)) {
             paired.forEachIndexed { i, d ->
                 if (i > 0) Divider64()
-                PairedRow(d, cached[d.address],experiences[d.address], d.address in checked) { detail = d.address }
+                val line = if (d.cardId !in filesOnly) null else fileDeviceLine(d, d.address in unbound, d.address in leaving,
+                    syncing[d.address]?.running == true, transfers[d.address])
+                PairedRow(d, cached[d.address],experiences[d.address], d.address in checked, line) {
+                    if (d.address in unbound) inputs?.startBinding(d.address) else if (d.address !in leaving) detail = d.address
+                }
             }
             if (scanning || found.isNotEmpty()) {
                 if (paired.isNotEmpty()) Divider64()
                 ScanHeader(scanning, found.isEmpty())
                 found.filter { f -> paired.none { it.address == f.address } }.forEach { f ->
                     Divider64()
-                    FoundRow(f,discoveredAt[f.address],f.address in pairingNow) { devices.pair(f) }
+                    FoundRow(f,discoveredAt[f.address],f.address in pairingNow, if (metaFor(f.cardId)?.bindingGuide != null) "连接" else "配对") { devices.pair(f) }
                 }
             }
             if (paired.isEmpty() && !scanning && found.isEmpty()) {
@@ -103,8 +114,13 @@ fun DeviceSection(devices: Devices, cards: DeviceCards, scanError: kotlinx.corou
         }
         Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             error?.let { Text(it, style = RsType.caption, color = c.warning) }
-            Text("配对后，在上面“录音输入”里点它就用它录音；断开时自动换回手机麦克风，连回来后补上断开那段。",
-                style = RsType.caption, color = c.textTertiary)
+            if (paired.isEmpty() || paired.any { it.cardId !in filesOnly })
+                Text("配对后，在上面“录音输入”里点它就用它录音；断开时自动换回手机麦克风，连回来后补上断开那段。",
+                    style = RsType.caption, color = c.textTertiary)
+            paired.map { it.cardId }.distinct().filter { it in filesOnly }.mapNotNull { metaFor(it)?.name?.zh }.forEach { name ->
+                Text("$name 自己录音，不用在“录音输入”里选。打开涛声时，它在附近就会自动把录音同步过来。",
+                    style = RsType.caption, color = c.textTertiary)
+            }
             Text(if (showCards) "支持的设备 ⌄" else "支持的设备（已打开 $enabledCards 种）›", style = RsType.subhead, color = c.accent,
                 modifier = Modifier.padding(top = 4.dp).springClick { showCards = !showCards })
         }
@@ -147,6 +163,11 @@ fun DeviceSection(devices: Devices, cards: DeviceCards, scanError: kotlinx.corou
         }
     }
     if (showCards && app.resound.AppGraph.isDevicesReady) CaptureTools()
+    binding.entries.firstOrNull()?.let { (address, step) ->
+        val d = paired.firstOrNull { it.address == address }
+        val guide = d?.let { metaFor(it.cardId)?.bindingGuide }
+        if (d != null && guide != null) DeviceBindSheet(d.name, guide, step, onRetry = { inputs?.startBinding(address) }) { inputs?.endBinding(address) }
+    }
     detail?.let { address ->
         val d = paired.firstOrNull { it.address == address } ?: run { detail = null; return }
         DeviceDetailSheet(d, inputs, metaFor(d.cardId), onForget = { devices.forget(d.address); detail = null }) { detail = null }
@@ -185,15 +206,28 @@ private fun DeviceStatus.tint(): Color = when (this) {
 /** 试连成功后蓝牙会断开省电，只写“未连接”会让人以为没配上 */
 private const val PAIRED_READY = "已配对，能连上。在上面“录音输入”里选它，开始录音时会自动连接"
 
+/** 只同步文件的设备在列表里的一句话；第二项表示要用户处理 */
+internal fun fileDeviceLine(d: DeviceState, unbound: Boolean, leaving: Boolean, syncing: Boolean, transfer: app.resound.devices.DeviceSyncDetail?): Pair<String, Boolean> = when {
+    leaving -> "正在解除绑定…" to false
+    unbound -> "已经解绑，点这里重新连接" to true
+    syncing && transfer?.position != null -> "正在同步${syncPosition(transfer)}" to false
+    syncing -> "正在同步" to false
+    d.lastError != null -> d.lastError!! to true
+    d.status == DeviceStatus.Connecting -> "正在连接" to false
+    else -> "已连接过，打开涛声时会自动同步" to false
+}
+
 @Composable
-private fun PairedRow(d: DeviceState, status: app.resound.devices.driver.DeviceStatusModel?, experience: app.resound.devices.DeviceExperience?, checked: Boolean, onClick: () -> Unit) {
+internal fun PairedRow(d: DeviceState, status: app.resound.devices.driver.DeviceStatusModel?, experience: app.resound.devices.DeviceExperience?, checked: Boolean,
+                      line: Pair<String, Boolean>?, onClick: () -> Unit) {
     val c = Rs.colors
     Row(Modifier.fillMaxWidth().springClick(onClick).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Glyph("设", d.status.tint())
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(d.name, style = RsType.body.copy(fontWeight = FontWeight.SemiBold), color = c.text, maxLines = 1)
-            Text(d.lastError ?: PAIRED_READY.takeIf { checked && d.status == DeviceStatus.Disconnected } ?: experience?.activity?.text() ?: d.statusLine(),
+            if (line != null) Text(line.first, style = RsType.caption, color = if (line.second) c.warning else c.textTertiary, maxLines = 3)
+            else Text(d.lastError ?: PAIRED_READY.takeIf { checked && d.status == DeviceStatus.Disconnected } ?: experience?.activity?.text() ?: d.statusLine(),
                 style = RsType.caption, color = if (d.lastError != null) c.warning else c.textTertiary, maxLines = 3)
             d.backfill?.takeIf { it.bytes > 0 }?.let { b ->
                 LinearProgressIndicator(progress = { (b.doneBytes.toFloat() / b.bytes).coerceIn(0f, 1f) }, color = c.accent, trackColor = c.accentSoft,
@@ -223,7 +257,7 @@ private fun ScanHeader(scanning: Boolean, empty: Boolean) {
 }
 
 @Composable
-private fun FoundRow(f: FoundDevice, seenAt: Long?, pairing: Boolean, onPair: () -> Unit) {
+private fun FoundRow(f: FoundDevice, seenAt: Long?, pairing: Boolean, action: String, onPair: () -> Unit) {
     val c = Rs.colors
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Glyph("新", c.accent)
@@ -236,7 +270,7 @@ private fun FoundRow(f: FoundDevice, seenAt: Long?, pairing: Boolean, onPair: ()
             f.rssi?.let { Text(if (it > -60) "就在旁边" else if (it > -80) "附近" else "有点远", style = RsType.caption, color = c.textTertiary) }
             agoText(seenAt)?.let { Text("最近发现：$it；可见不代表可以连接",style = RsType.caption,color = c.textTertiary) }
         }
-        Pill(if (pairing) "配对中" else "配对", filled = !pairing) { if (!pairing) onPair() }
+        Pill(if (pairing) "${action}中" else action, filled = !pairing) { if (!pairing) onPair() }
     }
 }
 

@@ -12,12 +12,12 @@ internal class DriverBoundary(
     private val error: (ErrorCode) -> Unit,
     private val timeoutMillis: Long = 15_000,
 ) {
-    suspend fun <T> call(block: suspend () -> T): T {
+    suspend fun <T> call(limitMillis: Long = timeoutMillis, block: suspend () -> T): T {
         val start = clock.monotonicMillis()
         try {
-            val result = withTimeout(timeoutMillis) { block() }
+            val result = withTimeout(limitMillis) { block() }
             // 同步 match/属性不能抢占；至少在返回后识别超时，不把它当作成功。
-            if (clock.monotonicMillis() - start >= timeoutMillis) {
+            if (clock.monotonicMillis() - start >= limitMillis) {
                 fault(ErrorCode.Timeout)
                 throw DeviceException(ErrorCode.Timeout)
             }
@@ -86,6 +86,8 @@ internal class GuardedConnection private constructor(
         Unit
     }
     companion object {
+        /** 绑定要等用户走到设备旁、解开旧绑定、按键，不能按普通命令的时限算故障 */
+        private const val BIND_LIMIT = 300_000L
         suspend fun create(raw: DriverConnection, b: DriverBoundary): GuardedConnection = b.call {
             GuardedConnection(raw, b, raw.identity, raw.capabilities.toSet(), raw.live?.let { live ->
                 object : LiveAudio {
@@ -99,10 +101,12 @@ internal class GuardedConnection private constructor(
                 val caps = files.caps
                 object : DeviceFiles {
                     override val caps = caps
-                    override suspend fun list() = b.call { files.list() }
+                    // 逐份给的设备要先收尾当前录音再翻卡，比列目录慢
+                    override suspend fun list() = if (caps.sequential) b.call(90_000) { files.list() } else b.call { files.list() }
+                    override suspend fun remaining() = b.call { files.remaining() }
                     override fun read(file: RecordingFile, fromOffset: Long) = b.stream(30_000,
                         initialTimeout = if ((raw as? LocalFileTransferConnection)?.preparingFileNetwork == true) 120_000 else 30_000) { files.read(file, fromOffset) }
-                    override suspend fun confirm(file: RecordingFile, checksum: ByteArray?) = b.call { files.confirm(file, checksum) }
+                    override suspend fun confirm(file: RecordingFile, checksum: ByteArray?) = if (caps.sequential) b.call(60_000) { files.confirm(file, checksum) } else b.call { files.confirm(file, checksum) }
                     override suspend fun delete(file: RecordingFile) = b.call { files.delete(file) }
                 }
             }, raw.status, raw.controls.let { controls ->
@@ -123,7 +127,8 @@ internal class GuardedConnection private constructor(
             }, raw.policy, raw.binding?.let { binding ->
                 object : DeviceBinding {
                     override suspend fun isBound() = b.call { binding.isBound() }
-                    override suspend fun bind(prompt: suspend (BindPrompt) -> Boolean) = b.call { binding.bind(prompt) }
+                    override suspend fun bind(prompt: suspend (BindPrompt) -> Boolean) = b.call(BIND_LIMIT) { binding.bind(prompt) }
+                    override val confirmMillis = binding.confirmMillis
                     override suspend fun unbind() = b.call { binding.unbind() }
                 }
             }, b.stream { raw.closed })

@@ -11,7 +11,7 @@ PLUGIN_ROOTS = (
     "app/src/main/java/app/resound/devices/plugins/",
 )
 ASSEMBLY_CATALOGS = {"app/src/main/java/app/resound/devices/android/DriverCatalog.kt"}
-EXTRA_BRANDS = {"d3200", "sonicloud", "omi", "adeus", "folotoy", "plaud", "limitless", "bee"}
+EXTRA_BRANDS = {"d3200", "sonicloud", "omi", "adeus", "folotoy", "plaud", "limitless", "bee", "dayotag", "micband"}
 # 卡 140 已清空历史品牌豁免；任何新增越界引用均报错。
 KNOWN_BRANDS_140 = set()
 ALLOWED_LIBRARIES = {

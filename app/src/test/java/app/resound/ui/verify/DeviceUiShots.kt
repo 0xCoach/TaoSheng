@@ -91,6 +91,55 @@ class DeviceUiShots {
         save(dir, "设备列表")
     }
 
+    /** 卡 373：按键绑定的每一步 */
+    @Test fun bindSteps() {
+        val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
+        val guide = app.resound.devices.android.DriverCatalog.registered().first { it.driver.meta.bindingGuide != null }.driver.meta.bindingGuide!!
+        val step = androidx.compose.runtime.mutableStateOf<app.resound.devices.android.BindStep>(app.resound.devices.android.BindStep.Connecting)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            ResoundTheme(ThemeMode.Light) {
+                Column(Modifier.fillMaxSize().background(Rs.colors.card).padding(20.dp)) {
+                    Text("连接 DayoTag 1A2B", style = RsType.title, color = Rs.colors.text)
+                    DeviceBindBody(guide, step.value, {}, {})
+                }
+            }
+        }
+        save(dir, "连接1-正在连接")
+        for ((name, next) in listOf("连接2-按键" to app.resound.devices.android.BindStep.Press(System.currentTimeMillis() + 30_000),
+            "连接3-还绑着别的App" to app.resound.devices.android.BindStep.Release, "连接4-完成" to app.resound.devices.android.BindStep.Done,
+            "连接5-没按到" to app.resound.devices.android.BindStep.Failed("没等到按键，再试一次"))) {
+            compose.runOnUiThread { step.value = next }
+            save(dir, name)
+        }
+    }
+
+    /** 卡 373：只同步录音的设备在列表里的几种状态 */
+    @Test fun filesOnlyRows() {
+        val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
+        val id = app.resound.devices.android.DriverCatalog.registered().first { !it.liveInput }.driver.meta.id
+        val d = DeviceState("AA", "DayoTag V2 1A2B", id, DeviceStatus.Disconnected)
+        val detail = app.resound.devices.DeviceSyncDetail(app.resound.devices.DeviceSyncPhase.Downloading, position = 3, expected = 12)
+        val meta = app.resound.devices.android.DriverCatalog.registered().first { !it.liveInput }.driver.meta
+        val status = DeviceStatusModel(listOf(BatteryPart(1, percent = 64, charging = false, readAtMillis = System.currentTimeMillis() - 60_000)))
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            ResoundTheme(ThemeMode.Light) {
+                Column(Modifier.fillMaxSize().background(Rs.colors.card).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PairedRow(d, status, null, false, fileDeviceLine(d, false, false, false, null)) {}
+                    PairedRow(d, status, null, false, fileDeviceLine(d, false, false, true, detail)) {}
+                    PairedRow(d, status, null, false, fileDeviceLine(d, true, false, false, null)) {}
+                    PairedRow(d, status, null, false, fileDeviceLine(d, false, true, false, null)) {}
+                    Spacer(Modifier.height(12.dp))
+                    DeviceSyncDetailView(detail.copy(currentName = "12.24.09.opus", receivedBytes = 3_000_000, totalBytes = 7_000_000), true)
+                    Spacer(Modifier.height(12.dp))
+                    DeviceDetailBody(d, null, meta, {}, status, null)
+                }
+            }
+        }
+        save(dir, "只同步录音的设备")
+    }
+
     private fun save(dir: File, name: String) {
         repeat(4) { compose.mainClock.advanceTimeBy(400); org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle() }
         val bitmap = compose.runOnUiThread {

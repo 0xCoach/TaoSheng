@@ -73,6 +73,9 @@ internal fun DeviceDetailBody(d: DeviceState, inputs: DeviceInputs?, meta: Drive
     var selectedFiles by remember { mutableStateOf<Set<String>>(emptySet()) }
     var pendingOff by remember { mutableStateOf<LightMode?>(null) }
     var disabled by remember { mutableStateOf(inputs?.disabledReason(d.address)) }
+    val traits = remember(meta?.id) { app.resound.devices.android.DriverCatalog.registered().firstOrNull { it.driver.meta.id == meta?.id } }
+    /** 自己录音、只同步文件的设备：不能当麦克风，也没有归档和挑选文件 */
+    val filesOnly = traits?.liveInput == false
     val status = connected[d.address]?.status ?: live?.status ?: cached[d.address] ?: previewStatus
     val prefs = remember { context.getSharedPreferences("device-ui", android.content.Context.MODE_PRIVATE) }
 
@@ -220,7 +223,7 @@ internal fun DeviceDetailBody(d: DeviceState, inputs: DeviceInputs?, meta: Drive
             }
             // 离线录音
             if ((inputs != null || previewInfo != null) && meta?.tier == DriverTier.Plugin && (info == null || Capability.Files in info.capabilities)) {
-                ActionButton("选择离线录音",ActionKind.Secondary,enabled = busy == null && manual?.running != true) {
+                if (!filesOnly) ActionButton("选择离线录音",ActionKind.Secondary,enabled = busy == null && manual?.running != true) {
                     run("正在读取文件列表…") { conn ->
                         conn.controls.refresh()
                         if (conn.status.value.recording != RecordingState.Stopped) throw DeviceException(ErrorCode.StateConflict)
@@ -229,17 +232,18 @@ internal fun DeviceDetailBody(d: DeviceState, inputs: DeviceInputs?, meta: Drive
                             ?: throw DeviceException(ErrorCode.Unsupported)
                     }
                 }
-                ActionButton(if (manual?.running == true) "正在检查…" else "立即检查离线录音", ActionKind.Secondary, enabled = busy == null && manual?.running != true) {
+                ActionButton(if (filesOnly) { if (manual?.running == true) "正在同步…" else "立即同步" } else if (manual?.running == true) "正在检查…" else "立即检查离线录音",
+                    if (filesOnly) ActionKind.Primary else ActionKind.Secondary, enabled = busy == null && manual?.running != true) {
                     error = null; notice = null
                     inputs?.startSyncDevice(d.address)
                 }
                 if (manual?.running == true) {
-                    Text("离开此页面会继续补传；暂停后可按已保存的进度继续。", style = RsType.caption, color = c.textSecondary)
-                    ActionButton(if (manual.pausing) "正在暂停…" else "暂停补传", ActionKind.Secondary, enabled = !manual.pausing) { inputs?.pauseSyncDevice(d.address) }
+                    Text(if (filesOnly) "离开这个页面会继续同步。离得太远断开了，回到附近会接着传。" else "离开此页面会继续补传；暂停后可按已保存的进度继续。", style = RsType.caption, color = c.textSecondary)
+                    ActionButton(if (manual.pausing) "正在暂停…" else if (filesOnly) "暂停同步" else "暂停补传", ActionKind.Secondary, enabled = !manual.pausing) { inputs?.pauseSyncDevice(d.address) }
                 } else (manual?.errorCode?.text() ?: manual?.message)?.let { Text(it, style = RsType.caption,
                     color = if (manual?.errorCode != null) c.warning else c.textSecondary) }
             }
-            transfers[d.address]?.let { DeviceSyncDetailView(it) }
+            transfers[d.address]?.let { DeviceSyncDetailView(it, filesOnly) }
             networks[d.address]?.let { network ->
                 val message = when (network.phase) {
                     LocalFileNetworkPhase.Idle -> null
@@ -277,18 +281,19 @@ internal fun DeviceDetailBody(d: DeviceState, inputs: DeviceInputs?, meta: Drive
                     trackColor = c.accentSoft, modifier = Modifier.fillMaxWidth().clip(CircleShape))
             }
             experiences[d.address]?.let { DeviceEventView(it) }
-            if (inputs != null && meta?.tier == DriverTier.Plugin) DeviceArchiveSection(d.address,inputs,status,busy == null && manual?.running != true)
+            if (inputs != null && meta?.tier == DriverTier.Plugin && traits?.archive != false) DeviceArchiveSection(d.address,inputs,status,busy == null && manual?.running != true)
             meta?.let { m ->
                 if (m.stability == Stability.Trial) Text(
                     "试用：这款设备由${if (m.tier == DriverTier.Plugin) "社区" else "公开资料"}适配" + (m.maintainer?.let { "，维护人 $it" } ?: "") + "，可能有不稳定的地方，有问题请反馈。",
                     style = RsType.caption, color = c.textTertiary)
             }
-            Text("要用它录音，到上面“录音输入”里点它。", style = RsType.caption, color = c.textTertiary)
+            Text(if (filesOnly) "它自己录音，不用在“录音输入”里选。打开涛声时，它在附近就会自动同步。" else "要用它录音，到上面“录音输入”里点它。", style = RsType.caption, color = c.textTertiary)
             ActionButton(if (confirmForget) "确定忘记？再点一次" else "忘记这台设备", ActionKind.Danger, enabled = manual?.running != true) {
                 if (!confirmForget) { confirmForget = true; return@ActionButton }
                 onForget()
             }
-            Text("忘记后不再自动连接；系统蓝牙里的配对不受影响。", style = RsType.caption, color = c.textTertiary)
+            Text(if (meta?.bindingGuide != null) "忘记时会先解除绑定。它不在身边时只删除本机记录，之后要在设备上解绑才能连别的 App。"
+                else "忘记后不再自动连接；系统蓝牙里的配对不受影响。", style = RsType.caption, color = c.textTertiary)
         }
     }
     selectableFiles?.let { files ->

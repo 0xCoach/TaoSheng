@@ -1,0 +1,13 @@
+{
+  "name": "entry",
+  "version": "1.0.0",
+  "description": "涛声 HarmonyOS 主模块：录音、本地转写、整理、记忆与桌面卡片",
+  "main": "",
+  "author": "TaoSheng Contributors",
+  "license": "FSL-1.1-MIT",
+  "dependencies": {
+    // sherpa-onnx 鸿蒙 HAR（本地转写 / VAD / 说话人分段 / 环境音）
+    "sherpa_onnx": "1.13.3",
+    "libtaoaac.so": "file:./src/main/cpp/types/libtaoaac"
+  }
+}

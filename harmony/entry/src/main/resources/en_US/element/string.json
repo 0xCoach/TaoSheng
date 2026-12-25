@@ -1,0 +1,48 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "TaoSheng for HarmonyOS: on-device recording, transcription and organization"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "TaoSheng turns all-day audio into memories, to-dos and events on your phone"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "TaoSheng"
+    },
+    {
+      "name": "mic_reason",
+      "value": "Used for all-day recording, on-device speech recognition and sleep monitoring; recordings stay on this device by default"
+    },
+    {
+      "name": "background_reason",
+      "value": "Keeps recording and sleep monitoring running when the screen is locked or the app is in the background"
+    },
+    {
+      "name": "location_reason",
+      "value": "Records places visited today so events can include where they happened; location stays on this device"
+    },
+    {
+      "name": "calendar_reason",
+      "value": "Adds selected to-dos to your phone calendar and removes only the entries TaoSheng created"
+    },
+    {
+      "name": "widget_label",
+      "value": "TaoSheng Quick"
+    },
+    {
+      "name": "widget_desc",
+      "value": "Shows listening state and the latest sentence; pause, mark, add a to-do or open TaoSheng"
+    },
+    {
+      "name": "widget_todo_label",
+      "value": "Today's To-dos"
+    },
+    {
+      "name": "widget_todo_desc",
+      "value": "Shows how many to-dos remain today; tap + to add one"
+    }
+  ]
+}

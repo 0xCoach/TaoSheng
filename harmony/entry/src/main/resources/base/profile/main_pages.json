@@ -1,0 +1,23 @@
+{
+  "src": [
+    "pages/MainShell",
+    "pages/Record",
+    "pages/Sessions",
+    "pages/VoiceprintPage",
+    "pages/LabelPage",
+    "pages/MemoryPage",
+    "pages/SettingsPage",
+    "pages/SleepPage",
+    "pages/LocationPage",
+    "pages/DataPage",
+    "pages/PromptPage",
+    "pages/ProviderPage",
+    "pages/AboutPage",
+    "pages/OnboardingPage",
+    "pages/QuietPage",
+    "pages/AudioExportPage",
+    "pages/SearchPage",
+    "pages/AskPage"
+  ]
+}
+

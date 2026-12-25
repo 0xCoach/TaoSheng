@@ -1,0 +1,47 @@
+{
+  "apiType": "stageMode",
+  "buildOption": {
+    "externalNativeOptions": {
+      "path": "./src/main/cpp/CMakeLists.txt",
+      "arguments": "",
+      "cppFlags": "",
+      "abiFilters": [
+        "arm64-v8a"
+      ]
+    },
+    "sourceOption": {
+      "workers": [
+        './src/main/ets/workers/NonStreamingAsrWithVadWorker.ets',
+        './src/main/ets/workers/AsrWorker.ets',
+        './src/main/ets/workers/SleepDetectWorker.ets',
+        './src/main/ets/workers/SleepLabelWorker.ets',
+        './src/main/ets/workers/SpeakerWorker.ets',
+        './src/main/ets/workers/EnvSoundWorker.ets',
+        './src/main/ets/workers/LocalAsrWorker.ets'
+      ]
+    }
+  },
+  "buildOptionSet": [
+    {
+      "name": "release",
+      "arkOptions": {
+        "obfuscation": {
+          "ruleOptions": {
+            "enable": false,
+            "files": [
+              "./obfuscation-rules.txt"
+            ]
+          }
+        }
+      }
+    },
+  ],
+  "targets": [
+    {
+      "name": "default"
+    },
+    {
+      "name": "ohosTest",
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "modelVersion": "26.0.0",
+  "description": "涛声（TaoSheng）HarmonyOS NEXT 原生客户端",
+  "dependencies": {},
+  "devDependencies": {
+    "@ohos/hypium": "1.0.19"
+  }
+}

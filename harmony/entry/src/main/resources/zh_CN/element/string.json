@@ -1,0 +1,48 @@
+{
+  "string": [
+    {
+      "name": "module_desc",
+      "value": "涛声 HarmonyOS 原生客户端：本地录音、转写与整理"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "涛声：把全天录音在手机本地转成记忆、待办与事件"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "涛声"
+    },
+    {
+      "name": "mic_reason",
+      "value": "用于全天录音、本地语音识别与睡眠监测；录音默认只保存在本机"
+    },
+    {
+      "name": "background_reason",
+      "value": "用于在锁屏或切到后台时保持录音与睡眠监测，避免漏录"
+    },
+    {
+      "name": "location_reason",
+      "value": "记录当天去过的地点，用于整理事件时判断“当时在哪儿”；位置只保存在手机本地"
+    },
+    {
+      "name": "calendar_reason",
+      "value": "把你要做的待办写进手机日历，撤销时只删除涛声自己加的那条"
+    },
+    {
+      "name": "widget_label",
+      "value": "涛声快捷"
+    },
+    {
+      "name": "widget_desc",
+      "value": "看聆听状态和最近一句，一点暂停、记重点、加待办、打开涛声"
+    },
+    {
+      "name": "widget_todo_label",
+      "value": "今日待办"
+    },
+    {
+      "name": "widget_todo_desc",
+      "value": "看今天还剩几条待办，点 ＋ 直接加一条"
+    }
+  ]
+}

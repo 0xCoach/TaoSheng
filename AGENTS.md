@@ -10,6 +10,11 @@
 - **Codex 不写界面**：不要改 `ui/` 包和 `MainActivity.kt`；需要界面配合时在交付说明里写清楚。
 - 约定文件（`*Contract.kt`、`AudioSource.kt`）的签名不要自行修改；确需修改，在交付说明里提出。
 
+## Review guidelines
+
+- 上面的“分工”只约束维护者自己派活，不是代码评审标准。评审 PR 时，不要因为改动涉及 `ui/`、`MainActivity.kt` 或约定文件，就提出“应由谁来改”之类的意见，也不要据此推断提交者用了什么工具。
+- 只评代码本身：对错、回归风险、隐私与安全，以及本文件里的技术要求。
+
 ## 技术
 
 - Kotlin + Jetpack Compose，minSdk 29，targetSdk 35，compileSdk 36，包名 `app.resound`。

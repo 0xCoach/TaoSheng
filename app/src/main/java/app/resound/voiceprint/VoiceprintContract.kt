@@ -57,9 +57,12 @@ interface VoiceprintRepository {
     suspend fun addPerson(name: String): Result<Long>
     fun renamePerson(id: Long, name: String)
     fun deletePerson(id: Long)
-    suspend fun nameAndAssign(lineId: Long, name: String): Result<Unit>
+    /** [onlyThis]：只改这一句，不动同组的其他句子；这一句从此单独成组 */
+    suspend fun nameAndAssign(lineId: Long, name: String, onlyThis: Boolean = false): Result<Unit>
     fun assignPerson(lineId: Long, personId: Long)
-    fun clearIdentity(lineId: Long)
+    fun clearIdentity(lineId: Long, onlyThis: Boolean = false)
+    /** 和这一句同组、会一起改的句子共有几句（含它自己） */
+    suspend fun groupSize(lineId: Long): Int = 1
     suspend fun enrollPerson(personId: Long, pcm: ShortArray): Result<Unit>
 
     /** 此人的全部声纹样本（含等待上传/失败的） */

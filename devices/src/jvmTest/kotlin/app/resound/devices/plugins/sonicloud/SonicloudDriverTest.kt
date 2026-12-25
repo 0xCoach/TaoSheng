@@ -27,7 +27,7 @@ class SonicloudDriverTest {
         val main = Channel<ByteArray>(Channel.UNLIMITED); val keys = Channel<ByteArray>(Channel.UNLIMITED)
         var fixed = true; var endMark = true; var zeroCrc = false; var batteryOnKeys = false; var answersBattery = true; var opus = true
         var state: Int? = 2; var writing = ""
-        var loseAt = -1L; var shortOnce = false
+        var endSkips = false; var loseAt = -1L; var shortOnce = false
         /** 删除：认哪种写法、回不回结果、会不会误删 */
         var deleteByName = false; var answersDelete = true; var refuses = false; var wipes = false
         val deletes = mutableListOf<ByteArray>()
@@ -88,6 +88,7 @@ class SonicloudDriverTest {
                 if (lost) loseAt = -1
                 say(2, 4, data.copyOfRange(at, at + size), lost); at += size
             }
+            if (endSkips) seq++
             say(2, 5, byteArrayOf(0))
         }
         fun wav(file: Item) = "RIFF".encodeToByteArray() + le(file.data.size + 36L, 4) + "WAVE".encodeToByteArray() + ByteArray(32) + file.data
@@ -174,6 +175,20 @@ class SonicloudDriverTest {
         assertArrayEquals(raw.items.single().data, other.take(compressed))
         assertEquals(listOf(0L, 39_800L), raw.requests.map { it.second })
         other.close()
+    }
+
+    @Test fun completeWavIsNotFetchedAgainWhenEndMarkSkipsNumber() = runTest {
+        val card = Card(mutableListOf(item("note20261224-090000", 20))).apply { opus = false; endSkips = true }
+        val connection = open(card); val file = connection.files!!.list().single(); val whole = card.wav(card.items.single())
+        for (from in listOf(0, 9_000)) {
+            card.requests.clear()
+            assertArrayEquals(whole.copyOfRange(from, whole.size), connection.take(file, from.toLong()))
+            assertEquals(1, card.requests.size)
+        }
+        // 真丢了最后一帧，仍然要补
+        card.requests.clear(); card.loseAt = whole.size - 10L
+        assertArrayEquals(whole, connection.take(file)); assertEquals(2, card.requests.size)
+        connection.close()
     }
 
     @Test fun fallsBackToWavWhenCompressedIsUnavailable() = runTest {

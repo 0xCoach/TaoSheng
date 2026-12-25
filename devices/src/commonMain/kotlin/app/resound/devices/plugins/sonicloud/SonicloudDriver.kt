@@ -247,6 +247,8 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
         val raw = file.format == AudioFileFormat.Opus20
         val name = entry.name + if (raw) ".opus" else ".wav"
         var at = fromOffset
+        // 收够多少才算完整：WAV 事先不知道大小，看文件头声明的长度
+        var total = if (raw) entry.size else Long.MAX_VALUE
         var retries = 0
         var buffer = ByteArray(0)
         var finished = false
@@ -258,12 +260,13 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
                 send(SonicloudProtocol.FILES, 2, SonicloudProtocol.download(name, if (raw) at else 0))
                 var started = false
                 var progressed = false
+                var head = ByteArray(0)
                 while (true) {
                     val frame = withTimeoutOrNull(12_000) { transfer.receive() } ?: throw DeviceException(ErrorCode.Timeout, "no data")
                     if (frame.command == 3) { started = true; continue }
                     // 中间丢了数据（丢的是最后一帧时，缺口出现在结束帧上）：停下，从丢的地方接着要
                     val ended = frame.command == 5 && frame.body.firstOrNull()?.toInt() == 0
-                    if (started && frame.gap && (frame.command == 4 || ended && (!raw || at < entry.size))) {
+                    if (started && frame.gap && (frame.command == 4 || ended && at < total)) {
                         retries = if (progressed) 1 else retries + 1
                         if (retries > 5) throw DeviceException(ErrorCode.Timeout, "too many gaps")
                         stop(); break
@@ -278,6 +281,10 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
                     }
                     if (!started) continue // 上一次停下前还在路上的
                     var data = frame.body
+                    if (!raw && head.size < 8) {
+                        head += data.copyOf(minOf(8 - head.size, data.size))
+                        if (head.size == 8) total = SonicloudProtocol.le(head, 4, 4) + 8
+                    }
                     if (skip > 0) { val drop = minOf(skip, data.size.toLong()).toInt(); skip -= drop; data = data.copyOfRange(drop, data.size) }
                     if (data.isNotEmpty()) progressed = true
                     if (raw && at + data.size > entry.size) throw DeviceException(ErrorCode.ProtocolError, "past end")

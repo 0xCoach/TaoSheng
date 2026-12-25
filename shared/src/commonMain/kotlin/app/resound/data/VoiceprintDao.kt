@@ -132,6 +132,8 @@ abstract class VoiceprintDao {
     abstract fun observePersonLines(id: Long): Flow<List<TranscriptLineEntity>>
     @Query("SELECT * FROM transcript_lines WHERE segmentId = :id ORDER BY startAt, id")
     abstract suspend fun lines(id: Long): List<TranscriptLineEntity>
+    /** 卡 377：去掉说话人编号，这一句从此单独成组 */
+    @Query("UPDATE transcript_lines SET speakerTag = NULL WHERE id = :id") abstract suspend fun detach(id: Long)
     @Query("SELECT EXISTS(SELECT 1 FROM segments WHERE $PENDING_RECOGNITION)")
     abstract suspend fun hasPending(): Boolean
     /** 重配时可能排着全部历史录音，只取编号；处理到哪段再读哪段。 */

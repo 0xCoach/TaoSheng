@@ -63,10 +63,22 @@ internal class PreUpdateBackup(
 
     companion object {
         private const val RECENT = 6 * 60 * 60 * 1000L
+        private const val KEEP = 7 * 24 * 60 * 60 * 1000L
         private val snapshotLock = Any()
+        internal val DIRECTORIES = listOf("pre-update", "pre-update-staging", "pre-update-previous", "pre-update-legacy")
+
+        /** 卡 376：删掉 [before] 之前存下的副本，返回腾出的字节数。与存副本互斥，不会删到正在写的那份。 */
+        internal fun deleteCopies(filesDir: File, before: Long): Long = synchronized(snapshotLock) {
+            File(filesDir, "pre-update").listFiles().orEmpty()
+                .filter { it.isDirectory && (it.name.toLongOrNull() ?: Long.MAX_VALUE) < before }
+                .sumOf { copy ->
+                    val bytes = copy.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
+                    if (copy.deleteRecursively()) bytes else 0L
+                }
+        }
 
         /** 首次启动收起旧副本；删除中断或失败时，下次启动会继续。 */
-        internal fun cleanUpOnStartup(context: Context) = synchronized(snapshotLock) {
+        internal fun cleanUpOnStartup(context: Context, now: Long = System.currentTimeMillis()) = synchronized(snapshotLock) {
             val target = File(context.filesDir, "pre-update")
             val stage = File(context.filesDir, "pre-update-staging")
             val previous = File(context.filesDir, "pre-update-previous")
@@ -74,6 +86,8 @@ internal class PreUpdateBackup(
             if (!target.exists() && !previous.exists() && !legacy.exists()) return@synchronized
 
             migrateLegacy(target, previous, legacy)
+            // 新版能正常启动并已用了 7 天，更新前的副本不再需要；它和数据库一样大。
+            deleteCopies(context.filesDir, now - KEEP)
             val copies = copies(target)
             if (copies.size <= 1 && !stage.exists()) return@synchronized
             val latest = copies.sortedByDescending { it.name.toLongOrNull() ?: 0L }.firstOrNull { copy ->

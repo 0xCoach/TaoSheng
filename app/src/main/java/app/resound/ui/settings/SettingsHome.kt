@@ -69,7 +69,7 @@ private object Tints {
     // 整理：紫蓝系
     val model = Color(0xFF7C5CC4); val credits = Color(0xFFE8A317); val skills = Color(0xFF5B5BD6); val push = Color(0xFF3B82C4)
     // 数据：绿
-    val backup = Color(0xFF34A853)
+    val backup = Color(0xFF34A853); val storage = Color(0xFF4C9A8A)
     // 通用：灰系
     val look = Color(0xFF8E8E93); val update = Color(0xFF7A8794); val about = Color(0xFF9A8F86); val advanced = Color(0xFF636366); val feedback = Color(0xFF6F8F86)
 }
@@ -286,6 +286,8 @@ internal fun SettingsList(
                     Divider()
                     SRow(SettingsGlyph.Cloud, Tints.backup, SettingsPage.Backup.title, value, alert = if (failed) c.critical else null) { onOpen(SettingsPage.Backup) }
                 }
+                Divider()
+                SRow(SettingsGlyph.Box, Tints.storage, SettingsPage.Storage.title, "占用与清理") { onOpen(SettingsPage.Storage) }
                 if (AppGraph.isUpdaterReady && AppGraph.channel.selfUpdateEnabled) {
                     val updater = AppGraph.updater
                     val (summary, fresh) = updateSummary(updater.currentVersion, updater.state.collectAsStateWithLifecycle().value)

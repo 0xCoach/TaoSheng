@@ -1,0 +1,36 @@
+# 构建产物与依赖
+/node_modules
+/oh_modules
+/entry/oh_modules
+**/oh_modules
+/local.properties
+/.idea
+**/build
+/.hvigor
+/.preview
+.cxx
+/.clangd
+/.clang-format
+/.clang-tidy
+**/.test
+/.appanalyzer
+
+# 本地模型（体积大，用 scripts/fetch_models.py 下载；不要提交）
+/.model-cache/
+/entry/src/main/resources/rawfile/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/
+/entry/src/main/resources/rawfile/sherpa-onnx-paraformer-zh-small-2024-03-09/
+/entry/src/main/resources/rawfile/speakers-v2/
+/entry/src/main/resources/rawfile/env-tagging/
+/entry/src/main/resources/rawfile/npu_om/
+/entry/src/main/resources/rawfile/npu_om128/
+/entry/src/main/resources/rawfile/silero_vad.onnx
+/entry/src/main/resources/rawfile/campplus.onnx
+
+# 本地打包密钥与签名材料，禁止入库
+entry/src/main/resources/rawfile/secrets.json
+*.p12
+*.p7b
+*.cer
+*.pem
+*.jks
+*.keystore

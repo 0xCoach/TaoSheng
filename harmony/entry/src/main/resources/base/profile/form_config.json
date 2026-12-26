@@ -1,0 +1,44 @@
+{
+  "forms": [
+    {
+      "name": "capture",
+      "displayName": "$string:widget_label",
+      "description": "$string:widget_desc",
+      "src": "./ets/widget/CaptureCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 320,
+        "autoDesignWidth": false
+      },
+      "colorMode": "auto",
+      "defaultDimension": "2*4",
+      "supportDimensions": [
+        "2*4"
+      ],
+      "updateEnabled": true,
+      "updateDuration": 1,
+      "formVisibleNotify": true,
+      "isDefault": true
+    },
+    {
+      "name": "todo",
+      "displayName": "$string:widget_todo_label",
+      "description": "$string:widget_todo_desc",
+      "src": "./ets/widget/TodoCard.ets",
+      "uiSyntax": "arkts",
+      "window": {
+        "designWidth": 320,
+        "autoDesignWidth": false
+      },
+      "colorMode": "auto",
+      "defaultDimension": "2*2",
+      "supportDimensions": [
+        "2*2"
+      ],
+      "updateEnabled": true,
+      "updateDuration": 1,
+      "formVisibleNotify": true,
+      "isDefault": false
+    }
+  ]
+}

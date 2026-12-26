@@ -1,0 +1,12 @@
+{
+  "app": {
+    // 鸿蒙原生客户端使用独立包名，不与 Android 版 app.resound 冲突；
+    // 本地构建时请用 DevEco Studio 为本 bundleName 生成自己的调试签名。
+    "bundleName": "app.resound.harmony",
+    "vendor": "TaoSheng Contributors",
+    "versionCode": 1000000,
+    "versionName": "0.1.0",
+    "icon": "$media:app_icon",
+    "label": "$string:app_name"
+  }
+}

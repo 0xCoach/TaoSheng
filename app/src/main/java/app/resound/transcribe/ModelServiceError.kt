@@ -26,3 +26,9 @@ internal fun Throwable.isModelServiceTimeout() = generateSequence(this) { it.cau
     it is InterruptedIOException || it is io.ktor.client.plugins.HttpRequestTimeoutException ||
         it is io.ktor.client.network.sockets.ConnectTimeoutException || it is io.ktor.client.network.sockets.SocketTimeoutException
 }
+
+/** 连接没建起来，请求和录音都没发出去。总时限中断分不清发到哪一步，不算在内。 */
+internal fun Throwable.isModelServiceUnsent() = generateSequence(this) { it.cause }.take(8).any {
+    it is UnknownHostException || it is ConnectException || it is NoRouteToHostException ||
+        it is io.ktor.client.network.sockets.ConnectTimeoutException
+}

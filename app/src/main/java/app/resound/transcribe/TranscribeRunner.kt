@@ -147,6 +147,7 @@ class TranscribeRunner(
                 var error: AsrError? = null
                 var logId: String? = null
                 var primaryAttemptRecorded = false
+                var unreachable = false
                 var usedLocal = selected == TranscribeSource.Local && deferred == null
                 // 重做失败移交队列时沿用原请求编号，服务端可识别同一笔扣点。
                 val redoRequestId = candidate.logId?.takeIf { selected == TranscribeSource.OfficialCloud && candidate.redoPending }
@@ -280,7 +281,10 @@ class TranscribeRunner(
                     // 发音前的断网不耗费次数；已提交的请求即使断网也可能计费。
                     val canRefundAttempt = !uploadReserved || selected == null || selected == TranscribeSource.Local
                     val hasLocalProgress = usedLocal && localResume?.failed(candidate.id, e) == true
-                    val attempts = if (canRefundAttempt && (hasLocalProgress || error == AsrError.Network)) candidate.attempts else running.attempts
+                    // 服务连不上（如出门后够不着家里的电脑）不耗次数，连回去还能自动补转；超时能改用本机时仍按原规则计数。
+                    unreachable = (e as? AsrException)?.unsent == true &&
+                        !(TranscribePolicy.shouldFallBackToLocal(selected, candidate.redoPending, e.type, 2) && localFallbackReady())
+                    val attempts = if (unreachable || canRefundAttempt && (hasLocalProgress || error == AsrError.Network)) candidate.attempts else running.attempts
                     val resume = hasLocalProgress && (canRefundAttempt || attempts < 5)
                     val failedAt = now()
                     val abandoned = error == AsrError.Audio || (e as? AsrException)?.detail == "录音文件已不存在"
@@ -295,7 +299,9 @@ class TranscribeRunner(
                         // 转写途中被用户停掉的（卡 345）保持停止，不再排回队列
                         dao.findSegment(candidate.id)?.takeUnless { it.stoppedByUser }?.let { current -> dao.update(current.copy(status = outcome, completedAt = if (abandoned || quiet) failedAt else null, error = reason,
                             firstFailedAt = if (resume) candidate.firstFailedAt else current.firstFailedAt ?: failedAt,
-                            attempts = attempts, nextRetryAt = if (resume || abandoned || quiet) null else TranscribePolicy.retryAt(error, attempts.coerceAtLeast(1), failedAt), logId = logId)) }
+                            attempts = attempts, nextRetryAt = if (resume || abandoned || quiet) null
+                                else if (unreachable) TranscribePolicy.retryWhenUnreachableAt(current.firstFailedAt ?: failedAt, failedAt)
+                                else TranscribePolicy.retryAt(error, attempts.coerceAtLeast(1), failedAt), logId = logId)) }
                         updateState(started, (e as? AsrException)?.detail ?: error.human)
                     }
                     if (e is CancellationException) throw e
@@ -316,7 +322,7 @@ class TranscribeRunner(
                     try { heavy.withLock { afterImport() } } catch (e: CancellationException) { throw e } catch (_: Exception) { }
                 }
                 if (error == AsrError.Auth) return RoundDecision.Stop
-                if (error == AsrError.Network) return RoundDecision.NetworkFailure
+                if (error == AsrError.Network || unreachable) return RoundDecision.NetworkFailure
                 if (error in TranscribePolicy.ROUND_STOPPERS) return RoundDecision.Retry
                 return RoundDecision.Continue
             }

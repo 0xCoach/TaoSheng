@@ -36,8 +36,25 @@ class RemoteNotices private constructor(private val context: Context) {
     private val jsonFile = AtomicFile(File(dir, "notices.json"))
     private val sigFile = AtomicFile(File(dir, "notices.json.sig"))
     private val prefs = context.getSharedPreferences("home-notices", Context.MODE_PRIVATE)
-    private val current = MutableStateFlow<NoticeFile?>(null)
-    val file: StateFlow<NoticeFile?> = current.asStateFlow()
+    @Volatile private var publicFile: NoticeFile? = null
+    private var cards = emptyList<Notice>()
+    private val merged = MutableStateFlow<NoticeFile?>(null)
+    val file: StateFlow<NoticeFile?> = merged.asStateFlow()
+
+    @Synchronized internal fun replaceAccount(next: List<Notice>) {
+        cards = next
+        publish()
+    }
+    @Synchronized private fun replacePublic(next: NoticeFile) {
+        publicFile = next
+        publish()
+    }
+    private fun publish() {
+        val base = publicFile
+        merged.value = if (cards.isEmpty()) base else
+            (base ?: NoticeFile("notices", 1, "")).copy(notices = cards + base?.notices.orEmpty())
+    }
+    internal val accountDir = File(context.cacheDir, "account-cards").apply { mkdirs() }
     private val dismissedState = MutableStateFlow(prefs.getStringSet(DISMISSED, emptySet()).orEmpty().toSet())
     val dismissed: StateFlow<Set<String>> = dismissedState.asStateFlow()
 
@@ -46,12 +63,12 @@ class RemoteNotices private constructor(private val context: Context) {
         runCatching {
             if (jsonFile.baseFile.exists() && sigFile.baseFile.exists()) {
                 val bytes = jsonFile.readFully(); val sig = sigFile.readFully()
-                if (verifyRemoteFile(context, bytes, sig)) current.value = NoticeRules.parse(bytes)
+                if (verifyRemoteFile(context, bytes, sig)) replacePublic(NoticeRules.parse(bytes))
             }
         }.onFailure { FailureNotes.record("notice/RemoteNotices.kt:cache", it) }
     }
 
-    fun image(notice: Notice): File? = notice.image?.let { File(dir, it.file) }?.takeIf { it.isFile }
+    fun image(notice: Notice): File? = notice.image?.let { File(if (notice.id.matches(Regex("account-[a-f0-9]{32}"))) accountDir else dir, it.file) }?.takeIf { it.isFile }
 
     fun dismiss(id: String) {
         val next = dismissedState.value + id
@@ -68,7 +85,7 @@ class RemoteNotices private constructor(private val context: Context) {
                 require(verifyRemoteFile(context, bytes, sig)) { "signature_invalid" }
                 val incoming = NoticeRules.parse(bytes)
                 val cachedBytes = runCatching { jsonFile.readFully() }.getOrNull()
-                if (!NoticeRules.accepts(current.value?.version, cachedBytes, incoming, bytes)) return@withContext
+                if (!NoticeRules.accepts(publicFile?.version, cachedBytes, incoming, bytes)) return@withContext
                 // 先把图片下好并核对，再换通知文件：不会出现“有通知没图片”
                 incoming.notices.mapNotNull { it.image }.distinctBy { it.file }.forEach { img ->
                     val target = File(dir, img.file)
@@ -78,7 +95,7 @@ class RemoteNotices private constructor(private val context: Context) {
                     AtomicFile(target).write(data)
                 }
                 sigFile.write(sig); jsonFile.write(bytes)
-                current.value = incoming
+                replacePublic(incoming)
                 // 清掉不再用到的旧图片
                 val keep = incoming.notices.mapNotNull { it.image?.file }.toSet() + setOf("notices.json", "notices.json.sig")
                 dir.listFiles()?.filter { it.name !in keep && !it.name.endsWith(".new") && !it.name.endsWith(".bak") }?.forEach { it.delete() }

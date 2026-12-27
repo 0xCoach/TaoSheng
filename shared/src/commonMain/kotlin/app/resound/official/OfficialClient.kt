@@ -241,6 +241,15 @@ class OfficialClient(
         val latest = refreshWallet()
         return latest.trialMillicredits > 0 && latest.paidTotalMillicredits <= 0 && !asrPolicy().acceptsTrialCredits
     }
+    /** 只用已注册的身份读取，不从离线余额推断展示资格。 */
+    suspend fun homeCards(): List<app.resound.notice.Notice> {
+        if (!registered || removed.value) return emptyList()
+        return call("wallet?homeCards=1") { json, _ ->
+            if (json.jsonObject["kind"]?.jsonPrimitive?.content != "notices") emptyList()
+            else app.resound.notice.NoticeRules.parseAccountCards(json.toString().encodeToByteArray())
+        }
+    }
+
     override suspend fun refreshWallet() = readWallet()
     private suspend fun readWallet(inheritSupportId: Boolean = true) = call("wallet") { json, _ ->
         accept(parseWallet(json.jsonObject), inheritSupportId).also { keep("wallet", json) }

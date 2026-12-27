@@ -45,4 +45,15 @@ class NoticeRulesTest {
         assertEquals(listOf("hw", "must"), shown.map { it.id })
         assertEquals(listOf("all", "must"), NoticeRules.visible(f, 1000, 81, "xiaomi", emptySet()).map { it.id })
     }
+
+    @Test fun accountCardsUseScopedIdsAndContentAddressedImages() {
+        val id = "account-" + "b".repeat(32)
+        val row = qr.replace("group-1", id).replace("group-qr.png", sha.take(32) + ".png")
+        val card = NoticeRules.parseAccountCards(file(row)).single()
+        assertEquals(id, card.id)
+        assertTrue(NoticeRules.visible(file = NoticeRules.parse(file(row)), now = 1, versionCode = 1,
+            brand = "", dismissed = setOf(id)).isEmpty())
+        assertThrows(Exception::class.java) { NoticeRules.parseAccountCards(file(qr)) }
+        assertThrows(Exception::class.java) { NoticeRules.parseAccountCards(file(row.replace(".png", "1.png"))) }
+    }
 }

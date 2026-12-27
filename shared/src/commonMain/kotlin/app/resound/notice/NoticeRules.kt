@@ -83,6 +83,12 @@ object NoticeRules {
         return file
     }
 
+    /** 账户卡片的编号已按钱包隔离，图片仅从官方资源接口取。 */
+    fun parseAccountCards(bytes: ByteArray): List<Notice> = parse(bytes).notices.onEach { n ->
+        require(Regex("account-[a-f0-9]{32}").matches(n.id))
+        n.image?.let { require(it.file.substringBefore('.') == it.sha256.take(32)) }
+    }
+
     /** 新文件能不能替换本机缓存：版本更高；同版本只接受完全相同的内容 */
     fun accepts(cachedVersion: Int?, cachedBytes: ByteArray?, incoming: NoticeFile, incomingBytes: ByteArray): Boolean = when {
         cachedVersion == null -> true

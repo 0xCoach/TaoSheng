@@ -62,6 +62,21 @@ class TranscriptRepository177Test {
         val file = File("src/test/resources/repo177/RoomTranscriptRepository/$name.txt")
         assertEquals(file.readText(), output)
     }
+    @Test fun waitingForServiceIsPendingAndSurvivesIgnore() = runBlocking {
+        val settings = Settings().apply { saveKey("test") }
+        val dao = db.transcribe()
+        val repo = RoomTranscriptRepository(context, dao, settings, TranscribeScheduler(context, settings),
+            scope, ZoneProvider { "UTC" }, app.resound.platform.SystemNow, Dispatchers.IO)
+        db.capture().segment(SegmentEntity(1, 1000, 2000, "mic", "audio", 1, "Failed",
+            firstFailedAt = 1000, nextRetryAt = 2000, error = WAITING_FOR_ASR_SERVICE))
+        dispatcher.start()
+        val queue = withTimeout(5000) { repo.queue.first { it.pending == 1 } }
+        assertEquals(0, queue.failed)
+        assertEquals(WAITING_FOR_ASR_SERVICE, queue.lastError)
+        dao.ignoreFailed(System.currentTimeMillis())
+        assertEquals(1, dao.wakeWaitingAsr(System.currentTimeMillis()))
+    }
+
     @Test fun deviceSlicesJoinPhoneWithoutImportLabels() = runBlocking {
         val settings = Settings()
         val repo = RoomTranscriptRepository(context, db.transcribe(), settings, TranscribeScheduler(context, settings),

@@ -319,14 +319,62 @@ class LocalFallbackTest {
         Unit
     }
 
-    @Test fun connectTimeoutStillFallsBackToLocalOnSecondAttempt() = runBlocking {
+    @Test fun confirmedConnectTimeoutSharesLocalRecoveryAndThenReturnsToCloud() = runBlocking {
+        val first = insert()
+        val second = File.createTempFile("recovery", ".ogg", context.cacheDir)
+        val third = File.createTempFile("recovery", ".ogg", context.cacheDir)
+        try {
+            suspend fun add(start: Long, audio: File) {
+                db.capture().segment(SegmentEntity(startAt = start, endAt = start + 3000,
+                    sourceId = "mic", path = audio.path, sizeBytes = 0, separateSpeakers = false))
+            }
+            add(5000, second)
+            cloud = { throw AsrException(AsrError.Timeout, unsent = true) }
+            val runner = runner()
+            assertFalse(runner.run())
+            assertEquals(listOf(TranscribeSource.Custom, TranscribeSource.Local, TranscribeSource.Local), calls)
+            assertEquals("Done", dao.segment(first).status)
+            add(9000, third)
+            runner.resetServiceRecovery()
+            cloud = local
+            assertFalse(runner.run())
+            assertEquals(4, calls.size)
+            assertEquals(TranscribeSource.Custom, calls.last())
+        } finally { second.delete(); third.delete() }
+        Unit
+    }
+
+    @Test fun waitingDoesNotExpireOrUseLocalEvenAfterAWeek() = runBlocking {
         val id = insert()
+        val runner = TranscribeRunner(dao, provider, { "key" }, { _, _ -> }, now = { clock },
+            defaultSource = { TranscribeSource.Custom }, localFallbackReady = { true }, allowsLocal = { false })
         cloud = { throw AsrException(AsrError.Timeout, unsent = true) }
-        val runner = runner()
         runner.run()
-        assertEquals(1, dao.segment(id).attempts)
-        clock = dao.segment(id).nextRetryAt!!
+        assertEquals(0, dao.segment(id).attempts)
+        clock += 7 * 86_400_000L
+        dao.refreshFailures(clock)
+        assertEquals("Failed", dao.segment(id).status)
         runner.run()
+        assertEquals(1, dao.wakeWaitingAsr(clock))
+        runner.resetServiceRecovery()
+        cloud = local
+        runner.run()
+        assertEquals(List(3) { TranscribeSource.Custom }, calls)
+        assertEquals("Done", dao.segment(id).status)
+    }
+
+    @Test fun offlinePolicyControlsLocalWithoutCloudUpload() = runBlocking {
+        val id = insert()
+        var enabled = false
+        val runner = TranscribeRunner(dao, provider, { "key" }, { _, _ -> }, now = { clock },
+            defaultSource = { TranscribeSource.Doubao }, networkAllowed = { false },
+            localFallbackReady = { true }, allowsLocal = { enabled })
+        assertTrue(runner.run())
+        assertTrue(calls.isEmpty())
+        enabled = true
+        runner.run()
+        assertEquals(listOf(TranscribeSource.Local), calls)
+        assertEquals(0L, dao.segment(id).sentMillis)
         assertEquals("Done", dao.segment(id).status)
     }
 }

@@ -3,6 +3,8 @@ package app.resound.data
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
+const val WAITING_FOR_ASR_SERVICE = "暂时无法连接转写服务，恢复后自动补转"
+
 @Entity(tableName = "transcript_lines", indices = [Index(value = ["digestedAt", "startAt"]), Index(value = ["speakerPersonId", "startAt"]), Index("voiceInputPendingUntil"), Index("segmentId"), Index("eventId"), Index("startAt")], foreignKeys = [ForeignKey(
     entity = SegmentEntity::class, parentColumns = ["id"], childColumns = ["segmentId"], onDelete = ForeignKey.CASCADE)])
 data class TranscriptLineEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val segmentId: Long,
@@ -192,6 +194,8 @@ abstract class TranscribeDao {
     abstract suspend fun recoverInterrupted(now: Long, defaultSource: String? = null)
     @Query("UPDATE segments SET nextRetryAt = :now WHERE status = 'Failed' AND attempts < 5 AND nextRetryAt > :now")
     abstract suspend fun expediteRetries(now: Long)
+    @Query("UPDATE segments SET nextRetryAt = :now WHERE status = 'Failed' AND error = '$WAITING_FOR_ASR_SERVICE' AND attempts < 5 AND nextRetryAt IS NOT NULL")
+    abstract suspend fun wakeWaitingAsr(now: Long): Int
     @Query("""UPDATE segments SET status = 'Pending', attempts = 0, nextRetryAt = NULL, error = NULL, completedAt = NULL
         WHERE status = 'Failed' AND COALESCE(asrSource, :defaultSource) = 'Local'""")
     protected abstract suspend fun resetLocalFailures(defaultSource: String?)
@@ -211,7 +215,7 @@ abstract class TranscribeDao {
     protected abstract suspend fun abandonOldAudio(now: Long)
     @Query("UPDATE segments SET firstFailedAt = :now WHERE status = 'Failed' AND firstFailedAt IS NULL")
     protected abstract suspend fun initializeFailureTime(now: Long)
-    @Query("UPDATE segments SET status = 'Quiet', completedAt = :now, nextRetryAt = NULL, error = '多次转写失败' WHERE status = 'Failed' AND firstFailedAt < :now - 259200000")
+    @Query("UPDATE segments SET status = 'Quiet', completedAt = :now, nextRetryAt = NULL, error = '多次转写失败' WHERE status = 'Failed' AND error IS NOT '$WAITING_FOR_ASR_SERVICE' AND firstFailedAt < :now - 259200000")
     protected abstract suspend fun quietExpired(now: Long)
     @Transaction
     open suspend fun refreshFailures(now: Long) {
@@ -228,7 +232,7 @@ abstract class TranscribeDao {
     @Query("""SELECT COUNT(*) FROM segments WHERE sourceId = 'import' AND status IN ('Pending', 'Running') AND redoPending = 0
         AND importRecordId IN (SELECT id FROM import_records WHERE ${RecordingOrigin.FILE_RECORD})""")
     abstract fun observeImportedPending(): Flow<Int>
-    @Query("UPDATE segments SET status = 'Quiet', completedAt = :now, nextRetryAt = NULL WHERE status = 'Failed'")
+    @Query("UPDATE segments SET status = 'Quiet', completedAt = :now, nextRetryAt = NULL WHERE status = 'Failed' AND error IS NOT '$WAITING_FOR_ASR_SERVICE'")
     protected abstract suspend fun quietFailed(now: Long)
     @Transaction
     open suspend fun ignoreFailed(now: Long) {

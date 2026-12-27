@@ -18,6 +18,16 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE, application = Application::class)
 class TranscribeSettings177Test {
+    @Test fun policyIsIndependentAndSurvivesRestart() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val original = AndroidTranscribeSettings(context)
+        assertTrue(original.allowsLocal(TranscribeSource.Custom))
+        original.setLocalPolicy(TranscribeSource.Custom, false)
+        val restored = AndroidTranscribeSettings(context)
+        assertFalse(restored.allowsLocal(TranscribeSource.Custom))
+        assertTrue(restored.allowsLocal(TranscribeSource.Doubao))
+    }
+
     @Test fun preferencesDefaultsAtomicCustomAndFailureMatchOldImplementation() {
         val context: Context = RuntimeEnvironment.getApplication()
         val real = context.getSharedPreferences("transcribe", 0)

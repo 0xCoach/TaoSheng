@@ -34,8 +34,8 @@ class TranscribeScheduler(
     private val advanced get() = settings as? AndroidTranscribeSettings
     private val realtime get() = advanced?.realtime?.value == true
     private val queueReady get() = advanced?.queueReady ?: settings.ready.value
-    private fun constraints() = Constraints.Builder().setRequiredNetworkType(
-        if (advanced?.queueCanRunOffline == true) NetworkType.NOT_REQUIRED
+    private fun constraints(cloudRecovery: Boolean = false) = Constraints.Builder().setRequiredNetworkType(
+        if (advanced?.offlineSource == true || (!cloudRecovery && advanced?.queueCanRunOffline == true)) NetworkType.NOT_REQUIRED
         else if (settings.wifiOnly.value) NetworkType.UNMETERED else NetworkType.CONNECTED).build()
     /** 唯一周期兜底仅提供执行机会，网络与各模式到期条件由流水线入口采样。 */
     fun schedule() = scheduleDigest()
@@ -81,6 +81,16 @@ class TranscribeScheduler(
         }.setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
             .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1, TimeUnit.MINUTES).build()
 
+    // 在线时仍沿用锁屏实时通道，只有确实要在本机跑时才攒批。
+    private fun waitingForLocal(): Boolean {
+        val config = advanced ?: return false
+        if (!config.queueCanRunOffline) return false
+        val cm = context.getSystemService(android.net.ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return true
+        return !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+            (config.wifiOnly.value && !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+    }
+
     /** 点了马上跑但条件不满足时，给人看的原因；满足返回 null */
     private fun waitingReason(): String? {
         if (advanced?.queueCanRunOffline == true) return null
@@ -125,7 +135,7 @@ class TranscribeScheduler(
         if (!topicPending && (!queueReady || !EarlyTranscribe.deviceAllows(context, realtime, pendingMillis))) return@withLock
         val interactive = context.getSystemService(PowerManager::class.java).isInteractive
         val charging = context.getSystemService(BatteryManager::class.java).isCharging
-        val local = advanced?.queueCanRunOffline == true
+        val local = advanced?.offlineSource == true || waitingForLocal()
         when {
             !interactive && !charging && !local && realtime && queueReady -> {
                 if (captureAlive() && waitingReason() == null) cloudSaves.trySend(Unit)
@@ -146,7 +156,7 @@ class TranscribeScheduler(
             for (signal in saves) {
                 try {
                     val retry = app.pipelineScheduler.screenOffRealtime(signalRemaining = { saves.trySend(Unit) }) {
-                        realtime && advanced?.queueCanRunOffline == false && saves.tryReceive().isSuccess
+                        realtime && advanced?.offlineSource == false && saves.tryReceive().isSuccess
                     }
                     if (retry) earlyMutex.withLock { enqueueEarly(Early.Retry) }
                 } catch (e: Exception) {
@@ -160,6 +170,10 @@ class TranscribeScheduler(
     }
 
     // 单独排队，云端任务退避时也能按时开始本机批次。
+    internal suspend fun resumeService() = earlyMutex.withLock {
+        enqueueEarly(Early.Immediate)
+    }
+
     internal suspend fun enqueueDeferredBatch() = earlyMutex.withLock {
         enqueueEarly(Early.Batch, name = BATCH_TAG)
     }
@@ -171,7 +185,7 @@ class TranscribeScheduler(
                 it.state in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED) }) return
         val running = infos.any { it.state == WorkInfo.State.RUNNING }
         manager.enqueueUniqueWork(name, if (running) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
-            earlyRequest(constraints(), kind)).result.get()
+            earlyRequest(constraints(cloudRecovery = kind == Early.Recovery || kind == Early.Retry), kind)).result.get()
         if (name == BATCH_TAG) BackgroundTranscribeDiagnostics.record(context, "deferred-batch-enqueued")
     }
 

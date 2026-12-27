@@ -25,6 +25,8 @@ No hardware to buy. No account. Your data stays on your phone.
 
 [![Download APK](https://img.shields.io/badge/Download%20APK-v0.9.6-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.6/TaoSheng-v0.9.6-arm64.apk)
 
+**Android 0.9.6 · Get 300 trial credits with an eligible first-time WeChat Mini Program binding**<br>Open Settings → Official Service, tap Bind and confirm in 涛声工具箱. Credits last 14 days.<br>Pair WeChat separately to ask TaoSheng questions in chat. [See what’s new](https://github.com/0xCoach/TaoSheng/releases/tag/v0.9.6)
+
 [简体中文](README.md) | English
 
 </div>
@@ -266,7 +268,7 @@ What can be pushed: daily reviews, to-do reminders, newly digested events, skill
 
 | Version | Date | Download | Notes |
 | --- | --- | --- | --- |
-| **v0.9.6** (latest) | 2026-12-27 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.6/TaoSheng-v0.9.6-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.6-arm64.apk) | Reduces crash risk during continuous transcription and adds on-demand WeChat connections. [Full changelog](CHANGELOG.md#096--2026-12-27) |
+| **v0.9.6** (latest) | 2026-12-27 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.6/TaoSheng-v0.9.6-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.6-arm64.apk) | Eligible first-time WeChat Mini Program bindings earn 300 trial credits. Ask TaoSheng via WeChat and enjoy more reliable transcription. [Full changelog](CHANGELOG.md#096--2026-12-27) |
 | **v0.9.5** | 2026-12-27 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.5/TaoSheng-v0.9.5-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.5-arm64.apk) | Local transcription can take over when the cloud is unreachable. Adds live audio for CB08 and QS668, improves recorder reconnection, daily review scheduling and screen time, and retries missed diary uploads. [Full changelog](CHANGELOG.md#095--2026-12-27) |
 | **v0.9.4** | 2026-12-26 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.4/TaoSheng-v0.9.4-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.4-arm64.apk) | New Storage page shows what takes up space and where it is kept, and clears caches and unused models; when two people are taken for one, you can now correct a single line; redo defaults to the model you use now; SoniCloud recorders fetch lost data again. Installs over the previous version. [Full changelog](CHANGELOG.md#094--2026-12-26) |
 | **v0.9.3** | 2026-12-24 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.3/TaoSheng-v0.9.3-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.3-arm64.apk) | Corrects recording times automatically when they drift from the phone clock; explains what to do when credits run out and resumes digesting once they arrive; redo uses your usual model and says why it failed; beta support for DayoTag, SoniCloud and QS668 recorders. Installs over the previous version. [Full changelog](CHANGELOG.md#093--2026-12-24) |

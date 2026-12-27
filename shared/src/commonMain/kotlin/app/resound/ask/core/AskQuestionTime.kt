@@ -124,8 +124,11 @@ internal object AskQuestionTime {
             val last = lastDay.atMinute(span.last)
             val wholeNight = clockText.isEmpty() && period in setOf("","晚上","夜里")
             val rolling = recent.matches(date)
-            if (connected && first >= requireNotNull(previous).from) {
-                windows[windows.lastIndex] = Window(previous.from, maxOf(previous.to, last), previous.wholeNight && wholeNight, previous.rolling && rolling)
+            // 终点没写日期却比起点还早（昨晚十一点到凌晨两点）：按跨过午夜理解，终点顺延到下一天
+            val rollover = connected && date.isEmpty() && first < requireNotNull(previous).from
+            if (connected && (rollover || first >= requireNotNull(previous).from)) {
+                val until = if (rollover) lastDay.plus(1, DateTimeUnit.DAY).atMinute(span.last) else last
+                windows[windows.lastIndex] = Window(previous.from, maxOf(previous.to, until), previous.wholeNight && wholeNight, previous.rolling && rolling)
             } else {
                 remaining.append(between)
                 if (period.isEmpty() && clockText.isEmpty()) windows += Window(first, last, wholeNight, rolling)

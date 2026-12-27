@@ -22,7 +22,7 @@ internal object DriverCatalog {
             CardMatch(), link = LinkParams(mtu = 517), offline = OfflineMode.Files, filePlugin = card.meta.id)
         return listOf(RegisteredDriver(driver, transport),
             RegisteredDriver(tag, tagTransport, liveInput = false, archive = false, autoSync = true),
-            RegisteredDriver(card, cardTransport, liveInput = false, archive = false, autoSync = true, pickFiles = true))
+            RegisteredDriver(card, cardTransport, archive = false, autoSync = true, pickFiles = true, separateLiveAndFiles = true))
     }
     /** 定长裸 Opus 包按原协议封装到 Ogg，队列仍持久化原始数据以支持精确续传。 */
     fun encode(driverId: String, input: File, output: File): Boolean {

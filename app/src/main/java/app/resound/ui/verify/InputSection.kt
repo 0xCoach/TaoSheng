@@ -74,7 +74,14 @@ fun InputSection(inputs: InputDevices) {
             ChoiceRow("只用手机麦克风", "不管接了什么都用手机", "手", c.textSecondary, choice == InputChoice.Phone) { pick(InputChoice.Phone) }
             cards.forEach { d ->
                 Divider()
-                ChoiceRow("优先用 ${d.name}", if (d.connected) "断开时用手机麦克风继续录" else "设备未就绪时用手机麦克风，恢复后自动切回",
+                val savesOnCard = app.resound.AppGraph.isDevicesReady &&
+                    (app.resound.AppGraph.devices as? app.resound.devices.android.DeviceInputs)?.savesOnCard(d.key) == true
+                val hint = when {
+                    savesOnCard -> "卡上也会保存录音，收不到声音时用手机麦克风"
+                    d.connected -> "断开时用手机麦克风继续录"
+                    else -> "设备未就绪时用手机麦克风，恢复后自动切回"
+                }
+                ChoiceRow("优先用 ${d.name}", hint,
                     kindGlyph(d.kind), kindColor(d.kind), (choice as? InputChoice.Device)?.key == d.key, dim = !d.connected) {
                     pick(InputChoice.Device(d.key, d.name))
                 }

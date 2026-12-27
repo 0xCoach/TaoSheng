@@ -147,6 +147,8 @@ internal fun createDevices(app: ResoundApp, cards: DeviceCards): DeviceInputs {
                     val driverStore = platform.repository.store(selection.driverId,storeKey)
                     app.segmentFiles.awaitReady()
                     if (registration.liveInput) for (file in listed) {
+                        // 卡内转码的 WAV 时间轴未校准，无法确认和实时裸帧一一对应时，保留整份。
+                        if (registration.separateLiveAndFiles && file.format != FileFormat.Opus) continue
                         val covered = adapter.original(file).liveCovered + recoverDriverCoverage(app.database,File(app.filesDir,"segment-spool"),file,driverStore)
                         seedLiveCoverage(app.database,row.address,file,covered)
                     }
@@ -162,7 +164,7 @@ internal fun createDevices(app: ResoundApp, cards: DeviceCards): DeviceInputs {
                                 } else ingest(source,file,slice,key)
                             } finally { converted.delete() }
                         },newestFirst=connection.policy.newestFirst,elapsedMillis=platform.clock::monotonicMillis,
-                        onDetail = { detail(row.address,if (registration.liveInput || it.tasks == 0) it
+                        onDetail = { detail(row.address,if (!registration.autoSync || it.tasks == 0) it
                             else it.copy(position = (it.doneTasks+1).coerceAtMost(it.tasks),expected = it.tasks)) },
                         onVerifiedSource = { file,source,hash -> if (registration.archive) archives.archive(row.cardId,connection.identity.id.value,row.address,file,source,hash) },
                         onImportedSource = { file -> archives.refreshImports(connection.identity.id.value,file.id) },

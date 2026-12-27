@@ -36,6 +36,8 @@ internal data class RegisteredDriver(
     val autoSync: Boolean = false,
     /** 能一次列出全部录音，让用户自己挑以前的 */
     val pickFiles: Boolean = liveInput,
+    /** 实时流和文件通道不能抢占同一连接。手动传文件期间沿用手机收音。 */
+    val separateLiveAndFiles: Boolean = false,
 )
 
 /** 绑定走到哪一步；界面照着提示用户 */
@@ -114,6 +116,11 @@ internal class DeviceInputs(
         .stateIn(scope, SharingStarted.Eagerly, emptyMap())
     private val selected = MutableStateFlow<String?>(null)
     private val active = MutableStateFlow(false)
+    private val fileSessions = MutableStateFlow<Set<String>>(emptySet())
+    val preferredInput = combine(selected, active) { key, recording -> key.takeIf { recording } }
+        .stateIn(scope, SharingStarted.Eagerly, null)
+    private fun prefersLive(address: String) = active.value && selected.value == deviceKey(address) &&
+        registration(address)?.separateLiveAndFiles == true
     private val stream = MutableStateFlow<Feed?>(null)
     private val scanJob = MutableStateFlow<Job?>(null)
     private val pairing = MutableStateFlow<Map<String, Job>>(emptyMap())
@@ -160,8 +167,8 @@ internal class DeviceInputs(
             }
         }
         scope.launch {
-            combine(selected, active, remembered, cards.cards) { key, recording, rows, installed ->
-                val row = rows.find { deviceKey(it.address) == key }
+            combine(selected, active, remembered, cards.cards, fileSessions) { key, recording, rows, installed, files ->
+                val row = rows.find { deviceKey(it.address) == key && it.address !in files }
                 val enabled = installed.filter { it.enabled }
                 if (recording && row != null && (registered.any { it.driver.meta.id == row.cardId && it.liveInput } || enabled.any { it.card.id == row.cardId && it.card.audio != null }))
                     row.copy(gapStart = null, clockOffset = null) to enabled else null
@@ -252,8 +259,10 @@ internal class DeviceInputs(
             port.failures.emit(e as? DeviceException ?: DeviceException(ErrorCode.Disconnected,cause=e))
             return@coroutineScope
         }
+        val separate = registration(row.address)?.separateLiveAndFiles == true
         val sync = launch(start = if (plugin && !beforeLive) CoroutineStart.LAZY else CoroutineStart.DEFAULT) {
             try {
+                if (separate) return@launch
                 if (plugin) {
                     hub.withConnection(row.address, LeaseOwner.Backfill) { connection ->
                         try { onDriverLinked(before, connection, CardDeviceLink(port.link), false,null) { progress -> update(row.address) { it.copy(backfill = progress) } } }
@@ -297,6 +306,7 @@ internal class DeviceInputs(
             if (failure == null) failure = port.link.failure.value?.let(::audioError)
             stream.compareAndSet(feed, null)
             feed.close(failure ?: AudioSourceException(AudioSourceException.Reason.Disconnected))
+            if (separate) update(row.address) { it.copy(status = DeviceStatus.Waiting) }
             withContext(NonCancellable) {
                 sync.cancelAndJoin()
                 if (failure != null) gap(row.address, port.disconnectedAt.value ?: clock.nowEpochMillis())
@@ -375,8 +385,29 @@ internal class DeviceInputs(
         repository.setDisabled(selection.driverId, key, null)
         update(address) { it.copy(lastError = null) }
     }
-    fun select(choice: InputChoice) { selected.value = (choice as? InputChoice.Device)?.key; states.value.forEach { refreshExperience(it.address) } }
-    fun recording(value: Boolean) { active.value = value; states.value.forEach { refreshExperience(it.address) } }
+    fun select(choice: InputChoice) {
+        val streaming = stream.value?.key
+        val previous = selected.getAndUpdate { (choice as? InputChoice.Device)?.key }
+        if (active.value && previous != selected.value && streaming == previous) syncAfterLive(previous)
+        states.value.forEach { refreshExperience(it.address) }
+    }
+    fun recording(value: Boolean) {
+        val streaming = stream.value?.key
+        if (active.getAndUpdate { value } && !value) syncAfterLive(streaming)
+        states.value.forEach { refreshExperience(it.address) }
+    }
+
+    private fun syncAfterLive(key: String?) {
+        val row = remembered.value.firstOrNull { deviceKey(it.address) == key } ?: return
+        val driver = registration(row.address) ?: return
+        if (driver.separateLiveAndFiles && driver.autoSync && row.address !in leavingNow.value &&
+            row.address !in fileSessions.value)
+            startSyncDevice(row.address, quiet = true)
+    }
+
+    fun savesOnCard(key: String) = remembered.value.any {
+        deviceKey(it.address) == key && registration(it.address)?.separateLiveAndFiles == true
+    }
     fun stableIdentity(address: String): String? = hubStates.value[address]?.identity?.id?.value
         ?: repository.selections().firstOrNull { it.platformHandle == address }?.deviceId?.value
     fun archiveMaintenanceEnabled(): Boolean = remembered.value.any { row ->
@@ -401,8 +432,19 @@ internal class DeviceInputs(
         }
     }
 
+    /** 在收音会话退出、释放连接锁之后再打开文件连接。结束、取消、异常都会重新评估所选输入。 */
+    suspend fun <T> withFileDevice(address: String, action: suspend (DriverConnection) -> T): T {
+        if (registration(address)?.separateLiveAndFiles != true) return withDevice(address, action)
+        if (address in fileSessions.getAndUpdate { it + address }) throw DeviceException(ErrorCode.BusyRetry)
+        try { return accessDevice(address, separate = true, action = action) }
+        finally { fileSessions.update { it - address } }
+    }
+
     /** 管理操作与收音共用连接租约；未收音时只短暂连接，不启动声音或补传。 */
-    suspend fun <T> withDevice(address: String, action: suspend (DriverConnection) -> T): T {
+    suspend fun <T> withDevice(address: String, action: suspend (DriverConnection) -> T): T =
+        accessDevice(address, separate = false, action = action)
+
+    private suspend fun <T> accessDevice(address: String, separate: Boolean, action: suspend (DriverConnection) -> T): T {
         // 自己开的连接：设备明确拒绝或数据不对时，再等重连也没用，直接给出原因，不攒到自动停用。
         suspend fun use(hub: DeviceHub, owned: Boolean): T {
             try {
@@ -425,16 +467,16 @@ internal class DeviceInputs(
                 action(connection).also { cacheStatus(address,connection.status.value) }
             }
         }
-        runningHub.value?.takeIf { it.handle == address }?.let { return use(it.hub, owned = false) }
+        if (!separate) runningHub.value?.takeIf { it.handle == address }?.let { return use(it.hub, owned = false) }
         return coroutineScope {
             val mutex = connectionLock(address)
-            val waiter = async(start=CoroutineStart.UNDISPATCHED) { runningHub.first { it?.handle == address }!! }
+            val waiter = if (separate) null else async(start=CoroutineStart.UNDISPATCHED) { runningHub.first { it?.handle == address }!! }
             val active = try {
                 select<ActiveHub?> {
                     mutex.onLock { null }
-                    waiter.onAwait { it }
+                    if (waiter != null) waiter.onAwait { it }
                 }
-            } finally { waiter.cancel() }
+            } finally { waiter?.cancel() }
             if (active != null) return@coroutineScope use(active.hub, owned = false)
             try {
             val row = remembered.value.firstOrNull { it.address == address } ?: throw DeviceException(ErrorCode.NotFound)
@@ -489,7 +531,7 @@ internal class DeviceInputs(
      * 删除用户勾选并确认过的录音，一份一份删，出错就停，后面的不动。
      * 删之前重新列一次，和用户看到的对不上的跳过。[deleted] 每确认删掉一份回报一次。
      */
-    suspend fun deleteRecordings(address: String, files: List<RecordingFile>, deleted: (RecordingFile) -> Unit) = withDevice(address) { connection ->
+    suspend fun deleteRecordings(address: String, files: List<RecordingFile>, deleted: (RecordingFile) -> Unit) = withFileDevice(address) { connection ->
         val source = connection.files?.takeIf { it.caps.delete } ?: throw DeviceException(ErrorCode.Unsupported)
         val now = source.list().associateBy { it.id }
         for (file in files) {
@@ -513,7 +555,7 @@ internal class DeviceInputs(
     fun syncNearby() {
         val now = clock.monotonicMillis()
         val targets = remembered.value.filter { row ->
-            registered.any { it.driver.meta.id == row.cardId && it.autoSync } && row.address !in unboundNow.value &&
+            registered.any { it.driver.meta.id == row.cardId && it.autoSync } && !prefersLive(row.address) && row.address !in unboundNow.value &&
                 row.address !in bindNow.value && row.address !in leavingNow.value &&
                 syncTasks.value[row.address]?.state?.running != true && now >= (nextAuto.value[row.address] ?: 0)
         }.map { it.address }.toSet()
@@ -536,6 +578,7 @@ internal class DeviceInputs(
     /** Worker owns this scope: lock screen, process recreation and cancellation keep the same durable queue. */
     suspend fun runManualSync(address: String, fileIds: Set<String>? = null, quiet: Boolean = false): Boolean = coroutineScope {
         require(fileIds == null || fileIds.isNotEmpty())
+        if (quiet && prefersLive(address)) return@coroutineScope true
         val oneByOne = registration(address)?.autoSync == true
         var message: String? = if (oneByOne) "设备里的录音都同步好了" else "离线录音已检查完；未成功的任务可再次检查"
         var errorCode: ErrorCode? = null
@@ -594,8 +637,12 @@ internal class DeviceInputs(
                 if (rows[address]?.task === task) rows + (address to ManualSyncEntry(task, ManualSyncState(false, message = message, errorCode = errorCode))) else rows
             }
         }
-        task.start()
-        task.join()
+        // 用户在自动同步过程中改选实时输入时，让下载保存进度并交还连接。
+        val yieldToLive = if (quiet && registration(address)?.separateLiveAndFiles == true) launch(start = CoroutineStart.UNDISPATCHED) {
+            preferredInput.first { it == deviceKey(address) && prefersLive(address) }
+            task.cancel()
+        } else null
+        try { task.start(); task.join() } finally { yieldToLive?.cancel() }
         errorCode == null
     }
 
@@ -612,7 +659,7 @@ internal class DeviceInputs(
     suspend fun syncDevice(address: String, fileIds: Set<String>? = null) {
         val row = remembered.value.firstOrNull { it.address == address } ?: throw DeviceException(ErrorCode.NotFound)
         if (registered.none { it.driver.meta.id == row.cardId }) throw DeviceException(ErrorCode.Unsupported)
-        withDevice(address) { connection ->
+        withFileDevice(address) { connection ->
             if (connection.files == null) throw DeviceException(ErrorCode.Unsupported)
             onDriverLinked(row,connection,NoDeviceLink,true,fileIds) { progress -> update(address) { it.copy(backfill=progress) } }
         }
@@ -757,7 +804,9 @@ internal class DeviceInputs(
                 if (registration(device.address)?.driver?.meta?.bindingGuide != null) startBinding(device.address)
                 else scope.launch {
                     checkPaired(device.address)
-                    if (device.address in checkedNow.value && registration(device.address)?.autoSync == true) startSyncDevice(device.address)
+                    val driver = registration(device.address)
+                    if (device.address in checkedNow.value && driver?.autoSync == true)
+                        startSyncDevice(device.address, quiet = driver.separateLiveAndFiles)
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {

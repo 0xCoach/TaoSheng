@@ -9,6 +9,13 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
 class DriverCatalog143Test {
+    @Test fun recorderKeepsFileControlsAndOffersLiveInput() {
+        val recorder = DriverCatalog.registered().single { it.driver.meta.id == "sonicloud" }
+        assertTrue(recorder.liveInput && recorder.autoSync && recorder.pickFiles)
+        assertTrue(recorder.separateLiveAndFiles)
+        assertFalse(recorder.archive)
+    }
+
     @Test fun packetFileBecomesValidStereoOggWithOriginalBytes() {
         val raw=File.createTempFile("driver-opus",".part"); val ogg=File.createTempFile("driver-opus",".ogg")
         try {

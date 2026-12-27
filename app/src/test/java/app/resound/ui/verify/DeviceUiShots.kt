@@ -173,7 +173,7 @@ class DeviceUiShots {
     /** 卡 374：能挑以前录音的录音卡 */
     @Test fun recorderCard() {
         val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
-        val meta = app.resound.devices.android.DriverCatalog.registered().first { !it.liveInput && it.pickFiles }.driver.meta
+        val meta = app.resound.devices.android.DriverCatalog.registered().first { it.liveInput && it.autoSync && it.pickFiles }.driver.meta
         val d = DeviceState("AA", "SoniCloud 录音卡 CB08", meta.id, DeviceStatus.Disconnected)
         val status = DeviceStatusModel(listOf(BatteryPart(1, percent = 88, charging = false, readAtMillis = System.currentTimeMillis() - 60_000)), StorageInfo(32L shl 30, 27L shl 30), RecordingState.Stopped)
         val info = LiveInfo(setOf(Capability.Battery, Capability.Storage, Capability.Files), emptyList(), null, emptyList(), status)

@@ -8,8 +8,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 
 /**
- * 声云录音卡、QS668（CB08）。卡自己录音，这里只取回存好的文件。
- * 不做实时收音：让卡开始实时收音时它自己也会存一份，会出现两份内容。
+ * 声云录音卡、QS668（CB08）。只有选中实时输入并开始收音后才会请求录音。
  * 卡没有“已存好”的概念，涛声不会自动删；只有用户自己勾选并确认才删，一份一份删，删完重新列目录核对。
  */
 class SonicloudDriver : DeviceDriver {
@@ -50,13 +49,14 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
 
     override var identity = DeviceIdentity(DeviceId(platformIdentity), IdScope.PlatformLocal, model = "录音卡")
         private set
-    override val capabilities = setOf(Capability.Files, Capability.Battery, Capability.Storage, Capability.Clock)
-    override val live: LiveAudio? = null
+    override val capabilities = setOf(Capability.LiveAudio, Capability.Files, Capability.Battery, Capability.Storage, Capability.Clock)
+    override val live = SonicloudLive(session, mutableStatus, sendAudio = { send(SonicloudProtocol.AUDIO, it) },
+        currentFile = { writing(readRecording()) })
     override val files: DeviceFiles get() = this
     override val status = mutableStatus.asStateFlow()
     override val controls: DeviceControls get() = this
     override val settings: DeviceSettings? = null
-    override val policy = DriverPolicy(newestFirst = true)
+    override val policy = DriverPolicy(newestFirst = true, exclusiveBackfill = true)
     override val binding: DeviceBinding? = null
     override val closed = failures.asSharedFlow()
     override val caps = FileCaps(resume = true, confirm = false, delete = true, checksum = null, reclaim = Reclaim.Never, exactSize = true, listMillis = 45_000)
@@ -87,7 +87,14 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
                 session.link.notifications(SonicloudProtocol.SERVICE, characteristic).collect { bytes ->
                     for (frame in parser.feed(bytes)) {
                         receipts.send(frame.seq)
-                        if (frame.type == SonicloudProtocol.FILES && frame.command in 3..5) transfer.send(frame) else frames.emit(frame)
+                        // 主通道中间可能穿插电量等通知，不能只检查音频包本身的跳号。
+                        if (frame.discontinuous && characteristic == SonicloudProtocol.NOTIFY) live.lostPosition()
+                        when {
+                            frame.type == SonicloudProtocol.AUDIO -> live.receive(frame)
+                            frame.type == SonicloudProtocol.KEY && frame.command in setOf(1, 3, 5, 7) -> live.button(frame.command)
+                            frame.type == SonicloudProtocol.FILES && frame.command in 3..5 -> transfer.send(frame)
+                            else -> frames.emit(frame)
+                        }
                     }
                 }
                 if (required) failures.emit(DeviceException(ErrorCode.Disconnected))
@@ -171,6 +178,7 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
     // ---------- 文件 ----------
 
     override suspend fun list(): List<RecordingFile> {
+        live.requireIdle()
         val state = readRecording()
         val writing = writing(state)
         val entries = readList()
@@ -191,7 +199,8 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
             val opus = if (wavOnly) null else entry.opusDuration()
             val duration = opus ?: entry.seconds * 1000
             RecordingFile(entry.name, FileState.Complete, entry.size.takeIf { opus != null }, if (opus != null) AudioFileFormat.Opus20 else AudioFileFormat.Wav,
-                DeviceTime(startOf(entry, duration, first)), duration, name = entry.name)
+                DeviceTime(startOf(entry, duration, first)), duration, name = entry.name,
+                liveCovered = if (opus == null) emptyList() else live.coverage(entry.name, duration))
         }.filter { requireNotNull(it.durationMillis) > 0 }
             .sortedBy { it.start.epochMillis }
         listed = entries.associateBy { it.name }
@@ -253,6 +262,7 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
     }
 
     override fun read(file: RecordingFile, fromOffset: Long): Flow<ByteArray> = flow {
+        live.requireIdle()
         val entry = listed[file.id] ?: throw DeviceException(ErrorCode.NotFound)
         val raw = file.format == AudioFileFormat.Opus20
         val name = entry.name + if (raw) ".opus" else ".wav"
@@ -314,6 +324,7 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
      * 这份没了、别的都还在，才算删掉。
      */
     override suspend fun delete(file: RecordingFile) {
+        live.requireIdle()
         val state = readRecording()
         if (state != null && state != RecordingState.Stopped && writing(state).let { it == null || it == file.id }) throw DeviceException(ErrorCode.StateConflict)
         val before = readList()
@@ -332,12 +343,14 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
             if (left.isEmpty() && answer != 0) throw DeviceException(ErrorCode.Timeout, "delete not confirmed")
             listed = listed - entry.name
             session.store.putString("start:${entry.name}:${entry.size}", null)
+            live.forgetCoverage(entry.name)
             return
         }
         throw DeviceException(ErrorCode.VendorError, "not deleted")
     }
 
     override suspend fun close() {
+        live.stop()
         if (::scope.isInitialized) scope.coroutineContext.job.cancelAndJoin()
         receipts.close(); transfer.close()
     }

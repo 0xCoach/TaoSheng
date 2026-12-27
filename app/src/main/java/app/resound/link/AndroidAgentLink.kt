@@ -6,6 +6,7 @@ import app.resound.ResoundApp
 import app.resound.capture.CaptureService
 import app.resound.official.OfficialError
 import app.resound.official.OfficialException
+import app.resound.official.Wallet
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -17,6 +18,12 @@ import java.io.IOException
 import java.security.MessageDigest
 
 internal const val MINUTE = 60000L
+internal fun connectionAvailable(memberEnd: Long, balance: Long, trialEnd: Long, now: Long) =
+    memberEnd > now || (balance > 0 && trialEnd > now)
+
+private fun Wallet.canConnect() = connectionAvailable(membership?.expiresAt ?: 0, trialMillicredits,
+    trialExpiresAt, System.currentTimeMillis())
+
 internal fun opening(now: Long, id: String?) = LinkOpening(now + 30 * MINUTE, now + 120 * MINUTE, id)
 internal fun LinkOpening.download(now: Long) = copy(until = minOf(latest, maxOf(until, now + 30 * MINUTE)))
 internal val AgentLinkState.selection get() = ShareSelection(shares, range)
@@ -66,7 +73,23 @@ internal class AndroidAgentLink(
         if (local.removed.isNotEmpty()) LinkRemovalWork.schedule(app)
         local.opening?.let(::restore)
     }
-    init { app.registerActivityLifecycleCallbacks(LinkForegroundChecks(this)) }
+    init {
+        app.registerActivityLifecycleCallbacks(LinkForegroundChecks(this))
+        scope.launch {
+            ready.await()
+            official.wallet.filterNotNull().map { it.canConnect() }.distinctUntilChanged().collect { available ->
+                // 余额变化只触发复核，预占中的点数是否可用以服务端为准。
+                if (session != null || cachedTicket != null || current.links.isNotEmpty()) refresh()
+                else mutable.update {
+                    when {
+                        !available && it.access == LinkAccess.Unknown -> it.copy(access = LinkAccess.NonMember)
+                        available && it.access != LinkAccess.Member -> it.copy(access = LinkAccess.Unknown)
+                        else -> it
+                    }
+                }
+            }
+        }
+    }
 
     /** 有效期内应用被系统结束又起来：不用再问，接着开放 */
     private fun restore(gate: LinkOpening) = scope.launch {
@@ -76,7 +99,7 @@ internal class AndroidAgentLink(
             action {
                 val generation = synchronized(this@AndroidAgentLink) { if (session != null) return@action else revision }
                 if (official.wallet.value == null) official.refreshWallet()
-                begin(ticket(), gate, null, generation)
+                begin(ticket(force = true), gate, null, generation)
             }
         }
     }
@@ -184,7 +207,9 @@ internal class AndroidAgentLink(
                 save()
             }
         } catch (e: LinkException) {
-            if (e.error != LinkError.NotMember) mutable.update { it.copy(access = LinkAccess.Unknown) }
+            if (e.error != LinkError.NotMember) mutable.update {
+                it.copy(access = if (official.wallet.value?.canConnect() == false) LinkAccess.NonMember else LinkAccess.Unknown)
+            }
             if (e.error == LinkError.NotMember || !enabled()) shut()
         }
     }
@@ -239,7 +264,7 @@ internal class AndroidAgentLink(
 
     override suspend fun prepare(): PendingLink = action {
         val generation = synchronized(this) { revision }
-        val t = ticket()
+        val t = ticket(force = true)
         if (current.links.size >= t.max) throw LinkException(LinkError.TooMany)
         packs.checkSpace()
         val id = newLinkId()
@@ -279,7 +304,7 @@ internal class AndroidAgentLink(
 
     override suspend fun open(linkId: String?) = action {
         val generation = synchronized(this) { revision }
-        val t = ticket()
+        val t = ticket(force = true)
         val gate = synchronized(this) {
             if (generation != revision || current.links.none { linkId == null || linkId == it.id })
                 throw LinkException(LinkError.Unavailable)
@@ -308,7 +333,7 @@ internal class AndroidAgentLink(
             synchronized(this) {
                 if (session !== channel) throw LinkException(LinkError.Unavailable)
                 touch()
-                channel.start(warm)
+                channel.start(warm, t)
             }
             persist()
         } catch (e: Exception) {
@@ -329,7 +354,8 @@ internal class AndroidAgentLink(
 
     @Synchronized internal fun tick(channel: LinkChannel, reconnecting: Boolean? = null) {
         val gate = gate(channel) ?: return
-        if (gate.until <= System.currentTimeMillis() || !enabled() || current.access in setOf(LinkAccess.NonMember, LinkAccess.Expired)) { shut(); return }
+        val now = System.currentTimeMillis()
+        if (gate.until <= now || (cachedTicket?.expires ?: 0) <= now || !enabled() || current.access in setOf(LinkAccess.NonMember, LinkAccess.Expired)) { shut(); return }
         updateAvailability()
         val next = gate.copy(reconnecting = reconnecting ?: gate.reconnecting)
         // 对方不再来取：如实说停了，不要一直显示“正在同步”

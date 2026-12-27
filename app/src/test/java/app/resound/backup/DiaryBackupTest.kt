@@ -105,6 +105,22 @@ class DiaryBackupTest {
             }
             assertFalse(remote.paths().any { it.endsWith(".part") })
             assertNull(repository.state.value.lastError)
+            // 连续几晚没传成：从没传完的那天一直补到今天。
+            diagnostic.edit().putString("pendingFrom", today.minusDays(4).toString()).commit()
+            dates.clear()
+            assertFalse(repository.runBackup(true))
+            assertEquals((4L downTo 0L).map(today::minusDays), dates)
+            assertEquals(today.toString(), diagnostic.getString("pendingFrom", null))
+            // 间隔很久只补最近 30 天。
+            diagnostic.edit().putString("pendingFrom", today.minusDays(90).toString()).commit()
+            dates.clear()
+            assertFalse(repository.runBackup(true))
+            assertEquals((30L downTo 0L).map(today::minusDays), dates)
+            // 关掉同步期间的日期，重新打开后不补传。
+            diagnostic.edit().putString("pendingFrom", today.minusDays(4).toString()).commit()
+            diary.setCloudSync(false)
+            assertFalse(repository.runBackup(true))
+            assertNull(diagnostic.getString("pendingFrom", null))
             assertTrue(BackupArchive.allowed("shared_prefs/diary.xml"))
             repository.setEnabled(false)
         } finally { server.shutdown(); db.close(); context.deleteDatabase(name); zip.delete() }

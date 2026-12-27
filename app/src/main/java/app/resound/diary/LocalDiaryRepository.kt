@@ -37,7 +37,11 @@ class LocalDiaryRepository(
         { AndroidDiaryTime(ZoneId.of(it), historicalTime) }, EnvSoundPresentation::line,
         VoiceInputMetadata::markdown)
     override val cloudSync get() = store.cloudSync
-    @Synchronized override fun setCloudSync(enabled: Boolean) = store.setCloudSync(enabled)
+    @Synchronized override fun setCloudSync(enabled: Boolean) {
+        store.setCloudSync(enabled)
+        // 备份没成功时日记同步不会运行，关闭时就清掉补传起点，重新打开不补关闭期间的日记。
+        if (!enabled) context.getSharedPreferences("diary-sync", Context.MODE_PRIVATE).edit().remove("pendingFrom").apply()
+    }
     override suspend fun markdown(from: LocalDate, to: LocalDate, includeLines: Boolean) =
         store.markdown(from.toKotlinLocalDate(), to.toKotlinLocalDate(), includeLines)
     internal suspend fun markdownWithContext(from: LocalDate, to: LocalDate, includeLines: Boolean, lineContext: Boolean) =

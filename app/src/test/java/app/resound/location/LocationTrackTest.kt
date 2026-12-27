@@ -22,6 +22,14 @@ class LocationTrackTest {
     private val min = 60_000L
     private fun p(t: Long, lat: Double, lng: Double, acc: Float = 20f) = LocationPoint(at = t * min, lat = lat, lng = lng, accuracy = acc, provider = "fused")
 
+    @Test fun clockCorrectionReleasesFutureLocationWithoutAcceptingStaleFixes() {
+        val point = p(100, 30.0, 120.0)
+        val future = point.copy(at = point.at + 86_400_000)
+        assertTrue(LocationTracker.keep(future, point, point.at))
+        assertFalse(LocationTracker.keep(null, future, point.at))
+        assertFalse(LocationTracker.keep(point, point.copy(at = point.at - 1000), point.at))
+    }
+
     @Test fun staysSplitByMoveAndIgnoreShortStops() {
         val home = (0..6).map { p(it * 5L, 31.2304, 121.4737 + it * 0.00001) }        // 30 分钟原地
         val walk = listOf(p(35, 31.2350, 121.4800))                                        // 路上一个点，不算停留

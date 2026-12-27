@@ -40,9 +40,10 @@ class TranscribeScheduler(
     /** 唯一周期兜底仅提供执行机会，网络与各模式到期条件由流水线入口采样。 */
     fun schedule() = scheduleDigest()
 
-    private fun scheduleFallback() {
+    internal fun scheduleFallback(replace: Boolean = false) {
         for (legacy in listOf(PERIODIC, DIGEST_PERIODIC, TIMED_GUARD)) manager.cancelUniqueWork(legacy)
-        manager.enqueueUniquePeriodicWork(PIPELINE_PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
+        manager.enqueueUniquePeriodicWork(PIPELINE_PERIODIC,
+            if (replace) ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE else ExistingPeriodicWorkPolicy.KEEP,
             PeriodicWorkRequestBuilder<TranscribeWork>(15, TimeUnit.MINUTES)
                 .setInputData(workDataOf(TranscribeWork.MODE to TranscribeWork.MODE_AUTO))
                 .setInitialDelay(15, TimeUnit.MINUTES).addTag(TAG).build())
@@ -176,6 +177,23 @@ class TranscribeScheduler(
 
     internal suspend fun enqueueDeferredBatch() = earlyMutex.withLock {
         enqueueEarly(Early.Batch, name = BATCH_TAG)
+    }
+
+    /** 校时后只恢复明显超出最大退避时间的自动转写，保留网络和攒批限制。 */
+    internal suspend fun recoverClock(now: Long) = earlyMutex.withLock {
+        for (name in listOf(EARLY_WORK, BATCH_TAG, TranscribeWork.RECOVERY)) {
+            val infos = manager.getWorkInfosForUniqueWork(name).get()
+            if (infos.any { it.state == WorkInfo.State.RUNNING }) continue
+            val old = infos.firstOrNull { it.state == WorkInfo.State.ENQUEUED &&
+                it.nextScheduleTimeMillis > now + 6 * 3_600_000L } ?: continue
+            val kind = when {
+                name == TranscribeWork.RECOVERY -> Early.Recovery
+                BATCH_TAG in old.tags -> Early.Batch
+                else -> Early.Immediate
+            }
+            manager.enqueueUniqueWork(name, ExistingWorkPolicy.REPLACE,
+                earlyRequest(constraints(cloudRecovery = kind == Early.Recovery), kind)).result.get()
+        }
     }
 
     private fun enqueueEarly(kind: Early, name: String = kind.workName) {

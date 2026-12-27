@@ -29,7 +29,7 @@ internal class PipelineScheduler(private val app: ResoundApp) {
 
     fun nextIntervalAlarmAt(now: Long): Long = maxOf(now + 60_000L, PipelineDue.nextAttemptAt(
         PipelineDue.Mode.IntervalDigest, (AppGraph.digestSettings as AndroidDigestSettings).intervalMinutes.value,
-        store.history(PipelineDue.Mode.IntervalDigest)))
+        store.history(PipelineDue.Mode.IntervalDigest, now)))
 
     /** 打开 App、亮屏、接电、心跳都只补做已经到点的，不另外触发整理，避免每次打开都花一次点数 */
     fun trigger(source: String) = app.scope.launch {
@@ -188,7 +188,7 @@ internal class PipelineScheduler(private val app: ResoundApp) {
             val local = onlyTranscribe && settings.queueCanRunOffline
             val result = PipelineDue.decide(PipelineDue.Input(mode, now,
                 if (onlyTranscribe) settings.intervalMinutes.value else (AppGraph.digestSettings as AndroidDigestSettings).intervalMinutes.value,
-                store.history(mode), pending.value, false, online || local, settings.wifiOnly.value && !local, unmetered,
+                store.history(mode, now), pending.value, false, online || local, settings.wifiOnly.value && !local, unmetered,
                 if (mode == PipelineDue.Mode.TimedDigest) timing.pendingTimed(now) else null))
             if (result is PipelineDue.Decision.Run) return result
             if (result is PipelineDue.Decision.Wait) waiting = result

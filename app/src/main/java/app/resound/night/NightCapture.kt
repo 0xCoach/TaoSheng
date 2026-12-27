@@ -13,6 +13,8 @@ import kotlinx.datetime.*
 import kotlinx.serialization.encodeToString
 import kotlin.time.Instant
 
+internal fun nightSignalTime(value: Long, now: Long): Long = if (value > now + 60_000L) now else value
+
 /** 随 CaptureService 生命周期注册信号；不创建第二个麦克风。 */
 class NightCapture(private val owner: AndroidNight,parent: CoroutineScope): AutoCloseable {
     private val scope=CoroutineScope(parent.coroutineContext+SupervisorJob(parent.coroutineContext[Job])+Dispatchers.Default.limitedParallelism(1))
@@ -145,6 +147,13 @@ class NightCapture(private val owner: AndroidNight,parent: CoroutineScope): Auto
         frames.accept(pcm,speech,at)
     }
     private suspend fun pulse(at: Long) {
+        // 校时回拨后重新累计静止、关屏和安静时间，保留已保存的夜晚和隐私删除下限。
+        if (session == null) {
+            if (lastVoice > at + 60_000L) lastVoice = at
+            stillSince = stillSince?.let { nightSignalTime(it, at) }
+            screenOff?.takeIf { it > at + 60_000L }?.let { screenOff = at }
+            screenOn?.takeIf { it > at + 60_000L }?.let { screenOn = at }
+        }
         // #59：部分系统（如魅族）不把亮屏/熄屏广播送到，涛声就一直以为屏幕亮着、夜里不开始。每次直接问一下系统兜底。
         val interactive=power.isInteractive
         if(!interactive && screenOff==null) { screenOn?.let { points.trySend(NightSignal(it, at, "screen")) }; screenOff=at; screenOn=null; NightCaptureState.update { it.copy(polledScreenOff = it.polledScreenOff + 1) } }

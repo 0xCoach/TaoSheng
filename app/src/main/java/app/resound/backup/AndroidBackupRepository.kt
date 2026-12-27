@@ -301,6 +301,8 @@ class AndroidBackupRepository internal constructor(
     private suspend fun syncDiary(client: RemoteStore) {
         val repository = diary ?: return
         val status = context.getSharedPreferences("diary-sync", Context.MODE_PRIVATE)
+        val epoch = status.getString("syncEpoch", null)
+        fun active() = repository.cloudSync.value && status.getString("syncEpoch", null) == epoch
         if (!repository.cloudSync.value) {
             status.edit().remove("pendingFrom").apply()
             return
@@ -310,10 +312,16 @@ class AndroidBackupRepository internal constructor(
         // 连续几晚没传成（含备份本身没成功）时，从没传完的那天补起，最多补 30 天。
         val from = status.getString("pendingFrom", null)?.let(java.time.LocalDate::parse)
             .let { maxOf(minOf(it ?: today, today.minusDays(1)), today.minusDays(30)) }
-        status.edit().putString("pendingFrom", from.toString()).commit()
+        synchronized(repository) {
+            if (!active()) return
+            status.edit().putString("pendingFrom", from.toString()).commit()
+        }
         for (date in generateSequence(from) { it.plusDays(1) }.takeWhile { it <= today }) {
             try {
-                client.uploadDiary(date, repository.markdown(date, date, false))
+                if (!active()) return
+                val markdown = repository.markdown(date, date, false)
+                if (!active()) return
+                client.uploadDiary(date, markdown)
             } catch (e: CancellationException) { throw e }
             catch (caught: Exception) {
                 FailureNotes.record("backup/AndroidBackupRepository.kt:164", caught)
@@ -331,7 +339,9 @@ class AndroidBackupRepository internal constructor(
             android.util.Log.w("DiarySync", "日记上传失败，下次定时备份时重试")
         } else {
             // 当天还会继续记录，下一晚仍要重传，所以只推进到今天。
-            status.edit().putString("pendingFrom", today.toString()).apply()
+            synchronized(repository) {
+                if (active()) status.edit().putString("pendingFrom", today.toString()).apply()
+            }
         }
     }
 

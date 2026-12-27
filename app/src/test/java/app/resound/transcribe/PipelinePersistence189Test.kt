@@ -43,6 +43,24 @@ class PipelinePersistence189Test {
         assertTrue(dump.contains("转写=20ms")); assertTrue(dump.contains("整理=30ms"))
     }
 
+    @Test fun futureAttemptsAndTimedWatermarksCannotBlockAfterClockCorrection() {
+        val context = RuntimeEnvironment.getApplication()
+        val now = System.currentTimeMillis()
+        val future = now + 365 * 86_400_000L
+        val mode = PipelineDue.Mode.Transcribe
+        val store = PipelineScheduleStore(context, now)
+        store.save(mode, PipelineDue.History(future, future, PipelineDue.Failure.Retryable, 4))
+        assertTrue(PipelineDue.nextAttemptAt(mode, 30, store.history(mode, now)) <= now)
+        val timing = AndroidDigestTiming(context)
+        timing.addTimePoint(0)
+        timing.setMode(DigestMode.TimePoints)
+        val prefs = context.getSharedPreferences("digest", 0)
+        val generation = prefs.getString("timedGeneration", null)
+        prefs.edit().putLong("timedSince", future).putLong("timedCompleted:$generation", future).commit()
+        assertNull(timing.pendingTimed(now))
+        assertNotNull(timing.pendingTimed(now + 86_400_000L))
+    }
+
     @Test fun stagingFailureReplaysDurableFallbackAfterRestartWithoutSecondPayment() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
         val db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java)

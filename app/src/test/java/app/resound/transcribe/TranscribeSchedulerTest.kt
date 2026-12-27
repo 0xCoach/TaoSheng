@@ -93,6 +93,22 @@ class TranscribeSchedulerTest {
             Unit
         } finally { job.cancelAndJoin(); db.close() }
     }
+    @Test fun correctedClockRequeuesOnlyFutureBatch() = runBlocking {
+        val name = TranscribeScheduler.BATCH_TAG
+        val old = OneTimeWorkRequestBuilder<TranscribeWork>().addTag(name)
+            .setInitialDelay(365, java.util.concurrent.TimeUnit.DAYS).build()
+        manager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, old).result.get()
+        val scheduler = TranscribeScheduler(context, Settings())
+        val now = System.currentTimeMillis()
+        scheduler.recoverClock(now)
+        val batch = manager.getWorkInfosForUniqueWork(name).get().single { !it.state.isFinished }
+        assertNotEquals(old.id, batch.id)
+        assertTrue(name in batch.tags)
+        assertEquals(NetworkType.UNMETERED, batch.constraints.requiredNetworkType)
+        scheduler.recoverClock(now)
+        assertEquals(batch.id, manager.getWorkInfosForUniqueWork(name).get().single { !it.state.isFinished }.id)
+    }
+
     @Test fun localScheduleDoesNotRequireNetwork() {
         val settings=AndroidTranscribeSettings(context)
         settings.setSource(TranscribeSource.Local)

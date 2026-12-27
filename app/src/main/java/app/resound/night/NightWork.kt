@@ -11,6 +11,11 @@ class NightWork(context: Context,params: WorkerParameters): CoroutineWorker(cont
     }
     companion object {
         fun run(context: Context) {WorkManager.getInstance(context).enqueueUniqueWork("night-process",ExistingWorkPolicy.KEEP,OneTimeWorkRequestBuilder<NightWork>().build())}
-        fun schedule(context: Context) {WorkManager.getInstance(context).enqueueUniquePeriodicWork("night-maintenance",ExistingPeriodicWorkPolicy.KEEP,PeriodicWorkRequestBuilder<NightWork>(15,TimeUnit.MINUTES).build())}
+        internal const val PERIODIC = "night-maintenance"
+        fun schedule(context: Context, replace: Boolean = false) {
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC,
+                if (replace) ExistingPeriodicWorkPolicy.CANCEL_AND_REENQUEUE else ExistingPeriodicWorkPolicy.KEEP,
+                PeriodicWorkRequestBuilder<NightWork>(15, TimeUnit.MINUTES).build())
+        }
     }
 }

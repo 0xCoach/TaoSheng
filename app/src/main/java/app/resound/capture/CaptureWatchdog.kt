@@ -7,6 +7,7 @@ import app.resound.scheduling.DemandWorkPolicy
 import android.content.Intent
 import androidx.work.*
 import app.resound.ResoundApp
+import app.resound.recoverSchedules
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
@@ -45,6 +46,8 @@ class CaptureBootReceiver : BroadcastReceiver() {
                 Intent.ACTION_TIME_CHANGED, Intent.ACTION_TIMEZONE_CHANGED, android.app.AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED)) return
         val app = context.applicationContext as ResoundApp
         app.rescheduleDigest(changed = true)
+        if (intent.action == Intent.ACTION_TIME_CHANGED || intent.action == Intent.ACTION_TIMEZONE_CHANGED)
+            app.recoverSchedules(clockChanged = true)
         app.scope.launch { app.topics.repository.tick() }
         app.quietSchedule.refresh()
         CaptureService.recheck()

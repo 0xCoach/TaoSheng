@@ -459,6 +459,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
         AppGraph.setup = AndroidSetupGuide(this)
         segmentFiles // 启动串行编码队列，重试完整暂存片段。
         scheduler.schedule()
+        recoverSchedules()
         registerActivityLifecycleCallbacks(app.resound.digest.DigestForegroundRecovery(this))
         app.resound.search.EmbeddingScheduler.start(this)
         val backupRepository = app.resound.backup.AndroidBackupRepository(this, database, diary = AppGraph.diary)

@@ -36,12 +36,14 @@ class DiaryBackupTest {
         val remote = BackupWebDavDispatcher().apply { failDiaryUploads = true }
         val requests = remote.requests
         val dates = mutableListOf<LocalDate>()
+        var disableDuringExport = false
         val diary = object : DiaryRepository {
             override val cloudSync = MutableStateFlow(false)
             override fun setCloudSync(enabled: Boolean) { cloudSync.value = enabled }
             override suspend fun markdown(from: LocalDate, to: LocalDate, includeLines: Boolean): String {
                 assertEquals(from, to); assertFalse(includeLines)
                 dates += from
+                if (disableDuringExport) setCloudSync(false)
                 return "# 日记 $from"
             }
             override suspend fun exportFile(from: LocalDate, to: LocalDate, includeLines: Boolean): Uri = error("不应导出缓存")
@@ -116,6 +118,12 @@ class DiaryBackupTest {
             dates.clear()
             assertFalse(repository.runBackup(true))
             assertEquals((30L downTo 0L).map(today::minusDays), dates)
+            disableDuringExport = true
+            dates.clear()
+            val beforeStop = requests.count { it.method == "PUT" && WebDavClient.DIARY_FOLDER in it.requestUrl!!.pathSegments }
+            assertFalse(repository.runBackup(true))
+            assertEquals(1, dates.size)
+            assertEquals(beforeStop, requests.count { it.method == "PUT" && WebDavClient.DIARY_FOLDER in it.requestUrl!!.pathSegments })
             // 关掉同步期间的日期，重新打开后不补传。
             diagnostic.edit().putString("pendingFrom", today.minusDays(4).toString()).commit()
             diary.setCloudSync(false)

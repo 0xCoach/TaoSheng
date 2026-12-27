@@ -16,12 +16,22 @@ class AndroidScreenEventSource(private val context: Context) : ScreenEventSource
         val query = stats.queryEvents(from, until) ?: return@buildList
         val cursor = UsageEvents.Event()
         while (query.getNextEvent(cursor)) {
-            val name = cursor.packageName ?: continue
+            val name = eventPackage(cursor.eventType, cursor.packageName) ?: continue
             add(RawScreenEvent(cursor.timeStamp, name, cursor.className, cursor.eventType))
         }
     }
 
-    override suspend fun appNames(pkgs: Set<String>): Map<String, String> = appLabels(context, pkgs)
+    internal companion object {
+        // 部分系统的熄屏、锁屏等全局事件没有包名。应用事件仍须有归属。
+        fun eventPackage(type: Int, name: String?): String? = when (ScreenEventType.of(type)) {
+            ScreenEventType.SCREEN_ON, ScreenEventType.SCREEN_OFF,
+            ScreenEventType.KEYGUARD_SHOWN, ScreenEventType.KEYGUARD_HIDDEN,
+            ScreenEventType.SHUTDOWN, ScreenEventType.STARTUP -> name ?: ""
+            else -> name?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    override suspend fun appNames(pkgs: Set<String>): Map<String, String> = appLabels(context, pkgs - "")
 
     internal fun foregroundMillis(from: Long, until: Long): Map<String, Long> =
         stats.queryAndAggregateUsageStats(from, until).mapValues { it.value.totalTimeInForeground }

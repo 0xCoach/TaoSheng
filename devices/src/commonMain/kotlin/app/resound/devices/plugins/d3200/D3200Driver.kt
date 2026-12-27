@@ -14,6 +14,12 @@ class D3200Driver : DeviceDriver, LocalFileTransferDriver {
     override val meta = DriverMeta("d3200", DriverTier.Plugin, Stability.Trial,
         LocalizedText("安克 / 飞书录音豆 D3200"), listOf("安克录音豆", "飞书录音豆"), maintainer = "xhp1211")
     private val observed = MutableStateFlow<Map<String, String>>(emptyMap())
+    val scanService: String get() = D3200Protocol.SERVICE
+    fun broadcastAddress(ad: Advertisement): String? {
+        if (ad.services.none { it.equals(scanService, true) }) return null
+        val entry = ad.manufacturerData.entries.singleOrNull() ?: return null
+        return BeanLight.classicAddress(entry.key, entry.value)
+    }
     override fun match(ad: Advertisement): MatchConfidence {
         val matched = ad.services.any { it.equals(D3200Protocol.SERVICE, true) }
         if (matched) ad.manufacturerData.entries.firstNotNullOfOrNull { BeanLight.classicAddress(it.key, it.value) }?.let { address ->
@@ -126,7 +132,9 @@ internal class D3200Connection(private val session: DriverSession, platformIdent
             if (info.totalKb != null || info.freeKb != null) StorageInfo(info.totalKb?.times(1024), info.freeKb?.times(1024)) else null,
             when (info.recording) { 0 -> RecordingState.Stopped; 1 -> RecordingState.Recording; 2 -> RecordingState.Paused; else -> null })
         val serialId = info.serial?.let { DeviceId("d3200:$it") }
-        if (identity.scope == IdScope.Global && serialId != null && identity.id != serialId)
+        val expected = session.store.getString("expectedDeviceId")?.takeIf { it.startsWith("d3200:") }
+        if ((expected != null && command == 0x0101 && expected != serialId?.value) ||
+            (identity.scope == IdScope.Global && serialId != null && identity.id != serialId))
             throw DeviceException(ErrorCode.ProtocolError,"device identity changed")
         identity = identity.copy(id = serialId ?: identity.id, scope = if (serialId != null) IdScope.Global else identity.scope,
             firmware = listOfNotNull(info.firmware.takeIf { it.isNotBlank() }?.let { PartVersion(1,it) },

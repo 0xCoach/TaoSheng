@@ -38,6 +38,7 @@ internal data class RegisteredDriver(
     val pickFiles: Boolean = liveInput,
     /** 实时流和文件通道不能抢占同一连接。手动传文件期间沿用手机收音。 */
     val separateLiveAndFiles: Boolean = false,
+    val discovery: BleDiscovery? = null,
 )
 
 /** 绑定走到哪一步；界面照着提示用户 */
@@ -796,8 +797,9 @@ internal class DeviceInputs(
                 savedLock.withLock {
                     currentCoroutineContext().ensureActive()
                     if (!available(card.id, cards.cards.value)) return@withLock
+                    if (remembered.value.any { it.address == device.address }) return@withLock
                     val row = RememberedDevice(device.address, card.id, device.name)
-                    val next = remembered.value.filterNot { it.address == row.address } + row
+                    val next = remembered.value + row
                     store.write(next); remembered.value = next
                     states.update { it.filterNot { old -> old.address == row.address } + row.state() }
                 }

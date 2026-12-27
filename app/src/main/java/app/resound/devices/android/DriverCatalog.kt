@@ -20,7 +20,7 @@ internal object DriverCatalog {
         val card = SonicloudDriver()
         val cardTransport = DeviceCard(card.meta.id, card.meta.name.zh, 1, "0.9.3", CardStatus.Trial, Transport.Ble,
             CardMatch(), link = LinkParams(mtu = 517), offline = OfflineMode.Files, filePlugin = card.meta.id)
-        return listOf(RegisteredDriver(driver, transport),
+        return listOf(RegisteredDriver(driver, transport, discovery = BleDiscovery(driver.scanService, "classicAddress", driver::broadcastAddress)),
             RegisteredDriver(tag, tagTransport, liveInput = false, archive = false, autoSync = true),
             RegisteredDriver(card, cardTransport, archive = false, autoSync = true, pickFiles = true, separateLiveAndFiles = true))
     }

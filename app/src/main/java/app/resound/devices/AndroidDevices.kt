@@ -58,8 +58,9 @@ internal class AndroidDeviceBond(private val context: Context) {
     }
     suspend fun pair(address: String, bond: Boolean) {
         permission(false)
+        if (!bond) return
         val device = requireNotNull(adapter?.takeIf { it.isEnabled }).getRemoteDevice(address)
-        if (!bond || device.bondState == BluetoothDevice.BOND_BONDED) return
+        if (device.bondState == BluetoothDevice.BOND_BONDED) return
         if (device.bondState != BluetoothDevice.BOND_BONDING) check(device.createBond()) { "系统拒绝配对" }
         withTimeout(30_000) {
             do { delay(250) } while (device.bondState == BluetoothDevice.BOND_BONDING)
@@ -91,9 +92,12 @@ internal fun createDevices(app: ResoundApp, cards: DeviceCards): DeviceInputs {
             android.util.Log.i("ResoundDeviceTransfer","phase=${value.phase} received=${value.receivedBytes} total=${value.totalBytes}")
         transferDetails.update { it + (address to value) }
     }
-    return DeviceInputs(cards, AndroidPairedDeviceStore(app.getSharedPreferences("devices", Context.MODE_PRIVATE)),
-        platform.repository, { address, card -> platform.connector { card.link.mtu }.connect(address) },
-        platform.toolbox, platform.clock, platform.extras, { platform.bluetooth.scan() },
+    val paired = AndroidPairedDeviceStore(app.getSharedPreferences("devices", Context.MODE_PRIVATE))
+    val routes = BleRoutes(registered, paired, platform.repository, platform.clock::monotonicMillis, platform.bluetooth::results)
+    return DeviceInputs(cards, paired, platform.repository, { address, card ->
+        val peer = routes.resolve(address, card.id)
+        platform.connector(peer) { card.link.mtu }.connect(address)
+    }, platform.toolbox, platform.clock, platform.extras, routes::scan,
         AndroidDeviceBond(app)::pair, AndroidDevicePlatform::legacyIdentity, app.scope, plugins,
         onLinked = { row, card, link, start, end, offset, progress ->
             val sync = syncs.getOrPut(row.address) { DeviceSync(row.address, File(app.filesDir, "device-sync/downloads"),

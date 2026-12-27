@@ -80,6 +80,7 @@ object PreferenceBackupPolicy {
         "service-diagnostics" to "服务商近期失败结论与本机官方设备身份状态统计，不备份",
         "phone-reminders" to "手机提醒去重和发送状态",
         "pipeline-runs" to "自动转写/整理每轮执行记录（诊断）",
+        "review-schedule" to "每日回顾最近一次调度时间与重试状态（本机诊断）",
         "pipeline-schedule" to "流水线到期/重试状态，属于本机运行状态",
         "pipeline-times" to "流水线和片段诊断记录",
         "platform" to "平台 KeyValueStore 预留；当前没有用户配置键，今后使用需重新审查",

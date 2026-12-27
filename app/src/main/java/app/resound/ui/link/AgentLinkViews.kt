@@ -34,6 +34,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,12 +79,48 @@ internal fun rememberNow(ticking: Boolean, vararg deadlines: Long?, everyMs: Lon
     return now
 }
 
+@Composable
+internal fun PairedConnectionRow(title: String, until: Long?, now: Long, busy: Boolean,
+    hint: String, warning: Boolean, open: () -> Unit, close: () -> Unit, glyph: @Composable () -> Unit) {
+    val c = Rs.colors
+    val active = until != null
+    val status = when {
+        busy -> "正在开放…"
+        until != null -> "${AgentLinkText.minutesLeft(until, now)} 分钟后关闭"
+        else -> "已关闭"
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        glyph()
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(title, style = RsType.headline, color = c.text)
+                Text(status, style = RsType.caption, color = if (active) c.accent else c.textSecondary)
+            }
+            Text(hint, style = RsType.caption, color = if (warning) c.critical else c.textSecondary,
+                modifier = Modifier.padding(top = 3.dp))
+        }
+        if (!busy) {
+            val toggle = if (active) close else open
+            val action = if (active) "结束" else "一键打开"
+            ConnectionLabel(action, Modifier
+                .toggleable(value = active, role = Role.Switch) { toggle() }
+                .semantics { contentDescription = "$title，$status，$hint" })
+        }
+    }
+}
+
 /** 两个入口共用右侧操作。首次连接只进详情，绑定后才允许一键开放。 */
 @Composable
 internal fun ConnectionButton(label: String, onClick: () -> Unit) {
+    ConnectionLabel(label, Modifier.springClick(onClick))
+}
+
+@Composable
+private fun ConnectionLabel(label: String, modifier: Modifier) {
     val c = Rs.colors
     Text(label, style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.accent,
-        modifier = Modifier.springClick(onClick).clip(CircleShape).background(c.accentSoft)
+        modifier = modifier.clip(CircleShape).background(c.accentSoft)
             .padding(horizontal = 12.dp, vertical = 7.dp))
 }
 
@@ -130,8 +168,17 @@ internal fun AgentQuickOpen(service: AgentLinkService, state: AgentLinkState,
 @Composable
 internal fun AgentLinkCard(state: AgentLinkState,
     now: Long = rememberNow(state.opening != null || state.pending != null, state.opening?.until, state.pending?.expiresAt),
-    busy: Boolean = false, error: String? = null, onStart: (() -> Unit)? = null, onOpen: () -> Unit) {
+    busy: Boolean = false, error: String? = null, onStart: (() -> Unit)? = null, onClose: (() -> Unit)? = null, onOpen: () -> Unit) {
     val c = Rs.colors
+    val gate = state.opening
+    if (state.loaded && state.links.isNotEmpty() && state.pending == null && onStart != null && onClose != null &&
+        (state.access == LinkAccess.Member || gate != null)) {
+        RsCard(Modifier.springClick(onOpen), PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+            PairedConnectionRow(AgentLinkText.TITLE, gate?.until, now, busy,
+                error ?: state.quickHint().orEmpty(), error != null, onStart, onClose) { LinkGlyph(gate != null) }
+        }
+        return
+    }
     RsCard(Modifier.springClick(onOpen), PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             LinkGlyph(live = state.opening != null)

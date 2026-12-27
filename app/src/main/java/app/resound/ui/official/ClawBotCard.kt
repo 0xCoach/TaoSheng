@@ -2,23 +2,10 @@ package app.resound.ui.official
 
 import android.graphics.Bitmap
 import android.os.SystemClock
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.toggleableState
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.state.ToggleableState
-import app.resound.AppGraph
+import app.resound.ui.link.PairedConnectionRow
 import app.resound.official.Wallet
-import app.resound.link.LinkAccess
 import app.resound.link.connectionAvailable
-import app.resound.ui.link.AgentQuickOpen
 import app.resound.ui.link.ConnectionButton
-import app.resound.ui.link.LinkGlyph
-import app.resound.ui.link.StatusChip
-import app.resound.ui.link.quickHint
-import app.resound.ui.link.withWallet
 import app.resound.ui.link.AgentLinkText
 import app.resound.ui.link.TimeRing
 import app.resound.ui.link.rememberNow
@@ -78,35 +65,7 @@ internal fun Wallet?.canUseWeChat() = this != null && "clawBot" in features && c
     membership?.expiresAt ?: 0, trialMillicredits, trialExpiresAt, System.currentTimeMillis())
 
 @Composable
-internal fun HomeConnectionSwitches() {
-    val service = (LocalContext.current.applicationContext as? ResoundApp)?.claw ?: return
-    val weChat by service.state.collectAsStateWithLifecycle()
-    // 不为从未连接过智能体的人初始化通道或发请求。
-    val agent = AppGraph.activeAgentLink
-    val raw = agent?.state?.collectAsStateWithLifecycle()?.value
-    if (!weChat.bound && raw?.links.isNullOrEmpty()) return
-    val wallet = AppGraph.official?.let { shownWallet(it) }
-    val link = raw?.withWallet(wallet)
-    val showWeChat = weChat.bound && (wallet.canUseWeChat() || weChat.opening != null)
-    val showAgent = link != null && link.links.isNotEmpty() && link.pending == null &&
-        (link.opening != null || (link.access == LinkAccess.Member && wallet?.features?.contains("agentLink") == true))
-    if (!showWeChat && !showAgent) return
-    RsCard(Modifier.padding(top = 12.dp), PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-        if (showWeChat) HomeWeChatCard(weChat, service::resume, service::pause)
-        if (showAgent) {
-            if (showWeChat) Spacer(Modifier.fillMaxWidth().padding(vertical = 12.dp).height(0.5.dp).background(Rs.colors.hairline))
-            val gate = link.opening
-            val now = rememberNow(gate != null, gate?.until)
-            AgentQuickOpen(agent, link) { busy, error, start ->
-                HomeConnectionRow("智能体连接", gate?.until, now, busy,
-                    error ?: link.quickHint().orEmpty(), error != null, start, agent::close) { LinkGlyph(gate != null) }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun HomeWeChatCard(state: ClawState, open: () -> Unit, close: () -> Unit) {
+internal fun PairedWeChatRow(state: ClawState, open: () -> Unit, close: () -> Unit) {
     val gate = state.opening
     val hint = when {
         state.hint.isNotBlank() -> state.hint
@@ -115,42 +74,8 @@ internal fun HomeWeChatCard(state: ClawState, open: () -> Unit, close: () -> Uni
         gate.until == gate.latest -> "已达续期上限，到时自动关闭"
         else -> "每次回复后续至 30 分钟"
     }
-    HomeConnectionRow("微信连接", gate?.until, sessionTime(state), state.phase == Phase.Checking,
+    PairedConnectionRow("微信连接", gate?.until, sessionTime(state), state.phase == Phase.Checking,
         hint, state.hint.isNotBlank(), open, close) { WeChatGlyph() }
-}
-
-@Composable
-private fun HomeConnectionRow(title: String, until: Long?, now: Long, busy: Boolean,
-    hint: String, warning: Boolean, open: () -> Unit, close: () -> Unit, glyph: @Composable () -> Unit) {
-    val c = Rs.colors
-    val active = until != null
-    val status = when {
-        busy -> "正在开放…"
-        until != null -> "${AgentLinkText.minutesLeft(until, now)} 分钟后关闭"
-        else -> "已关闭"
-    }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        glyph()
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(title, style = RsType.headline, color = c.text)
-                Text(status, style = RsType.caption, color = if (active) c.accent else c.textSecondary)
-            }
-            Text(hint, style = RsType.caption, color = if (warning) c.critical else c.textSecondary,
-                modifier = Modifier.padding(top = 3.dp))
-        }
-        if (!busy) {
-            val toggle = if (active) close else open
-            val action = if (active) "结束" else "一键打开"
-            Box(Modifier.clearAndSetSemantics {
-                role = Role.Switch
-                toggleableState = ToggleableState(active)
-                contentDescription = "$title，$status，$hint"
-                onClick(action) { toggle(); true }
-            }) { ConnectionButton(action, toggle) }
-        }
-    }
 }
 
 @Composable
@@ -165,7 +90,7 @@ internal fun ClawEntry(enabled: Boolean, service: ClawService, allowed: Boolean 
     if (!enabled && !state.bound && state.phase == Phase.Idle) return
     var show by rememberSaveable { mutableStateOf(false) }
     val now = sessionTime(state)
-    WeChatEntryCard(state, allowed, now, service::resume) { show = true }
+    WeChatEntryCard(state, allowed, service::resume, service::pause) { show = true }
     if (show) ClawSheet(state, service, allowed, now) {
         if (!state.bound) service.cancel()
         show = false
@@ -173,8 +98,14 @@ internal fun ClawEntry(enabled: Boolean, service: ClawService, allowed: Boolean 
 }
 
 @Composable
-internal fun WeChatEntryCard(state: ClawState, allowed: Boolean, now: Long, start: () -> Unit, details: () -> Unit) {
+internal fun WeChatEntryCard(state: ClawState, allowed: Boolean, start: () -> Unit, close: () -> Unit, details: () -> Unit) {
     val c = Rs.colors
+    if (state.bound && (allowed || state.opening != null)) {
+        RsCard(Modifier.springClick(details), PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+            PairedWeChatRow(state, start, close)
+        }
+        return
+    }
     RsCard(Modifier.springClick(details), PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             WeChatGlyph()
@@ -182,24 +113,17 @@ internal fun WeChatEntryCard(state: ClawState, allowed: Boolean, now: Long, star
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("微信连接", Modifier.weight(1f), style = RsType.headline, color = c.text)
-                    val gate = state.opening
                     when {
-                        gate != null -> StatusChip(AgentLinkText.Status(
-                            "${AgentLinkText.minutesLeft(gate.until, now)} 分钟后关闭", AgentLinkText.Tone.Live))
                         state.phase == Phase.Checking -> Text("正在检查", style = RsType.caption, color = c.textSecondary)
                         state.phase == Phase.Scan || state.phase == Phase.Code ->
                             Text("等待配对", style = RsType.caption, color = c.accent)
                         !state.bound -> ConnectionButton("去连接", details)
-                        !allowed -> Text("暂不可用", style = RsType.caption, color = c.textSecondary)
-                        else -> ConnectionButton("一键打开", start)
+                        else -> Text("暂不可用", style = RsType.caption, color = c.textSecondary)
                     }
                 }
                 val hint = when {
                     state.hint.isNotEmpty() -> state.hint
-                    state.opening != null && state.opening.until == state.opening.latest -> "本次最多开放 2 小时，到时自动关闭"
-                    state.opening != null -> "去微信提问或领文件，回复后续至 30 分钟"
-                    state.bound && !allowed -> "暂时无法开放，点此查看连接详情"
-                    state.bound -> "打开后再去微信发消息，开放 30 分钟"
+                    state.bound -> "暂时无法开放，点此查看连接详情"
                     else -> "在微信里问问，随时查阅和领取记忆文件"
                 }
                 Text(hint, style = RsType.subhead, color = if (state.hint.isEmpty()) c.textSecondary else c.critical,
@@ -280,8 +204,8 @@ private fun ClawSheet(state: ClawState, service: ClawService, enabled: Boolean, 
                             modifier = Modifier.springClick { service.pause() }.padding(vertical = 12.dp))
                     }
                 } else {
-                    Text(if (state.bound) "先在这里或涛声首页开放，再去微信发消息。关闭期间的消息请重新发送。"
-                        else "首次配对后自动开放 30 分钟。以后先在涛声首页打开「微信连接」，再去微信发消息。",
+                    Text(if (state.bound) "先在这里开放，再去微信发消息。关闭期间的消息请重新发送。"
+                        else "首次配对后自动开放 30 分钟。以后先在「设置 → 官方服务」打开「微信连接」，再去微信发消息。",
                         style = RsType.body, color = c.text)
                     Text("每次回复后续至 30 分钟，单次最长 2 小时。到时停止监听，保留绑定。",
                         style = RsType.subhead, color = c.textSecondary)

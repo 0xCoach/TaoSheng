@@ -225,7 +225,7 @@ fun CreditsPage(
             val linkState by link.state.collectAsStateWithLifecycle()
             val state = linkState.withWallet(wallet)
             app.resound.ui.link.AgentQuickOpen(link, state) { busy, failure, start ->
-                AgentLinkCard(state, busy = busy, error = failure, onStart = start) {
+                AgentLinkCard(state, busy = busy, error = failure, onStart = start, onClose = link::close) {
                     app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.AgentLink)
                 }
             }

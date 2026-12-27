@@ -23,9 +23,9 @@
 ![On-device](https://img.shields.io/badge/声纹%20%2F%20人声检测-本机运行-F07B2E)
 [![Stars](https://img.shields.io/github/stars/0xCoach/TaoSheng?style=social)](https://github.com/0xCoach/TaoSheng/stargazers)
 
-[![下载 APK](https://img.shields.io/badge/下载安装包-v0.9.6-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.6/TaoSheng-v0.9.6-arm64.apk)
+[![下载 APK](https://img.shields.io/badge/下载安装包-v0.9.7-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk)
 
-**安卓 0.9.6 · 首次绑定微信小程序可领 300 体验点**<br>在「设置 → 官方服务」点「绑定」，到「涛声工具箱」确认。体验点 14 天内有效。<br>新增「微信连接」，配对后可在微信里问涛声。[查看操作步骤](https://github.com/0xCoach/TaoSheng/releases/tag/v0.9.6)
+**安卓 0.9.7 · 首次绑定微信小程序可领 300 体验点**<br>在「设置 → 官方服务」点「绑定」，到「涛声工具箱」确认。体验点 14 天内有效。<br>新增「微信连接」，配对后可在微信里问涛声。[查看操作步骤](https://github.com/0xCoach/TaoSheng/releases/tag/v0.9.7)
 
 简体中文 | [English](README_EN.md)
 
@@ -266,7 +266,8 @@ PushPlus · 企业微信机器人 · Server 酱 · 飞书 · 钉钉 · Telegram 
 
 | 版本 | 发布日期 | 下载 | 说明 |
 | --- | --- | --- | --- |
-| **v0.9.6**（最新） | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.6/TaoSheng-v0.9.6-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.6-arm64.apk) | 首次绑定微信小程序可领 300 体验点，新增「微信连接」，降低持续转写时闪退的风险。可直接覆盖安装。[详细更新日志](CHANGELOG.md#096--2026-12-27) |
+| **v0.9.7**（最新） | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.7-arm64.apk) | 首次绑定微信小程序可领 300 体验点。微信连接和智能体连接都在「设置 → 官方服务」，配对后可一键开启。[详细更新日志](CHANGELOG.md#097--2026-12-27) |
+| **v0.9.6** | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.6/TaoSheng-v0.9.6-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.6-arm64.apk) | 首次绑定微信小程序可领 300 体验点，新增「微信连接」，降低持续转写时闪退的风险。可直接覆盖安装。[详细更新日志](CHANGELOG.md#096--2026-12-27) |
 | **v0.9.5** | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.5/TaoSheng-v0.9.5-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.5-arm64.apk) | 云端连不上时可自动用本机转写，声云 CB08 和 QS668 试用实时收音，改善录音豆重连、每日回顾时间和熄屏统计，支持补传日记。可直接覆盖安装。[详细更新日志](CHANGELOG.md#095--2026-12-27) |
 | **v0.9.4** | 2026-12-26 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.4/TaoSheng-v0.9.4-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.4-arm64.apk) | 新增“存储空间”：看各类数据占多少、存在哪里，清理缓存和不用的模型；两个人的话被认成一个人时可以逐句改开；重做默认选现在用的模型；声云录音卡丢了数据会自动重取。可直接覆盖安装。[详细更新日志](CHANGELOG.md#094--2026-12-26) |
 | **v0.9.3** | 2026-12-24 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.3/TaoSheng-v0.9.3-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.3-arm64.apk) | 录音时间不准时自动对时；点数用完会说明并给出继续使用的办法，到账后自动接着整理；重做默认用平时的模型，失败写明原因；试用支持 DayoTag、声云（SoniCloud）录音卡和 QS668。可直接覆盖安装。[详细更新日志](CHANGELOG.md#093--2026-12-24) |

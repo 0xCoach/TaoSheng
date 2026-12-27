@@ -47,14 +47,14 @@ class ClawCardTest {
         }
     }
 
-    @Test fun homeSwitchExplainsAndControlsOpening() {
+    @Test fun pairedSwitchExplainsAndControlsOpening() {
         val off = ClawState(Phase.Paused, true)
         val state = mutableStateOf(off)
         compose.setContent {
             ResoundTheme(ThemeMode.Light) {
                 Column(Modifier.fillMaxSize().background(Rs.colors.background).padding(16.dp)) {
                     RsCard(padding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
-                        HomeWeChatCard(state.value, open = {
+                        PairedWeChatRow(state.value, open = {
                             state.value = ClawState(Phase.Online, true, opening = opening(android.os.SystemClock.elapsedRealtime(), null))
                         }, close = { state.value = off })
                     }
@@ -77,7 +77,7 @@ class ClawCardTest {
         val weChat = mutableStateOf(false)
         val agent = mutableStateOf(false)
         var visits = 0
-        val now = 1000L
+        val now = android.os.SystemClock.elapsedRealtime()
         val session = opening(now, null)
         compose.setContent {
             ResoundTheme(ThemeMode.Light) {
@@ -85,10 +85,10 @@ class ClawCardTest {
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     val state = if (weChat.value) ClawState(Phase.Online, true, opening = session)
                         else if (paired.value) ClawState(Phase.Paused, true) else ClawState()
-                    WeChatEntryCard(state, allowed.value, now, { weChat.value = true }) { visits++ }
+                    WeChatEntryCard(state, allowed.value, { weChat.value = true }, { weChat.value = false }) { visits++ }
                     val links = if (paired.value) listOf(AgentLink("one", "助手", now, now, now)) else emptyList()
                     AgentLinkCard(AgentLinkState(true, if (allowed.value) LinkAccess.Member else LinkAccess.NonMember,
-                        links = links, opening = session.takeIf { agent.value }), now, onStart = { agent.value = true }) { visits++ }
+                        links = links, opening = session.takeIf { agent.value }), now, onStart = { agent.value = true }, onClose = { agent.value = false }) { visits++ }
                 }
             }
         }
@@ -96,14 +96,17 @@ class ClawCardTest {
         compose.runOnIdle { assertEquals(2, visits); paired.value = true; allowed.value = false }
         compose.onNodeWithText("一键打开").assertDoesNotExist()
         compose.runOnIdle { allowed.value = true }
-        compose.onAllNodesWithText("一键打开").assertCountEquals(2)
+        val wx = compose.onNodeWithContentDescription("微信连接，", substring = true)
+        val link = compose.onNodeWithContentDescription("智能体连接，", substring = true)
+        wx.assertIsOff()
+        link.assertIsOff()
         snapshot("connections-closed.png")
-        compose.onAllNodesWithText("一键打开")[0].performClick()
-        compose.onNodeWithText("30 分钟后关闭").assertIsDisplayed()
-        compose.onNodeWithText("一键打开").performClick()
-        compose.onAllNodesWithText("30 分钟后关闭").assertCountEquals(2)
-        compose.runOnIdle { assertEquals(2, visits) }
+        wx.performClick().assertIsOn()
+        link.assertIsOff().performClick().assertIsOn()
         snapshot("connections-open.png")
+        link.performClick().assertIsOff()
+        wx.assertIsOn().performClick().assertIsOff()
+        compose.runOnIdle { assertEquals(2, visits) }
     }
 
     @Test fun connectRequiresExplicitConsent() {

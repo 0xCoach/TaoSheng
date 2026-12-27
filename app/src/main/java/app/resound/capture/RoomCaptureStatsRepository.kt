@@ -73,6 +73,7 @@ class RoomCaptureStatsRepository(private val context: Context, private val dao: 
             if (diarySync.contains("lastFailureAt")) out.appendLine(
                 "最近一次日记上传失败：${diarySync.getLong("lastFailureAt", 0)}")
             val prefs = context.getSharedPreferences("capture", Context.MODE_PRIVATE)
+            out.append(BackgroundTrace.dump(context))
             val last = prefs.getLong("heartbeat", 0)
             val now = System.currentTimeMillis()
             out.appendLine("enabled=${prefs.getBoolean("enabled", false)} unclean=${prefs.getBoolean("unclean", false)} lastHeartbeat=$last pausedUntil=${prefs.getLong("pausedUntil", 0)}")

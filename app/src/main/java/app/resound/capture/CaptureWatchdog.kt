@@ -16,8 +16,10 @@ class CaptureWatchdog(context: Context, params: WorkerParameters) : CoroutineWor
         val store = app.store
         if (CaptureService.alive && app.controller.status.value.isSpeakerPause) return Result.success()
         if (capturePausePlan(System.currentTimeMillis(), store.prefs.getLong("manualPausedUntil", 0), app.quietSchedule.refresh()) == null && store.prefs
-            .getBoolean("enabled", false) && System.currentTimeMillis() - store.prefs.getLong("heartbeat", 0) > CaptureTuning.HEARTBEAT_MS * 3)
+            .getBoolean("enabled", false) && System.currentTimeMillis() - store.prefs.getLong("heartbeat", 0) > CaptureTuning.HEARTBEAT_MS * 3) {
+            BackgroundTrace.alert(applicationContext, System.currentTimeMillis())
             CaptureNotifications.interrupted(applicationContext)
+        }
         return Result.success()
     }
     companion object {

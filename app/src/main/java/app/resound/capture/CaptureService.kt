@@ -536,6 +536,12 @@ class CaptureService : Service() {
         store.dao.heartbeat(HeartbeatEntity(at = now, intervalStart = minOf(intervalStart, now), running = running(state), session = session))
         intervalStart = now
         store.prefs.edit().putLong("heartbeat", now).commit()
+        // 系统杀进程后能从 ApplicationExitInfo 读回这份现场，用来分辨前台服务是否还在、当时是否暂停。
+        if (android.os.Build.VERSION.SDK_INT >= 30) runCatching {
+            val summary = "fg=1 cap=1 state=$state hb=$now paused=${store.prefs.getLong("pausedUntil", 0) > now}"
+                .toByteArray(Charsets.US_ASCII)
+            getSystemService(android.app.ActivityManager::class.java).setProcessStateSummary(summary)
+        }
         folderImports()?.heartbeat(now)
         (applicationContext as app.resound.ResoundApp).let { application ->
             application.pipelineDiagnostics.heartbeat(AppGraph.digestTiming.mode.value == DigestMode.Interval)

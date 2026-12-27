@@ -3,7 +3,11 @@ package app.resound.diagnostics
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Build
+import android.app.usage.UsageStatsManager
 import java.time.Instant
 import java.time.ZoneId
 
@@ -19,12 +23,31 @@ internal class ExitRecords(private val context: Context) {
         if (Build.VERSION.SDK_INT < 30) return
         runCatching {
             val seen = prefs.getLong("lastAt", 0)
-            val fresh = context.getSystemService(ActivityManager::class.java)
+            val all = context.getSystemService(ActivityManager::class.java)
                 .getHistoricalProcessExitReasons(context.packageName, 0, 0)
-                .filter { it.processName == context.packageName && it.timestamp > seen }.sortedBy { it.timestamp }
+            val fresh = all.filter { it.processName == context.packageName && it.timestamp > seen }.sortedBy { it.timestamp }
+            prefs.edit().putLong("queryAt", System.currentTimeMillis())
+                .putInt("queryTotal", all.size).putInt("queryMain", all.count { it.processName == context.packageName }).commit()
             if (fresh.isEmpty()) return
-            val lines = (saved() + fresh.map { line(it.timestamp, it.reason, it.status, it.importance, it.pss, it.rss, it.description) }).takeLast(LIMIT)
-            prefs.edit().putString("lines", lines.joinToString("\n")).putLong("lastAt", fresh.last().timestamp).commit()
+            val lines = (saved() + fresh.map { exit ->
+                line(exit.timestamp, exit.reason, exit.status, exit.importance, exit.pss, exit.rss, exit.description,
+                    runCatching { exit.processStateSummary }.getOrNull().summary())
+            }).takeLast(LIMIT)
+            val editor = prefs.edit().putString("lines", lines.joinToString("\n")).putLong("lastAt", fresh.last().timestamp)
+            // 只在上次死亡刚抄下时记启动现场；后续导出不再覆盖成导出时刻的状态。
+            val capture = context.getSharedPreferences("capture", Context.MODE_PRIVATE)
+            val now = System.currentTimeMillis()
+            val heartbeat = capture.getLong("heartbeat", 0)
+            val battery = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))?.let { intent ->
+                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                if (level >= 0 && scale > 0) "${level * 100 / scale}%" else "未知"
+            } ?: "未知"
+            val bucket = runCatching { context.getSystemService(UsageStatsManager::class.java).appStandbyBucket }.getOrNull()
+            editor.putString("scene", "现场 unclean=${capture.getBoolean("unclean", false)} enabled=${capture.getBoolean("enabled", false)} " +
+                "最后心跳=$heartbeat 距今=${now - heartbeat}ms 计划暂停至=${capture.getLong("pausedUntil", 0)} " +
+                "待机分组=$bucket 电量=$battery")
+            check(editor.commit())
         }.onFailure { FailureNotes.record("diagnostics/ExitRecords.kt:collect", it) }
     }
 
@@ -33,16 +56,31 @@ internal class ExitRecords(private val context: Context) {
         else -> { collect(); saved().joinToString("\n").ifEmpty { "暂无" } }
     }
 
+    /** 区分“系统没给退出原因”和“确实没有退出记录”，并附上上次死亡时的录音现场。 */
+    fun diagnostics(): String = when {
+        Build.VERSION.SDK_INT < 30 -> ""
+        else -> listOfNotNull(
+            "系统退出记录接口 上次查询=${prefs.getLong("queryAt", 0)} 返回=${prefs.getInt("queryTotal", -1)}条 主进程=${prefs.getInt("queryMain", -1)}条",
+            prefs.getString("scene", null),
+        ).joinToString("\n")
+    }
+
     private fun saved() = prefs.getString("lines", null)?.lines().orEmpty().filter { it.isNotBlank() }
 
     companion object {
         const val LIMIT = 20
 
-        fun line(at: Long, reason: Int, status: Int, importance: Int, pssKb: Long, rssKb: Long, description: String?): String =
+        private fun ByteArray?.summary(): String? = this?.toString(Charsets.US_ASCII)
+            ?.map { if (it.isLetterOrDigit() || it in "=_- .:/") it else ' ' }
+            ?.joinToString("")?.replace(Regex("\\s+"), " ")?.trim()?.take(160)?.takeIf { it.isNotEmpty() }
+
+        fun line(at: Long, reason: Int, status: Int, importance: Int, pssKb: Long, rssKb: Long, description: String?,
+                 stateSummary: String? = null): String =
             "$at ${Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDateTime().withNano(0)} 原因=${name(reason)}($reason) " +
                 "status=$status importance=$importance pss=${pssKb / 1024}MB rss=${rssKb / 1024}MB" +
                 // 系统写的说明（如哪家的清理程序），只留一行
-                description?.replace(Regex("\\s+"), " ")?.trim()?.take(160)?.takeIf { it.isNotEmpty() }?.let { " 说明=$it" }.orEmpty()
+                description?.replace(Regex("\\s+"), " ")?.trim()?.take(160)?.takeIf { it.isNotEmpty() }?.let { " 说明=$it" }.orEmpty() +
+                stateSummary?.let { " 现场=$it" }.orEmpty()
 
         /** 编号来自 [ApplicationExitInfo]；新系统可能多出没列的，照写编号 */
         fun name(reason: Int) = when (reason) {

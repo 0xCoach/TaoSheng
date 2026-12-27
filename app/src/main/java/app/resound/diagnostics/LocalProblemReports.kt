@@ -48,7 +48,10 @@ internal class LocalProblemReports(
                 appendLine(validSupportId(supportId())?.let { "支持编号 $it" } ?: NO_OFFICIAL_SUPPORT)
                 LlmDiagnostics(context).supportProblems().forEach { appendLine(it.line(ZoneId.systemDefault())) }
                 appendLine("\n最近闪退（最多 10 条）"); appendLine(crashes.dump())
-                appendLine("\n系统记录的退出原因（最近 ${ExitRecords.LIMIT} 次，更新和正常退出也算）"); appendLine(ExitRecords(context).dump())
+                appendLine("\n系统记录的退出原因（最近 ${ExitRecords.LIMIT} 次，更新和正常退出也算）")
+                val exits = ExitRecords(context)
+                appendLine(exits.dump())
+                appendLine(exits.diagnostics())
                 appendLine("\n其他运行日志"); appendLine(diagnostics.readText())
                 appendLine("\n外放判定（最近 60 次状态变化，时间戳为毫秒）")
                 (context.applicationContext as? app.resound.ResoundApp)?.let { appendLine(it.playbackDiagnostics.dump()) }
@@ -106,15 +109,26 @@ internal fun limitProblemReport(text: String): String {
     val sizes = lines.map { it.toByteArray().size + 1 }
     var total = sizes.sum() + marker.toByteArray().size
     val stamp = Regex("""(?<![0-9])[12][0-9]{12}(?![0-9])""")
-    val times = lines.map { stamp.find(it)?.value?.toLongOrNull() ?: Long.MAX_VALUE }
+    // 心跳缺口行的首个时间戳是缺口起点，按它排序会把掉线证据优先删掉，因此排到最后裁。
+    val times = lines.map { line ->
+        if (line.startsWith("心跳缺口 ")) Long.MAX_VALUE else stamp.find(line)?.value?.toLongOrNull() ?: Long.MAX_VALUE
+    }
     val omit = BooleanArray(lines.size)
-    // 头部为应用固定格式。即使某台设备上报异常长的型号，字节上限也要成立。
+    // 头部包括闪退时间、系统退出原因等体量小但关键的诊断。它们的 13 位时间戳总比后面的运行日志旧，
+    // 若参与全局“删最早”，整节会先被裁光，因此只裁“其他运行日志”之后的动态内容。
+    val headEnd = lines.indexOf("其他运行日志").takeIf { it >= 0 }
+        ?: minOf(6, lines.size)
+    val protectedEnd = headEnd.coerceAtMost(lines.lastIndex)
     var remaining = limit - marker.toByteArray().size
-    val header = minOf(6, lines.size)
-    for (index in (header until lines.size).sortedBy { times[it] }) {
+    for (index in (protectedEnd + 1 until lines.size).sortedBy { times[it] }) {
         if (total <= limit) break
         omit[index] = true
         total -= sizes[index]
+    }
+    // 即使某台设备上报异常长的型号或头部本身超限，字节上限也要成立。
+    for (index in (0..protectedEnd).sortedBy { times[it] }) {
+        if (total <= limit) break
+        if (!omit[index]) { omit[index] = true; total -= sizes[index] }
     }
     return buildString {
         lines.forEachIndexed { i, line ->

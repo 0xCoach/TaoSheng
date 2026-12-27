@@ -64,7 +64,7 @@ class PreferenceBackup190Test {
     }
 
     @Test fun officialIdentityAndDiagnosticsStayOnThisDevice() {
-        val stores = listOf("official-device", "official-strategy", "service-diagnostics", "review-schedule")
+        val stores = listOf("official-device", "claw-secure", "official-strategy", "service-diagnostics", "review-schedule")
         for (name in stores) {
             assertTrue(name in PreferenceBackupPolicy.excluded)
             assertFalse("$name.xml" in BackupArchive.safePrefs)

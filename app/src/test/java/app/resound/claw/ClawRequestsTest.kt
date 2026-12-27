@@ -42,32 +42,36 @@ class ClawRequestsTest {
         assertEquals(1,answers)
         assertEquals(0,reads)
     }
-    private suspend fun confirm(command: String = "打包上月记忆"): String {
+    private suspend fun propose(command: String = "打包上月记忆") {
         val message = (router.handle(command) as Reply.Text).value
-        return Regex("确认 [0-9]{6}").find(message)!!.value
+        assertTrue("回复「确认」" in message && "确认码" !in message)
+        if (command != "解除绑定") assertTrue("2026-11-01 至 2026-11-30" in message)
     }
     @Test fun singleUseExportAndZipContents() = runBlocking {
-        val code = confirm()
+        propose()
         assertEquals(0,reads)
-        val file = router.handle(code) as Reply.File
+        val file = router.handle(" 确认 ") as Reply.File
         val names = ZipInputStream(file.bytes.inputStream()).use { z -> generateSequence { z.nextEntry?.name }.toList() }
         assertEquals((1..30 step 2).map { "2026-11-${it.toString().padStart(2,'0')}.md" }, names)
-        router.handle(code)
+        router.handle("确认")
         assertEquals(1,reads)
+        assertEquals(1,classifications)
     }
     @Test fun expiresCancelsAndSupersedes() = runBlocking {
-        val old = confirm()
+        propose()
         now += 300000
-        router.handle(old)
-        val next = confirm()
-        router.handle("取消")
-        router.handle(next)
-        val replaced = confirm()
-        router.handle("帮助")
-        router.handle(replaced)
+        router.handle("确认")
+        propose()
+        router.handle("确认", now - 1)
+        for (other in listOf("取消", "帮助", "确认 123456")) {
+            propose()
+            router.handle(other)
+            router.handle("确认")
+        }
         assertEquals(0,reads)
-        val code = confirm("解除绑定")
-        assertSame(Reply.Disconnect,router.handle(code))
+        propose("解除绑定")
+        assertSame(Reply.Disconnect,router.handle("确认"))
+        assertTrue(router.handle("确认") is Reply.Text)
     }
     @Test fun ownerAndFreshness() {
         val m = JSONObject().put("message_type",1).put("from_user_id","owner").put("create_time_ms",now+1000)

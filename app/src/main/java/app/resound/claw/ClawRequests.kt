@@ -44,13 +44,13 @@ internal const val help = """涛声 · 微信使用指南
 
 ③ 指定日期领取文件
 「把上周的记忆打包发给我」
-→ 先收到日期范围和六位确认码。核对后，按提示回复「确认 六位数字」。单日发 .md，多日发 .zip 压缩包，解压后每天一份文件。
+→ 先收到日期范围。核对无误后，直接回复「确认」即可领取。单日发 .md，多日发 .zip 压缩包，解压后每天一份文件。
 每日记录可包含时间线、摘要、待办和当天回顾，不附录音或逐字稿。一次最多选 366 天，文件太大请分段领取。
 
 ④ 确认与解绑
-「解除绑定」→ 先收到确认码，确认后断开本机连接。已发到微信的文件会保留。
+「解除绑定」→ 收到提示后回复「确认」，即可断开本机连接。已发到微信的文件会保留。
 「取消」→ 放弃待确认的操作，收到「已取消」。
-确认码 5 分钟内有效，只能用一次。发送其他消息也会取消上一次确认。
+请在 5 分钟内回复「确认」。发送其他消息会取消上一次操作。
 
 固定指令不调用模型。自然语言识别和问答沿用涛声当前模型及计费规则。请保持涛声运行并联网。"""
 
@@ -62,10 +62,12 @@ internal class ClawRequests(
     private val today: () -> LocalDate = { LocalDate.now() },
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    private class Pending(val code: String, val expires: Long, val range: ClosedRange<LocalDate>?)
+    private class Pending(val created: Long, val range: ClosedRange<LocalDate>?)
     private var pending: Pending? = null
 
-    suspend fun handle(input: String): Reply {
+    fun cancelPending() { pending = null }
+
+    suspend fun handle(input: String, sentAt: Long = now()): Reply {
         val q = input.trim()
         val p = pending
         pending = null
@@ -77,12 +79,14 @@ internal class ClawRequests(
             "最新记忆", "今日记忆" -> return export(d, d)
             "昨日记忆" -> return d.minusDays(1).let { export(it, it) }
         }
-        if (q.startsWith("确认") && (p != null || q.drop(2).trim().all(Char::isDigit))) {
-            if (p == null || now() >= p.expires || q.drop(2).trim() != p.code)
-                return Reply.Text("确认码无效或已过期，请重新发起请求。")
+        if (q == "确认") {
+            if (p == null || sentAt < p.created || now() - p.created !in 0L until 300_000L)
+                return Reply.Text("当前没有待确认的操作，或请求已过期。请重新发起请求。")
             val range = p.range ?: return Reply.Disconnect
             return export(range.start, range.endInclusive)
         }
+        if (q.startsWith("确认") && q.drop(2).trim().all(Char::isDigit))
+            return Reply.Text("无需数字。请重新发起请求，收到提示后只回复「确认」。")
         if (q.isBlank() || q.length > 2000 || q.matches(Regex("[0-9]{6}"))) return Reply.Text("请发送简短的问题，或回复「帮助」。")
         val monday = d.minusDays(d.dayOfWeek.value - 1L)
         val last = d.withDayOfMonth(1).minusDays(1)
@@ -107,11 +111,10 @@ internal class ClawRequests(
     private fun JSONObject.date(key: String) = runCatching { LocalDate.parse(optString(key)) }.getOrNull()
     private fun clarify() = Reply.Text("请指定不超过一年的日期范围，例如「导出上周的记忆文件」。")
     private fun propose(range: ClosedRange<LocalDate>?): Reply {
-        val code = randomCode()
-        pending = Pending(code, now() + 300_000, range)
+        pending = Pending(now(), range)
         val action = if (range == null) "断开本机与微信的连接" else
             "将 ${range.start} 至 ${range.endInclusive} 的每日记录发到当前微信，不含录音和逐字稿"
-        return Reply.Text("即将$action。\n请在 5 分钟内回复「确认 $code」，或回复「取消」。")
+        return Reply.Text("即将$action。\n请在 5 分钟内回复「确认」，或回复「取消」。")
     }
 }
 

@@ -210,14 +210,18 @@ internal class ClawService(
                     verify(false)
                     mutable.value = ClawState(Phase.Online, true)
                     val batch = client.poll(binding.login, binding.cursor, binding.since)
+                    var first = true
                     for (message in batch.messages) {
                         verify()
                         if (!binding.accept(message.id)) continue
+                        // 同批消息在确认提示发出前就已到达，不能确认本批发起的操作。
+                        if (!first) router.cancelPending()
+                        first = false
                         // 调用模型之前记下已处理 ID，避免重放产生重复消费。失败时不自动重发文件。
                         vault.write("binding", binding.encode())
                         mutable.value = ClawState(Phase.Working, true)
                         val reply = try {
-                            withTimeout(180000) { router.handle(message.text) }
+                            withTimeout(180000) { router.handle(message.text, message.time) }
                         } catch (_: TimeoutCancellationException) { Reply.Text("查询超时，请缩小日期范围再试。") }
                         catch (e: NoAccess) { throw e }
                         catch (e: CancellationException) { throw e }
@@ -226,7 +230,12 @@ internal class ClawService(
                             clear()
                             return
                         }
-                        client.send(binding.login, message.context, reply) { verify() }
+                        try {
+                            client.send(binding.login, message.context, reply) { verify() }
+                        } catch (e: Exception) {
+                            router.cancelPending()
+                            throw e
+                        }
                     }
                     if (batch.cursor != binding.cursor) {
                         binding.cursor = batch.cursor

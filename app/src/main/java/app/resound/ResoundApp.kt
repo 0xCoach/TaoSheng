@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.*
 class ResoundApp : Application(), app.resound.official.RecoveryOwner {
     override val recovery by lazy { app.resound.official.AndroidRecoveryStore(this) }
     private lateinit var watchdogPreferences: android.content.SharedPreferences.OnSharedPreferenceChangeListener
+    internal lateinit var claw: app.resound.claw.ClawService
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal lateinit var officialStrategies: app.resound.official.strategy.AndroidStrategies
     internal val pipelineDiagnostics by lazy { app.resound.transcribe.PipelineDiagnostics(this) }

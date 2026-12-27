@@ -108,6 +108,14 @@ internal fun ResoundApp.installOfficialModule() {
     app.resound.notice.RemoteNotices.get(this).observeAccount(this, scope, service)
     val linkSpareHttp by lazy { spareHttp(apiHttp).callTimeout(8, TimeUnit.SECONDS).build() }
     val linkSpare = OfficialHttpTransport { androidNetwork(linkSpareHttp) }
+    claw = app.resound.claw.ClawService(this) {
+        val api = discovery.resolve().api
+        try { requests.clawAccess(api) }
+        catch (e: OfficialException) {
+            if (e.error != OfficialError.Network) throw e
+            requests.clawAccess(api, linkSpare)
+        }
+    }
     installAgentLink {
         val api = discovery.resolve().api
         try { requests.linkTicket(api) }

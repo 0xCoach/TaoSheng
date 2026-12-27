@@ -41,6 +41,7 @@ internal enum class LlmUse(val label: String, val usage: UsagePurpose, val offic
     Topic("专题整理", UsagePurpose.Digest, OfficialFeature.DigestPurpose.Topic),
     Todo("手动待办", UsagePurpose.Digest, OfficialFeature.DigestPurpose.Todo),
     Things("寻物", UsagePurpose.Things, OfficialFeature.DigestPurpose.Things),
+    ClawIntent("微信问题识别", UsagePurpose.Ask, OfficialFeature.Ask),
     AskSuggestion("问答推荐", UsagePurpose.Ask, OfficialFeature.Ask, RunAction.Auto, "ask_suggestion"),
 }
 

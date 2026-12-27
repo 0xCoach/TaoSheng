@@ -220,6 +220,7 @@ fun CreditsPage(
         // 身份有问题时上面的卡片已经说清楚了，不再重复报错
         if (issue == null) error?.let { Text(it, style = RsType.caption, color = c.critical, modifier = Modifier.padding(horizontal = 4.dp)) }
 
+        ClawBotCard(wallet?.features?.contains("clawBot") == true)
         app.resound.AppGraph.agentLinkOrNull?.takeIf { wallet?.features?.contains("agentLink") == true }?.let { link ->
             val linkState by link.state.collectAsStateWithLifecycle()
             AgentLinkCard(linkState.withWallet(wallet)) { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.AgentLink) }

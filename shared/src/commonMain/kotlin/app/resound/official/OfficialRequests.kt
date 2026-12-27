@@ -258,6 +258,13 @@ class OfficialRequests(
         return signed(api, path, body, commonHeaders(), trace) { _, headers -> send(api + path, headers, body, trace, using) }.toString()
     }
 
+    suspend fun clawAccess(api: String, using: OfficialTransport = transport): String {
+        val path = "/v1/claw/access"
+        val body = buildJsonObject {}.toString().encodeToByteArray()
+        val trace = OfficialResponseTrace()
+        return signed(api, path, body, commonHeaders(), trace) { _, headers -> send(api + path, headers, body, trace, using) }.toString()
+    }
+
     /** 反馈只需设备签名。保留 HTTP 状态供客户端区分限流和请求过大。 */
     suspend fun feedback(api: String, path: String, payload: String?): OfficialResponse {
         require(if (payload == null) path.matches(Regex("/v1/feedback[?]since=[0-9]+"))

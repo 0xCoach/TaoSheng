@@ -87,8 +87,9 @@ class CustomAsrProvider(
             }
         } catch (e: java.io.IOException) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
-            if (e.isModelServiceTimeout()) throw AsrException(AsrError.Timeout)
-            throw AsrException(AsrError.Network, detail = modelServiceError(endpoint, e, AsrError.Network.human))
+            if (e.isModelServiceTimeout()) throw AsrException(AsrError.Timeout, unsent = e.isModelServiceUnsent())
+            throw AsrException(AsrError.Network, detail = modelServiceError(endpoint, e, AsrError.Network.human),
+                unsent = e.isModelServiceUnsent())
         }
     }
 }

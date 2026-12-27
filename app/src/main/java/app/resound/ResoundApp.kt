@@ -279,6 +279,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             doubaoFallback = { fallbackEnabled.value },
             customFallbackCredential = settings::customFallbackCredential,
             localFallbackReady = { settings.ready(TranscribeSource.Local) },
+            allowsLocal = settings::allowsLocal,
             onLocalFallback = { source, reason -> app.resound.transcribe.LocalFallbackNotice.record(source, reason) },
             recordTiming = { PipelineTimes.recordSegment(this, it) },
             defaultSource = { settings.queueSource }, separateSpeakers = asrSpeed::effectiveSeparateSpeakers, topicTraining = database.topics()::trainingAt,
@@ -297,7 +298,32 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
                 transcribeRunner.test(AsrAudio(file, "ogg", 3007), key) { result -> result.customCapability?.let(capability) }
             } finally { file.delete() }
         }
-        settings.onChanged = { scheduler.settingsChanged(scope) }
+        fun resumeWaitingAsr() {
+            transcribeRunner.resetServiceRecovery()
+            scope.launch(Dispatchers.IO) {
+                if (speechDao.wakeWaitingAsr(System.currentTimeMillis()) > 0) scheduler.resumeService()
+            }
+        }
+        settings.onChanged = {
+            scheduler.settingsChanged(scope)
+            resumeWaitingAsr()
+        }
+        // 只唤醒建连失败的任务，不提前重发已上传或用户已停止的录音。
+        runCatching {
+            getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(
+                object : ConnectivityManager.NetworkCallback() {
+                    private var allowed: android.net.Network? = null
+                    override fun onLost(network: android.net.Network) {
+                        if (network == allowed) allowed = null
+                    }
+                    override fun onCapabilitiesChanged(network: android.net.Network, caps: NetworkCapabilities) {
+                        val usable = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                            (!settings.wifiOnly.value || caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+                        if (usable && allowed != network) resumeWaitingAsr()
+                        allowed = network.takeIf { usable }
+                    }
+                })
+        }.onFailure { app.resound.diagnostics.FailureNotes.record("transcribe/监听网络恢复", it) }
         scope.launch {
             combine(cloudAsrEnabled, queuedOfficialAsr) { enabled, queued -> enabled || queued }
                 .distinctUntilChanged().drop(1).collect { scheduler.settingsChanged(scope) }
@@ -433,6 +459,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
         AppGraph.setup = AndroidSetupGuide(this)
         segmentFiles // 启动串行编码队列，重试完整暂存片段。
         scheduler.schedule()
+        recoverSchedules()
         registerActivityLifecycleCallbacks(app.resound.digest.DigestForegroundRecovery(this))
         app.resound.search.EmbeddingScheduler.start(this)
         val backupRepository = app.resound.backup.AndroidBackupRepository(this, database, diary = AppGraph.diary)

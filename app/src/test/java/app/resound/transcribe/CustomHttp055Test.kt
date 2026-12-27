@@ -64,6 +64,22 @@ class CustomHttp055Test {
             } finally { file.delete() }
         }
     }
+    @Test fun closedPortIsReportedAsUnsent() = runBlocking {
+        val context = RuntimeEnvironment.getApplication() as Context
+        val server = MockWebServer().apply { start() }
+        val url = server.url("/").toString()
+        server.shutdown()
+        val settings = AndroidTranscribeSettings(context)
+        settings.setSource(TranscribeSource.Custom)
+        settings.saveCustomAll(url, "whisper", "")
+        val file = java.io.File.createTempFile("audio", ".wav", context.cacheDir).apply { writeBytes(byteArrayOf(1,2)) }
+        try {
+            val failure = runCatching { CustomAsrProvider(settings).recognize(AsrAudio(file,"wav",1000), "") {} }
+                .exceptionOrNull() as AsrException
+            assertEquals(AsrError.Network, failure.type)
+            assertTrue(failure.unsent)
+        } finally { file.delete() }
+    }
     @Test fun stalledCustomAttemptTimesOut() =
         assertAttemptTimeout(MockResponse().setResponseCode(404), MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
 

@@ -285,11 +285,14 @@ class LocalVoiceprintRepository(
         val key = item.groupKey ?: return
         dao.exclude(VoiceprintExclusionEntity(segment, key, now()))
     }
-    override fun clearIdentity(lineId: Long) = launchAudioAction {
+    override fun clearIdentity(lineId: Long, onlyThis: Boolean) = launchAudioAction {
         val retained = retainedIds()
         gate.withLock {
             db.writeTransaction {
-                val group = group(lineId)
+                val whole = group(lineId)
+                val alone = onlyThis && whole.lines.size > 1
+                if (alone) saveDetached(whole, lineId)
+                val group = if (alone) whole.only(lineId) else whole
                 dropFile(group.segment.id, group.key)
                 dao.removeSample(group.segment.id, group.key)
                 dao.removeOther(group.segment.id, group.key)
@@ -363,6 +366,26 @@ class LocalVoiceprintRepository(
     ) {
         val lines = all.filter { VoiceprintAudio.groupKey(it) == key }
     }
+    /** 单独改一句时，把它当成没有编号的句子；[saveDetached] 在同一事务里落库。 */
+    private fun Group.only(lineId: Long): Group =
+        all.map { if (it.id == lineId) it.copy(speakerTag = null) else it }.let { Group(segment, "line:$lineId", it) }
+    /**
+     * 原来那组混了别人的声音：自动取的样本和参照不可信，取自这一句的也不能再代表原来的人，一并去掉；
+     * 取自其他句子的人工样本留着。剩下的句子会按各自的声音重新比对。
+     */
+    private suspend fun saveDetached(old: Group, lineId: Long) {
+        val id = old.segment.id
+        if (dao.segmentSample(id, old.key)?.let { it.source == "auto" || it.sourceLineId == lineId } == true) {
+            dropFile(id, old.key)
+            dao.removeSample(id, old.key)
+        }
+        dao.removeOther(id, old.key)
+        dao.detach(lineId)
+    }
+    override suspend fun groupSize(lineId: Long): Int = withContext(Dispatchers.IO) {
+        val line = dao.line(lineId) ?: return@withContext 1
+        dao.lines(line.segmentId).count { VoiceprintAudio.groupKey(it) == VoiceprintAudio.groupKey(line) }
+    }
     private suspend fun group(lineId: Long): Group {
         val line = requireNotNull(dao.line(lineId))
         require(line.voiceInputJson == null) { "语音输入的身份固定为我，不参与声纹" }
@@ -396,7 +419,7 @@ class LocalVoiceprintRepository(
     }
     override fun markMe(lineId: Long) = assignPerson(lineId, 0)
     override fun assignPerson(lineId: Long, personId: Long) = launchAction { assign(lineId, personId) }
-    override suspend fun nameAndAssign(lineId: Long, name: String): Result<Unit> = withContext(Dispatchers.IO) {
+    override suspend fun nameAndAssign(lineId: Long, name: String, onlyThis: Boolean): Result<Unit> = withContext(Dispatchers.IO) {
         try {
             actions.withLock {
                 require(requireNotNull(dao.line(lineId)).voiceInputJson == null) { "语音输入不参与声纹" }
@@ -408,7 +431,7 @@ class LocalVoiceprintRepository(
                             ?: dao.insertPerson(VoiceprintPersonEntity(name = value, createdAt = now())).also { revision++ }
                     }
                 }
-                assign(lineId, id)
+                assign(lineId, id, onlyThis)
             }
             schedule()
             Result.success(Unit)
@@ -417,9 +440,11 @@ class LocalVoiceprintRepository(
             FailureNotes.record("voiceprint/LocalVoiceprintRepository.kt:221", caught)
             Result.failure(IllegalArgumentException("保存未完成，请检查名字和原话后重试")) }
     }
-    private suspend fun assign(lineId: Long, personId: Long) {
+    private suspend fun assign(lineId: Long, personId: Long, onlyThis: Boolean = false) {
         val personName = if (personId == 0L) "我" else requireNotNull(dao.people().find { it.id == personId }).name
-        val group = gate.withLock { group(lineId).also { pin(it.segment.id) } }
+        val whole = gate.withLock { group(lineId).also { pin(it.segment.id) } }
+        val alone = onlyThis && whole.lines.size > 1
+        val group = if (alone) whole.only(lineId) else whole
         var clip: ShortArray? = null
         try {
             val feature = if (!File(group.segment.path).isFile) cachedSample(group, lineId) else {
@@ -447,7 +472,8 @@ class LocalVoiceprintRepository(
             gate.withLock {
                 // 转写若被替换，不能将旧向量写给新句子。只核对本段，别处的删除不影响这次标注。
                 db.writeTransaction {
-                    require(current(group.segment, group.all))
+                    require(current(whole.segment, whole.all))
+                    if (alone) saveDetached(whole, lineId)
                     dao.removeOther(group.segment.id, group.key)
                     val existing = dao.segmentSample(group.segment.id, group.key)
                     require(personId == 0L || dao.people().any { it.id == personId })

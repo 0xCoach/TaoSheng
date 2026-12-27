@@ -27,7 +27,12 @@ class SonicloudDriverTest {
         val main = Channel<ByteArray>(Channel.UNLIMITED); val keys = Channel<ByteArray>(Channel.UNLIMITED)
         var fixed = true; var endMark = true; var zeroCrc = false; var batteryOnKeys = false; var answersBattery = true; var opus = true
         var state: Int? = 2; var writing = ""
-        var loseAt = -1L; var shortOnce = false
+        var decodersClosed = 0
+        fun audio(packets: Int = 3, lost: Boolean = false, silent: Boolean = false) =
+            say(1, 1, ByteArray(40 * packets) { if (silent) 0 else (1 + it / 40).toByte() }, lost)
+        fun pause() { state = 3; say(3, 5, byteArrayOf(), channel = keys) }
+        fun invalidAudio() = say(1, 1, ByteArray(39))
+        var endSkips = false; var loseAt = -1L; var shortOnce = false
         /** 删除：认哪种写法、回不回结果、会不会误删 */
         var deleteByName = false; var answersDelete = true; var refuses = false; var wipes = false
         val deletes = mutableListOf<ByteArray>()
@@ -53,6 +58,11 @@ class SonicloudDriverTest {
                 0 to 3 -> if (answersBattery) say(0, 4, byteArrayOf(88), channel = if (batteryOnKeys) keys else main)
                 0 to 10 -> say(0, 11, "1.2.23".encodeToByteArray())
                 0 to 1 -> say(0, 2, le(1000, 4) + le(4000, 4))
+                1 to 0 -> {
+                    state = 1; writing = "note20261224-200000"
+                    say(1, 0, "$writing.opus".encodeToByteArray())
+                }
+                1 to 2 -> { state = 2; say(1, 4, byteArrayOf(2)) }
                 3 to 19 -> state?.let { say(3, 20, byteArrayOf(it.toByte())) }
                 3 to 23 -> say(3, 24, "$writing.opus".encodeToByteArray())
                 2 to 0 -> if (items.isNotEmpty()) {
@@ -88,6 +98,7 @@ class SonicloudDriverTest {
                 if (lost) loseAt = -1
                 say(2, 4, data.copyOfRange(at, at + size), lost); at += size
             }
+            if (endSkips) seq++
             say(2, 5, byteArrayOf(0))
         }
         fun wav(file: Item) = "RIFF".encodeToByteArray() + le(file.data.size + 36L, 4) + "WAVE".encodeToByteArray() + ByteArray(32) + file.data
@@ -102,13 +113,114 @@ class SonicloudDriverTest {
         override fun keys(): Set<String> = values.keys
     }
     private inner class Session(override val link: GattLink, override val store: DriverStore) : DriverSession {
-        override val toolbox get() = error("unused")
+        override val toolbox = object : Toolbox {
+            override val crypto: CryptoPort get() = error("unused")
+            override fun opusDecoder(sampleRate: Int, channels: Int): OpusDecoder {
+                assertEquals(16000, sampleRate); assertEquals(1, channels)
+                return object : OpusDecoder {
+                    override fun decode(packet: ByteArray): ShortArray {
+                        assertEquals(40, packet.size)
+                        return ShortArray(320) { packet[0].toShort() }
+                    }
+                    override fun close() { (link as Card).decodersClosed++ }
+                }
+            }
+        }
         override val clock = object : ClockPort { override fun nowEpochMillis() = now; override fun monotonicMillis() = 0L; override fun zoneOffsetMinutes() = zone }
         override val extras = object : PlatformExtras {}
         override fun schedule(name: String, everyMillis: Long, task: suspend () -> Unit) = error("unused")
         override fun log(level: LogLevel, message: String) {}
     }
     private suspend fun open(card: Card, store: Store = Store()) = SonicloudDriver().open(Session(card, store))
+
+    @Test fun selectedLiveInputDecodesEarlyPacketsAndOnlyCreditsProcessedAudio() = runTest {
+        val card = Card(mutableListOf(item("note20261224-200000", 20)))
+        val connection = open(card)
+        assertTrue(Capability.LiveAudio in connection.capabilities)
+        assertFalse(card.commands.contains(1 to 0))
+        val input = connection.live!!
+        input.start()
+        card.audio(); runCurrent()
+        val chunks = input.frames.take(2).toList()
+        assertEquals(listOf(480,480), chunks.map { it.pcm.size })
+        assertEquals(listOf(1,2,2,3), chunks.flatMap { listOf(it.pcm.first().toInt(),it.pcm.last().toInt()) })
+        assertEquals(listOf(0L,30L), chunks.map { it.origin!!.offsetMillis })
+        assertEquals(1, card.decodersClosed)
+        assertEquals(ErrorCode.StateConflict, (runCatching { connection.files!!.list() }.exceptionOrNull() as DeviceException).code)
+        input.processed(chunks[0].origin!!, 480)
+        input.captureFinished(false)
+        input.processed(chunks[1].origin!!, 480)
+        input.captureFinished(true)
+        input.stop()
+        assertEquals(2, card.state)
+        assertEquals(listOf(MillisRange(0,30)), connection.files!!.list().single().liveCovered)
+        connection.close()
+        assertEquals(1, card.commands.count { it == 1 to 2 })
+    }
+
+    @Test fun standaloneRecordingAndPausedOrUnknownCardAreNeverRestartedOrStopped() = runTest {
+        for (initial in listOf(1, 3, null)) {
+            val card = Card(mutableListOf()).apply { state = initial }
+            val connection = open(card)
+            connection.live!!.start()
+            if (initial == 1) {
+                card.audio()
+                assertNull(connection.live!!.frames.first().origin)
+            }
+            connection.live!!.stop()
+            connection.close()
+            assertTrue(card.commands.none { it.first == 1 })
+        }
+    }
+
+    @Test fun packetLossStopsPositionClaimsAndSilenceOnTheLinkReturnsControl() = runTest {
+        val card = Card(mutableListOf())
+        val connection = open(card)
+        val input = connection.live!!
+        input.start()
+        card.audio(lost = true); card.audio()
+        val seen = mutableListOf<AudioChunk>()
+        val error = runCatching { input.frames.toList(seen) }.exceptionOrNull()
+        assertEquals(ErrorCode.Timeout, (error as DeviceException).code)
+        assertEquals(2, seen.size)
+        assertTrue(seen.all { it.origin == null })
+        card.writing = "another-recording"
+        connection.close()
+        assertFalse(card.commands.contains(1 to 2))
+    }
+
+    @Test fun hardwarePauseSurvivesReconnectAndBadAudioNeverReachesTheMicrophone() = runTest {
+        val store = Store()
+        val card = Card(mutableListOf())
+        val connection = open(card, store)
+        connection.live!!.start(); runCurrent()
+        card.pause(); runCurrent()
+        card.audio(); runCurrent() // 在途尾包不能解除按键暂停
+        assertEquals(RecordingState.Paused, connection.status.value.recording)
+        assertEquals(ErrorCode.StateConflict, (runCatching { connection.live!!.frames.first() }.exceptionOrNull() as DeviceException).code)
+        connection.close()
+        card.reconnect(); card.state = 2
+        val next = open(card, store)
+        next.live!!.start()
+        assertEquals(1, card.commands.count { it == 1 to 0 })
+        card.invalidAudio()
+        assertEquals(ErrorCode.ProtocolError, (runCatching { next.live!!.frames.first() }.exceptionOrNull() as DeviceException).code)
+        next.close()
+    }
+
+    @Test fun leadingZeroSamplesAndControlEventsDoNotSwitchAwayFromThePhone() = runTest {
+        val card = Card(mutableListOf())
+        val connection = open(card)
+        val input = connection.live!!
+        input.start()
+        card.audio(silent = true)
+        val first = async { input.frames.first() }
+        runCurrent()
+        assertFalse(first.isCompleted)
+        card.audio()
+        assertEquals(60L, first.await().origin!!.offsetMillis)
+        connection.close()
+    }
     private suspend fun DriverConnection.take(file: RecordingFile, from: Long = 0) = files!!.read(file, from).toList().fold(ByteArray(0)) { a, b -> a + b }
 
     @Test fun matchesPublishedFrameAndNames() {
@@ -158,6 +270,38 @@ class SonicloudDriverTest {
         connection.close()
     }
 
+    @Test fun lostWavDataAndLostLastFrameAreFetchedAgain() = runTest {
+        val card = Card(mutableListOf(item("note20261224-090000", 20))).apply { opus = false }
+        val connection = open(card); val file = connection.files!!.list().single(); val whole = card.wav(card.items.single())
+        for (from in listOf(0L, 9_000L)) {
+            card.requests.clear(); card.loseAt = 30_100
+            assertArrayEquals(whole.copyOfRange(from.toInt(), whole.size), connection.take(file, from))
+            // 现转的 WAV 只能从头要，已经收到的部分跳过
+            assertEquals(listOf(0L, 0L), card.requests.map { it.second })
+        }
+        connection.close()
+        // 丢的正好是最后一帧：结束帧的序号接不上，也要补
+        val raw = Card(mutableListOf(item("note20261224-090000", 20)))
+        val other = open(raw); val compressed = other.files!!.list().single(); raw.requests.clear(); raw.loseAt = 39_900
+        assertArrayEquals(raw.items.single().data, other.take(compressed))
+        assertEquals(listOf(0L, 39_800L), raw.requests.map { it.second })
+        other.close()
+    }
+
+    @Test fun completeWavIsNotFetchedAgainWhenEndMarkSkipsNumber() = runTest {
+        val card = Card(mutableListOf(item("note20261224-090000", 20))).apply { opus = false; endSkips = true }
+        val connection = open(card); val file = connection.files!!.list().single(); val whole = card.wav(card.items.single())
+        for (from in listOf(0, 9_000)) {
+            card.requests.clear()
+            assertArrayEquals(whole.copyOfRange(from, whole.size), connection.take(file, from.toLong()))
+            assertEquals(1, card.requests.size)
+        }
+        // 真丢了最后一帧，仍然要补
+        card.requests.clear(); card.loseAt = whole.size - 10L
+        assertArrayEquals(whole, connection.take(file)); assertEquals(2, card.requests.size)
+        connection.close()
+    }
+
     @Test fun fallsBackToWavWhenCompressedIsUnavailable() = runTest {
         val card = Card(mutableListOf(item("note20261224-090000", 20))).apply { opus = false }
         val store = Store(); val connection = open(card, store); val file = connection.files!!.list().single()
@@ -180,7 +324,22 @@ class SonicloudDriverTest {
         assertEquals(2, connection.files!!.list().size); connection.close()
         // 问不到状态时，刚刚还在变的先不取
         card.reconnect(); card.state = null
-        val blind = open(card); assertEquals(listOf("note20261224-090000"), blind.files!!.list().map { it.id }); blind.close()
+        val blind = open(card)
+        assertEquals(listOf("note20261224-090000"), blind.files!!.list().map { it.id })
+        assertNull(blind.status.value.recording)
+        assertTrue(card.requests.none { it.first.startsWith("note20261224-195900") })
+        blind.close()
+    }
+
+    @Test fun missingCurrentNameDefersRecentRecordingEvenForTheFormatProbe() = runTest {
+        val card = Card(mutableListOf(item("note20261224-090000", 12), item("note20261224-195900", 60))).apply { state = 1 }
+        val connection = open(card)
+        assertEquals(listOf("note20261224-090000"), connection.files!!.list().map { it.id })
+        assertTrue(card.requests.isNotEmpty())
+        assertTrue(card.requests.none { it.first.startsWith("note20261224-195900") })
+        card.state = 2
+        assertEquals(2, connection.files!!.list().size)
+        connection.close()
     }
 
     @Test fun startTimesStayPutWhenTheTimeZoneOrClockChanges() = runTest {

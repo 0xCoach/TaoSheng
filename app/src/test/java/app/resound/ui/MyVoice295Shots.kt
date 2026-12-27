@@ -79,6 +79,21 @@ class MyVoice295Shots {
         Assert.assertEquals("示例甲", repo.named) // 点名字就保存，不用再按一次
     }
 
+    /** 卡 377：同组不止一句时，可以只改这一句 */
+    @Test @Config(qualifiers = "w393dp-h852dp-xhdpi") fun onlyThisLine() {
+        val repo = Fake().apply { size = 6 }
+        var who by mutableStateOf(true)
+        compose.setContent { ResoundTheme(ThemeMode.Light) { Box(Modifier.fillMaxSize().background(Rs.colors.background)) {
+            if (who) AssignPersonDialog(repo, 1) { who = false } } } }
+        compose.waitForIdle()
+        compose.onNodeWithText("同一小段录音里，标成这个人的 6 句会一起改。").assertExists()
+        compose.onNodeWithText("只改这句").performClick(); compose.waitForIdle()
+        compose.onNodeWithText("只改这一句，其他话不动。").assertExists()
+        capture(File("build/screenshots/295").apply { mkdirs() }.resolve("377-only.png"))
+        compose.onNodeWithText("示例甲").performClick(); compose.waitForIdle()
+        Assert.assertEquals("示例甲", repo.named); Assert.assertTrue(repo.only)
+    }
+
     private fun tap(text: String) {
         android.os.SystemClock.sleep(500)
         compose.onNodeWithText(text).performClick(); compose.waitForIdle()
@@ -87,6 +102,8 @@ class MyVoice295Shots {
     private class Fake : VoiceprintRepository {
         val answers = mutableListOf<String>()
         var named: String? = null
+        var only = false
+        var size = 1
         override val people = MutableStateFlow(listOf(VoiceprintPerson(0, "我", 5, 12, false), VoiceprintPerson(1, "示例甲", 4, 40, true)))
         override val state = MutableStateFlow(VoiceprintState(5, 12, false, 0, 0, null, 1, 2))
         override val sampleAudioBytes = MutableStateFlow(0L)
@@ -99,9 +116,10 @@ class MyVoice295Shots {
         override suspend fun addPerson(name: String) = Result.success(1L)
         override fun renamePerson(id: Long, name: String) = Unit
         override fun deletePerson(id: Long) = Unit
-        override suspend fun nameAndAssign(lineId: Long, name: String): Result<Unit> { named = name; return Result.success(Unit) }
+        override suspend fun nameAndAssign(lineId: Long, name: String, onlyThis: Boolean): Result<Unit> { named = name; only = onlyThis; return Result.success(Unit) }
         override fun assignPerson(lineId: Long, personId: Long) = Unit
-        override fun clearIdentity(lineId: Long) = Unit
+        override fun clearIdentity(lineId: Long, onlyThis: Boolean) = Unit
+        override suspend fun groupSize(lineId: Long) = size
         override suspend fun enrollPerson(personId: Long, pcm: ShortArray) = Result.success(Unit)
         override fun samples(personId: Long) = flowOf(emptyList<VoiceprintSample>())
         override fun lines(personId: Long) = flowOf(emptyList<PersonLine>())

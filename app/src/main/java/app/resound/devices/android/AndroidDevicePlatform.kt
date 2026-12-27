@@ -100,10 +100,13 @@ class AndroidDevicePlatform(private val context: Context, private val scope: Cor
         override fun opusDecoder(sampleRate: Int, channels: Int): OpusDecoder = AndroidDriverOpusDecoder(sampleRate, channels)
     }
     @SuppressLint("MissingPermission")
-    fun connector(mtuPreference: (String) -> Int? = { null }): HubConnector = HubConnector { handle ->
+    internal fun connector(peer: BleScan? = null, mtuPreference: (String) -> Int? = { null }): HubConnector = HubConnector { handle ->
         platformCall {
             val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: throw DeviceException(ErrorCode.Disconnected)
-            val link = AndroidDeviceLink.connect(context, adapter.getRemoteDevice(handle), mtuPreference(handle))
+            val address = peer?.ad?.platformHandle ?: handle
+            val scanned = peer?.device
+            val link = AndroidDeviceLink.connect(context, scanned ?: adapter.getRemoteDevice(address),
+                mtuPreference(handle), scanned != null, address != handle)
             val raw = AndroidGattLink(link)
             val handoff = Handoff { link.close() }
             handoffs.update { it + (handle to handoff) }

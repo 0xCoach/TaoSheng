@@ -131,6 +131,10 @@ internal object SettingsIndex {
             item("历史版本保留", "backup-keep", "保留份数 清理备份 恢复点")
             item("恢复数据", "restore", "导入备份 找回数据 换机恢复")
         }
+        page("Storage", "存储空间", "占用 空间不足 手机满了 内存满 清理") {
+            item("清理缓存", "storage-cache", "删除缓存 临时文件 腾空间")
+            item("存储位置", "storage-place", "保存在哪 数据目录 文件路径 储存路径")
+        }
         page("Advanced", "高级诊断", "高级与诊断 排查 故障 日志 高级设置") {
             item("整理要求", "prompts", "整理指令 提示词 prompt 语气 整理规则")
             item("运行记录", "runs", "任务记录 处理记录 整理失败")

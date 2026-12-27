@@ -103,12 +103,14 @@ class CaptureService : Service() {
             }
         }
         combine(observations, PlaybackListenerService.activeSources, AppGraph.playbackSettings.preferences) {
-            observation, sessions, prefs ->
+            raw, sessions, prefs ->
             val at = System.currentTimeMillis()
             val elapsed = SystemClock.elapsedRealtime()
+            val media = resolvePlaybackSource(sessions, null, elapsed)
+            val observation = raw.forNoRecord(media.sessionKey != null &&
+                prefs.rule(media.source.pkg) == PlaybackOverride.NoRecord)
             val audible = observation.state.speakerPlaying
             val attribution = if (audible) {
-                val media = resolvePlaybackSource(sessions, null, elapsed)
                 if (media.sessionKey != null) media
                 else resolvePlaybackSource(emptyList(), app.foregroundPlayback.current(at), elapsed)
             } else null
@@ -248,6 +250,9 @@ class CaptureService : Service() {
                 for ((from, to) in gaps) store.event(WatchdogEventType.Killed, "上次未正常停止；排除暂停后缺口约 ${to - from}ms（上界估计）", from, to)
                 store.event(WatchdogEventType.Recovered, "恢复途径=${intent.getStringExtra("route") ?: "unknown"}")
             }
+            BackgroundTrace.started(this, now, store.prefs.getLong("heartbeat", 0).takeIf {
+                it > 0 && store.prefs.getBoolean("unclean", false)
+            }, intent.getStringExtra("route"))
             store.prefs.edit().putBoolean("enabled", true).putBoolean("unclean", true).putLong("heartbeat", now).commit()
             initialized = true; intervalStart = now
             store.event(WatchdogEventType.ServiceStarted, "启动途径=${intent.getStringExtra("route")}")
@@ -542,6 +547,7 @@ class CaptureService : Service() {
                 .toByteArray(Charsets.US_ASCII)
             getSystemService(android.app.ActivityManager::class.java).setProcessStateSummary(summary)
         }
+        BackgroundTrace.heartbeat(this, state, screenInteractive)
         folderImports()?.heartbeat(now)
         (applicationContext as app.resound.ResoundApp).let { application ->
             application.pipelineDiagnostics.heartbeat(AppGraph.digestTiming.mode.value == DigestMode.Interval)

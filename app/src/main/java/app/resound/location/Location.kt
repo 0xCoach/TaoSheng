@@ -184,9 +184,10 @@ class LocationTracker(context: Context, private val dao: LocationDao, private va
         const val MIN_DISTANCE_M = 50f
 
         /** 两个来源会同时回调：一分钟内且没走出精度范围、精度也没更好，就丢掉。 */
-        fun keep(last: LocationPoint?, next: LocationPoint): Boolean {
+        fun keep(last: LocationPoint?, next: LocationPoint, now: Long = System.currentTimeMillis()): Boolean {
+            if (next.at > now + 60_000L) return false
             if (next.accuracy > Track.MAX_ACCURACY_M) return false
-            if (last == null) return true
+            if (last == null || last.at > now + 60_000L) return true
             if (next.at < last.at) return false
             val moved = Track.meters(last.lat, last.lng, next.lat, next.lng)
             if (next.at - last.at < 60_000 && moved < maxOf(next.accuracy.toDouble(), MIN_DISTANCE_M.toDouble()) && next.accuracy >= last.accuracy) return false

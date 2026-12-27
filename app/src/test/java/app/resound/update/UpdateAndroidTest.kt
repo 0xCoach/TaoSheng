@@ -90,7 +90,7 @@ class UpdateAndroidTest {
         check(target.setLastModified(2000))
         check(stage.mkdirs())
 
-        PreUpdateBackup.cleanUpOnStartup(context)
+        PreUpdateBackup.cleanUpOnStartup(context, now = 4000L)
 
         val migrated = target.listFiles()!!.single()
         assertEquals(2000L, migrated.name.toLong())
@@ -102,7 +102,7 @@ class UpdateAndroidTest {
         // 模拟启动前留下了更新一份但已损坏的副本，仍保留可用的那份。
         val damaged = File(target, "3000".padStart(19, '0'))
         File(damaged, "databases/capture.db").apply { parentFile!!.mkdirs(); writeText("损坏的副本") }
-        PreUpdateBackup.cleanUpOnStartup(context)
+        PreUpdateBackup.cleanUpOnStartup(context, now = 4000L)
         assertEquals(migrated, target.listFiles()!!.single())
     }
 

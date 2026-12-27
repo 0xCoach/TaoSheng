@@ -261,15 +261,25 @@ fun AssignPersonDialog(repo: VoiceprintRepository, lineId: Long, onDismiss: () -
     var name by remember { mutableStateOf("") }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // 数出来之前不让选，免得默认整组改了才看到有的选
+    val size by produceState<Int?>(null, lineId) { value = runCatching { repo.groupSize(lineId) }.getOrDefault(1) }
+    var onlyThis by remember { mutableStateOf(false) }
     fun save(who: String) {
-        if (saving) return
+        if (saving || size == null) return
         saving = true; error = null
         scope.launch {
-            try { repo.nameAndAssign(lineId, who.trim()).fold({ onDismiss() }, { error = "没保存成功，再试一次" }) }
+            try { repo.nameAndAssign(lineId, who.trim(), onlyThis).fold({ onDismiss() }, { error = "没保存成功，再试一次" }) }
             finally { saving = false }
         }
     }
-    RsSheet("这句是谁说的？", "同一小段录音里，这个人说的其他话会一起改。", onDismiss = { if (!saving) onDismiss() }) {
+    val several = (size ?: 1) > 1
+    RsSheet("这句是谁说的？", when {
+        !several -> null
+        onlyThis -> "只改这一句，其他话不动。"
+        else -> "同一小段录音里，标成这个人的 $size 句会一起改。"
+    }, onDismiss = { if (!saving) onDismiss() }) {
+        // 两个人被认成一个人时，整组改怎么改都错一半
+        if (several) app.resound.ui.skills.Segments(listOf("$size 句都改", "只改这句"), if (onlyThis) 1 else 0) { if (!saving) onlyThis = it == 1 }
         if (people.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 people.forEach { person ->
@@ -289,6 +299,6 @@ fun AssignPersonDialog(repo: VoiceprintRepository, lineId: Long, onDismiss: () -
         SheetInput(name, if (people.isEmpty()) "输入名字" else "没有的话，输入新名字") { if (!saving) name = it.take(30) }
         error?.let { Text(it, style = RsType.caption, color = c.critical) }
         ActionButton(if (saving) "正在保存…" else "保存", ActionKind.Primary, enabled = name.isNotBlank() && !saving) { save(name) }
-        ActionButton("不知道是谁", ActionKind.Secondary) { if (!saving) { repo.clearIdentity(lineId); onDismiss() } }
+        ActionButton("不知道是谁", ActionKind.Secondary) { if (!saving && size != null) { repo.clearIdentity(lineId, onlyThis); onDismiss() } }
     }
 }

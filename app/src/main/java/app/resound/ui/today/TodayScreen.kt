@@ -413,7 +413,7 @@ fun TodayScreen(
         if (rawMode) items(rawList, key = { it.key }, contentType = { if (it is RawItem.Header) "rawHeader" else "rawSpan" }) { item ->
             when (item) {
                 is RawItem.Header -> RawHeader(item)
-                is RawItem.Span -> RawSpanCard(item, waitingLines, list, date, transcripts,
+                is RawItem.Span -> RawSpanCard(item, waitingLines, list, date, transcripts, memory,
                     onExport = { ids, seg -> homeExport = ids to app.resound.ui.transcript.exportTitle(list, seg.startAt, seg.endAt) }) { opened = it }
             }
         }

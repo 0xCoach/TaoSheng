@@ -2,6 +2,7 @@ package app.resound.transcribe
 
 import kotlinx.coroutines.withContext
 import app.resound.data.TranscribeDao
+import app.resound.data.WAITING_FOR_ASR_SERVICE
 import app.resound.platform.*
 import app.resound.scheduling.BackgroundRefreshPolicy
 import app.resound.scheduling.refreshAtDeadline
@@ -54,12 +55,15 @@ class TranscriptStoreRepository(
     val clock = flow { while (true) { emit(now.now()); delay(60_000) } }
         .shareIn(scope, SharingStarted.WhileSubscribed(0, replayExpirationMillis = 0), replay = 1)
     private val calendar = calendarEvents.shareIn(scope, SharingStarted.Eagerly, replay = 1)
+    private val waitingForService = MutableStateFlow(0)
     init {
         scope.launch {
             combine(dao.observeFailedSegments().distinctUntilChanged(), calendar) { rows, _ -> rows }
                 .collectLatest { rows ->
-                    if (rows.isEmpty()) return@collectLatest
-                    val deadline = BackgroundRefreshPolicy.failureDeadline(rows.map { it.firstFailedAt })
+                    val failures = rows.filterNot { it.error == WAITING_FOR_ASR_SERVICE }
+                    waitingForService.value = rows.size - failures.size
+                    if (failures.isEmpty()) return@collectLatest
+                    val deadline = BackgroundRefreshPolicy.failureDeadline(failures.map { it.firstFailedAt })
                     flowOf(deadline).refreshAtDeadline(now::now) { dao.refreshFailures(now.now()) }
                 }
         }
@@ -73,6 +77,14 @@ class TranscriptStoreRepository(
             ?: state.first?.plus(settings.intervalMinutes.value * 60_000L)
         TranscribeQueueState(counts.pending, counts.failed, counts.running, state.first, next, state.second,
             usage.todayMillis / 1000, usage.totalMillis / 1000)
+    }.combine(waitingForService) { state, count ->
+        val waiting = minOf(count, state.failed)
+        state.copy(pending = state.pending + waiting, failed = state.failed - waiting,
+            lastError = when {
+                waiting > 0 && state.failed == waiting -> WAITING_FOR_ASR_SERVICE
+                state.lastError == WAITING_FOR_ASR_SERVICE && waiting == 0 -> null
+                else -> state.lastError
+            })
     }.combine(progress) { state, (total, done) ->
         state.copy(runTotal = total, runDone = done)
     }.stateIn(scope, SharingStarted.Eagerly, initial)
@@ -89,7 +101,8 @@ class TranscriptStoreRepository(
             buildList {
                 for ((segment, lines, importName, originId) in rows) {
                     if (segment.status == "SkippedEnv") continue
-                    val status = TranscriptStatus.valueOf(segment.status)
+                    val status = if (segment.status == "Failed" && segment.error == WAITING_FOR_ASR_SERVICE)
+                        TranscriptStatus.Pending else TranscriptStatus.valueOf(segment.status)
                     val transcript = lines.sortedWith(compareBy({ it.startAt }, { it.id })).map { line ->
                         TranscriptLine(
                             id = line.id,

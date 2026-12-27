@@ -67,6 +67,15 @@ class DayDiaryTest {
         due: Long? = null, done: Long? = null, sort: Long? = null, event: Long = 1, content: String = "条目$id") =
         MemoryItemEntity(id, event, category, null, content, null, due, null, null, status, created, done, null, sort)
 
+    @Test fun turningDiarySyncOffClearsBackfillStart() {
+        val status = context.getSharedPreferences("diary-sync", 0)
+        status.edit().putString("pendingFrom", "2026-10-20").commit()
+        diary.setCloudSync(true)
+        assertEquals("2026-10-20", status.getString("pendingFrom", null))
+        diary.setCloudSync(false)
+        assertNull(status.getString("pendingFrom", null))
+    }
+
     @Test fun card059FolderTimelineAndExportLinesHaveDates() = runBlocking {
         event()
         db.capture().segment(SegmentEntity(1, at(hour = 14), at(hour = 15), "mic", "/test", 1, "Done"))

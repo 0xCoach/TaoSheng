@@ -8,8 +8,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 
 /**
- * 声云录音卡、QS668（CB08）。卡自己录音，这里只取回存好的文件。
- * 不做实时收音：让卡开始实时收音时它自己也会存一份，会出现两份内容。
+ * 声云录音卡、QS668（CB08）。只有选中实时输入并开始收音后才会请求录音。
  * 卡没有“已存好”的概念，涛声不会自动删；只有用户自己勾选并确认才删，一份一份删，删完重新列目录核对。
  */
 class SonicloudDriver : DeviceDriver {
@@ -44,19 +43,20 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
     private val transfer = Channel<Frame>(Channel.UNLIMITED)
     private val receipts = Channel<Int>(Channel.UNLIMITED)
     private val failures = MutableSharedFlow<DeviceException>(replay = 1)
-    private val mutableStatus = MutableStateFlow(DeviceStatusModel(recording = RecordingState.Stopped))
+    private val mutableStatus = MutableStateFlow(DeviceStatusModel())
     private var sequence = 0
     private var listed = emptyMap<String, Entry>()
 
     override var identity = DeviceIdentity(DeviceId(platformIdentity), IdScope.PlatformLocal, model = "录音卡")
         private set
-    override val capabilities = setOf(Capability.Files, Capability.Battery, Capability.Storage, Capability.Clock)
-    override val live: LiveAudio? = null
+    override val capabilities = setOf(Capability.LiveAudio, Capability.Files, Capability.Battery, Capability.Storage, Capability.Clock)
+    override val live = SonicloudLive(session, mutableStatus, sendAudio = { send(SonicloudProtocol.AUDIO, it) },
+        currentFile = { writing(readRecording()) })
     override val files: DeviceFiles get() = this
     override val status = mutableStatus.asStateFlow()
     override val controls: DeviceControls get() = this
     override val settings: DeviceSettings? = null
-    override val policy = DriverPolicy(newestFirst = true)
+    override val policy = DriverPolicy(newestFirst = true, exclusiveBackfill = true)
     override val binding: DeviceBinding? = null
     override val closed = failures.asSharedFlow()
     override val caps = FileCaps(resume = true, confirm = false, delete = true, checksum = null, reclaim = Reclaim.Never, exactSize = true, listMillis = 45_000)
@@ -87,7 +87,14 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
                 session.link.notifications(SonicloudProtocol.SERVICE, characteristic).collect { bytes ->
                     for (frame in parser.feed(bytes)) {
                         receipts.send(frame.seq)
-                        if (frame.type == SonicloudProtocol.FILES && frame.command in 3..5) transfer.send(frame) else frames.emit(frame)
+                        // 主通道中间可能穿插电量等通知，不能只检查音频包本身的跳号。
+                        if (frame.discontinuous && characteristic == SonicloudProtocol.NOTIFY) live.lostPosition()
+                        when {
+                            frame.type == SonicloudProtocol.AUDIO -> live.receive(frame)
+                            frame.type == SonicloudProtocol.KEY && frame.command in setOf(1, 3, 5, 7) -> live.button(frame.command)
+                            frame.type == SonicloudProtocol.FILES && frame.command in 3..5 -> transfer.send(frame)
+                            else -> frames.emit(frame)
+                        }
                     }
                 }
                 if (required) failures.emit(DeviceException(ErrorCode.Disconnected))
@@ -123,12 +130,12 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
         val body = ask(SonicloudProtocol.CONTROL, 1, 2)?.body?.takeIf { it.size >= 8 } ?: return
         mutableStatus.update { it.copy(storage = StorageInfo(SonicloudProtocol.le(body, 4, 4) * 1024, SonicloudProtocol.le(body, 0, 4) * 1024)) }
     }
-    /** 返回卡明确答复的状态；没答返回 null，状态按没在录显示 */
+    /** 没收到答复时清空旧读数，不能据此推断设备已停止。 */
     private suspend fun readRecording(): RecordingState? {
         val state = when (ask(SonicloudProtocol.KEY, 19, 20)?.body?.get(0)?.toInt()) {
             1 -> RecordingState.Recording; 2 -> RecordingState.Stopped; 3 -> RecordingState.Paused; else -> null
         }
-        mutableStatus.update { it.copy(recording = state ?: RecordingState.Stopped) }
+        mutableStatus.update { it.copy(recording = state) }
         return state
     }
     override suspend fun refresh() {
@@ -171,32 +178,44 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
     // ---------- 文件 ----------
 
     override suspend fun list(): List<RecordingFile> {
+        live.requireIdle()
         val state = readRecording()
         val writing = writing(state)
         val entries = readList()
-        if (session.store.getString(FORMAT) == null) entries.lastOrNull { it.size > MINIMUM && it.name != writing }?.let { probe(it) }
-        val wavOnly = session.store.getString(FORMAT) == "wav"
         val first = session.store.getString(LISTED) == null
         val now = session.clock.nowEpochMillis()
-        val result = entries.filter { it.size > MINIMUM && it.name != writing }.map { entry ->
+        // 有的固件能答“在录”，却不报文件名。试取格式也会发起下载，必须先排除可能还在写的文件。
+        val uncertain = state != RecordingState.Stopped && entries.none { it.name == writing }
+        val ready = entries.filter { entry ->
+            if (entry.size <= MINIMUM || entry.name == writing) return@filter false
+            if (!uncertain) return@filter true
+            val duration = maxOf(entry.seconds * 1000, entry.opusDuration() ?: 0L)
+            startOf(entry, duration, first) + duration < now - 120_000
+        }
+        if (session.store.getString(FORMAT) == null) ready.lastOrNull()?.let { probe(it) }
+        val wavOnly = session.store.getString(FORMAT) == "wav"
+        val result = ready.map { entry ->
             // 大小和时长对得上每秒 2000 字节的，才按公开的压缩格式取；对不上的让卡转成 WAV 再取
-            val real = entry.size * 1000 / SonicloudProtocol.BYTES_PER_SECOND
-            val listedMillis = entry.seconds * 1000
-            val raw = !wavOnly && (entry.seconds == 0L || real in listedMillis * 8 / 10 - 5_000..listedMillis * 12 / 10 + 5_000)
-            val duration = if (raw) real else listedMillis
-            RecordingFile(entry.name, FileState.Complete, entry.size.takeIf { raw }, if (raw) AudioFileFormat.Opus20 else AudioFileFormat.Wav,
-                DeviceTime(startOf(entry, duration, first)), duration, name = entry.name)
+            val opus = if (wavOnly) null else entry.opusDuration()
+            val duration = opus ?: entry.seconds * 1000
+            RecordingFile(entry.name, FileState.Complete, entry.size.takeIf { opus != null }, if (opus != null) AudioFileFormat.Opus20 else AudioFileFormat.Wav,
+                DeviceTime(startOf(entry, duration, first)), duration, name = entry.name,
+                liveCovered = if (opus == null) emptyList() else live.coverage(entry.name, duration))
         }.filter { requireNotNull(it.durationMillis) > 0 }
-            // 问不到是否在录时，刚刚还在变的那份先不取，免得取到半截
-            .filter { state != null || requireNotNull(it.start.epochMillis) + requireNotNull(it.durationMillis) < now - 120_000 }
             .sortedBy { it.start.epochMillis }
         listed = entries.associateBy { it.name }
         if (entries.isNotEmpty()) session.store.putString(LISTED, "1")
         return result
     }
 
+    private fun Entry.opusDuration(): Long? {
+        val real = size * 1000 / SonicloudProtocol.BYTES_PER_SECOND
+        val listedMillis = seconds * 1000
+        return real.takeIf { seconds == 0L || real in listedMillis * 8 / 10 - 5_000..listedMillis * 12 / 10 + 5_000 }
+    }
+
     private suspend fun writing(state: RecordingState?): String? = if (state == null || state == RecordingState.Stopped) null
-        else ask(SonicloudProtocol.KEY, 23, 24)?.let { SonicloudProtocol.clean(it.body) }
+        else ask(SonicloudProtocol.KEY, 23, 24)?.let { SonicloudProtocol.clean(it.body).ifBlank { null } }
 
     private suspend fun readList(): List<Entry> = coroutineScope {
         val replies = Channel<Frame>(Channel.UNLIMITED)
@@ -243,24 +262,35 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
     }
 
     override fun read(file: RecordingFile, fromOffset: Long): Flow<ByteArray> = flow {
+        live.requireIdle()
         val entry = listed[file.id] ?: throw DeviceException(ErrorCode.NotFound)
         val raw = file.format == AudioFileFormat.Opus20
         val name = entry.name + if (raw) ".opus" else ".wav"
-        // 现转的 WAV 不能确定续传位置算的是哪边，从头要，跳过已有的
-        var skip = if (raw) 0L else fromOffset
         var at = fromOffset
+        // 收够多少才算完整：WAV 事先不知道大小，看文件头声明的长度
+        var total = if (raw) entry.size else Long.MAX_VALUE
         var retries = 0
         var buffer = ByteArray(0)
         var finished = false
         try {
             while (!finished) {
                 drain()
+                // 现转的 WAV 不能确定续传位置算的是哪边，从头要，跳过已有的
+                var skip = if (raw) 0L else at
                 send(SonicloudProtocol.FILES, 2, SonicloudProtocol.download(name, if (raw) at else 0))
                 var started = false
                 var progressed = false
+                var head = ByteArray(0)
                 while (true) {
                     val frame = withTimeoutOrNull(12_000) { transfer.receive() } ?: throw DeviceException(ErrorCode.Timeout, "no data")
                     if (frame.command == 3) { started = true; continue }
+                    // 中间丢了数据（丢的是最后一帧时，缺口出现在结束帧上）：停下，从丢的地方接着要
+                    val ended = frame.command == 5 && frame.body.firstOrNull()?.toInt() == 0
+                    if (started && frame.gap && (frame.command == 4 || ended && at < total)) {
+                        retries = if (progressed) 1 else retries + 1
+                        if (retries > 5) throw DeviceException(ErrorCode.Timeout, "too many gaps")
+                        stop(); break
+                    }
                     if (frame.command == 5) {
                         when (frame.body.firstOrNull()?.toInt()) {
                             0 -> finished = true
@@ -270,15 +300,13 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
                         break
                     }
                     if (!started) continue // 上一次停下前还在路上的
-                    if (frame.gap && raw) {
-                        // 中间丢了数据：停下，从丢的地方接着要
-                        retries = if (progressed) 1 else retries + 1
-                        if (retries > 5) throw DeviceException(ErrorCode.Timeout, "too many gaps")
-                        stop(); break
-                    }
-                    progressed = true
                     var data = frame.body
+                    if (!raw && head.size < 8) {
+                        head += data.copyOf(minOf(8 - head.size, data.size))
+                        if (head.size == 8) total = SonicloudProtocol.le(head, 4, 4) + 8
+                    }
                     if (skip > 0) { val drop = minOf(skip, data.size.toLong()).toInt(); skip -= drop; data = data.copyOfRange(drop, data.size) }
+                    if (data.isNotEmpty()) progressed = true
                     if (raw && at + data.size > entry.size) throw DeviceException(ErrorCode.ProtocolError, "past end")
                     buffer += data; at += data.size
                     if (buffer.size >= BLOCK) { val ready = buffer; buffer = ByteArray(0); emit(ready) }
@@ -296,6 +324,7 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
      * 这份没了、别的都还在，才算删掉。
      */
     override suspend fun delete(file: RecordingFile) {
+        live.requireIdle()
         val state = readRecording()
         if (state != null && state != RecordingState.Stopped && writing(state).let { it == null || it == file.id }) throw DeviceException(ErrorCode.StateConflict)
         val before = readList()
@@ -314,12 +343,14 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
             if (left.isEmpty() && answer != 0) throw DeviceException(ErrorCode.Timeout, "delete not confirmed")
             listed = listed - entry.name
             session.store.putString("start:${entry.name}:${entry.size}", null)
+            live.forgetCoverage(entry.name)
             return
         }
         throw DeviceException(ErrorCode.VendorError, "not deleted")
     }
 
     override suspend fun close() {
+        live.stop()
         if (::scope.isInitialized) scope.coroutineContext.job.cancelAndJoin()
         receipts.close(); transfer.close()
     }

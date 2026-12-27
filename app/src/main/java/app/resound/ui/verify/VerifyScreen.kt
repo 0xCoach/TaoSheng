@@ -156,13 +156,32 @@ fun DevicesPage(bottomPadding: androidx.compose.ui.unit.Dp) {
     }
 }
 
-/** 设置首页和录音页上“硬件设备”一行右侧的状态：“TaoEcho 已连接”“未连接”“已添加 2 个” */
+/** 录音卡同步时手机仍可收音。硬件设备入口优先显示实际的设备连接。 */
 @Composable
 fun devicesSummary(): String {
+    val cards = if (app.resound.AppGraph.isDevicesReady)
+        app.resound.AppGraph.devices as? app.resound.devices.android.DeviceInputs else null
+    if (cards != null) {
+        val states by cards.currentDeviceStates.collectAsStateWithLifecycle()
+        val sync by cards.manualSyncStates.collectAsStateWithLifecycle()
+        linkedDeviceSummary(states.values, sync)?.let { return it }
+    }
     if (!app.resound.AppGraph.isInputsReady) return "未连接"
     val status by app.resound.AppGraph.inputs.status.collectAsStateWithLifecycle()
     val using = status.using
     return if (using.kind != app.resound.audio.InputKind.Phone) "${using.name} 已连接" else "未连接"
+}
+
+internal fun linkedDeviceSummary(devices: Collection<app.resound.devices.hub.HubDevice>,
+                                sync: Map<String, app.resound.devices.android.ManualSyncState>): String? {
+    val linked = devices.filter { it.connection.isLinked() }
+    if (linked.any { it.connection == app.resound.devices.hub.ConnectionState.Backfilling || sync[it.platformHandle]?.running == true })
+        return "已连接 · 正在同步"
+    return when (linked.size) {
+        0 -> null
+        1 -> "${linked.single().displayName} 已连接"
+        else -> "已连接 ${linked.size} 台"
+    }
 }
 
 /** 高级与诊断：整理要求（提示词）、每日统计、守护记录、麦克风占用、导出 */

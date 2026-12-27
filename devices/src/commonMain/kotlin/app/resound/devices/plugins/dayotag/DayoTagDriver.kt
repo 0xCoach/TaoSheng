@@ -405,7 +405,9 @@ internal class DayoTagConnection(private val session: DriverSession, platformIde
         requireMine()
         val target = handed?.takeIf { it.id == file.id } ?: throw DeviceException(ErrorCode.NotFound)
         handed = null
-        if (offer.value?.id == target.id) acknowledge(target) else owed = true
+        // 设备还没听到“存好了”时，它下一轮会再给这份：估出来的时间要留着，不然重算出另一个时间，导入两次
+        if (offer.value?.id != target.id) { owed = true; return }
+        acknowledge(target)
         session.store.putString(START + target.id, null)
     }
     /** 设备只认刚发完那份的 done */

@@ -19,7 +19,7 @@ import javax.crypto.spec.SecretKeySpec
 /** 用模拟设备走完整协议；内容全部是合成的，不含真实录音。 */
 @OptIn(ExperimentalCoroutinesApi::class)
 class DayoTagDriverTest {
-    private val now = 1_766_500_000_000L
+    private var now = 1_766_500_000_000L
     private val hour = now - now % 3_600_000L
 
     private class Item(val name: String, val data: ByteArray, val start: Long, val millis: Long, val spans: String = "") {
@@ -339,6 +339,22 @@ class DayoTagDriverTest {
         val again = DayoTagDriver().open(Session(tag, store))
         assertEquals(now - 99_000, again.files!!.list().single().start.epochMillis)
         again.close()
+    }
+
+    @Test fun aWrongClockEstimateSurvivesUntilTheDeviceIsTold() = runTest {
+        val tag = Tag(backgroundScope, items = mutableListOf(Item("a.opus", data(9_000), 946_684_800_000L, 60_000), Item("b.opus", data(9_000, 2), hour, 3_000)))
+        val (connection, _) = connected(tag); val files = connection.files!!
+        val a = files.list().single(); files.read(a, 0).collect()
+        // 导入太慢，设备先给了别的；这份要到下一轮才能确认
+        tag.moveOn(); runCurrent()
+        files.confirm(a, null)
+        now += 180_000
+        val b = files.list().single(); files.read(b, 0).collect(); files.confirm(b, null)
+        val again = files.list().single()
+        assertEquals("a.opus", again.name)
+        assertEquals(a.start, again.start)
+        files.confirm(again, null)
+        connection.close()
     }
 
     @Test fun unbindingClearsTheKeyAndCapturesNeverContainIt() = runTest {

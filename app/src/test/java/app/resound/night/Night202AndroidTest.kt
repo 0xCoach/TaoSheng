@@ -25,6 +25,12 @@ import app.resound.platform.*
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class Night202AndroidTest {
     private val context get()=RuntimeEnvironment.getApplication()
+    @Test fun correctedTimeRestartsQuietPeriodWithoutInventingSleep() {
+        val now = 1_800_000_000_000L
+        assertEquals(now, nightSignalTime(now + 86_400_000L, now))
+        assertEquals(now - 600_000L, nightSignalTime(now - 600_000L, now))
+    }
+
     @Test fun migrates39ToCurrentAndMatchesFreshSchema()=runBlocking(Dispatchers.IO) {
         val file=File(context.cacheDir,"night39.db").apply {delete()}
         val schema=JSONObject(File("../shared/schemas/app.resound.data.CaptureDatabase/39.json").readText()).getJSONObject("database")

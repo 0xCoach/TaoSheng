@@ -51,7 +51,9 @@ class PlaybackListenerService : NotificationListenerService() {
         val key = sessionKey(controller)
         private val pkg = controller.packageName
         private var local = controller.playbackInfo?.playbackType == MediaController.PlaybackInfo.PLAYBACK_TYPE_LOCAL
-        private var signal: PlaybackSessionSignal? = null
+        // 连接监听时可能早已开播。初始快照不使用 getter 外推的时间，后续真实回调优先。
+        private var signal: PlaybackSessionSignal? = if (runCatching { isAdvancing() }.getOrDefault(false))
+            PlaybackSessionSignal(pkg, key, true, 0L) else null
 
         override fun onPlaybackStateChanged(state: PlaybackState?) {
             if (registrations[key] !== this) return

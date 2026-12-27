@@ -4,6 +4,7 @@ import app.resound.diagnostics.FailureNotes
 
 import app.resound.data.CaptureDatabase
 import app.resound.data.EventEntity
+import app.resound.data.writeTransaction
 import app.resound.importer.audioFingerprint
 import app.resound.devices.driver.RecordingFile
 import kotlinx.coroutines.*
@@ -40,7 +41,8 @@ internal fun filesToSync(files: List<DeviceFile>, selected: Set<String>?, from: 
 
 /** 整份都已经存进涛声的录音；只存了一部分、或只是和别处导入的文件相同的不算 */
 internal fun syncedFiles(rows: List<DeviceTransfer>, files: List<RecordingFile>): Set<String> = files.filter { file ->
-    rows.any { it.imported && !it.deleted && !it.key.startsWith("archive-") && it.fileId == file.id && it.size == file.bytes &&
+    rows.any { it.imported && !it.deleted && !it.key.startsWith("archive-") && !it.key.startsWith("live-") &&
+        it.fileId == file.id && it.size == file.bytes &&
         it.startedAt == file.start.epochMillis && it.duration == file.durationMillis && it.fromMillis == 0L && it.toMillis == file.durationMillis }
 }.map { it.id }.toSet()
 
@@ -103,6 +105,9 @@ internal class DeviceSync(
                     phase(DeviceSyncPhase.Completed);return@withLock
                 }
                 val files = plugin.list(link).filter { mayImportSource(it) && (selectedFileIds == null || it.id in selectedFileIds) }
+                // 断开前已排队的任务也要扣掉这次新确认的实时区间。
+                if (previous.any { !it.imported } && previous.any { it.key.startsWith("live-") })
+                    reconcilePending(files, previous)
                 if (all || start != null || end != null) for (file in files) {
                     try {
                         val slice = deviceSlice(file, start, end, offset, (plugin as? DeviceFileDetails)?.modifiedAt(file)) ?: continue
@@ -167,6 +172,25 @@ internal class DeviceSync(
 
     private fun DeviceTransfer.isFor(file: DeviceFile) =
         fileId == file.id && size == file.bytes && startedAt == file.startedAt && duration == file.durationMillis
+
+    private suspend fun reconcilePending(files: List<DeviceFile>, previous: List<DeviceTransfer>) {
+        val live = previous.filter { it.imported && it.key.startsWith("live-") }
+        for (row in previous) {
+            if (row.imported || row.deleted || row.key.startsWith("archive-")) continue
+            val file = files.firstOrNull { row.isFor(it) && row.format == it.format.name } ?: continue
+            val slice = DeviceSlice(row.fromMillis, row.toMillis, row.phoneStart)
+            val missing = unqueuedRanges(slice, live.filter { it.isFor(file) })
+            if (missing.singleOrNull() == (slice.from to slice.to)) continue
+            // 所有切片共用已下载的原文件和续传位置。旧任务仅结束排队，不能当成整份已保存。
+            db.writeTransaction {
+                for ((from, to) in missing) {
+                    db.deviceSync().save(row.copy(key = deviceTransferKey(deviceKey, file, from, to),
+                        fromMillis = from, toMillis = to, phoneStart = slice.start + from - slice.from))
+                }
+                db.deviceSync().save(row.copy(imported = true, deleted = true))
+            }
+        }
+    }
 
     private suspend fun transfersFor(file: DeviceFile): List<DeviceTransfer> =
         db.deviceSync().rows(deviceKey).filter { it.isFor(file) && it.format == file.format.name }

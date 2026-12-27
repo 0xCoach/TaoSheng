@@ -30,7 +30,8 @@ internal class AndroidDeviceLink private constructor() : LinkedDevice {
     private var gatt: BluetoothGatt? = null
     private val connected = CompletableDeferred<Unit>()
     /** 系统给的断开原因码，只用于问题记录 */
-    @Volatile private var lastStatus = 0
+    @Volatile private var lastStatus: Int? = null
+    @Volatile private var lastState: Int? = null
     private var pending: Pending? = null
     @Volatile override var disconnectedAt: Long? = null
         private set
@@ -72,6 +73,7 @@ internal class AndroidDeviceLink private constructor() : LinkedDevice {
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (ended != null) return
+            lastState = newState
             lastStatus = status
             if (status == BluetoothGatt.GATT_SUCCESS && newState == BluetoothProfile.STATE_CONNECTED) connected.complete(Unit)
             else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) disconnect()
@@ -176,8 +178,10 @@ internal class AndroidDeviceLink private constructor() : LinkedDevice {
     companion object {
         private val CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         suspend fun connect(context: Context, device: BluetoothDevice, card: DeviceCard): AndroidDeviceLink = connect(context, device, card.link.mtu)
-        suspend fun connect(context: Context, device: BluetoothDevice, mtuPreference: Int?): AndroidDeviceLink = withContext(Dispatchers.Main.immediate) {
+        suspend fun connect(context: Context, device: BluetoothDevice, mtuPreference: Int?,
+            scanned: Boolean = false, redirected: Boolean = false): AndroidDeviceLink = withContext(Dispatchers.Main.immediate) {
             val link = AndroidDeviceLink()
+            val started = android.os.SystemClock.elapsedRealtime()
             var stage = "connect"
             try {
                 link.gatt = device.connectGatt(context.applicationContext, false, link.callback, BluetoothDevice.TRANSPORT_LE,
@@ -190,7 +194,9 @@ internal class AndroidDeviceLink private constructor() : LinkedDevice {
                 link
             } catch (e: Exception) {
                 if (e !is CancellationException || e is TimeoutCancellationException)
-                    FailureNotes.note("devices/AndroidDeviceLink:$stage status=${link.lastStatus}")
+                    FailureNotes.note("devices/AndroidDeviceLink:$stage status=${link.lastStatus ?: "none"} state=${link.lastState ?: "none"}" +
+                        " scanned=$scanned redirected=$redirected timeout=${e is TimeoutCancellationException}" +
+                        " elapsedMs=${android.os.SystemClock.elapsedRealtime() - started}")
                 link.disconnect()
                 if (e is TimeoutCancellationException) throw AudioSourceException(AudioSourceException.Reason.Disconnected, "蓝牙连接超时")
                 throw e

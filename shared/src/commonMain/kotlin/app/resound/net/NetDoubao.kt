@@ -25,7 +25,7 @@ class NetDoubao(private val client: HttpClient, private val config: DoubaoConfig
         chunks: suspend (suspend (ByteArray, Boolean) -> Unit) -> Unit): AsrResult = coroutineScope {
         var logId: String? = null
         fun safe(value: String?) = TranscribePolicy.safeLogId(value, key)?.takeIf { id -> headers.none { it.value.isNotEmpty() && id.contains(it.value, true) } }
-        fun failure(status: Int?, code: Long?, id: String?, limited: Boolean, timeout: Boolean = false): AsrException {
+        fun failure(status: Int?, code: Long?, id: String?, limited: Boolean, timeout: Boolean = false, connecting: Boolean = false): AsrException {
             val type = when {
                 limited -> AsrError.Server
                 status != null || code != null -> NetDoubaoProtocol.error(code, status)
@@ -33,7 +33,8 @@ class NetDoubao(private val client: HttpClient, private val config: DoubaoConfig
                 else -> AsrError.Network
             }
             val diagnosis = status?.let { serviceErrorKind(it) }
-            return AsrException(type, id, concurrencyLimited = limited, status = status, diagnosis = diagnosis)
+            return AsrException(type, id, concurrencyLimited = limited, status = status, diagnosis = diagnosis,
+                unsent = connecting && (type == AsrError.Network || type == AsrError.Timeout))
         }
         try {
             withTimeout(config.timeoutFor(duration)) {
@@ -56,9 +57,9 @@ class NetDoubao(private val client: HttpClient, private val config: DoubaoConfig
                 } catch(e: CancellationException) { throw e }
                 catch(e: Exception) {
                     val rejected = generateSequence(e as Throwable?) { it.cause }.take(8).filterIsInstance<NetworkHandshakeFailure>().firstOrNull()
-                    if (rejected != null) throw failure(rejected.status, rejected.code, safe(rejected.logId), rejected.limited, rejected.timeout)
+                    if (rejected != null) throw failure(rejected.status, rejected.code, safe(rejected.logId), rejected.limited, rejected.timeout, connecting = true)
                     val limited = doubaoRateLimited(handshakeCode, handshakeStatus, handshakeMessage)
-                    throw failure(handshakeStatus, handshakeCode, logId, limited)
+                    throw failure(handshakeStatus, handshakeCode, logId, limited, connecting = true)
                 }
                 try {
                     if (authenticateOnly) return@withTimeout AsrResult(emptyList(), 0, null)

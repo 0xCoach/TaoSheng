@@ -78,6 +78,19 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
         _plan.value = on
         refreshReady(); onChanged()
     }
+    private val localPolicies = listOf(TranscribeSource.Doubao, TranscribeSource.Custom).associateWith {
+        MutableStateFlow(prefs.getBoolean("useLocal.${it.name}", true))
+    }
+    fun localPolicy(source: TranscribeSource): StateFlow<Boolean> = localPolicies.getValue(source).asStateFlow()
+    internal fun allowsLocal(source: TranscribeSource) = localPolicies[source]?.value == true
+    fun setLocalPolicy(source: TranscribeSource, enabled: Boolean) {
+        val policy = localPolicies.getValue(source)
+        if (enabled == policy.value) return
+        check(prefs.edit().putBoolean("useLocal.${source.name}", enabled).commit()) { "保存失败，请重试" }
+        policy.value = enabled
+        onChanged()
+    }
+
     private val fallbackEnabled = MutableStateFlow(prefs.getBoolean(DOUBAO_FALLBACK_PREFERENCE, false))
     val doubaoFallback = fallbackEnabled.asStateFlow()
 
@@ -158,7 +171,9 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     internal var hasQueuedOfficialAsr: () -> Boolean = { false }
     internal val queueSource get() = if (cloudAsrEnabled()) TranscribeSource.OfficialCloud else source.value
     internal val queueReady get() = queueSource == TranscribeSource.OfficialCloud || ready.value || hasQueuedOfficialAsr()
-    internal val queueCanRunOffline get() = queueSource.canRunOffline || hasQueuedOfficialAsr()
+    internal val offlineSource get() = queueSource.canRunOffline || hasQueuedOfficialAsr()
+    internal val queueCanRunOffline get() = offlineSource ||
+        (allowsLocal(queueSource) && ready(TranscribeSource.Local))
     val backend get() = preferences.backend
     val language get() = preferences.language
     val modelRevision get() = preferences.modelRevision

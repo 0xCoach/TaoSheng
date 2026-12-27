@@ -33,15 +33,18 @@ class AndroidDigestTiming(private val context: Context) : DigestTiming {
         putString("timedGeneration", java.util.UUID.randomUUID().toString())
         putLong("timedSince", System.currentTimeMillis())
     }
-    internal fun pendingTimed(now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): app.resound.scheduling.TimedDigestRecovery.Ticket? {
+    @Synchronized internal fun pendingTimed(now: Long = System.currentTimeMillis(), zone: ZoneId = ZoneId.systemDefault()): app.resound.scheduling.TimedDigestRecovery.Ticket? {
         // 一次快照同时读取配置和完成凭据，避免并发修改时间点时混用新旧设置。
         val state = prefs.all
         val generation = state["timedGeneration"] as? String ?: return null
         val points = (state["timePoints"] as? String).orEmpty().split(',').mapNotNull(String::toIntOrNull)
+        val since = state["timedSince"] as? Long ?: now
+        // 只在明显回拨时重建起点，不能每次检查都把起点推到当下。
+        if (since > now + 60_000L) prefs.edit().putLong("timedSince", now).apply()
         return app.resound.scheduling.TimedDigestRecovery.pending(generation,
             state["digestMode"] == DigestMode.TimePoints.name,
-            state["timedSince"] as? Long ?: now,
-            state["timedCompleted:$generation"] as? Long ?: 0L,
+            since.coerceAtMost(now),
+            (state["timedCompleted:$generation"] as? Long)?.takeIf { it <= now } ?: 0L,
             now, DigestTime.recent(points, now, zone))
     }
     internal fun completeTimed(ticket: app.resound.scheduling.TimedDigestRecovery.Ticket) {

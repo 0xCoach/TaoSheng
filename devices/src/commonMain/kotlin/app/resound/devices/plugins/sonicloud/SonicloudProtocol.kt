@@ -14,13 +14,14 @@ internal object SonicloudProtocol {
     /** 按键通道；有的固件把电量等应答也从这里发 */
     const val KEYS = "0000ae23-0000-1000-8000-00805f9b34fb"
 
-    const val CONTROL = 0; const val FILES = 2; const val KEY = 3
+    const val CONTROL = 0; const val AUDIO = 1; const val FILES = 2; const val KEY = 3
     /** 每帧 40 字节、20 毫秒，也就是每秒 2000 字节 */
     const val FRAME = 40
     const val BYTES_PER_SECOND = 2_000L
 
     /** [gap]：序号和上一帧接不上，中间丢了东西 */
-    class Frame(val seq: Int, val type: Int, val command: Int, val body: ByteArray, val gap: Boolean)
+    class Frame(val seq: Int, val type: Int, val command: Int, val body: ByteArray, val gap: Boolean,
+                val discontinuous: Boolean = gap)
     /** [raw]：列表里的原始记录；[fixed]：名字是固定 20 字节的那种列表 */
     class Entry(val name: String, val seconds: Long, val size: Long, val raw: ByteArray, val fixed: Boolean)
 
@@ -119,7 +120,7 @@ internal object SonicloudProtocol {
                 steady = if (next) steady + 1 else 0
                 last = seq
                 if (size > 1) result += Frame(seq, buffer[at + 6].toInt() and 255, buffer[at + 7].toInt() and 255,
-                    buffer.copyOfRange(at + 8, at + 6 + size), gap)
+                    buffer.copyOfRange(at + 8, at + 6 + size), gap, !next)
                 at += 6 + size
             }
             buffer = buffer.copyOfRange(at, buffer.size)

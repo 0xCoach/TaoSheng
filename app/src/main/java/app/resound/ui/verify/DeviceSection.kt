@@ -37,7 +37,7 @@ import app.resound.ui.theme.RsType
 
 /**
  * 0.2.21 专用录音设备：搜索、配对、状态与补传进度、说明卡（支持的设备）开关。
- * 配对后的设备出现在上面的“录音输入”里，由用户指定使用。
+ * 支持实时收音的设备配对后出现在“录音管理 → 录音输入”里，由用户指定使用。
  */
 @Composable
 fun DeviceSection(devices: Devices, cards: DeviceCards, scanError: kotlinx.coroutines.flow.StateFlow<String?>) {
@@ -50,6 +50,7 @@ fun DeviceSection(devices: Devices, cards: DeviceCards, scanError: kotlinx.corou
     val error by scanError.collectAsStateWithLifecycle()
     val installed by cards.cards.collectAsStateWithLifecycle()
     val inputs = devices as? app.resound.devices.android.DeviceInputs
+    val connected by (inputs?.currentDeviceStates ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, app.resound.devices.hub.HubDevice>()) }).collectAsStateWithLifecycle()
     val cached by (inputs?.lastDeviceStatus ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, app.resound.devices.driver.DeviceStatusModel>()) }).collectAsStateWithLifecycle()
     val experiences by (inputs?.deviceExperiences ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String,app.resound.devices.DeviceExperience>()) }).collectAsStateWithLifecycle()
     val discoveredAt by (inputs?.discoverySeenAt ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String,Long>()) }).collectAsStateWithLifecycle()
@@ -58,6 +59,7 @@ fun DeviceSection(devices: Devices, cards: DeviceCards, scanError: kotlinx.corou
     val registered = remember { app.resound.devices.android.DriverCatalog.registered() }
     val plugins = remember { registered.map { it.driver.meta } }
     val filesOnly = remember { registered.filter { !it.liveInput }.map { it.driver.meta.id }.toSet() }
+    val syncCards = remember { registered.filter { it.autoSync }.map { it.driver.meta.id }.toSet() }
     val binding by (inputs?.bindSteps ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, app.resound.devices.android.BindStep>()) }).collectAsStateWithLifecycle()
     val unbound by (inputs?.unboundDevices ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>()) }).collectAsStateWithLifecycle()
     val leaving by (inputs?.leavingDevices ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptySet<String>()) }).collectAsStateWithLifecycle()
@@ -93,8 +95,9 @@ fun DeviceSection(devices: Devices, cards: DeviceCards, scanError: kotlinx.corou
         RsCard(Modifier.animateContentSize(), padding = PaddingValues(vertical = 4.dp)) {
             paired.forEachIndexed { i, d ->
                 if (i > 0) Divider64()
-                val line = if (d.cardId !in filesOnly) null else fileDeviceLine(d, d.address in unbound, d.address in leaving,
-                    syncing[d.address]?.running == true, transfers[d.address])
+                val showSync = d.cardId in filesOnly || (d.cardId in syncCards && syncing[d.address]?.running == true)
+                val line = if (!showSync) null else fileDeviceLine(d, d.address in unbound, d.address in leaving,
+                    syncing[d.address]?.running == true, transfers[d.address], connected[d.address]?.connection.isLinked())
                 PairedRow(d, cached[d.address],experiences[d.address], d.address in checked, line) {
                     if (d.address in unbound) inputs?.startBinding(d.address) else if (d.address !in leaving) detail = d.address
                 }
@@ -115,7 +118,7 @@ fun DeviceSection(devices: Devices, cards: DeviceCards, scanError: kotlinx.corou
         Column(Modifier.padding(start = 4.dp, end = 4.dp, top = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             error?.let { Text(it, style = RsType.caption, color = c.warning) }
             if (paired.isEmpty() || paired.any { it.cardId !in filesOnly })
-                Text("配对后，在上面“录音输入”里点它就用它录音；断开时自动换回手机麦克风，连回来后补上断开那段。",
+                Text("配对后，到「录音管理 → 录音输入」选择优先用这台设备。断开时自动换回手机麦克风。",
                     style = RsType.caption, color = c.textTertiary)
             paired.map { it.cardId }.distinct().filter { it in filesOnly }.mapNotNull { metaFor(it)?.name?.zh }.forEach { name ->
                 Text("$name 自己录音，不用在“录音输入”里选。打开涛声时，它在附近就会自动把录音同步过来。",
@@ -204,14 +207,19 @@ private fun DeviceStatus.tint(): Color = when (this) {
 }
 
 /** 试连成功后蓝牙会断开省电，只写“未连接”会让人以为没配上 */
-private const val PAIRED_READY = "已配对，能连上。在上面“录音输入”里选它，开始录音时会自动连接"
+private const val PAIRED_READY = "已配对，可连接。在「录音管理 → 录音输入」选中后，开始收音时会自动连接。"
 
 /** 只同步文件的设备在列表里的一句话；第二项表示要用户处理 */
-internal fun fileDeviceLine(d: DeviceState, unbound: Boolean, leaving: Boolean, syncing: Boolean, transfer: app.resound.devices.DeviceSyncDetail?): Pair<String, Boolean> = when {
+internal fun fileDeviceLine(d: DeviceState, unbound: Boolean, leaving: Boolean, syncing: Boolean,
+                            transfer: app.resound.devices.DeviceSyncDetail?, linked: Boolean = false): Pair<String, Boolean> = when {
     leaving -> "正在解除绑定…" to false
     unbound -> "已经解绑，点这里重新连接" to true
-    syncing && transfer?.position != null -> "正在同步${syncPosition(transfer)}" to false
-    syncing -> "正在同步" to false
+    syncing -> buildString {
+        if (linked) append("已连接 · ")
+        append("正在同步")
+        if (linked && transfer?.position != null) append(syncPosition(transfer))
+    } to false
+    linked -> "蓝牙已连接" to false
     d.lastError != null -> d.lastError!! to true
     d.status == DeviceStatus.Connecting -> "正在连接" to false
     else -> "已连接过，打开涛声时会自动同步" to false

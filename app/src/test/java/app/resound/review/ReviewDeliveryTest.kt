@@ -31,7 +31,17 @@ class ReviewDeliveryTest {
         scheduler.schedule(21 * 60, changed = true)
         val current = manager.getWorkInfosForUniqueWork(ReviewScheduler.NAME).get().filter { !it.state.isFinished }.single()
         assertNotEquals(old.id, current.id)
+        val target = System.currentTimeMillis() + 4 * 3_600_000L
+        manager.updateWork(ReviewScheduler.request().setId(current.id).setNextScheduleTimeOverride(target).build()).get()
+        assertEquals(target, manager.getWorkInfoById(current.id).get()!!.nextScheduleTimeMillis)
         manager.cancelUniqueWork(ReviewScheduler.NAME).result.get()
+    }
+
+    @Test fun lateDeliveryStillTargetsTonightAndPreservesLocalTimeAcrossDst() {
+        val late = ZonedDateTime.parse("2026-12-27T14:16:00+08:00[Asia/Shanghai]")
+        assertEquals(464 * 60_000L, ReviewScheduler.delayMinutes(22 * 60, late))
+        val spring = ZonedDateTime.parse("2026-03-08T00:00:00-05:00[America/New_York]")
+        assertEquals(21 * 3_600_000L, ReviewScheduler.delayMinutes(22 * 60, spring))
     }
 
     @Test fun notificationUsesOwnChannelAndReviewExtras() = runBlocking {

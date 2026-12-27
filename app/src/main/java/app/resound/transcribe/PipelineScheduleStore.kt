@@ -15,7 +15,12 @@ internal class PipelineScheduleStore(context: Context, now: Long) {
                 .getOrDefault(PipelineDue.Failure.None), prefs.getInt("$key.failures", 0))
     })
     init { state.value.forEach { (mode, history) -> save(mode, history) } }
-    fun history(mode: PipelineDue.Mode) = state.value.getValue(mode)
+    fun history(mode: PipelineDue.Mode, now: Long = System.currentTimeMillis()): PipelineDue.History {
+        val history = state.value.getValue(mode)
+        // 校时回拨后立即恢复到期判断；真实执行时才在流水线锁内写回。
+        if (history.lastAttempt > now + 60_000L) return PipelineDue.History(0L)
+        return history.copy(lastSuccess = history.lastSuccess?.takeIf { it <= now })
+    }
     fun save(mode: PipelineDue.Mode, history: PipelineDue.History) {
         val key = mode.name
         check(prefs.edit().putLong("$key.attempt", history.lastAttempt)

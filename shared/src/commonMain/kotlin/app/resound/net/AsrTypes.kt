@@ -11,7 +11,9 @@ enum class AsrError(val human: String, val retryable: Boolean = false) {
 }
 /** 仅使用固定文案，禁止将 Throwable、服务端消息或请求对象作为 cause/日志保存。 */
 class AsrException(val type: AsrError, val logId: String? = null, val detail: String = type.human, val concurrencyLimited: Boolean = false,
-    val status: Int? = null, val diagnosis: app.resound.net.ServiceErrorKind? = null) : Exception(detail)
+    val status: Int? = null, val diagnosis: app.resound.net.ServiceErrorKind? = null,
+    /** 连接没建起来，录音没发出去。 */
+    val unsent: Boolean = false) : Exception(detail)
 data class DoubaoConfig(
     val url: String = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_nostream",
     val resourceId: String = "volc.seedasr.sauc.duration",
@@ -50,6 +52,8 @@ object TranscribePolicy {
     val ROUND_STOPPERS = setOf(AsrError.Speakers, AsrError.Network, AsrError.Server, AsrError.ModelMissing, AsrError.LocalEngine)
     fun retryAt(type: AsrError, attempts: Int, now: Long): Long? =
         if (type.retryable && attempts < 5) now + (60_000L shl (attempts - 1).coerceIn(0, 4)) else null
+    /** 不耗次数的重试没有次数可用来退避，按已经连不上多久拉长间隔（1 到 16 分钟）。 */
+    fun retryWhenUnreachableAt(firstFailedAt: Long, now: Long): Long = now + (now - firstFailedAt).coerceIn(60_000L, 960_000L)
     fun safeLogId(value: String?, key: String): String? = value?.takeIf {
         it.matches(Regex("[A-Za-z0-9_-]{1,128}")) &&
             (listOf(key) + key.split('-')).filter { part -> part.isNotEmpty() }.none { part -> it.contains(part, true) }

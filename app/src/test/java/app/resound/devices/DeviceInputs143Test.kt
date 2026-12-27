@@ -31,7 +31,7 @@ class DeviceInputs143Test {
         override fun processed(origin: ChunkOrigin, samples: Int) { receipts += origin to samples }
         override fun captureFinished(discarded: Boolean) { finished = discarded }
     }
-    private class Driver(val audio: Live) : DeviceDriver {
+    private class Driver(val audio: Live, val separate: Boolean) : DeviceDriver {
         var refreshes = 0
         override val meta = DriverMeta("test-driver",DriverTier.Plugin,Stability.Trial,LocalizedText("测试"))
         override fun match(ad: Advertisement) = MatchConfidence.Certain
@@ -52,13 +52,16 @@ class DeviceInputs143Test {
                 StorageInfo(totalBytes=1024,freeBytes=512),RecordingState.Stopped))
             override val controls = object : DeviceControls { override suspend fun refresh() { refreshes++ } }
             override val settings: DeviceSettings? = null
-            override val policy = DriverPolicy(backfillBeforeLive = true)
+            override val policy = DriverPolicy(backfillBeforeLive = !separate)
             override val binding: DeviceBinding? = null
             override val closed = MutableSharedFlow<DeviceException>()
             override suspend fun close() {}
         }
     }
-    @Test fun backfillPrecedesLiveAndEachQueuedFrameKeepsItsOwnMetadata() = runBlocking {
+    @Test fun backfillPrecedesLiveAndEachQueuedFrameKeepsItsOwnMetadata() = exerciseInputs(false)
+    @Test fun exclusiveRecorderYieldsOnlyForExplicitFileAccessAndResumesAfterCancellation() = exerciseInputs(true)
+
+    private fun exerciseInputs(separate: Boolean) = runBlocking {
         val address = "AA:BB:CC:DD:EE:FF"; val key = DeviceInputs.deviceKey(address)
         val row = RememberedDevice(address,"test-driver","test",clockOffset=1000)
         val store = object : PairedDeviceStore {
@@ -71,7 +74,7 @@ class DeviceInputs143Test {
             override fun setEnabled(cardId:String,enabled:Boolean) {}
         }
         val transport = DeviceCard("test-driver","test",1,"0",CardStatus.Trial,Transport.Ble,CardMatch())
-        val audio = Live(); val driver = Driver(audio); val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
+        val audio = Live(); val driver = Driver(audio, separate); val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
         var manualSyncs = 0
         var holdManual = false
         var manualCancelled = 0
@@ -99,7 +102,7 @@ class DeviceInputs143Test {
             override fun monotonicMillis()=System.nanoTime()/1_000_000
             override fun zoneOffsetMinutes()=0
         },object:PlatformExtras {},{ emptyFlow() },{ _,_-> },{ DeviceIdentity(DeviceId("test-identity"),IdScope.PlatformLocal) },worker,
-            registered=listOf(RegisteredDriver(driver,transport)), onDriverLinked={ _,_,_,manual,selected,_->
+            registered=listOf(RegisteredDriver(driver,transport, autoSync = separate, separateLiveAndFiles = separate)), onDriverLinked={ _,_,_,manual,selected,_->
                 if (manual) {
                     manualSelection = selected
                     manualSyncs++
@@ -111,6 +114,40 @@ class DeviceInputs143Test {
                 } else { entered.complete(Unit); release.await() }
             })
         try {
+            if (separate) {
+                suspend fun awaitLive() = withTimeout(3000) {
+                    audio.incoming.subscriptionCount.first { it > 0 }
+                    audio.incoming.emit(AudioChunk(ShortArray(480) { 1 }))
+                    inputs.devices.first { it.single().status == DeviceStatus.Live }
+                }
+                inputs.select(InputChoice.Device(key, "test")); inputs.recording(true)
+                awaitLive()
+                assertFalse(entered.isCompleted)
+                assertTrue(inputs.runManualSync(address, quiet = true))
+                assertEquals(0, manualSyncs)
+                holdManual = true
+                inputs.startSyncDevice(address)
+                withTimeout(3000) { manualEntered.receive() }
+                assertEquals(0, audio.incoming.subscriptionCount.value)
+                assertNotEquals(DeviceStatus.Live, inputs.devices.value.single().status)
+                inputs.pauseSyncDevice(address)
+                awaitLive()
+                assertEquals(1, manualCancelled)
+                holdManual = false
+                assertTrue(inputs.runManualSync(address, setOf("history")))
+                assertEquals(setOf("history"), manualSelection)
+                awaitLive()
+                assertTrue(inputs.savesOnCard(key))
+                holdManual = true
+                inputs.recording(false)
+                withTimeout(3000) { manualEntered.receive() }
+                assertEquals(0, audio.incoming.subscriptionCount.value)
+                inputs.recording(true)
+                awaitLive()
+                assertEquals(2, manualCancelled)
+                assertFalse(entered.isCompleted)
+                return@runBlocking
+            }
             inputs.withDevice(address) { it.controls.refresh() }
             assertEquals(1,driver.refreshes); assertFalse(audio.started.isCompleted)
             val selection=repository.selections().single()

@@ -7,13 +7,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.resound.devices.*
+import app.resound.devices.hub.ConnectionState
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
+
+internal fun ConnectionState?.isLinked() = this == ConnectionState.Connected || this == ConnectionState.Backfilling
 
 internal fun DeviceActivity.text(): String = when (this) {
     DeviceActivity.Disconnected -> "未连接"
     DeviceActivity.Connecting -> "正在连接蓝牙"
-    DeviceActivity.ConnectedIdle -> "蓝牙已连接，涛声未收音"
+    DeviceActivity.ConnectedIdle -> "蓝牙已连接，未使用这台设备收音"
     DeviceActivity.WaitingForRecording -> "蓝牙已连接，等待设备开始录音"
     DeviceActivity.StartingAudio -> "已连接，等待声音数据"
     DeviceActivity.ReceivingAudio -> "正在接收设备声音"

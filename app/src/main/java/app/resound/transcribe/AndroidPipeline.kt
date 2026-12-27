@@ -25,6 +25,10 @@ internal class AndroidPipeline(
 ) : PipelineStages {
     suspend fun run(manual: Boolean, timing: (String, Long) -> Unit,
                     skipped: (String) -> Unit): PipelineResult {
+        if (manual) {
+            app.transcribeRunner.resetServiceRecovery()
+            app.database.transcribe().wakeWaitingAsr(System.currentTimeMillis())
+        }
         val pending = app.database.transcribe().pendingMillis()
         val skip = if (mode == PipelineModes.DIGEST) {
             val settings = AppGraph.transcribeSettings

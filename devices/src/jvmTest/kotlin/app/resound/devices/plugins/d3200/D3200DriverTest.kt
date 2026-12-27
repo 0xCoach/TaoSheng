@@ -281,6 +281,14 @@ class D3200DriverTest {
         assertEquals(0,session.fakeLink.requests)
         connection.close()
     }
+    @Test fun reconnectRejectsDifferentSerialBeforeTransfer() = runTest {
+        val session = Session()
+        session.store.putString("expectedDeviceId", "d3200:testserial009999")
+        session.fakeLink.serial = "TESTSERIAL001234"
+        try { D3200Driver().open(session); fail("wrong device") }
+        catch (e: DeviceException) { assertEquals(ErrorCode.ProtocolError, e.code) }
+    }
+
     @Test fun validReportedSerialUsesGlobalIdentityOtherwiseFallsBack() = runTest {
         val session=Session(); session.fakeLink.serial="TESTSERIAL001234"
         val connection=D3200Driver().open(session)

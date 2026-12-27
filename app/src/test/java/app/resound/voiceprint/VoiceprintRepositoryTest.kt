@@ -88,6 +88,50 @@ class VoiceprintRepositoryTest {
         assertEquals(2, db.voiceprint().lines(other.id).size)
     }
 
+    /** 卡 377：两个人被认成一个人，逐句改开；后台重新认人不改回去 */
+    @Test fun oneLineCanLeaveItsGroupAndStaysCorrected() = runBlocking {
+        enroll()
+        val (segment, lines) = segment()
+        suspend fun names() = db.voiceprint().lines(segment.id).map { it.speakerName }
+        repository.nameAndAssign(lines[1].id, "小王").getOrThrow(); scheduled.receive()
+        assertEquals(listOf("小王", "小王"), names())
+        assertEquals(2, repository.groupSize(lines[0].id))
+        val wang = db.voiceprint().people().single().id
+
+        repository.nameAndAssign(lines[0].id, "我", onlyThis = true).getOrThrow(); scheduled.receive()
+        assertEquals(listOf("我", "小王"), names())
+        repository.run()
+        assertEquals(listOf("我", "小王"), names())
+        assertEquals(1, repository.groupSize(lines[0].id))
+        // 取自另一句的人工样本留着，两句各代表各的人
+        assertEquals(mapOf(lines[0].id to 0L, lines[1].id to wang),
+            db.voiceprint().allSamples().filter { it.segmentId == segment.id }.associate { it.sourceLineId to it.personId })
+
+        // 以后再改原来那组，也不带上已经分出来的这句
+        action { repository.clearIdentity(lines[1].id) }
+        repository.run()
+        assertEquals(listOf("我", null), names())
+    }
+
+    @Test fun leavingDropsTheSampleTakenFromThatLine() = runBlocking {
+        enroll()
+        val (segment, lines) = segment()
+        repository.nameAndAssign(lines[0].id, "小王").getOrThrow(); scheduled.receive()
+        action { repository.clearIdentity(lines[0].id, onlyThis = true) }
+        repository.run()
+        val after = db.voiceprint().lines(segment.id)
+        assertEquals(listOf(null, "小王"), after.map { it.speakerName })
+        assertTrue(after[0].speakerManual)
+        assertTrue(db.voiceprint().allSamples().none { it.segmentId == segment.id })
+    }
+
+    @Test fun oneLineCanBeCorrectedAfterItsAudioIsGone() = runBlocking {
+        val (segment, lines) = segment()
+        File(segment.path).delete()
+        repository.nameAndAssign(lines[0].id, "小王", onlyThis = true).getOrThrow(); scheduled.receive()
+        assertEquals(listOf("小王", null), db.voiceprint().lines(segment.id).map { it.speakerName })
+    }
+
     @Test fun expiredAudioStillAllowsManualIdentityWithoutInventingSample() = runBlocking {
         val person = repository.addPerson("家人").getOrThrow()
         val (segment, lines) = segment()

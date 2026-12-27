@@ -13,20 +13,21 @@ internal object LeftoverFiles {
     private val workPrefixes = listOf("backup-", "resound-volumes-", "resound-bundle-", "resound-import-", "resound-restore-",
         "device-archive-backup-", "device-import-", "volume-copy-", "downloads-copy-")
 
-    fun clean(cache: File, private: File, processStartedAt: Long) {
+    fun clean(cache: File, private: File, processStartedAt: Long) =
+        leftovers(cache, private, processStartedAt).forEach { it.deleteRecursively() }
+
+    fun leftovers(cache: File, private: File, processStartedAt: Long): List<File> {
         fun File.modified() = runCatching { Files.getLastModifiedTime(toPath()).toMillis() }.getOrDefault(Long.MAX_VALUE)
-        fun File.sweep(match: (File) -> Boolean) = listFiles()?.filter { it.modified() < processStartedAt && match(it) }
-            ?.forEach { it.deleteRecursively() }
-        cache.sweep { file ->
+        fun File.sweep(match: (File) -> Boolean) = listFiles().orEmpty().filter { it.modified() < processStartedAt && match(it) }
+        return cache.sweep { file ->
             val name = file.name
             workPrefixes.any(name::startsWith) ||
                 name.startsWith("asr-") && file.extension in setOf("pcm", "ogg") ||
                 name.startsWith("todo-voice-") && file.extension == "wav" ||
                 // 导出的运行记录可能还在被分享目标读取，留一天。
                 name.startsWith("resound-diagnostics-") && file.modified() < processStartedAt - SHARED_KEEP_MILLIS
-        }
-        private.sweep { it.name.startsWith("resound-restore-") }
-        // 恢复前的回滚副本是成品 zip，要留；只清没写完的半份。
-        File(private, "before-restore").sweep { it.name.startsWith(".") && (it.name.endsWith("-content") || it.name.endsWith(".part")) }
+        } + private.sweep { it.name.startsWith("resound-restore-") } +
+            // 恢复前的回滚副本是成品 zip，要留；只清没写完的半份。
+            File(private, "before-restore").sweep { it.name.startsWith(".") && (it.name.endsWith("-content") || it.name.endsWith(".part")) }
     }
 }

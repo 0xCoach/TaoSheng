@@ -300,12 +300,28 @@ class AndroidBackupRepository internal constructor(
     /** 日记错误单独记一次诊断，绝不改已成功的备份状态。取消仍正常向上传递。 */
     private suspend fun syncDiary(client: RemoteStore) {
         val repository = diary ?: return
-        if (!repository.cloudSync.value) return
+        val status = context.getSharedPreferences("diary-sync", Context.MODE_PRIVATE)
+        val epoch = status.getString("syncEpoch", null)
+        fun active() = repository.cloudSync.value && status.getString("syncEpoch", null) == epoch
+        if (!repository.cloudSync.value) {
+            status.edit().remove("pendingFrom").apply()
+            return
+        }
         var failed = false
         val today = java.time.LocalDate.now()
-        for (date in listOf(today.minusDays(1), today)) {
+        // 连续几晚没传成（含备份本身没成功）时，从没传完的那天补起，最多补 30 天。
+        val from = status.getString("pendingFrom", null)?.let(java.time.LocalDate::parse)
+            .let { maxOf(minOf(it ?: today, today.minusDays(1)), today.minusDays(30)) }
+        synchronized(repository) {
+            if (!active()) return
+            status.edit().putString("pendingFrom", from.toString()).commit()
+        }
+        for (date in generateSequence(from) { it.plusDays(1) }.takeWhile { it <= today }) {
             try {
-                client.uploadDiary(date, repository.markdown(date, date, false))
+                if (!active()) return
+                val markdown = repository.markdown(date, date, false)
+                if (!active()) return
+                client.uploadDiary(date, markdown)
             } catch (e: CancellationException) { throw e }
             catch (caught: Exception) {
                 FailureNotes.record("backup/AndroidBackupRepository.kt:164", caught)
@@ -314,13 +330,18 @@ class AndroidBackupRepository internal constructor(
         if (failed) {
             // 不保存原文、响应体、账号或异常信息；诊断写盘失败也不影响 ZIP 备份。
             runCatching {
-                context.getSharedPreferences("diary-sync", Context.MODE_PRIVATE).edit()
+                status.edit()
                     .putLong("lastFailureAt", System.currentTimeMillis())
                     .putString("lastFailure", "日记上传失败，下次定时备份时重试").commit()
             }.onFailure {
                 FailureNotes.record("backup/AndroidBackupRepository.kt:168", it)
             }
             android.util.Log.w("DiarySync", "日记上传失败，下次定时备份时重试")
+        } else {
+            // 当天还会继续记录，下一晚仍要重传，所以只推进到今天。
+            synchronized(repository) {
+                if (active()) status.edit().putString("pendingFrom", today.toString()).apply()
+            }
         }
     }
 

@@ -50,6 +50,7 @@ enum class SettingsGlyph(val path: String) {
     Import("M12 4v10.5 M7.5 10l4.5 4.5 4.5-4.5 M5 19.5h14"),
     Plus("M12 5v14 M5 12h14"),
     Minus("M5 12h14"),
+    Box("M4 8.5h16V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19z M3 4h18v4.5H3z M9.5 12.5h5"),
 }
 
 /** 线条图标（不带底色） */

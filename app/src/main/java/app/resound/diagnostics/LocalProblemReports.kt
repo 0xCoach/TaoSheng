@@ -55,6 +55,8 @@ internal class LocalProblemReports(
                 appendLine("\n其他运行日志"); appendLine(diagnostics.readText())
                 appendLine("\n外放判定（最近 60 次状态变化，时间戳为毫秒）")
                 (context.applicationContext as? app.resound.ResoundApp)?.let { appendLine(it.playbackDiagnostics.dump()) }
+                context.getSharedPreferences("review-schedule", Context.MODE_PRIVATE).getString("last", null)
+                    ?.let { appendLine("每日回顾调度 $it") }
                 appendLine("\n自动转写/整理记录（最近7天，最多2000行）")
                 (context.applicationContext as? app.resound.ResoundApp)?.let { appendLine(it.pipelineDiagnostics.dump()) }
                 appendLine("\n收音情况（最近 48 小时，只有音量数字）")

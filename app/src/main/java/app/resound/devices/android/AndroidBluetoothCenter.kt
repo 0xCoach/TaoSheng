@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import app.resound.devices.driver.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 
@@ -33,14 +34,15 @@ class AndroidBluetoothCenter(
     private val scope: CoroutineScope,
     clock: ClockPort,
 ) {
-    private data class Listener(val services: Set<String>, val send: (Advertisement) -> Unit, val fail: (Throwable) -> Unit)
+    private data class Listener(val services: Set<String>, val send: (BleScan) -> Unit, val fail: (Throwable) -> Unit)
     private val listeners = mutableMapOf<Any, Listener>()
     private val budget = ScanStartBudget(clock)
     private var scanner: BluetoothLeScanner? = null
     private var callback: ScanCallback? = null
     private var filters: Set<String> = emptySet()
     private var pending: Job? = null
-    fun scan(services: Set<String> = emptySet()): Flow<Advertisement> = callbackFlow {
+    fun scan(services: Set<String> = emptySet()): Flow<Advertisement> = results(services).map { it.ad }
+    internal fun results(services: Set<String>): Flow<BleScan> = callbackFlow {
         val normalized = services.map { ParcelUuid.fromString(it).uuid.toString() }.toSet()
         val token = Any()
         try {
@@ -95,7 +97,8 @@ class AndroidBluetoothCenter(
                         val ad = Advertisement(result.device.address, record?.deviceName ?: result.device.name,
                             record?.serviceUuids.orEmpty().map { it.uuid.toString() }.toSet(),
                             (0 until (manufacturers?.size() ?: 0)).associate { manufacturers!!.keyAt(it) to manufacturers.valueAt(it).copyOf() }, result.rssi)
-                        listeners.values.toList().filter { it.services.isEmpty() || it.services.any(ad.services::contains) }.forEach { it.send(ad) }
+                        val found = BleScan(ad, result.isConnectable, result.device)
+                        listeners.values.toList().filter { it.services.isEmpty() || it.services.any(ad.services::contains) }.forEach { it.send(found) }
                     } catch (e: SecurityException) {
                         listeners.values.toList().forEach { it.fail(DeviceException(ErrorCode.PermissionDenied, cause = e)) }; stop()
                     }

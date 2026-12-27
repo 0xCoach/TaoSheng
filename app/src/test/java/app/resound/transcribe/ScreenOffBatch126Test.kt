@@ -154,7 +154,21 @@ class ScreenOffBatch126Test {
         }
     }
 
+    @Test fun offlinePolicyBatchesLocallyOnMeteredNetworkWithoutUploading() = runBlocking {
+        network(unmetered = false)
+        withWorkerRunner(null, serviceAlive = true) { app, calls ->
+            insert(app.database, 1)
+            scheduler.segmentSaved(1000)
+            val batch = waitingBatch()
+            assertEquals(NetworkType.NOT_REQUIRED, spec(batch.id).constraints.requiredNetworkType)
+            assertEquals(ListenableWorker.Result.success(), runWorker(app, batch))
+            assertEquals(listOf(TranscribeSource.Local), calls)
+            assertEquals(0L, app.database.transcribe().segment(1).sentMillis)
+        }
+    }
+
     @Test fun meteredNetworkLeavesOneConstrainedRecoveryInsteadOfStartingUploads() = runBlocking {
+        settings.setLocalPolicy(TranscribeSource.Custom, false)
         network(unmetered = false)
         withWorkerRunner(null, serviceAlive = true) { app, calls ->
             for (id in 1L..2L) {
@@ -438,7 +452,12 @@ class ScreenOffBatch126Test {
         scheduler = TranscribeScheduler(app, settings) { serviceAlive }
         ReflectionHelpers.setField(app, "transcribeScheduler", scheduler)
         ReflectionHelpers.setField(app, "transcribeRunner", TranscribeRunner(database.transcribe(), provider, { "test-key" }, { _, _ -> },
-            defaultSource = { settings.queueSource }, localFallbackReady = { settings.ready(TranscribeSource.Local) }))
+            networkAllowed = {
+                val cm = context.getSystemService(ConnectivityManager::class.java)
+                !settings.wifiOnly.value || cm.getNetworkCapabilities(cm.activeNetwork)
+                    ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+            },
+            allowsLocal = settings::allowsLocal, defaultSource = { settings.queueSource }, localFallbackReady = { settings.ready(TranscribeSource.Local) }))
         AppGraph.transcribeSettings = settings
         try { check(app, calls) }
         finally { app.scope.cancelAndWait(); database.close() }

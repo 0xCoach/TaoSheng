@@ -16,7 +16,8 @@ internal suspend fun seedLiveCoverage(db: CaptureDatabase, device: String, file:
         val from = range.fromMillis.coerceIn(0,duration)
         val to = range.toMillis.coerceIn(0,duration)
         if (from >= to) continue
-        val key = deviceTransferKey(device,file,from,to)
+        // 实时收到的区间只用于避开重复导入。独立记录，避免覆盖同一区间的下载进度或原件凭证。
+        val key = "live-" + deviceTransferKey(device,file,from,to)
         db.deviceSync().save(DeviceTransfer(key,device,file.id,file.name,file.bytes,file.startedAt,
             file.durationMillis,file.format.name,from,to,start+from,imported=true))
     }

@@ -24,6 +24,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.resound.AppGraph
+import app.resound.capture.CaptureState
 import app.resound.devices.text
 import app.resound.devices.DeviceState
 import app.resound.devices.DeviceStatus
@@ -75,8 +77,10 @@ internal fun DeviceDetailBody(d: DeviceState, inputs: DeviceInputs?, meta: Drive
     var pendingOff by remember { mutableStateOf<LightMode?>(null) }
     var disabled by remember { mutableStateOf(inputs?.disabledReason(d.address)) }
     val traits = remember(meta?.id) { app.resound.devices.android.DriverCatalog.registered().firstOrNull { it.driver.meta.id == meta?.id } }
-    /** 自己录音、只同步文件的设备：不能当麦克风，也没有归档和挑选文件 */
+    /** 自己录音、只同步文件的设备不能当麦克风。 */
     val filesOnly = traits?.liveInput == false
+    val linked = connected[d.address]?.connection.isLinked()
+    val syncing = manual?.running == true
     val status = connected[d.address]?.status ?: live?.status ?: cached[d.address] ?: previewStatus
     val prefs = remember { context.getSharedPreferences("device-ui", android.content.Context.MODE_PRIVATE) }
 
@@ -147,7 +151,9 @@ internal fun DeviceDetailBody(d: DeviceState, inputs: DeviceInputs?, meta: Drive
                 ActionButton("重新启用", ActionKind.Primary) { inputs?.enableDriver(d.address); disabled = null; notice = "已重新启用，下次收音时会重新连接" }
             }
             d.lastError?.takeIf { disabled == null }?.let { Text(it, style = RsType.subhead, color = c.warning) }
-            experiences[d.address]?.activity?.let { activity ->
+            if (filesOnly && linked && syncing) {
+                Text("已连接 · 正在同步录音", style = RsType.subhead, color = c.good)
+            } else experiences[d.address]?.activity?.let { activity ->
                 Text(activity.text(),style = RsType.subhead,color = c.textSecondary)
                 if (activity == app.resound.devices.DeviceActivity.WaitingForRecording)
                     Text("请用设备按键开始，或在下方点“开始”。设备暂停不会因重连而自动解除。",style = RsType.caption,color = c.textTertiary)
@@ -172,7 +178,7 @@ internal fun DeviceDetailBody(d: DeviceState, inputs: DeviceInputs?, meta: Drive
                             tint = if (r == RecordingState.Recording) c.good else c.textSecondary)
                     }
                 }
-                if (connected[d.address]?.connection !in setOf(app.resound.devices.hub.ConnectionState.Connected,app.resound.devices.hub.ConnectionState.Backfilling) && previewStatus == null)
+                if (!linked && previewStatus == null)
                     Text("显示最近成功读取的状态；当前没有保持蓝牙连接，请刷新后再判断。", style = RsType.caption, color = c.textSecondary)
                 if (parts.any { app.resound.devices.deviceReadingFreshness(it.readAtMillis,readingNow) == app.resound.devices.DeviceReadingFreshness.Stale })
                     Text("部分电量读数已超过2分钟，请刷新后再判断；断开时保留的值不代表在线。",style = RsType.caption,color = c.warning)
@@ -180,9 +186,15 @@ internal fun DeviceDetailBody(d: DeviceState, inputs: DeviceInputs?, meta: Drive
             } else if (inputs != null) {
                 Text("还没读过这台设备的电量和状态。", style = RsType.subhead, color = c.textTertiary)
             }
-            if (inputs != null || previewInfo != null) {
+            if (filesOnly && syncing) {
+                if (inputs != null && AppGraph.isInputsReady && AppGraph.isDevicesReady) {
+                    val capture by AppGraph.capture.status.collectAsStateWithLifecycle()
+                    val input by AppGraph.inputs.status.collectAsStateWithLifecycle()
+                    Text(syncInputText(capture.state, input.using.name), style = RsType.subhead, color = c.textSecondary)
+                }
+            } else if (inputs != null || previewInfo != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Pill(if (live == null) "连接并读取" else "刷新", filled = live == null) { load() }
+                    Pill(if (!linked && live == null) "连接并读取" else "刷新", filled = !linked && live == null) { load() }
                     busy?.let { Text(it, style = RsType.caption, color = c.textTertiary) }
                 }
             }
@@ -361,6 +373,14 @@ internal data class LiveInfo(
     val settings: List<SettingItem>,
     val status: DeviceStatusModel,
 )
+
+internal fun syncInputText(state: CaptureState, input: String): String = when (state) {
+    CaptureState.Listening, CaptureState.Recording -> "涛声正在用${input}收音"
+    CaptureState.Paused -> "涛声收音已暂停"
+    CaptureState.MicBusy -> "麦克风被占用，涛声正在等待恢复收音"
+    CaptureState.NoPermission -> "缺少权限，涛声未收音"
+    CaptureState.Stopped -> "涛声未开启收音"
+}
 
 internal fun deviceSubtitle(d: DeviceState, meta: DriverMeta?, experience: app.resound.devices.DeviceExperience? = null): String = buildString {
     append(experience?.activity?.text() ?: when (d.status) {

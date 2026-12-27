@@ -158,6 +158,28 @@ class DeviceSync120Test {
         assertEquals(0,plugin.deleted)
         assertEquals(listOf(0L),plugin.offsets) // Both missing ranges share one validated physical download.
     }
+    @Test fun reconnectResumesBytesButOnlyImportsRemainingCardAudio() = runBlocking {
+        val plugin = Fake(file).apply { interrupt = true }
+        sync(plugin).importAll(card, link, 0)
+        seedLiveCoverage(db, "address", file, listOf(MillisRange(2000, 5000)))
+        val slices = mutableListOf<DeviceSlice>()
+        val reconnected = sync(plugin) { _, _, slice, _ -> slices += slice }
+        reconnected.importAll(card, link, 0)
+        reconnected.importAll(card, link, 0)
+        assertEquals(listOf(0L, 2L), plugin.offsets)
+        assertEquals(listOf(DeviceSlice(0, 2000, 10000), DeviceSlice(5000, 10000, 15000)), slices.sortedBy { it.from })
+        assertEquals(0, plugin.deleted)
+    }
+
+    @Test fun identicalTimesAndFileNamesOnAnotherDeviceNeverSuppressItsAudio() = runBlocking {
+        val plugin = Fake(file)
+        seedLiveCoverage(db, "other-device", file, listOf(MillisRange(0, 10000)))
+        val slices = mutableListOf<DeviceSlice>()
+        sync(plugin) { _, _, slice, _ -> slices += slice }.importAll(card, link, 0)
+        assertEquals(listOf(DeviceSlice(0, 10000, 10000)), slices)
+        assertEquals(0, plugin.deleted)
+    }
+
     @Test fun completeLiveCoverageStillArchivesWithoutDuplicatingTimeline() = runBlocking {
         val plugin = Fake(file);var archived = false
         seedLiveCoverage(db,"address",file,listOf(MillisRange(0,10000)))

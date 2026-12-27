@@ -16,9 +16,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -31,12 +35,14 @@ import app.resound.audio.InputChoice
 import app.resound.audio.InputDevice
 import app.resound.audio.InputDevices
 import app.resound.audio.InputKind
+import app.resound.audio.canForget
+import app.resound.audio.forgetBluetooth
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
 
 /**
  * 录音与后台 → 录音输入。卡 223：只有一个“自动”——列表从上往下，用第一个开着又接着的；
- * 蓝牙按设备逐个开关（默认关），↑ 和上一行换位置；手机麦克风永远在最后。另可选“只用手机麦克风”或只用某台专用录音设备。
+ * 蓝牙按设备逐个开关（默认关），↑ 和上一行换位置；手机麦克风永远在最后。另可选“只用手机麦克风”或优先用某台专用录音设备。
  */
 @Composable
 fun InputSection(inputs: InputDevices) {
@@ -68,21 +74,43 @@ fun InputSection(inputs: InputDevices) {
             ChoiceRow("只用手机麦克风", "不管接了什么都用手机", "手", c.textSecondary, choice == InputChoice.Phone) { pick(InputChoice.Phone) }
             cards.forEach { d ->
                 Divider()
-                ChoiceRow("只用 ${d.name}", if (d.connected) d.kind.title else "${d.kind.title} · 没接着",
+                ChoiceRow("优先用 ${d.name}", if (d.connected) "断开时用手机麦克风继续录" else "设备未就绪时用手机麦克风，恢复后自动切回",
                     kindGlyph(d.kind), kindColor(d.kind), (choice as? InputChoice.Device)?.key == d.key, dim = !d.connected) {
                     pick(InputChoice.Device(d.key, d.name))
                 }
             }
         }
         if (auto != null) {
-            Text("自动时从上往下，用第一个开着又接着的：", style = RsType.caption, color = c.textSecondary,
-                modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 6.dp))
+            val removable = auto.order.filter { it.canForget(devices, status.using) }
+            var managing by remember(removable.isNotEmpty()) { mutableStateOf(false) }
+            var removing by remember(managing) { mutableStateOf<String?>(null) }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(start = 4.dp)) {
+                Text(if (managing) "可移除未连接的蓝牙设备" else "从上往下，用第一个开着又接着的设备",
+                    style = RsType.caption, color = c.textSecondary,
+                    modifier = Modifier.weight(1f).padding(vertical = 10.dp))
+                if (removable.isNotEmpty()) TextButton(onClick = { managing = !managing }) {
+                    Text(if (managing) "完成" else "管理", style = RsType.subhead, color = c.accent)
+                }
+            }
+            val target = removable.firstOrNull { it.key == removing }
+            if (target != null) {
+                AlertDialog(onDismissRequest = { removing = null },
+                    title = { Text("移除「${target.name}」？") },
+                    text = { Text("只移除这条录音输入记录，保留系统蓝牙配对和已有录音。下次连接时会重新加入列表。") },
+                    confirmButton = { TextButton(onClick = { inputs.forgetBluetooth(target.key); removing = null }) {
+                        Text("确认移除", color = c.critical)
+                    } },
+                    dismissButton = { TextButton(onClick = { removing = null }) { Text("取消") } })
+            } else if (removing != null) {
+                androidx.compose.runtime.LaunchedEffect(removing) { removing = null }
+            }
             RsCard(padding = PaddingValues(vertical = 4.dp)) {
                 auto.order.forEachIndexed { index, entry ->
                     val connected = external.any { it.connected && auto.matches(entry, it) }
                     val using = auto.matches(entry, status.using)
                     if (index > 0) Divider()
-                    AutoRow(index + 1, entry, connected, using, canMoveUp = index > 0,
+                    AutoRow(index + 1, entry, connected, using, canMoveUp = index > 0, managing = managing,
+                        onForget = if (entry in removable) ({ removing = entry.key }) else null,
                         onToggle = { on -> pick(auto.toggle(entry.key, on), needsBluetooth = on && isBluetooth(entry.kind)) },
                         onMoveUp = { pick(auto.moveUp(entry.key)) })
                 }
@@ -140,7 +168,8 @@ fun InputSection(inputs: InputDevices) {
 /** 自动列表一行：序号、名字、状态（正在用 / 没接着）、开关、↑。手机麦克风那行没有开关 */
 @Composable
 private fun AutoRow(number: Int, entry: AutoInput, connected: Boolean, using: Boolean, canMoveUp: Boolean,
-                    onToggle: ((Boolean) -> Unit)?, onMoveUp: () -> Unit) {
+                    onToggle: ((Boolean) -> Unit)?, onMoveUp: () -> Unit, managing: Boolean = false,
+                    onForget: (() -> Unit)? = null) {
     val c = Rs.colors
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(36.dp).clip(CircleShape).background(kindColor(entry.kind).copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
@@ -158,9 +187,13 @@ private fun AutoRow(number: Int, entry: AutoInput, connected: Boolean, using: Bo
                 else -> "${entry.kind.title} · 没接着"
             }, style = RsType.caption, color = if (using) c.good else c.textTertiary)
         }
-        if (canMoveUp) Text("↑", style = RsType.headline, color = c.accent,
-            modifier = Modifier.clip(CircleShape).springClick(onMoveUp).padding(horizontal = 12.dp, vertical = 4.dp))
-        if (onToggle != null) RsToggle(entry.enabled, onToggle)
+        if (managing) {
+            if (onForget != null) TextButton(onClick = onForget) { Text("移除", color = c.critical) }
+        } else {
+            if (canMoveUp) Text("↑", style = RsType.headline, color = c.accent,
+                modifier = Modifier.clip(CircleShape).springClick(onMoveUp).padding(horizontal = 12.dp, vertical = 4.dp))
+            if (onToggle != null) RsToggle(entry.enabled, onToggle)
+        }
     }
 }
 

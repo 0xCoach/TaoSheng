@@ -20,26 +20,37 @@ internal data class InputSnapshot(val choice: InputChoice, val routes: List<Inpu
 internal class InputCatalog {
     private var sequence = 0L
     private var seen = emptyMap<String, Long>()
+    private var lastBluetoothPorts = emptyMap<Int, InputPort>()
     fun update(ports: List<InputPort>): List<InputRoute> {
         val bluetoothPorts = ports.filter { it.type == D.TYPE_BLE_HEADSET || it.type == D.TYPE_BLUETOOTH_SCO }
+            .map { port ->
+                // 同一端口未拔出时，权限或路由刷新可能短暂读不到地址。拔出后不再沿用。
+                val previous = lastBluetoothPorts[port.id]?.takeIf { it.type == port.type && it.name == port.name }
+                port.copy(address = port.address.trim().uppercase().takeUnless { it in hiddenAddresses }
+                    ?: previous?.address.orEmpty())
+            }
+        lastBluetoothPorts = bluetoothPorts.associateBy { it.id }
         // 同耳机的某个 profile 可能不暴露地址；只有名字对应唯一地址时才补齐，避免混淆同名耳机。
         val addresses = bluetoothPorts.filter { it.address.isNotBlank() }.groupBy { it.name.trim() }
-            .mapValues { (_, rows) -> rows.map { it.address.trim().uppercase() }.distinct().singleOrNull() }
+            .mapValues { (_, rows) -> rows.map { it.address }.distinct().singleOrNull() }
         val grouped = ports.mapNotNull { port -> kind(port.type)?.takeUnless { it == InputKind.Phone }?.let { kind ->
             val bluetooth = kind == InputKind.BluetoothLe || kind == InputKind.BluetoothCall
             val category = if (bluetooth) "Bluetooth" else kind.name
             val name = port.name.trim().ifEmpty { kind.title }
-            val address = if (bluetooth) port.address.trim().uppercase().ifEmpty { addresses[name].orEmpty() } else ""
+            val address = if (bluetooth) lastBluetoothPorts.getValue(port.id).address.ifEmpty { addresses[name].orEmpty() } else ""
             Triple("$category:$name" + if (address.isNotEmpty()) ":$address" else "", port, kind)
-        } }.groupBy { it.first }
+        } }.groupBy { (key, port, kind) ->
+            val name = port.name.trim().ifEmpty { kind.title }
+            bluetoothAddress(key, name)?.let { "address:$it" } ?: key
+        }
         val next = grouped.mapValues { (key, _) -> seen[key] ?: ++sequence }
         seen = next
-        return grouped.map { (key, entries) ->
-            val (_, port, kind) = entries.sortedWith(compareBy<Triple<String, InputPort, InputKind>> {
+        return grouped.entries.sortedByDescending { next[it.key] }.map { (_, entries) ->
+            val (key, port, kind) = entries.sortedWith(compareBy<Triple<String, InputPort, InputKind>> {
                 if (it.third == InputKind.BluetoothLe) 0 else 1
             }.thenBy { it.second.id }).first()
             InputRoute(InputDevice(key, port.name.trim().ifEmpty { kind.title }, kind, true), port.id)
-        }.sortedByDescending { next[it.device.key] }
+        }
     }
     companion object {
         // AOSP TYPE_ECHO_REFERENCE 是隐藏常量，公开 SDK 不导出。

@@ -102,7 +102,7 @@ class AndroidInputDevices(context: Context) : InputDevices {
     private fun publish(routes: List<InputRoute>) {
         // 卡 223：新连上的蓝牙设备记进“自动”列表（默认关），设置页才能单独打开它
         (choice.value as? InputChoice.Auto)?.let { auto ->
-            val learned = auto.learn(routes.map { it.device })
+            val learned = auto.learnBluetooth(snapshots.value.routes, routes)
             if (learned != auto) { prefs.write(learned); mutableChoice.value = learned }
         }
         mutableDevices.value = InputCatalog.visible(routes, choice.value)

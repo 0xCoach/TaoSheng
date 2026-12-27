@@ -11,6 +11,9 @@ import app.resound.diagnostics.FailureNotes
 import app.resound.importer.TimelineSpreader
 import app.resound.importer.deviceWav
 import app.resound.ui.verify.fileDeviceLine
+import app.resound.ui.verify.linkedDeviceSummary
+import app.resound.ui.verify.syncInputText
+import app.resound.capture.CaptureState
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.test.*
@@ -199,6 +202,7 @@ class DeviceFilesOnly373Test {
         val row = DeviceTransfer("k", address, "a", "a", 80, 1_000, 40, "Opus", 0, 40, 1_000, imported = true)
         fun synced(row: DeviceTransfer) = syncedFiles(listOf(row), listOf(file)) == setOf("a")
         assertTrue(synced(row))
+        assertFalse(synced(row.copy(key = "live-k")))
         for (other in listOf(row.copy(imported = false), row.copy(deleted = true), row.copy(toMillis = 20), row.copy(size = 81), row.copy(startedAt = 2_000), row.copy(key = "archive-k"))) assertFalse(synced(other))
     }
 
@@ -312,10 +316,22 @@ class DeviceFilesOnly373Test {
     @Test fun listLineSaysWhatIsHappeningAndWhatToDo() {
         val d = DeviceState("a", "Tag", "tag", DeviceStatus.Disconnected, lastError = "连不上")
         val detail = DeviceSyncDetail(DeviceSyncPhase.Downloading, position = 3, expected = 12)
-        assertEquals("正在同步第 3 段，共约 12 段" to false, fileDeviceLine(d, false, false, true, detail))
-        assertEquals("正在同步第 3 段" to false, fileDeviceLine(d, false, false, true, detail.copy(expected = null)))
+        assertEquals("已连接 · 正在同步第 3 段，共约 12 段" to false, fileDeviceLine(d, false, false, true, detail, linked = true))
+        assertEquals("已连接 · 正在同步第 3 段" to false, fileDeviceLine(d, false, false, true, detail.copy(expected = null), linked = true))
+        assertEquals("正在同步" to false, fileDeviceLine(d, false, false, true, detail, linked = false))
         assertEquals("已经解绑，点这里重新连接" to true, fileDeviceLine(d, true, false, false, detail))
         assertEquals("连不上" to true, fileDeviceLine(d, false, false, false, detail))
         assertEquals("已连接过，打开涛声时会自动同步" to false, fileDeviceLine(d.copy(lastError = null), false, false, false, detail))
+    }
+
+    @Test fun hardwareSummaryFollowsTheLinkEvenWhenTheMicrophoneIsThePhone() {
+        val meta = app.resound.devices.android.DriverCatalog.registered().first { !it.liveInput }.driver.meta
+        val card = HubDevice("a", "录音卡", meta, connection = ConnectionState.Connected)
+        val syncing = mapOf("a" to ManualSyncState(running = true))
+        assertEquals("已连接 · 正在同步", linkedDeviceSummary(listOf(card), syncing))
+        assertEquals("录音卡 已连接", linkedDeviceSummary(listOf(card), emptyMap()))
+        assertNull(linkedDeviceSummary(listOf(card.copy(connection = ConnectionState.WaitingReconnect)), syncing))
+        assertEquals("涛声正在用手机麦克风收音", syncInputText(CaptureState.Listening, "手机麦克风"))
+        assertEquals("涛声收音已暂停", syncInputText(CaptureState.Paused, "手机麦克风"))
     }
 }

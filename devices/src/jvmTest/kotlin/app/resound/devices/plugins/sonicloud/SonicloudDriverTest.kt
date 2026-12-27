@@ -213,7 +213,22 @@ class SonicloudDriverTest {
         assertEquals(2, connection.files!!.list().size); connection.close()
         // 问不到状态时，刚刚还在变的先不取
         card.reconnect(); card.state = null
-        val blind = open(card); assertEquals(listOf("note20261224-090000"), blind.files!!.list().map { it.id }); blind.close()
+        val blind = open(card)
+        assertEquals(listOf("note20261224-090000"), blind.files!!.list().map { it.id })
+        assertNull(blind.status.value.recording)
+        assertTrue(card.requests.none { it.first.startsWith("note20261224-195900") })
+        blind.close()
+    }
+
+    @Test fun missingCurrentNameDefersRecentRecordingEvenForTheFormatProbe() = runTest {
+        val card = Card(mutableListOf(item("note20261224-090000", 12), item("note20261224-195900", 60))).apply { state = 1 }
+        val connection = open(card)
+        assertEquals(listOf("note20261224-090000"), connection.files!!.list().map { it.id })
+        assertTrue(card.requests.isNotEmpty())
+        assertTrue(card.requests.none { it.first.startsWith("note20261224-195900") })
+        card.state = 2
+        assertEquals(2, connection.files!!.list().size)
+        connection.close()
     }
 
     @Test fun startTimesStayPutWhenTheTimeZoneOrClockChanges() = runTest {

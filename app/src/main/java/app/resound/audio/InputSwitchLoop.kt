@@ -44,7 +44,7 @@ internal class InputSwitchLoop(
                         choice = change.snapshot.choice
                         val explicit = choice as? InputChoice.Device
                         if (selected.device.kind == InputKind.Phone && explicit != null)
-                            note = "${explicit.name} 没有连接，先用手机麦克风"
+                            note = "正在等待${explicit.name}的声音，先用手机麦克风"
                     }
                     is Change.Failed -> {
                         if (change.generation != generation) continue

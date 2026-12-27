@@ -50,6 +50,7 @@ fun DeviceSection(devices: Devices, cards: DeviceCards, scanError: kotlinx.corou
     val error by scanError.collectAsStateWithLifecycle()
     val installed by cards.cards.collectAsStateWithLifecycle()
     val inputs = devices as? app.resound.devices.android.DeviceInputs
+    val connected by (inputs?.currentDeviceStates ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, app.resound.devices.hub.HubDevice>()) }).collectAsStateWithLifecycle()
     val cached by (inputs?.lastDeviceStatus ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String, app.resound.devices.driver.DeviceStatusModel>()) }).collectAsStateWithLifecycle()
     val experiences by (inputs?.deviceExperiences ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String,app.resound.devices.DeviceExperience>()) }).collectAsStateWithLifecycle()
     val discoveredAt by (inputs?.discoverySeenAt ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap<String,Long>()) }).collectAsStateWithLifecycle()
@@ -94,7 +95,7 @@ fun DeviceSection(devices: Devices, cards: DeviceCards, scanError: kotlinx.corou
             paired.forEachIndexed { i, d ->
                 if (i > 0) Divider64()
                 val line = if (d.cardId !in filesOnly) null else fileDeviceLine(d, d.address in unbound, d.address in leaving,
-                    syncing[d.address]?.running == true, transfers[d.address])
+                    syncing[d.address]?.running == true, transfers[d.address], connected[d.address]?.connection.isLinked())
                 PairedRow(d, cached[d.address],experiences[d.address], d.address in checked, line) {
                     if (d.address in unbound) inputs?.startBinding(d.address) else if (d.address !in leaving) detail = d.address
                 }
@@ -207,11 +208,16 @@ private fun DeviceStatus.tint(): Color = when (this) {
 private const val PAIRED_READY = "已配对，能连上。在上面“录音输入”里选它，开始录音时会自动连接"
 
 /** 只同步文件的设备在列表里的一句话；第二项表示要用户处理 */
-internal fun fileDeviceLine(d: DeviceState, unbound: Boolean, leaving: Boolean, syncing: Boolean, transfer: app.resound.devices.DeviceSyncDetail?): Pair<String, Boolean> = when {
+internal fun fileDeviceLine(d: DeviceState, unbound: Boolean, leaving: Boolean, syncing: Boolean,
+                            transfer: app.resound.devices.DeviceSyncDetail?, linked: Boolean = false): Pair<String, Boolean> = when {
     leaving -> "正在解除绑定…" to false
     unbound -> "已经解绑，点这里重新连接" to true
-    syncing && transfer?.position != null -> "正在同步${syncPosition(transfer)}" to false
-    syncing -> "正在同步" to false
+    syncing -> buildString {
+        if (linked) append("已连接 · ")
+        append("正在同步")
+        if (linked && transfer?.position != null) append(syncPosition(transfer))
+    } to false
+    linked -> "蓝牙已连接" to false
     d.lastError != null -> d.lastError!! to true
     d.status == DeviceStatus.Connecting -> "正在连接" to false
     else -> "已连接过，打开涛声时会自动同步" to false

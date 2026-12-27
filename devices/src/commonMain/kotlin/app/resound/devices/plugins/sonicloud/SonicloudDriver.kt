@@ -44,7 +44,7 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
     private val transfer = Channel<Frame>(Channel.UNLIMITED)
     private val receipts = Channel<Int>(Channel.UNLIMITED)
     private val failures = MutableSharedFlow<DeviceException>(replay = 1)
-    private val mutableStatus = MutableStateFlow(DeviceStatusModel(recording = RecordingState.Stopped))
+    private val mutableStatus = MutableStateFlow(DeviceStatusModel())
     private var sequence = 0
     private var listed = emptyMap<String, Entry>()
 
@@ -123,12 +123,12 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
         val body = ask(SonicloudProtocol.CONTROL, 1, 2)?.body?.takeIf { it.size >= 8 } ?: return
         mutableStatus.update { it.copy(storage = StorageInfo(SonicloudProtocol.le(body, 4, 4) * 1024, SonicloudProtocol.le(body, 0, 4) * 1024)) }
     }
-    /** 返回卡明确答复的状态；没答返回 null，状态按没在录显示 */
+    /** 没收到答复时清空旧读数，不能据此推断设备已停止。 */
     private suspend fun readRecording(): RecordingState? {
         val state = when (ask(SonicloudProtocol.KEY, 19, 20)?.body?.get(0)?.toInt()) {
             1 -> RecordingState.Recording; 2 -> RecordingState.Stopped; 3 -> RecordingState.Paused; else -> null
         }
-        mutableStatus.update { it.copy(recording = state ?: RecordingState.Stopped) }
+        mutableStatus.update { it.copy(recording = state) }
         return state
     }
     override suspend fun refresh() {
@@ -174,29 +174,39 @@ internal class SonicloudConnection(private val session: DriverSession, platformI
         val state = readRecording()
         val writing = writing(state)
         val entries = readList()
-        if (session.store.getString(FORMAT) == null) entries.lastOrNull { it.size > MINIMUM && it.name != writing }?.let { probe(it) }
-        val wavOnly = session.store.getString(FORMAT) == "wav"
         val first = session.store.getString(LISTED) == null
         val now = session.clock.nowEpochMillis()
-        val result = entries.filter { it.size > MINIMUM && it.name != writing }.map { entry ->
+        // 有的固件能答“在录”，却不报文件名。试取格式也会发起下载，必须先排除可能还在写的文件。
+        val uncertain = state != RecordingState.Stopped && entries.none { it.name == writing }
+        val ready = entries.filter { entry ->
+            if (entry.size <= MINIMUM || entry.name == writing) return@filter false
+            if (!uncertain) return@filter true
+            val duration = maxOf(entry.seconds * 1000, entry.opusDuration() ?: 0L)
+            startOf(entry, duration, first) + duration < now - 120_000
+        }
+        if (session.store.getString(FORMAT) == null) ready.lastOrNull()?.let { probe(it) }
+        val wavOnly = session.store.getString(FORMAT) == "wav"
+        val result = ready.map { entry ->
             // 大小和时长对得上每秒 2000 字节的，才按公开的压缩格式取；对不上的让卡转成 WAV 再取
-            val real = entry.size * 1000 / SonicloudProtocol.BYTES_PER_SECOND
-            val listedMillis = entry.seconds * 1000
-            val raw = !wavOnly && (entry.seconds == 0L || real in listedMillis * 8 / 10 - 5_000..listedMillis * 12 / 10 + 5_000)
-            val duration = if (raw) real else listedMillis
-            RecordingFile(entry.name, FileState.Complete, entry.size.takeIf { raw }, if (raw) AudioFileFormat.Opus20 else AudioFileFormat.Wav,
+            val opus = if (wavOnly) null else entry.opusDuration()
+            val duration = opus ?: entry.seconds * 1000
+            RecordingFile(entry.name, FileState.Complete, entry.size.takeIf { opus != null }, if (opus != null) AudioFileFormat.Opus20 else AudioFileFormat.Wav,
                 DeviceTime(startOf(entry, duration, first)), duration, name = entry.name)
         }.filter { requireNotNull(it.durationMillis) > 0 }
-            // 问不到是否在录时，刚刚还在变的那份先不取，免得取到半截
-            .filter { state != null || requireNotNull(it.start.epochMillis) + requireNotNull(it.durationMillis) < now - 120_000 }
             .sortedBy { it.start.epochMillis }
         listed = entries.associateBy { it.name }
         if (entries.isNotEmpty()) session.store.putString(LISTED, "1")
         return result
     }
 
+    private fun Entry.opusDuration(): Long? {
+        val real = size * 1000 / SonicloudProtocol.BYTES_PER_SECOND
+        val listedMillis = seconds * 1000
+        return real.takeIf { seconds == 0L || real in listedMillis * 8 / 10 - 5_000..listedMillis * 12 / 10 + 5_000 }
+    }
+
     private suspend fun writing(state: RecordingState?): String? = if (state == null || state == RecordingState.Stopped) null
-        else ask(SonicloudProtocol.KEY, 23, 24)?.let { SonicloudProtocol.clean(it.body) }
+        else ask(SonicloudProtocol.KEY, 23, 24)?.let { SonicloudProtocol.clean(it.body).ifBlank { null } }
 
     private suspend fun readList(): List<Entry> = coroutineScope {
         val replies = Channel<Frame>(Channel.UNLIMITED)

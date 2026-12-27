@@ -8,6 +8,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import app.resound.audio.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.ui.unit.dp
 import app.resound.devices.DeviceState
 import app.resound.devices.DeviceStatus
@@ -140,6 +144,32 @@ class DeviceUiShots {
         save(dir, "只同步录音的设备")
     }
 
+    @Test fun manageDisconnectedHeadset() {
+        val dir = System.getenv("SCREEN_SHOTS")?.let { File(it).also { path -> path.mkdirs() } }
+        val old = InputDevice("Bluetooth:示例耳机:AA:BB:CC:DD:EE:01", "示例耳机", InputKind.BluetoothCall, true)
+        val current = old.copy(key = "Bluetooth:示例耳机:AA:BB:CC:DD:EE:02")
+        val inputs = object : InputDevices {
+            override val choice = MutableStateFlow<InputChoice>(InputChoice.Auto().learn(listOf(old, current)))
+            override val devices = MutableStateFlow(listOf(InputDevices.PHONE, current))
+            override val status = MutableStateFlow(InputStatus(InputDevices.PHONE, null))
+            override fun choose(choice: InputChoice) { this.choice.value = choice }
+        }
+        compose.setContent {
+            ResoundTheme(ThemeMode.Light) {
+                Column(Modifier.fillMaxSize().background(Rs.colors.card).padding(16.dp)) { InputSection(inputs) }
+            }
+        }
+        compose.onNodeWithText("管理").performClick()
+        dir?.let { save(it, "管理录音输入") }
+        compose.onNodeWithText("移除").performClick()
+        compose.onNodeWithText("取消").performClick()
+        compose.onNodeWithText("移除").performClick()
+        compose.onNodeWithText("确认移除").performClick()
+        compose.waitForIdle()
+        org.junit.Assert.assertEquals(InputChoice.Auto().learn(listOf(current)), inputs.choice.value)
+        compose.onNodeWithText("管理").assertDoesNotExist()
+    }
+
     /** 卡 374：能挑以前录音的录音卡 */
     @Test fun recorderCard() {
         val dir = File(System.getenv("SCREEN_SHOTS") ?: return).also { it.mkdirs() }
@@ -152,7 +182,7 @@ class DeviceUiShots {
             ResoundTheme(ThemeMode.Light) {
                 Column(Modifier.fillMaxSize().background(Rs.colors.card).padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PairedRow(d, status, null, true, fileDeviceLine(d, false, false, false, null)) {}
-                    PairedRow(d, status, null, true, fileDeviceLine(d, false, false, true, app.resound.devices.DeviceSyncDetail(app.resound.devices.DeviceSyncPhase.Downloading, position = 2, expected = 6))) {}
+                    PairedRow(d, status, null, true, fileDeviceLine(d, false, false, true, app.resound.devices.DeviceSyncDetail(app.resound.devices.DeviceSyncPhase.Downloading, position = 2, expected = 6), linked = true)) {}
                     DeviceDetailBody(d, null, meta, {}, status, info)
                 }
             }

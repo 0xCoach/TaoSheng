@@ -8,7 +8,7 @@ import kotlinx.serialization.Serializable
 import kotlin.time.Instant
 
 @Serializable enum class ThreadKind { Place, Event, App, Playback, Gap, Zone }
-@Serializable data class ThreadEntry(val kind: ThreadKind, val start: Long, val end: Long, val text: String, val eventIds: List<Long> = emptyList(), val hourly: Boolean = false, val eventTitle: String? = null, val place: String? = null, val inUse: String? = null)
+@Serializable data class ThreadEntry(val kind: ThreadKind, val start: Long, val end: Long, val text: String, val eventIds: List<Long> = emptyList(), val hourly: Boolean = false, val eventTitle: String? = null, val place: String? = null, val inUse: String? = null, val screen: Boolean = false)
 @Serializable data class DayOverview(val speechMillis: Long, val phoneMillis: Long?, val outsideMillis: Long?, val places: Int?, val events: Int)
 @Serializable data class DayThread(val date: String, val overview: DayOverview, val entries: List<ThreadEntry>, val night: app.resound.night.NightThread? = null)
 data class ThreadEvent(val id: Long, val start: Long, val end: Long, val title: String, val place: String? = null, val people: List<String> = emptyList(), val scene: String = "", val call: Boolean = false)
@@ -21,8 +21,8 @@ object DayThreads {
     private const val MIN = 60_000L
     fun build(input: ThreadInput, zones: ZoneHistory): DayThread = with(input) {
         val rows = mutableListOf<ThreadEntry>()
-        fun add(kind: ThreadKind, a: Long, b: Long, text: String, ids: List<Long> = emptyList(), hourly: Boolean = false) {
-            if (a < end && (b > start || a == b && a >= start)) rows += ThreadEntry(kind, maxOf(start, a), minOf(end, b), text.replace('\n', ' '), ids, hourly)
+        fun add(kind: ThreadKind, a: Long, b: Long, text: String, ids: List<Long> = emptyList(), hourly: Boolean = false, screen: Boolean = false) {
+            if (a < end && (b > start || a == b && a >= start)) rows += ThreadEntry(kind, maxOf(start, a), minOf(end, b), text.replace('\n', ' '), ids, hourly, screen = screen)
         }
         val stays = if (location) places.map { it.copy(start = maxOf(start, it.start), end = minOf(end, it.end)) }.filter { it.end > it.start }.sortedBy { it.start } else emptyList()
         stays.forEach { add(ThreadKind.Place, it.start, it.end, "📍 ${it.name}") }
@@ -74,7 +74,7 @@ object DayThreads {
             }
             merged.forEach { add(ThreadKind.Playback, it.from, it.until, "🎧 ${it.name}${it.title?.let { t -> "《$t》" }.orEmpty()}") }
         }
-        gaps.filter { if (it.screen) screen else it.qualified || minOf(end, it.end) - maxOf(start, it.start) >= 30 * MIN }.forEach { add(ThreadKind.Gap, it.start, it.end, it.reason) }
+        gaps.filter { if (it.screen) screen else it.qualified || minOf(end, it.end) - maxOf(start, it.start) >= 30 * MIN }.forEach { add(ThreadKind.Gap, it.start, it.end, it.reason, screen = it.screen) }
         zones.zonesOn(date).drop(1).forEach { add(ThreadKind.Zone, it.from, it.from, "${zones.clock(it.from)} 起为 ${zones.label(it.from)}") }
         val ordered = rows.sortedWith(compareBy({ it.start }, { it.kind.ordinal }))
         // 仅与实际上一行比较，不能跨其他线索省略地点。
@@ -100,7 +100,9 @@ object DayThreads {
     fun restrict(thread: DayThread, location: Boolean, screen: Boolean): DayThread = thread.copy(
         overview = thread.overview.copy(phoneMillis = thread.overview.phoneMillis.takeIf { screen },
             outsideMillis = thread.overview.outsideMillis.takeIf { location }, places = thread.overview.places.takeIf { location }),
-        entries = thread.entries.filter { (screen || it.kind !in setOf(ThreadKind.App, ThreadKind.Playback)) && (location || it.kind != ThreadKind.Place) }.map { e ->
+        // 屏幕时间的缺口行跟着屏幕开关走，和构建时整类排除一致
+        entries = thread.entries.filter { (location || it.kind != ThreadKind.Place) &&
+            (screen || it.kind !in setOf(ThreadKind.App, ThreadKind.Playback) && !(it.kind == ThreadKind.Gap && it.screen)) }.map { e ->
             if (e.kind != ThreadKind.Event || e.eventTitle == null) e else {
                 val place = e.place.takeIf { location }; val app = e.inUse.takeIf { screen }
                 e.copy(text = listOfNotNull(e.eventTitle, place, app).joinToString(" · "), place = place, inUse = app)

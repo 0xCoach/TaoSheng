@@ -72,10 +72,10 @@ internal fun ClawEntry(enabled: Boolean, service: ClawService) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("微信 ClawBot", Modifier.weight(1f), style = RsType.headline, color = c.text)
+                    Text("微信连接", Modifier.weight(1f), style = RsType.headline, color = c.text)
                     Text(label, style = RsType.caption, color = if (state.phase == Phase.Error) c.critical else c.accent)
                 }
-                Text("在微信里问问，按需领取记忆文件", style = RsType.subhead, color = c.textSecondary,
+                Text("在微信里问问，随时查阅和领取记忆文件", style = RsType.subhead, color = c.textSecondary,
                     modifier = Modifier.padding(top = 4.dp))
             }
             Text("›", style = RsType.headline, color = c.textTertiary, modifier = Modifier.padding(start = 10.dp))
@@ -99,7 +99,7 @@ private fun ClawSheet(state: ClawState, service: ClawService, enabled: Boolean, 
         state.phase == Phase.Paused -> "微信连接已暂停"
         state.phase == Phase.Working -> "正在处理微信请求"
         state.phase == Phase.Online -> "微信已连接"
-        else -> "微信 ClawBot"
+        else -> "微信连接"
     }
     RsSheet(title, onDismiss = dismiss) {
         if (remove) {
@@ -131,7 +131,7 @@ private fun ClawSheet(state: ClawState, service: ClawService, enabled: Boolean, 
                         image?.let { Image(it.asImageBitmap(), "微信授权二维码", Modifier.size(220.dp), filterQuality = FilterQuality.None) }
                         Text("同一部手机可以尝试截图后在微信扫一扫中从相册识别。请勿转发，使用后删除截图。", style = RsType.caption, color = c.textSecondary)
                     } else {
-                        Text("第 2 步 · 在刚授权的微信对话里发送下面六位数字。", style = RsType.subhead, color = c.textSecondary)
+                        Text("第 2 步 · 在刚授权的「微信 ClawBot」对话里发送下面六位数字。", style = RsType.subhead, color = c.textSecondary)
                         Text(state.code, style = RsType.title.copy(fontFamily = FontFamily.Monospace,
                             fontSize = 34.sp, lineHeight = 46.sp, letterSpacing = 3.sp, fontWeight = FontWeight.Bold),
                             color = c.accent, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth()
@@ -144,7 +144,7 @@ private fun ClawSheet(state: ClawState, service: ClawService, enabled: Boolean, 
             }
             state.phase == Phase.Checking -> Text("正在检查连接资格…", style = RsType.body, color = c.textSecondary)
             else -> {
-                Text("在微信里试试", style = RsType.headline, color = c.text)
+                Text("在「微信 ClawBot」里试试", style = RsType.headline, color = c.text)
                 Column(Modifier.fillMaxWidth().background(c.fill, RoundedCornerShape(16.dp)).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     listOf("昨天和老王聊了什么？", "今日记忆", "把上周的记忆打包发给我").forEach {

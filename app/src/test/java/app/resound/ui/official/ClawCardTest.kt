@@ -36,7 +36,9 @@ class ClawCardTest {
                 }
             }
         }
+        compose.onNodeWithText("微信连接").assertIsDisplayed()
         compose.onNodeWithText("去连接").performClick()
+        compose.onNodeWithText("微信 ClawBot", substring = true).assertIsDisplayed()
         compose.onNodeWithText("同意并获取二维码").assertIsDisplayed()
         compose.onNodeWithText("仅响应配对微信", substring = true).assertExists()
         System.getenv("SCREEN_SHOTS")?.let { dir ->

@@ -186,8 +186,6 @@ class TranscribeRunner(
                 separateSpeakers = distinguish, pcmFile = sharedPcm?.find(file), speakerCount = candidate.speakerCount)
             state.origin = origin
             state.distinguish = distinguish
-            // 重做失败移交队列时沿用原请求编号，服务端可识别同一笔扣点。
-            state.redoRequestId = candidate.logId?.takeIf { selected == TranscribeSource.OfficialCloud && candidate.redoPending }
             if (state.usedLocal) localResume?.begin(candidate.id)
             val primary = recognizePrimary(state, round) ?: return RoundDecision.Continue
             completeSuccess(state, round, primary)
@@ -430,7 +428,8 @@ class TranscribeRunner(
         lateinit var audio: AsrAudio
         var origin: Long? = null
         var distinguish: Boolean = false
-        var redoRequestId: String? = null
+        // 重做失败移交队列时沿用原请求编号，服务端可识别同一笔扣点；失败落库前也要保留。
+        val redoRequestId: String? = candidate.logId?.takeIf { selected == TranscribeSource.OfficialCloud && candidate.redoPending }
         var markDuringCloud: Boolean = false
         var reserved: Long = 0
         var uploadReserved: Boolean = false

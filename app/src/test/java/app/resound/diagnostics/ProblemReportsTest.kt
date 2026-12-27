@@ -171,6 +171,7 @@ class ProblemReportsTest {
             repeat(20) { appendLine("${1700000000000L + it} 2023-11-14 22:13:20 原因=内存不足(3) status=0 importance=125 pss=100MB rss=200MB") }
             appendLine("\n其他运行日志")
             appendLine("心跳缺口 1700000000000..1700000600000，600000ms（含暂停/休眠，不能单凭此判定被杀）")
+            appendLine("当前尚未恢复的心跳缺口 1700000000000..1700000600000，600000ms（可能暂停/休眠）")
             repeat(3000) { appendLine("时间=${1750000000000L + it} 模拟多字节记录") }
         }
         val limited = limitProblemReport(text)
@@ -178,6 +179,7 @@ class ProblemReportsTest {
         assertTrue("at=1700000000000 versionName=0.9.3" in limited)
         assertEquals(20, limited.lines().count { "原因=内存不足(3)" in it })
         assertTrue("心跳缺口 1700000000000" in limited)
+        assertTrue("当前尚未恢复的心跳缺口 1700000000000" in limited)
     }
 
     @Test fun localStorageSortsBySizeAndOnlyShowsDirectoryNamesAndDatabaseFiles() {

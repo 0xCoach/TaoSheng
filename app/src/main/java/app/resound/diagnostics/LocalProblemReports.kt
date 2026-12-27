@@ -111,7 +111,7 @@ internal fun limitProblemReport(text: String): String {
     val stamp = Regex("""(?<![0-9])[12][0-9]{12}(?![0-9])""")
     // 心跳缺口行的首个时间戳是缺口起点，按它排序会把掉线证据优先删掉，因此排到最后裁。
     val times = lines.map { line ->
-        if (line.startsWith("心跳缺口 ")) Long.MAX_VALUE else stamp.find(line)?.value?.toLongOrNull() ?: Long.MAX_VALUE
+        if ("心跳缺口" in line) Long.MAX_VALUE else stamp.find(line)?.value?.toLongOrNull() ?: Long.MAX_VALUE
     }
     val omit = BooleanArray(lines.size)
     // 头部包括闪退时间、系统退出原因等体量小但关键的诊断。它们的 13 位时间戳总比后面的运行日志旧，

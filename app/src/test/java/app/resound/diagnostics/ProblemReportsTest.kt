@@ -161,6 +161,27 @@ class ProblemReportsTest {
         assertFalse("1700000000000" in limited)
     }
 
+    @Test fun reportLimitProtectsCrashTimesAndExitReasons() {
+        val text = buildString {
+            appendLine("版本名=测试")
+            appendLine("\n最近闪退（最多 10 条）")
+            appendLine("at=1700000000000 versionName=0.9.3 versionCode=149")
+            appendLine("thread=main id=2")
+            appendLine("\n系统记录的退出原因（最近 20 次，更新和正常退出也算）")
+            repeat(20) { appendLine("${1700000000000L + it} 2023-11-14 22:13:20 原因=内存不足(3) status=0 importance=125 pss=100MB rss=200MB") }
+            appendLine("\n其他运行日志")
+            appendLine("心跳缺口 1700000000000..1700000600000，600000ms（含暂停/休眠，不能单凭此判定被杀）")
+            appendLine("当前尚未恢复的心跳缺口 1700000000000..1700000600000，600000ms（可能暂停/休眠）")
+            repeat(3000) { appendLine("时间=${1750000000000L + it} 模拟多字节记录") }
+        }
+        val limited = limitProblemReport(text)
+        assertTrue(limited.toByteArray().size <= 65536)
+        assertTrue("at=1700000000000 versionName=0.9.3" in limited)
+        assertEquals(20, limited.lines().count { "原因=内存不足(3)" in it })
+        assertTrue("心跳缺口 1700000000000" in limited)
+        assertTrue("当前尚未恢复的心跳缺口 1700000000000" in limited)
+    }
+
     @Test fun localStorageSortsBySizeAndOnlyShowsDirectoryNamesAndDatabaseFiles() {
         val storage = isolatedStorage()
         writeSizedFile(storage.filesDir, "segments/2026-01-01/私人录音.ogg", 3_000_000)

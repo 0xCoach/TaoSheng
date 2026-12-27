@@ -28,6 +28,13 @@ internal fun verified(bytes: ByteArray): ByteArray {
 }
 
 class AgentLink348Test {
+    @Test fun connectionEligibility() {
+        assertTrue(connectionAvailable(0, 1, 101, 100))
+        assertFalse(connectionAvailable(0, 0, 101, 100))
+        assertFalse(connectionAvailable(0, 1, 100, 100))
+        assertTrue(connectionAvailable(101, 0, 0, 100))
+    }
+
     @get:Rule val temp = TemporaryFolder()
     private val link = AgentLink("a", "助手", 1, null, null)
     private val state = AgentLinkState(links = listOf(link), opening = opening(0, null),
@@ -118,9 +125,9 @@ class AgentLink348Test {
     @Test fun idleDeadlineAndAbsoluteLimit() {
         val gate = state.opening!!
         assertFalse(state.permits("a", 30 * MINUTE, shares))
-        val extended = gate.download(25 * MINUTE)
+        val extended = gate.renewAfterUse(25 * MINUTE)
         assertEquals(55 * MINUTE, extended.until)
-        assertEquals(120 * MINUTE, extended.download(50 * MINUTE).download(75 * MINUTE).download(100 * MINUTE).until)
+        assertEquals(120 * MINUTE, extended.renewAfterUse(50 * MINUTE).renewAfterUse(75 * MINUTE).renewAfterUse(100 * MINUTE).until)
     }
 
     @Test fun openingSurvivesRestartOnlyWhileValid() {

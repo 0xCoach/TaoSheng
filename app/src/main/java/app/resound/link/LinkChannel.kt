@@ -18,7 +18,22 @@ internal class LinkChannel(
     private var warmup: Job? = null
     private var renewal: Job? = null
 
-    fun start(warm: String?) {
+    fun start(warm: String?, initial: LinkTicket) {
+        // 空闲的长连接也需续期。只同步新票，避免重新开放窗口打断传输。
+        scope.launch {
+            var synced = initial
+            while (isActive) {
+                delay(30000)
+                try {
+                    val next = ticket(false)
+                    if (next.token != synced.token) {
+                        relay.links(next)
+                        synced = next
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (_: Exception) { /* 网络失败时在授权截止前重试，截止由 tick 关闭 */ }
+            }
+        }
         scope.launch {
             while (isActive) {
                 owner.tick(this@LinkChannel)
@@ -54,7 +69,7 @@ internal class LinkChannel(
             var backoff = 1000L
             while (isActive) {
                 try {
-                    val t = ticket(false)
+                    val t = ticket(!first)
                     if (!first) owner.announce(this@LinkChannel, t)
                     relay.stream(t, {
                         backoff = 1000L

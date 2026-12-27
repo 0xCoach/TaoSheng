@@ -139,8 +139,7 @@ fun createAskRepository(
             }
         },
     )
-    val repository = RoomAskRepository(database.ask(), scope,
-        { settings.hasKey.value || settings.failover.hasBackup(settings.preset, OfficialFeature.Ask) }, engine = {
+    suspend fun newEngine(readOnly: Boolean): AskEngine {
         // 一轮问答固定服务和密钥，避免用户切换设置后同一轮混用模型。
         val compatibility = settings.providers.askCompatibility
         val (preset, key, generations) = synchronized(settings.providers.guard) {
@@ -152,7 +151,7 @@ fun createAskRepository(
         val session = LlmFailover.StreamSession(preset, key).also { it.restartAskOnSwitch = true }
         fun generation() = generations[session.primary.id] ?: -1L
         val custom = AppGraph.prompts.list.value.any { it.id == "ask" && it.customized }
-        AskEngine(
+        return AskEngine(
             stream = AskStream { messages, requested, delta, _ ->
                 withContext(ledgerRun) {
                     settings.failover.stream("问答", session, messages, requested, client, delta,
@@ -162,7 +161,7 @@ fun createAskRepository(
             definitions = JSONArray(catalog.definitions()),
             search = search,
             usage = { _, _ -> }, // 发送层已记账。
-            propose = changes::propose,
+            propose = if (readOnly) null else changes::propose,
             modelProfile = {
                 val active = session.primary
                 val provider = settings.providers.saved.value.find { it.id == active.id }?.templateId ?: active.id
@@ -178,10 +177,31 @@ fun createAskRepository(
             },
             catalogReader = localPrefetch.core,
         )
-    }, system = {
+    }
+    suspend fun prompt(): String {
         val today = LocalDate.now()
-        catalog.systemPrompt(AppGraph.prompts.text("ask"), today.toKotlinLocalDate(), context.appName)
-    }, recommended = suggestions, now = now::now,
+        return catalog.systemPrompt(AppGraph.prompts.text("ask"), today.toKotlinLocalDate(), context.appName)
+    }
+    if (context is app.resound.ResoundApp) context.claw.attach(database, classify = { instruction, question ->
+        val (preset, key) = synchronized(settings.providers.guard) { settings.preset to readKey() }
+        val reply = settings.failover.request(LlmUse.ClawIntent, database.memory(), client::chatJson)(
+            preset, key, instruction, question)
+        database.memory().addUsage(LocalDate.now().toString(), reply.promptTokens, reply.completionTokens,
+            UsagePurpose.Ask, reply.cachedTokens)
+        reply.content
+    }, ask = { question ->
+        var last: AskEngine.Update? = null
+        newEngine(true).answer(prompt(), emptyList(), question) { last = it }
+        val answer = checkNotNull(last)
+        when {
+            answer.proposal != null -> "微信只支持查询。请到涛声里确认需要修改的内容。"
+            answer.error != null -> "这次没查到可核实的答案，请换个说法或在涛声里检查问问设置。"
+            else -> answer.text.replace(Regex("""\[\^\d+]"""), "").trim().ifBlank { "没有找到相关记录。" }
+        }
+    })
+    val repository = RoomAskRepository(database.ask(), scope,
+        { settings.hasKey.value || settings.failover.hasBackup(settings.preset, OfficialFeature.Ask) },
+        engine = { newEngine(false) }, system = ::prompt, recommended = suggestions, now = now::now,
         readSelected = { if (selection.contains("id")) selection.getLong("id", 0) else null },
         saveSelected = { selection.edit().putLong("id", it).apply() },
         changes = changes, contextReader = AskContextReader(database, catalog))

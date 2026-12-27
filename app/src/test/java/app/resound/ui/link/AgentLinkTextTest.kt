@@ -30,8 +30,8 @@ class AgentLinkTextTest {
         fun access(w: app.resound.official.Wallet?, s: AgentLinkState = AgentLinkState()) = s.withWallet(w, now).access
         assertEquals(LinkAccess.Unknown, access(null))
         assertEquals(LinkAccess.NonMember, access(wallet))
-        // 体验点用完了但没到期，照样能用
-        assertEquals(LinkAccess.Member, access(wallet.copy(trialExpiresAt = now + 1)))
+        assertEquals(LinkAccess.NonMember, access(wallet.copy(trialExpiresAt = now + 1)))
+        assertEquals(LinkAccess.Member, access(wallet.copy(trialMillicredits = 1, trialExpiresAt = now + 1)))
         assertEquals(LinkAccess.NonMember, access(wallet.copy(trialExpiresAt = now)))
         // 官方已经答过，就以官方为准
         assertEquals(LinkAccess.Expired, access(wallet.copy(trialExpiresAt = now + 1), AgentLinkState(access = LinkAccess.Expired)))

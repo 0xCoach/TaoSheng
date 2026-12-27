@@ -13,6 +13,7 @@ import app.resound.diagnostics.LlmDiagnostics
 import app.resound.diagnostics.SupportFeature
 import app.resound.net.*
 import app.resound.notice.verifyRemoteFile
+import app.resound.notice.observeAccount
 import io.ktor.client.statement.*
 import io.ktor.utils.io.*
 import kotlinx.coroutines.Dispatchers
@@ -104,8 +105,17 @@ internal fun ResoundApp.installOfficialModule() {
     officialStrategies.start(this)
     AppGraph.officialSettings = settings
     AppGraph.official = service
+    app.resound.notice.RemoteNotices.get(this).observeAccount(this, scope, service)
     val linkSpareHttp by lazy { spareHttp(apiHttp).callTimeout(8, TimeUnit.SECONDS).build() }
     val linkSpare = OfficialHttpTransport { androidNetwork(linkSpareHttp) }
+    claw = app.resound.claw.ClawService(this) {
+        val api = discovery.resolve().api
+        try { requests.clawAccess(api) }
+        catch (e: OfficialException) {
+            if (e.error != OfficialError.Network) throw e
+            requests.clawAccess(api, linkSpare)
+        }
+    }
     installAgentLink {
         val api = discovery.resolve().api
         try { requests.linkTicket(api) }

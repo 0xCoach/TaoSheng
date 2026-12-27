@@ -5,9 +5,9 @@
 
 ## 分工
 
-- Claude：架构、接口约定（`*Contract.kt`）、全部界面（`ui/` 包与 `MainActivity`）、审核合并。
-- Codex：录音服务、人声检测、数据库、任务队列、转写/大模型对接、推送、备份等底层。
-- **Codex 不写界面**：不要改 `ui/` 包和 `MainActivity.kt`；需要界面配合时在交付说明里写清楚。
+- Claude：架构、接口约定（`*Contract.kt`）、审核合并。
+- Codex：录音服务、人声检测、数据库、任务队列、转写/大模型对接、推送、备份及相关界面。
+- 界面（`ui/` 包与 `MainActivity.kt`）按任务需要维护，保持现有交互和视觉风格。
 - 约定文件（`*Contract.kt`、`AudioSource.kt`）的签名不要自行修改；确需修改，在交付说明里提出。
 
 ## Review guidelines

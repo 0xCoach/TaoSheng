@@ -137,6 +137,7 @@ kotlin {
 }
 
 dependencies {
+    implementation("com.google.zxing:core:3.5.3")
     implementation("org.bouncycastle:bcprov-jdk18on:1.81") // Ed25519 在 minSdk 29 上也可验签
     implementation(project(":devices"))
     implementation(project(":shared"))

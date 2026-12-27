@@ -49,7 +49,9 @@ class ClawSessionTest {
                 assertFalse(store.has("binding"))
                 assertTrue(fake.sent.tryReceive().isFailure)
                 fake.message("1",code)
-                assertTrue(fake.sent.receive().startsWith("配对成功"))
+                val welcome = fake.sent.receive()
+                assertEquals("配对成功。\n$help", welcome)
+                assertTrue(welcome.length <= 1200)
                 fake.message("1",code)
                 fake.message("2","查一下昨天的会议")
                 service.state.first { it.phase == Phase.Blocked }

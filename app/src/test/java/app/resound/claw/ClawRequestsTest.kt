@@ -26,7 +26,10 @@ class ClawRequestsTest {
     @Test fun commandsBypassModel() = runBlocking {
         assertEquals("涛声-2026-12-27.md",(router.handle(" 最新记忆 ") as Reply.File).name)
         assertTrue(router.handle("昨日记忆") is Reply.Text)
-        assertEquals(help,(router.handle("使用帮助") as Reply.Text).value)
+        for (command in listOf("帮助", "使用帮助", "菜单")) {
+            assertEquals(help, (router.handle(command) as Reply.Text).value)
+        }
+        assertTrue(help.contains(".md") && help.contains(".zip"))
         assertEquals(0,classifications)
     }
     @Test fun questionCannotExport() = runBlocking {

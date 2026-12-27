@@ -40,6 +40,8 @@ suspend fun customRecognize(client: HttpClient, urls: List<String>, key: String,
     speakerFormat: CustomSpeakerFormat = CustomSpeakerFormat.Auto, hotwords: List<String> = emptyList()): AsrResult {
     if (urls.isEmpty() || model.isBlank()) throw AsrException(AsrError.Protocol)
     val phrases = CustomPhraseList.normalize(hotwords)
+    // 同一段录音回退重发（换格式、去掉热词、换地址）只落账一次：落账是累加的，豆包路径也只调一次
+    beforeAudio()
     var missingStatus: Int? = null
     for (url in urls) {
         var format = if (speakerFormat == CustomSpeakerFormat.Diarized) "diarized_json" else formats?.format(url) ?: "verbose_json"
@@ -48,7 +50,6 @@ suspend fun customRecognize(client: HttpClient, urls: List<String>, key: String,
         var withPhrases = format == "diarized_json" && phrases.isNotEmpty() && !CustomPhraseList.rejected(url, model)
         var droppedPhrases = false
         while (true) {
-            beforeAudio()
             var retry = false
             var retryPlain = false
             val result = client.preparePost(url) {

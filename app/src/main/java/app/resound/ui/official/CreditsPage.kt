@@ -220,10 +220,15 @@ fun CreditsPage(
         // 身份有问题时上面的卡片已经说清楚了，不再重复报错
         if (issue == null) error?.let { Text(it, style = RsType.caption, color = c.critical, modifier = Modifier.padding(horizontal = 4.dp)) }
 
-        ClawBotCard(wallet?.features?.contains("clawBot") == true)
+        ClawBotCard(wallet?.features?.contains("clawBot") == true, wallet.canUseWeChat())
         app.resound.AppGraph.agentLinkOrNull?.takeIf { wallet?.features?.contains("agentLink") == true }?.let { link ->
             val linkState by link.state.collectAsStateWithLifecycle()
-            AgentLinkCard(linkState.withWallet(wallet)) { app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.AgentLink) }
+            val state = linkState.withWallet(wallet)
+            app.resound.ui.link.AgentQuickOpen(link, state) { busy, failure, start ->
+                AgentLinkCard(state, busy = busy, error = failure, onStart = start) {
+                    app.resound.ui.ShellNav.openSettings(app.resound.ui.settings.SettingsPage.AgentLink)
+                }
+            }
         }
 
         // 目录没拉到时，渠道允许兑换就照样给兑换入口（兑换不依赖目录）

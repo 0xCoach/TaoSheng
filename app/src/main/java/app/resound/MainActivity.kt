@@ -81,7 +81,9 @@ class MainActivity : ComponentActivity() {
         if (intent?.action == "android.service.quicksettings.action.QS_TILE_PREFERENCES") {
             @Suppress("DEPRECATION")
             val tile = intent.getParcelableExtra<android.content.ComponentName>(Intent.EXTRA_COMPONENT_NAME)?.className.orEmpty()
-            if (tile.endsWith("ClassModeTileService")) {
+            if (tile.endsWith("WeChatTileService")) {
+                app.resound.ui.ShellNav.openSettings(SettingsPage.Credits)
+            } else if (tile.endsWith("ClassModeTileService")) {
                 tabRequest = 0 to System.nanoTime()
                 val current = if (AppGraph.isTopicsReady) AppGraph.topics.current.value else null
                 if (current != null) app.resound.ui.topic.TopicUi.openTopic = current.id

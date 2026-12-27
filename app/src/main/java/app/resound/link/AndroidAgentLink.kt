@@ -25,7 +25,7 @@ private fun Wallet.canConnect() = connectionAvailable(membership?.expiresAt ?: 0
     trialExpiresAt, System.currentTimeMillis())
 
 internal fun opening(now: Long, id: String?) = LinkOpening(now + 30 * MINUTE, now + 120 * MINUTE, id)
-internal fun LinkOpening.download(now: Long) = copy(until = minOf(latest, maxOf(until, now + 30 * MINUTE)))
+internal fun LinkOpening.renewAfterUse(now: Long) = copy(until = minOf(latest, maxOf(until, now + 30 * MINUTE)))
 internal val AgentLinkState.selection get() = ShareSelection(shares, range)
 internal fun AgentLinkState.permits(id: String, now: Long, selection: ShareSelection): Boolean {
     val gate = opening ?: return false
@@ -387,7 +387,7 @@ internal class AndroidAgentLink(
                 lastReadAt = if (success) now else it.lastReadAt,
                 syncedUntil = if (complete && success) index.covered else it.syncedUntil)
         }
-        val next = if (success) gate.download(now) else gate
+        val next = if (success) gate.renewAfterUse(now) else gate
         mutable.value = current.copy(links = links, opening = next)
         if (success) { completed[id] = done; persist() }
         return next.until != gate.until

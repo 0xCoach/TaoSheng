@@ -3,6 +3,9 @@ package app.resound.claw
 import android.os.SystemClock
 import app.resound.official.Wallet
 import app.resound.link.connectionAvailable
+import app.resound.link.LinkOpening
+import app.resound.link.opening
+import app.resound.link.renewAfterUse
 import app.resound.ResoundApp
 import app.resound.data.CaptureDatabase
 import app.resound.digest.SecretStore
@@ -23,6 +26,8 @@ internal class ClawState(
     val qr: String = "",
     val code: String = "",
     val until: Long = 0,
+    // 连接的倒计时用系统运行时间，包含熄屏休眠，不受修改日期影响。
+    val opening: LinkOpening? = null,
 )
 
 internal class Binding(val login: WeixinLogin, val account: String, var since: Long) {
@@ -51,6 +56,7 @@ internal class Binding(val login: WeixinLogin, val account: String, var since: L
     }
 }
 
+private class WindowClosed : Exception()
 private class NoAccess(val hint: String) : Exception()
 
 /** 所有控制操作串行执行，停止旧任务后才允许清除或替换绑定。 */
@@ -66,11 +72,20 @@ internal class ClawService(
     private val mutable = MutableStateFlow(ClawState())
     val state = mutable.asStateFlow()
     private val client by lazy(transport)
-    private enum class Control { Restore, Pair, Cancel, Pause, Resume, Remove }
+    private enum class Control { Restore, Pair, Cancel, Pause, Resume, Remove, Revoked }
     private val commands = Channel<Control>(Channel.UNLIMITED)
     private lateinit var requests: () -> ClawRequests
     @Volatile private var leaseEnd = 0L
     private var account = ""
+    @Volatile private var gate: LinkOpening? = null
+
+    private fun checkWindow() {
+        if (gate?.let { elapsed() >= it.until } == true) throw WindowClosed()
+    }
+
+    private fun closed() {
+        mutable.value = if (vault.has("binding")) ClawState(Phase.Paused, true) else ClawState()
+    }
 
     fun attach(db: CaptureDatabase, classify: suspend (String, String) -> String, ask: suspend (String) -> String) {
         start(app.resound.AppGraph.official?.wallet) {
@@ -87,23 +102,16 @@ internal class ClawService(
                 try {
                     if (action == Control.Cancel && mutable.value.bound) continue
                     if (action == Control.Pair && (vault.has("binding") || active?.isActive == true)) continue
+                    if (action == Control.Resume && (!vault.has("binding") || active?.isActive == true)) continue
+                    if (action == Control.Revoked && active?.isActive != true) continue
                     active?.cancelAndJoin()
                     when (action) {
                         Control.Remove -> clear()
-                        Control.Cancel -> mutable.value = ClawState(bound = vault.has("binding"))
-                        Control.Pause -> {
-                            vault.write("paused", "yes")
-                            mutable.value = ClawState(Phase.Paused, true)
-                        }
-                        else -> {
-                            if (action == Control.Restore && !vault.has("binding")) continue
-                            if (action == Control.Restore && vault.has("paused")) {
-                                mutable.value = ClawState(Phase.Paused, true)
-                                continue
-                            }
-                            if (action == Control.Resume) vault.remove("paused")
-                            active = launch { runSession(action == Control.Pair, action == Control.Resume) }
-                        }
+                        // 只保留配对，不在进程重启、录音恢复或资格恢复时自动开放。
+                        Control.Restore, Control.Cancel, Control.Pause -> closed()
+                        Control.Revoked -> mutable.value = ClawState(Phase.Blocked, vault.has("binding"),
+                            "当前暂不能连接，请检查官方服务。")
+                        Control.Pair, Control.Resume -> active = launch { runSession(action == Control.Pair) }
                     }
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { fail("本机保存失败，请重试。") }
@@ -114,8 +122,7 @@ internal class ClawService(
                 "clawBot" in w.features && connectionAvailable(
                     w.membership?.expiresAt ?: 0, w.trialMillicredits, w.trialExpiresAt, System.currentTimeMillis())
             }?.distinctUntilChanged()?.collect { available ->
-                if (available && state.value.bound && state.value.phase == Phase.Blocked) resume()
-                else if (!available) leaseEnd = 0
+                if (!available && state.value.opening != null) commands.trySend(Control.Revoked)
             }
         }
     }
@@ -138,6 +145,7 @@ internal class ClawService(
 
     private suspend fun verify(force: Boolean = true) {
         currentCoroutineContext().ensureActive()
+        checkWindow()
         val now = elapsed()
         if (!force && leaseEnd > now) return
         val result = try { JSONObject(access()) } catch (e: OfficialException) {
@@ -145,6 +153,7 @@ internal class ClawService(
                 throw NoAccess("当前账号或设备暂不能使用，请检查官方服务。")
             throw e
         }
+        checkWindow()
         val id = result.getString("account")
         require(id.isNotBlank())
         if (account.isNotEmpty() && id != account) throw NoAccess("账号已变更，请断开后重新配对。")
@@ -186,74 +195,40 @@ internal class ClawService(
         }.let { context ->
             currentCoroutineContext().ensureActive()
             vault.write("binding", b.encode())
-            mutable.value = ClawState(Phase.Online, true)
+            gate = opening(elapsed(), null)
+            mutable.value = ClawState(Phase.Online, true, opening = gate)
             client.send(login, context, Reply.Text("配对成功。\n$help")) { verify() }
         }
         return b
     }
 
-    private suspend fun runSession(pair: Boolean, resume: Boolean) {
+    private suspend fun runSession(pair: Boolean) {
         try {
             mutable.value = ClawState(Phase.Checking, !pair)
             account = ""
             leaseEnd = 0
             val binding = if (pair) pairDevice() else Binding.decode(vault.read("binding"))
             account = binding.account
-            if (resume) {
+            if (!pair) {
                 binding.since = System.currentTimeMillis()
-                vault.write("binding", binding.encode())
+                gate = opening(elapsed(), null)
             }
-            val router = requests()
-            var backoff = 2000L
-            while (currentCoroutineContext().isActive) {
-                try {
-                    verify(false)
-                    mutable.value = ClawState(Phase.Online, true)
-                    val batch = client.poll(binding.login, binding.cursor, binding.since)
-                    var first = true
-                    for (message in batch.messages) {
-                        verify()
-                        if (!binding.accept(message.id)) continue
-                        // 同批消息在确认提示发出前就已到达，不能确认本批发起的操作。
-                        if (!first) router.cancelPending()
-                        first = false
-                        // 调用模型之前记下已处理 ID，避免重放产生重复消费。失败时不自动重发文件。
-                        vault.write("binding", binding.encode())
-                        mutable.value = ClawState(Phase.Working, true)
-                        val reply = try {
-                            withTimeout(180000) { router.handle(message.text, message.time) }
-                        } catch (_: TimeoutCancellationException) { Reply.Text("查询超时，请缩小日期范围再试。") }
-                        catch (e: NoAccess) { throw e }
-                        catch (e: CancellationException) { throw e }
-                        catch (_: Exception) { Reply.Text("这次未能完成，请打开涛声检查网络和问问设置。") }
-                        if (reply == Reply.Disconnect) {
-                            clear()
-                            return
-                        }
-                        try {
-                            client.send(binding.login, message.context, reply) { verify() }
-                        } catch (e: Exception) {
-                            router.cancelPending()
-                            throw e
-                        }
+            coroutineScope {
+                // 一个可取消的计时任务覆盖收消息、断网退避和处理请求。续期后按新截止时间继续等。
+                val timer = launch {
+                    while (true) {
+                        val left = checkNotNull(gate).until - elapsed()
+                        if (left <= 0) throw WindowClosed()
+                        delay(left)
                     }
-                    if (batch.cursor != binding.cursor) {
-                        binding.cursor = batch.cursor
-                        vault.write("binding", binding.encode())
-                    }
-                    backoff = 2000
-                    delay(500)
-                } catch (e: Exception) {
-                    if (e is CancellationException || e is NoAccess || e is LoginExpired) throw e
-                    mutable.value = ClawState(Phase.Retry, true, "暂时无法收发，正在重连。未送达的请求请重新发送。")
-                    delay(backoff)
-                    backoff = minOf(60000, backoff * 2)
                 }
+                try { listen(binding) } finally { timer.cancel() }
             }
+        } catch (_: WindowClosed) {
+            closed()
         } catch (e: NoAccess) {
             mutable.value = ClawState(Phase.Blocked, vault.has("binding"), e.hint)
-        }
-        catch (_: TimeoutCancellationException) { fail("配对超时，请重新扫码。") }
+        } catch (_: TimeoutCancellationException) { fail("配对超时，请重新扫码。") }
         catch (e: CancellationException) { throw e }
         catch (_: LoginExpired) {
             runCatching { clear() }
@@ -261,5 +236,62 @@ internal class ClawService(
         }
         catch (_: UnsupportedOperationException) { fail("微信要求其他验证，请在微信中检查授权。") }
         catch (_: Exception) { fail("连接未完成，请检查网络后重试。") }
+        finally { gate = null }
+    }
+
+    private suspend fun listen(binding: Binding) {
+        val router = requests()
+        var backoff = 2000L
+        while (currentCoroutineContext().isActive) {
+            try {
+                verify(false)
+                mutable.value = ClawState(Phase.Online, true, opening = gate)
+                val batch = client.poll(binding.login, binding.cursor, binding.since)
+                checkWindow()
+                var first = true
+                for (message in batch.messages) {
+                    verify()
+                    if (!binding.accept(message.id)) continue
+                    // 同批消息在确认提示发出前就已到达，不能确认本批发起的操作。
+                    if (!first) router.cancelPending()
+                    first = false
+                    // 调用模型之前记下已处理 ID，避免重放产生重复消费。失败时不自动重发文件。
+                    vault.write("binding", binding.encode())
+                    mutable.value = ClawState(Phase.Working, true, opening = gate)
+                    var handled = false
+                    val reply = try {
+                        withTimeoutOrNull(180000) { router.handle(message.text, message.time) }
+                            ?.also { handled = true } ?: Reply.Text("查询超时，请缩小日期范围再试。")
+                    } catch (e: NoAccess) { throw e }
+                    catch (e: WindowClosed) { throw e }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { Reply.Text("这次未能完成，请打开涛声检查网络和问问设置。") }
+                    checkWindow()
+                    if (reply == Reply.Disconnect) {
+                        clear()
+                        return
+                    }
+                    try {
+                        client.send(binding.login, message.context, reply) { verify() }
+                        checkWindow()
+                        if (handled) gate = checkNotNull(gate).renewAfterUse(elapsed())
+                    } catch (e: Exception) {
+                        router.cancelPending()
+                        throw e
+                    }
+                }
+                if (batch.cursor != binding.cursor) {
+                    binding.cursor = batch.cursor
+                    vault.write("binding", binding.encode())
+                }
+                backoff = 2000
+                delay(500)
+            } catch (e: Exception) {
+                if (e is CancellationException || e is NoAccess || e is LoginExpired || e is WindowClosed) throw e
+                mutable.value = ClawState(Phase.Retry, true, "暂时无法收发，正在重连。未送达的请求请重新发送。", opening = gate)
+                delay(backoff)
+                backoff = minOf(60000, backoff * 2)
+            }
+        }
     }
 }

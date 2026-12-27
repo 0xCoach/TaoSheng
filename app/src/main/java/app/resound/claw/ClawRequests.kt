@@ -20,6 +20,9 @@ internal sealed interface Reply {
 
 internal fun randomCode() = (100000 + SecureRandom().nextInt(900000)).toString()
 internal const val help = """涛声 · 微信使用指南
+先在涛声首页打开「微信连接」，再来这里发消息。首次配对后已自动开放。
+每次开放 30 分钟，成功回复后续至 30 分钟，单次最长 2 小时。关闭后不再收消息，重新打开无需扫码。关闭期间发的消息请重新发送。
+
 想看文字就直接问，想保存记录就要文件。发送时不用加引号。
 
 ① 固定指令｜按原样发送

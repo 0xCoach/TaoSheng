@@ -44,6 +44,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import app.resound.link.AgentLinkState
+import app.resound.link.LinkAccess
+import app.resound.link.AgentLinkService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import app.resound.link.LinkSync
 import app.resound.link.WeekStage
 import app.resound.link.WeekSync
@@ -59,23 +63,74 @@ import kotlin.math.sin
 
 /** 倒计时用的当前时间：只在页面可见、且 [ticking] 时每隔几秒走一次 */
 @Composable
-internal fun rememberNow(ticking: Boolean, vararg deadlines: Long?, everyMs: Long = 5_000): Long {
+internal fun rememberNow(ticking: Boolean, vararg deadlines: Long?, everyMs: Long = 5_000, readTime: () -> Long = System::currentTimeMillis): Long {
     val owner = LocalLifecycleOwner.current
     // 截止时间一变就重新取当前时间：用几秒前的时间算，刚续到 30 分钟会显示成 31
-    val clock = remember(*deadlines) { mutableLongStateOf(System.currentTimeMillis()) }
+    val clock = remember(*deadlines) { mutableLongStateOf(readTime()) }
     var now by clock
     LaunchedEffect(owner, ticking, clock) {
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            now = System.currentTimeMillis()
-            while (ticking) { delay(everyMs); now = System.currentTimeMillis() }
+            now = readTime()
+            while (ticking) { delay(everyMs); now = readTime() }
         }
     }
     return now
 }
 
+/** 两个入口共用右侧操作。首次连接只进详情，绑定后才允许一键开放。 */
+@Composable
+internal fun ConnectionButton(label: String, onClick: () -> Unit) {
+    val c = Rs.colors
+    Text(label, style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = c.accent,
+        modifier = Modifier.springClick(onClick).clip(CircleShape).background(c.accentSoft)
+            .padding(horizontal = 12.dp, vertical = 7.dp))
+}
+
+@Composable
+internal fun AgentQuickAction(state: AgentLinkState, now: Long, busy: Boolean, onStart: () -> Unit, onOpen: () -> Unit) {
+    val gate = state.opening
+    when {
+        !state.loaded -> Unit
+        busy -> StatusChip(AgentLinkText.Status("正在开放…", AgentLinkText.Tone.Live))
+        state.pending != null && state.pending.expiresAt > now ->
+            StatusChip(AgentLinkText.Status("等待连接", AgentLinkText.Tone.Live))
+        gate != null && gate.until > now -> StatusChip(AgentLinkText.Status(
+            "${AgentLinkText.minutesLeft(gate.until, now)} 分钟后关闭", AgentLinkText.Tone.Live))
+        state.access == LinkAccess.Member && state.links.isNotEmpty() -> ConnectionButton("一键打开", onStart)
+        state.access == LinkAccess.Member -> ConnectionButton("去连接", onOpen)
+        else -> AgentLinkText.status(state, now)?.let { StatusChip(it) }
+    }
+}
+
+@Composable
+internal fun AgentQuickOpen(service: AgentLinkService, state: AgentLinkState,
+                            content: @Composable (Boolean, String?, () -> Unit) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var error by remember(state.opening != null, state.access) { mutableStateOf<String?>(null) }
+    content(busy, error) {
+        if (!busy && (state.opening?.until ?: 0) <= System.currentTimeMillis() && state.links.isNotEmpty() && state.access == LinkAccess.Member) {
+            busy = true
+            error = null
+            scope.launch {
+                try {
+                    // 有明确请求时只对请求方开放，首次同步中断时沿用详情页的继续同步范围。
+                    val id = state.request?.linkId ?: state.links.filter { it.syncedUntil == null }.singleOrNull()?.id
+                        ?: state.links.singleOrNull()?.id
+                    service.open(id)
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { error = AgentLinkText.error(e) }
+                finally { busy = false }
+            }
+        }
+    }
+}
+
 /** 官方服务页里的入口卡片：余额下面、充值上面 */
 @Composable
-internal fun AgentLinkCard(state: AgentLinkState, now: Long = rememberNow(state.opening != null || state.pending != null, state.opening?.until, state.pending?.expiresAt), onOpen: () -> Unit) {
+internal fun AgentLinkCard(state: AgentLinkState,
+    now: Long = rememberNow(state.opening != null || state.pending != null, state.opening?.until, state.pending?.expiresAt),
+    busy: Boolean = false, error: String? = null, onStart: (() -> Unit)? = null, onOpen: () -> Unit) {
     val c = Rs.colors
     RsCard(Modifier.springClick(onOpen), PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -83,17 +138,26 @@ internal fun AgentLinkCard(state: AgentLinkState, now: Long = rememberNow(state.
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(AgentLinkText.TITLE, style = RsType.headline, color = c.text, maxLines = 1)
-                    Spacer(Modifier.width(8.dp))
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                        AnimatedContent(AgentLinkText.status(state, now), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "linkStatus") { it?.let { s -> StatusChip(s) } }
-                    }
+                    Text(AgentLinkText.TITLE, Modifier.weight(1f), style = RsType.headline, color = c.text)
+                    AgentQuickAction(state, now, busy, onStart ?: onOpen, onOpen)
                 }
-                Text(AgentLinkText.PITCH, style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp))
+                Text(error ?: state.quickHint() ?: AgentLinkText.PITCH, style = RsType.subhead,
+                    color = if (error == null) c.textSecondary else c.critical, modifier = Modifier.padding(top = 4.dp))
             }
-            Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary, modifier = Modifier.padding(start = 10.dp))
+            Text("›", style = RsType.headline, color = c.textTertiary, modifier = Modifier.padding(start = 10.dp))
         }
     }
+}
+
+internal fun AgentLinkState.quickHint(): String? = when {
+    links.isEmpty() || pending != null || access != LinkAccess.Member -> null
+    opening?.reconnecting == true -> "正在重连，恢复后继续同步"
+    opening != null -> if (opening.until == opening.latest) "已到单次最长 2 小时，到点自动关闭"
+        else "每次读取后续至 30 分钟"
+    request != null -> "${request.name} 想更新，打开后仅对它开放 30 分钟"
+    syncingFirst && links.count { it.syncedUntil == null } == 1 -> "打开后继续首次同步，开放 30 分钟"
+    links.size > 1 -> "向已连接的 ${links.size} 个智能体开放 30 分钟"
+    else -> "开放 30 分钟，可读取最新记忆"
 }
 
 @Composable
@@ -110,7 +174,7 @@ internal fun StatusChip(s: AgentLinkText.Status) {
 
 /** 入口图标：两个相连的点，开放时连线点亮 */
 @Composable
-private fun LinkGlyph(live: Boolean) {
+internal fun LinkGlyph(live: Boolean) {
     val c = Rs.colors
     val line by animateColorAsState(if (live) c.accent else c.accent.copy(alpha = 0.35f), label = "glyphLine")
     Canvas(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(c.accentSoft)) {

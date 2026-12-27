@@ -96,64 +96,67 @@ class SkillExecution(
                         if (skill.scope.speakers == SkillSpeakers.MeOnly && skill.scope.includeLines && input.lines.isEmpty()) {
                             SkillRunResult.Nothing(if (skill.id == "mood_diary") "今天没有明显的情绪表达" else "今天记录太少")
                         } else {
-                            var parsed: SkillOutput.Parsed? = null
-                            val ledgerRun = LedgerRun.skill(skill, RunAction.of(kind))
-                            for (attempt in 0..1) {
-                                try {
-                                    val reply = withContext(ledgerRun) { model.request(system, SkillInputs.user(input, hotwords())) }
-                                    tokens += reply.promptTokens + reply.completionTokens
-                                    withContext(NonCancellable) { usage(SkillSchedule.date(started).toString(), reply) }
-                                    parsed = try { SkillOutput.parse(reply.content, skill, date, input, now(), manual = !auto) } catch (
-                                        caught: SkillFormatException) {
-                                            FailureNotes.record("skills/core/SkillExecution.kt:79", caught)
-                                            throw SkillCallException("Format", "模型回复格式不对", "模型回复格式不对") }
-                                    break
-                                } catch (e: SkillCallException) {
-                                    if (e.kind != "Format" || attempt == 1) throw e
-                                }
-                            }
-                            val output = requireNotNull(parsed)
-                            val cards = mutableListOf<SkillCard>()
-                            var skippedReason = output.reason
-                            val rows = output.rows.map { if (skill.gate == null) it else SkillCardTiming.complete(it, source.lines, source.events) }.filter { row ->
-                                if (sourceOverride != null && sourceOverride.events.none {
-                                    val lastLineEnd = source.lines.filter { line ->
-                                        line.startAt >= it.startAt && line.startAt <= it.endAt
-                                    }.maxOfOrNull { line -> line.endAt } ?: it.endAt
-                                    row.at >= it.startAt && row.at <= it.endAt &&
-                                        (row.endAt ?: row.at) <= maxOf(it.endAt, lastLineEnd)
-                                }) {
-                                    skippedReason = "整理出的内容超出会议事件范围"
-                                    return@filter false
-                                }
-                                val reason = if (skipGate) null else SkillGateRules.cardFailure(skill.gate, gateLines, row.at, row.endAt)
-                                if (reason != null) {
-                                    if (gateDiscarded == 0) skippedReason = reason
-                                    gateDiscarded++
-                                }
-                                reason == null
-                            }
-                            if (preview) cards += rows.take(skill.maxCardsPerDay).map { decorate(it.card()) }
-                            else {
-                                for (row in rows) {
-                                    val saved = when (val merged = dao.mergeWithReason(row, skill.maxCardsPerDay, manual = !auto)) {
-                                        SkillMergeResult.Deleted -> { skippedReason = "这天的卡你删过，自动运行跳过了"; continue }
-                                        is SkillMergeResult.Full -> { skippedReason = "今天已经有 ${merged.count} 张，达到每天上限"; continue }
-                                        is SkillMergeResult.Saved -> merged
-                                    }
-                                    val card = decorate(saved.row.card())
-                                    cards.removeAll { it.id == saved.row.id }; cards += card
-                                    if (auto && skill.push && saved.isNew) {
-                                        try { push(card, saved.row.phoneNotificationPending) }
-                                        catch (e: CancellationException) { throw e }
-                                        catch (caught: Exception) {
-                                            FailureNotes.record("skills/core/SkillExecution.kt:109", caught)
-                                            /* 卡已保存；推送通道记录自己的错误，不重复生成。 */ }
+                            val generateCards: suspend () -> SkillRunResult = {
+                                var parsed: SkillOutput.Parsed? = null
+                                val ledgerRun = LedgerRun.skill(skill, RunAction.of(kind))
+                                for (attempt in 0..1) {
+                                    try {
+                                        val reply = withContext(ledgerRun) { model.request(system, SkillInputs.user(input, hotwords())) }
+                                        tokens += reply.promptTokens + reply.completionTokens
+                                        withContext(NonCancellable) { usage(SkillSchedule.date(started).toString(), reply) }
+                                        parsed = try { SkillOutput.parse(reply.content, skill, date, input, now(), manual = !auto) } catch (
+                                            caught: SkillFormatException) {
+                                                FailureNotes.record("skills/core/SkillExecution.kt:79", caught)
+                                                throw SkillCallException("Format", "模型回复格式不对", "模型回复格式不对") }
+                                        break
+                                    } catch (e: SkillCallException) {
+                                        if (e.kind != "Format" || attempt == 1) throw e
                                     }
                                 }
+                                val output = requireNotNull(parsed)
+                                val cards = mutableListOf<SkillCard>()
+                                var skippedReason = output.reason
+                                val rows = output.rows.map { if (skill.gate == null) it else SkillCardTiming.complete(it, source.lines, source.events) }.filter { row ->
+                                    if (sourceOverride != null && sourceOverride.events.none {
+                                        val lastLineEnd = source.lines.filter { line ->
+                                            line.startAt >= it.startAt && line.startAt <= it.endAt
+                                        }.maxOfOrNull { line -> line.endAt } ?: it.endAt
+                                        row.at >= it.startAt && row.at <= it.endAt &&
+                                            (row.endAt ?: row.at) <= maxOf(it.endAt, lastLineEnd)
+                                    }) {
+                                        skippedReason = "整理出的内容超出会议事件范围"
+                                        return@filter false
+                                    }
+                                    val reason = if (skipGate) null else SkillGateRules.cardFailure(skill.gate, gateLines, row.at, row.endAt)
+                                    if (reason != null) {
+                                        if (gateDiscarded == 0) skippedReason = reason
+                                        gateDiscarded++
+                                    }
+                                    reason == null
+                                }
+                                if (preview) cards += rows.take(skill.maxCardsPerDay).map { decorate(it.card()) }
+                                else {
+                                    for (row in rows) {
+                                        val saved = when (val merged = dao.mergeWithReason(row, skill.maxCardsPerDay, manual = !auto)) {
+                                            SkillMergeResult.Deleted -> { skippedReason = "这天的卡你删过，自动运行跳过了"; continue }
+                                            is SkillMergeResult.Full -> { skippedReason = "今天已经有 ${merged.count} 张，达到每天上限"; continue }
+                                            is SkillMergeResult.Saved -> merged
+                                        }
+                                        val card = decorate(saved.row.card())
+                                        cards.removeAll { it.id == saved.row.id }; cards += card
+                                        if (auto && skill.push && saved.isNew) {
+                                            try { push(card, saved.row.phoneNotificationPending) }
+                                            catch (e: CancellationException) { throw e }
+                                            catch (caught: Exception) {
+                                                FailureNotes.record("skills/core/SkillExecution.kt:109", caught)
+                                                /* 卡已保存；推送通道记录自己的错误，不重复生成。 */ }
+                                        }
+                                    }
+                                }
+                                completedFingerprint = fingerprint
+                                if (cards.isEmpty()) SkillRunResult.Nothing(skippedReason) else SkillRunResult.Cards(cards)
                             }
-                            completedFingerprint = fingerprint
-                            if (cards.isEmpty()) SkillRunResult.Nothing(skippedReason) else SkillRunResult.Cards(cards)
+                            generateCards()
                         }
                     }
                 }

@@ -350,6 +350,67 @@ class DigestRunner(
         var stage = "准备批次"
         var receivedRow: PendingDigest? = null
         var sourcePresent = true
+
+        suspend fun finishSkippedBatch() {
+            dao.markDigested(lines.map { it.id }, now())
+            diagnostics.abandoned(lines.size, now())
+            clearFailures(lines.first().id)
+        }
+
+        suspend fun handleRequestFailure(e: LlmException): LlmError? {
+            // 已存的回复本身解析不了时，重试同一份内容永远不会成功：丢掉它，按格式错误重新请求或拆批。
+            // 其余阶段（如合并事件时网络失败）保留已存回复，下次直接用，不重复请求模型。
+            if (receivedRow != null && stage != "解析回复") {
+                FailureNotes.record("digest/$stage/${batchId.takeLast(12)}", e)
+                return localFailure(storedId, lines)
+            }
+            diagnostics.error(e.type, now())
+            if (e.type == LlmError.Format) runCatching {
+                DigestHealthLog.record(appContext, actualModels[storedId] ?: usedPreset.model, app.resound.digest.core.DigestHealth.formatFailure())
+            }
+            failureDetail = reason(e, usedPreset)
+            // 这一批还在处理或重试太密：只让它等下一轮，后面的批次照常整理。
+            if (e.officialError == OfficialError.Concurrency) throw BatchInterrupted(DigestOutcome.Retryable(e.detail))
+            if (e.type == LlmError.Format) settings.batchBudget.failed(usedPreset, shrink = false)
+            if (e.type in setOf(LlmError.Format, LlmError.TooSlow, LlmError.Truncated)) {
+                dao.removePendingDigest(storedId)
+                actualModels.remove(storedId)
+                val truncated = e.truncated || e.type == LlmError.Truncated
+                splitForRetry(lines, if (truncated) 2 else MIN_SPLIT_LINES)?.let { (first, second) ->
+                    if (truncated || e.type == LlmError.Format) check(prefs.edit()
+                        .putLong("split-$batchId", if (truncated) -lines.first().id else lines.first().id).commit())
+                    // 同一轮按时间处理两半，各自沿用原来的 identity、缓存及在途标记；大批不累计失败。
+                    return digestParts(listOf(first, second), billingTask, preset, key, onEvents)
+                }
+            }
+            if (e.rejected) {
+                when (configAccepts(preset, key)) {
+                    null -> return e.type
+                    false -> {
+                        failureDetail = ServiceReply.withReason("大模型拒收了整理请求，请到设置里点“检测”检查模型配置", e.received)
+                        retryFailure = false
+                        return e.type
+                    }
+                    true -> Unit
+                }
+                // 配置没问题，是这批内容被拒：切小重试，最后只跳过被拒的几句，后面的批次照常整理。
+                dao.removePendingDigest(storedId)
+                actualModels.remove(storedId)
+                splitForRetry(lines, MIN_REJECT_SPLIT_LINES)?.let { (first, second) ->
+                    return digestParts(listOf(first, second), billingTask, preset, key, onEvents)
+                }
+                finishSkippedBatch()
+                failureDetail = null
+                return null
+            }
+            val cutOff = usedPreset.id == OfficialLlmProvider.ID && (e.truncated || e.type == LlmError.Truncated)
+            return if ((e.type == LlmError.Format || cutOff) && failed(lines.first().id) >= MAX_FORMAT_FAILURES) {
+                // 这段连续几次都整理不出来：放弃，原话仍在“原话”页
+                finishSkippedBatch()
+                null
+            } else e.type
+        }
+
         return try {
             // 当前轮后续批次也读取最新预算；已经付费并缓存的结果必须直接重放。
             val cached = cached(lines, preset)
@@ -373,7 +434,7 @@ class DigestRunner(
             var digestAttempt: FeatureAttempt? = null
             var thingAttempt: FeatureAttempt? = null
             storedId = cached?.id ?: batchId
-            val stored = cached ?: run {
+            suspend fun requestDigest(): PendingDigest? {
                 val batch = settings.failover.DigestBatch(preset, lines.size)
                 val settingsAllowContext = settings.includeSituation.value
                 val segmentIds = lines.map { it.segmentId }.distinct()
@@ -482,8 +543,9 @@ class DigestRunner(
                 if (!sourcePresent) { responseTraces.remove(batchId); actualModels.remove(batchId); return null }
                 stage = "解析回复"
                 thingAttempt?.let { thingExtraction!!.report(it, received.content) }
-                checkNotNull(receivedRow)
+                return checkNotNull(receivedRow)
             }
+            val stored = cached ?: requestDigest() ?: return null
             stage = "解析回复"
             // 用户关停/重新开启寻物后，不能把旧响应冒充新一轮提取。
             thingBatch = stored.thingRevision?.let { revision -> thingBatch?.copy(revision = revision) }
@@ -564,61 +626,7 @@ class DigestRunner(
         } catch (e: LlmInputLimitException) {
             throw e
         } catch (e: LlmException) {
-            // 已存的回复本身解析不了时，重试同一份内容永远不会成功：丢掉它，按格式错误重新请求或拆批。
-            // 其余阶段（如合并事件时网络失败）保留已存回复，下次直接用，不重复请求模型。
-            if (receivedRow != null && stage != "解析回复") {
-                FailureNotes.record("digest/$stage/${batchId.takeLast(12)}", e)
-                return localFailure(storedId, lines)
-            }
-            diagnostics.error(e.type, now())
-            if (e.type == LlmError.Format) runCatching {
-                DigestHealthLog.record(appContext, actualModels[storedId] ?: usedPreset.model, app.resound.digest.core.DigestHealth.formatFailure())
-            }
-            failureDetail = reason(e, usedPreset)
-            // 这一批还在处理或重试太密：只让它等下一轮，后面的批次照常整理。
-            if (e.officialError == OfficialError.Concurrency) throw BatchInterrupted(DigestOutcome.Retryable(e.detail))
-            if (e.type == LlmError.Format) settings.batchBudget.failed(usedPreset, shrink = false)
-            if (e.type in setOf(LlmError.Format, LlmError.TooSlow, LlmError.Truncated)) {
-                dao.removePendingDigest(storedId)
-                actualModels.remove(storedId)
-                val truncated = e.truncated || e.type == LlmError.Truncated
-                splitForRetry(lines, if (truncated) 2 else MIN_SPLIT_LINES)?.let { (first, second) ->
-                    if (truncated || e.type == LlmError.Format) check(prefs.edit()
-                        .putLong("split-$batchId", if (truncated) -lines.first().id else lines.first().id).commit())
-                    // 同一轮按时间处理两半，各自沿用原来的 identity、缓存及在途标记；大批不累计失败。
-                    return digestParts(listOf(first, second), billingTask, preset, key, onEvents)
-                }
-            }
-            if (e.rejected) {
-                when (configAccepts(preset, key)) {
-                    null -> return e.type
-                    false -> {
-                        failureDetail = ServiceReply.withReason("大模型拒收了整理请求，请到设置里点“检测”检查模型配置", e.received)
-                        retryFailure = false
-                        return e.type
-                    }
-                    true -> Unit
-                }
-                // 配置没问题，是这批内容被拒：切小重试，最后只跳过被拒的几句，后面的批次照常整理。
-                dao.removePendingDigest(storedId)
-                actualModels.remove(storedId)
-                splitForRetry(lines, MIN_REJECT_SPLIT_LINES)?.let { (first, second) ->
-                    return digestParts(listOf(first, second), billingTask, preset, key, onEvents)
-                }
-                dao.markDigested(lines.map { it.id }, now())
-                diagnostics.abandoned(lines.size, now())
-                clearFailures(lines.first().id)
-                failureDetail = null
-                return null
-            }
-            val cutOff = usedPreset.id == OfficialLlmProvider.ID && (e.truncated || e.type == LlmError.Truncated)
-            if ((e.type == LlmError.Format || cutOff) && failed(lines.first().id) >= MAX_FORMAT_FAILURES) {
-                // 这段连续几次都整理不出来：放弃，原话仍在“原话”页
-                dao.markDigested(lines.map { it.id }, now())
-                diagnostics.abandoned(lines.size, now())
-                clearFailures(lines.first().id)
-                null
-            } else e.type
+            handleRequestFailure(e)
         } catch (e: Exception) {
             FailureNotes.record("digest/$stage/${batchId.takeLast(12)}", e)
             if (stage == "等待回复" && usedPreset.id == OfficialLlmProvider.ID) {

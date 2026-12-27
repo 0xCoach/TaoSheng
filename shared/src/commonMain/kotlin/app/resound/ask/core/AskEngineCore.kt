@@ -247,46 +247,49 @@ class AskEngineCore(
             } else messages
             val waitForCurrentCitation = !evidence?.previousText.isNullOrEmpty() &&
                 (context?.followUp != true || (mode == AskMode.Tools && count == 0))
-            val text = StringBuilder()
-            var nextPreview = 1L
-            var prompt = 0L; var completion = 0L
-            val raw = try {
-                val offered = when {
-                    mode != AskMode.Tools || plannedNoLookup || repairing -> "[]"
-                    batch == null -> if (count < toolLimit) definitions else "[]"
-                    allowQuery -> if (propose != null) definitions else batch.catalog.queryDefinitions()
-                    else -> "[]"
-                }
-                val call = suspend { model.call(requestMessages.toString(), offered, preview@{ delta ->
-                    text.append(delta)
-                    if (text.length < nextPreview) return@preview
-                    // 短回答逐字显示。长回答只在长度增长约 1/32 时再解析全文，最终答复仍立即完整核验。
-                    nextPreview = text.length.toLong() + maxOf(1, (text.length + 31L) / 32)
-                    val snapshot = text.toString()
-                    val visible = if (adaptive == null) snapshot else AskEvidenceRequest.visibleText(snapshot)
-                    if (!(batch != null && AskTurn.envelope(visible)) && visible.isNotBlank() && !visible.contains("DSML")) {
-                        val parsed = AskCitations.parse(displayText(visible, streaming = true), sources, streaming = true)
-                        if (!waitForCurrentCitation || parsed.sources.any { it in currentSources }) {
-                            emit(Update(parsed.text, parsed.sources, null))
-                        }
+            suspend fun requestReply(): AskReply? {
+                val text = StringBuilder()
+                var nextPreview = 1L
+                var prompt = 0L; var completion = 0L
+                return try {
+                    val offered = when {
+                        mode != AskMode.Tools || plannedNoLookup || repairing -> "[]"
+                        batch == null -> if (count < toolLimit) definitions else "[]"
+                        allowQuery -> if (propose != null) definitions else batch.catalog.queryDefinitions()
+                        else -> "[]"
                     }
-                }, { p, c -> prompt = p; completion = c }) }
-                if (allowQuery && batch!!.profile.constrainedOutput && mode == AskMode.Prefetch)
-                    withContext(AskResponseFormat(answerSchema(batch.catalog.querySchema,proposalSchema))) { call() }
-                else call()
-            } catch (e: NetLlmException) {
-                if (batch != null && allowQuery && !e.truncated && (e.type == NetLlmError.Format || e.status in setOf(400,422))) {
-                    formatFailed()
-                    finalOnly = true
-                    return@repeat
+                    val call = suspend { model.call(requestMessages.toString(), offered, preview@{ delta ->
+                        text.append(delta)
+                        if (text.length < nextPreview) return@preview
+                        // 短回答逐字显示。长回答只在长度增长约 1/32 时再解析全文，最终答复仍立即完整核验。
+                        nextPreview = text.length.toLong() + maxOf(1, (text.length + 31L) / 32)
+                        val snapshot = text.toString()
+                        val visible = if (adaptive == null) snapshot else AskEvidenceRequest.visibleText(snapshot)
+                        if (!(batch != null && AskTurn.envelope(visible)) && visible.isNotBlank() && !visible.contains("DSML")) {
+                            val parsed = AskCitations.parse(displayText(visible, streaming = true), sources, streaming = true)
+                            if (!waitForCurrentCitation || parsed.sources.any { it in currentSources }) {
+                                emit(Update(parsed.text, parsed.sources, null))
+                            }
+                        }
+                    }, { p, c -> prompt = p; completion = c }) }
+                    if (allowQuery && batch!!.profile.constrainedOutput && mode == AskMode.Prefetch)
+                        withContext(AskResponseFormat(answerSchema(batch.catalog.querySchema,proposalSchema))) { call() }
+                    else call()
+                } catch (e: NetLlmException) {
+                    if (batch != null && allowQuery && !e.truncated && (e.type == NetLlmError.Format || e.status in setOf(400,422))) {
+                        formatFailed()
+                        finalOnly = true
+                        return null
+                    }
+                    if (batch == null && mode == AskMode.Tools && !e.truncated &&
+                        ((e.type == NetLlmError.Format && !repairing) || e.status == 400)) throw AskPrefetchRequired(AskFailure.from(e))
+                    throw e
+                } finally {
+                    // 取消也保留已收到的 usage；未返回 usage 时计一次调用、token 为 0，不捏造用量。
+                    withContext(NonCancellable) { usage(prompt, completion) }
                 }
-                if (batch == null && mode == AskMode.Tools && !e.truncated &&
-                    ((e.type == NetLlmError.Format && !repairing) || e.status == 400)) throw AskPrefetchRequired(AskFailure.from(e))
-                throw e
-            } finally {
-                // 取消也保留已收到的 usage；未返回 usage 时计一次调用、token 为 0，不捏造用量。
-                withContext(NonCancellable) { usage(prompt, completion) }
             }
+            val raw = requestReply() ?: return@repeat
             // 模型把补查格式的示例原样抄回来时，按普通回答处理（去掉那一行，不补查、不显示缺口）
             val received = if (batch == null) raw else {
                 val turn = AskTurn.decode(raw,batch.profile.delivery,batch.catalog)
@@ -333,7 +336,8 @@ class AskEngineCore(
                     AskEvidenceRequest.visibleText(received.content) else received.content
                 received.copy(value = received.value.copy(content = AskCitations.body(answer)))
             } else received
-            if (reply.calls.isEmpty()) {
+            // 返回 null 表示沿用外层轮次预算再试一次。
+            suspend fun handleAnswer(): String? {
                 val body = reply.content.trimStart().removePrefix(NO_RECORDS)
                 if (body.isBlank() || NO_RECORDS in body || ((plannedNoLookup || (batch != null && plannedLookup)) && NO_RECORDS in reply.content)) {
                     reply.diagnostics?.parsed(0, body.isBlank(), NetLlmError.Format)
@@ -341,7 +345,7 @@ class AskEngineCore(
                     if (!formatRetry) {
                         formatRetry = true
                         emit(Update("", emptyList(), "正在重新获取回答…"))
-                        return@repeat
+                        return null
                     }
                     emit(Update("这次没有收到可显示的回答，请重新提问。", emptyList(), null,
                         if (body.isBlank()) "没有收到回答，请重试" else AskFailure.AnswerFormat.human))
@@ -352,7 +356,7 @@ class AskEngineCore(
                     if (recovering) return finishPartial(AskEvidenceRequest.parse(reply.content))
                     recovering = true
                     finalOnly = true
-                    return@repeat
+                    return null
                 }
                 if (adaptive != null && AskEvidenceRequest.isRequest(reply.content)) {
                     val request = AskEvidenceRequest.parse(reply.content)
@@ -367,7 +371,7 @@ class AskEngineCore(
                             currentSources.clear()
                             currentSources.addAll(expanded.currentSources)
                             messages = supplementMessages(question, expanded, request.missing, answerPrompt)
-                            return@repeat
+                            return null
                         }
                     }
                     return finishPartial(supplemented ?: request, AskEvidenceRequest.visibleText(reply.content).take(500))
@@ -394,7 +398,7 @@ class AskEngineCore(
                         formatFailed()
                         recovering = true
                         finalOnly = true
-                        return@repeat
+                        return null
                     }
                     emit(Update("", emptyList(), null, AskFailure.AnswerFormat.human)); return "format_error"
                 }
@@ -414,7 +418,7 @@ class AskEngineCore(
                     val validRefs = if (sources.isEmpty()) "空（没有可引用记录）" else "1 至 ${sources.size}"
                     val repair = BuiltinPromptTemplates.render("ask.citation_repair_system", "VALID_REFS" to validRefs)
                     messages.put(JSONObject().put("role", "system").put("content", repair))
-                    return@repeat
+                    return null
                 }
                 val error = when {
                     parsed.text.isBlank() -> "没有收到回答，请重试"
@@ -436,6 +440,7 @@ class AskEngineCore(
                     else -> "ok"
                 }
             }
+            if (reply.calls.isEmpty()) return handleAnswer() ?: return@repeat
             reply.diagnostics?.parsed(items = reply.calls.size, empty = false,
                 error = if (repairing) NetLlmError.Format else null)
             if (mode == AskMode.Prefetch || repairing) {
@@ -443,38 +448,41 @@ class AskEngineCore(
             }
             if (context?.previous?.isNotEmpty() == true) questionMessage.put("content", question)
             messages.put(reply.message())
-            for (call in reply.calls) {
-                val result = if (count >= toolLimit) {
-                    JSONObject().put("error", BuiltinPromptTemplates.render("ask.tools_exhausted_reply"))
-                } else {
-                    count++
-                    try {
-                        val args = try { JSONObject(call.arguments) } catch (e: Exception) {
-                            throw AskArgumentFormatException(e)
-                        }
-                        emit(Update("", emptyList(), progress(call.name, args)))
-                        if (call.name == "propose_change") {
-                            require(proposal == null) { "一条回答最多一个改动" }
-                            val handler = requireNotNull(propose)
-                            proposal = handler(args.toString(), currentSources)
-                            emit(Update("", emptyList(), "已准备确认卡片，等待你确认"))
-                            JSONObject().put("pending", true).put("summary", proposal!!.action.summary)
-                                .put("detail", proposal!!.action.detail).put("notice", BuiltinPromptTemplates.render("ask.proposal_notice"))
-                        } else {
-                            JSONObject(search(call.name, args.toString(), currentSources))
-                        }
-                    } catch (caught: AskArgumentFormatException) {
-                        FailureNotes.record("ask/core/AskEngineCore.kt:150", caught)
+            suspend fun runTools() {
+                for (call in reply.calls) {
+                    val result = if (count >= toolLimit) {
+                        JSONObject().put("error", BuiltinPromptTemplates.render("ask.tools_exhausted_reply"))
+                    } else {
+                        count++
+                        try {
+                            val args = try { JSONObject(call.arguments) } catch (e: Exception) {
+                                throw AskArgumentFormatException(e)
+                            }
+                            emit(Update("", emptyList(), progress(call.name, args)))
+                            if (call.name == "propose_change") {
+                                require(proposal == null) { "一条回答最多一个改动" }
+                                val handler = requireNotNull(propose)
+                                proposal = handler(args.toString(), currentSources)
+                                emit(Update("", emptyList(), "已准备确认卡片，等待你确认"))
+                                JSONObject().put("pending", true).put("summary", proposal!!.action.summary)
+                                    .put("detail", proposal!!.action.detail).put("notice", BuiltinPromptTemplates.render("ask.proposal_notice"))
+                            } else {
+                                JSONObject(search(call.name, args.toString(), currentSources))
+                            }
+                        } catch (caught: AskArgumentFormatException) {
+                            FailureNotes.record("ask/core/AskEngineCore.kt:150", caught)
 
-                        reply.diagnostics?.parsed(items = reply.calls.size, empty = false, error = NetLlmError.Format)
-                        JSONObject().put("error", BuiltinPromptTemplates.render("ask.invalid_tool_arguments"))
-                    } catch (caught: IllegalArgumentException) {
-                        FailureNotes.record("ask/core/AskEngineCore.kt:153", caught)
-                        JSONObject().put("error", BuiltinPromptTemplates.render("ask.invalid_tool_arguments"))
+                            reply.diagnostics?.parsed(items = reply.calls.size, empty = false, error = NetLlmError.Format)
+                            JSONObject().put("error", BuiltinPromptTemplates.render("ask.invalid_tool_arguments"))
+                        } catch (caught: IllegalArgumentException) {
+                            FailureNotes.record("ask/core/AskEngineCore.kt:153", caught)
+                            JSONObject().put("error", BuiltinPromptTemplates.render("ask.invalid_tool_arguments"))
+                        }
                     }
+                    messages.put(JSONObject().put("role", "tool").put("tool_call_id", call.id).put("content", result.toString()))
                 }
-                messages.put(JSONObject().put("role", "tool").put("tool_call_id", call.id).put("content", result.toString()))
             }
+            runTools()
             evidence = context?.withCurrent(context.currentText, currentSources.toList())
             emit(Update("", emptyList(), "正在整理找到的内容…"))
         }

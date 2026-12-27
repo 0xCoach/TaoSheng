@@ -228,7 +228,7 @@ private val QUESTIONS = listOf("我的时间都去哪了？", "最近都在忙�
 private fun MemberCard(onSubscribe: () -> Unit) {
     val c = Rs.colors
     RsCard {
-        Text("会员或体验点有效期内可用", style = RsType.headline, color = c.text)
+        Text("会员有效，或体验点未到期且有余额时可用", style = RsType.headline, color = c.text)
         Text("只买加量包不包含。不另外扣点，默认同步最近 3 个月的记录，范围可以自己改，之后每天更新。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
         ActionButton("开通会员", ActionKind.Primary, onClick = onSubscribe)
     }
@@ -294,7 +294,7 @@ private fun ChannelCard(state: AgentLinkState, now: Long, busy: Boolean, actions
         Spacer(Modifier.height(8.dp))
         when {
             state.access == LinkAccess.Expired || state.access == LinkAccess.NonMember -> {
-                Text("使用期已到，更新暂停", style = RsType.headline, color = c.text)
+                Text("暂无连接资格，更新已暂停", style = RsType.headline, color = c.text)
                 Text("已经同步的记录仍在你的智能体里。只买加量包不包含，开通会员后自动恢复，不用重新连接。", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
                 ActionButton("开通会员", ActionKind.Primary, onClick = actions.subscribe)
             }

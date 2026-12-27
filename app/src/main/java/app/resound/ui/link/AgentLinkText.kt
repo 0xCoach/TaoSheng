@@ -14,10 +14,10 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
-/** 还没向官方查过时，先按本机钱包显示：会员或体验点任一没到期就能用；钱包也没有才算“未知” */
+/** 还没向官方查过时，先按本机钱包显示：按可用状态显示；钱包也没有才算“未知” */
 internal fun AgentLinkState.withWallet(wallet: Wallet?, now: Long = System.currentTimeMillis()): AgentLinkState =
     if (access != LinkAccess.Unknown || wallet == null) this
-    else copy(access = if (wallet.membership != null || wallet.trialExpiresAt > now) LinkAccess.Member else LinkAccess.NonMember)
+    else copy(access = if (app.resound.link.connectionAvailable(wallet.membership?.expiresAt ?: 0, wallet.trialMillicredits, wallet.trialExpiresAt, now)) LinkAccess.Member else LinkAccess.NonMember)
 
 internal val AgentLinkState.transcript get() = shares[app.resound.link.LinkShare.Transcript]?.on == true
 /** 有智能体第一次同步还没传完 */
@@ -140,7 +140,7 @@ internal object AgentLinkText {
     fun error(e: Throwable): String = when ((e as? LinkException)?.error) {
         LinkError.Offline -> "现在没有网络，联网后再试。"
         LinkError.Unreachable -> "当前网络连不上涛声的服务，可能是被网络拦截了。换个 Wi‑Fi 或手机流量再试；开着 VPN 的话，先关掉。"
-        LinkError.NotMember -> "会员或体验点有效期内可用，只买加量包不包含。开通会员后就能用。"
+        LinkError.NotMember -> "会员有效，或体验点未到期且有余额时可用，只买加量包不包含。开通会员后就能用。"
         LinkError.TooMany -> "最多连接 5 个，先断开一个不用的。"
         LinkError.StorageFull -> "手机空间不够打包，清理一些空间后再试。"
         LinkError.Unavailable, null -> "官方通道暂时连不上，稍后再试。"

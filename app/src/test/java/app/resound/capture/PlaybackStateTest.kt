@@ -44,4 +44,25 @@ class PlaybackStateTest {
         val s = playbackState(listOf(PlaybackConfigSnapshot(A.USAGE_ALARM, null)), listOf(D.TYPE_BUILTIN_SPEAKER), true)
         assertFalse(s.speakerPlaying)
     }
+
+    @Test fun selectedMediaOutputWinsOverConnectedAccessories() {
+        val speaker = listOf(D.TYPE_BUILTIN_SPEAKER)
+        val headset = listOf(D.TYPE_BLUETOOTH_A2DP)
+        val ports = speaker + headset
+        val player = listOf(PlaybackConfigSnapshot(A.USAGE_MEDIA, null))
+        fun audible(selected: List<Int>) = playbackState(player, mediaOutputs(selected, ports), true).speakerPlaying
+        assertTrue(audible(speaker))
+        assertFalse(audible(headset))
+        assertFalse(audible(emptyList()))
+        assertFalse(audible(listOf(D.TYPE_UNKNOWN)))
+    }
+
+    @Test fun noRecordRequiresLocalPlaybackAndAudibleSpeakerWhenMusicFlagMissing() {
+        val sample = PlaybackObservation(app.resound.audio.PlaybackState(false, false), true, false, false,
+            listOf(PlaybackConfigSnapshot(A.USAGE_MEDIA, null)))
+        assertTrue(sample.forNoRecord(true).state.speakerPlaying)
+        assertFalse(sample.forNoRecord(false).state.speakerPlaying)
+        assertFalse(sample.copy(volumeZero = true).forNoRecord(true).state.speakerPlaying)
+        assertFalse(sample.copy(speakerRoute = false).forNoRecord(true).state.speakerPlaying)
+    }
 }

@@ -34,7 +34,18 @@ internal data class PlaybackObservation(
     val musicActive: Boolean,
     val volumeZero: Boolean,
     val configs: List<PlaybackConfigSnapshot>,
-)
+    val mediaRoutes: List<Int> = emptyList(),
+    val sessionFallback: Boolean = false,
+) {
+    /** 系统音乐标志缺失时，只有本地在播会话和扬声器路由同时成立才补停录。 */
+    fun forNoRecord(localSessionPlaying: Boolean): PlaybackObservation =
+        if (!musicActive && localSessionPlaying && speakerRoute && !volumeZero)
+            copy(state = PlaybackState(true, true), sessionFallback = true)
+        else this
+}
+
+internal fun mediaOutputs(selected: List<Int>, available: List<Int>): List<Int> =
+    selected.takeIf { it.isNotEmpty() && AudioDeviceInfo.TYPE_UNKNOWN !in it } ?: available
 
 /**
  * 公共回调列出的是“还没释放”的播放器，不只是正在出声的：很多应用暂停、切走后播放器仍挂着，
@@ -83,10 +94,18 @@ class PlaybackMonitor(context: Context, scope: CoroutineScope) {
         }
         val playing = manager.isMusicActive
         val volume = manager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val outputs = if (configs.isEmpty()) emptyList() else
-            manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type }
+        // 连接着耳机不代表媒体正在走耳机。只有播放器未公开路由时才查询媒体输出。
+        val unknownMedia = configs.any { (it.usage == AudioAttributes.USAGE_MEDIA ||
+            it.usage == AudioAttributes.USAGE_GAME || it.usage == AudioAttributes.USAGE_UNKNOWN) &&
+            (it.routedType == null || it.routedType == AudioDeviceInfo.TYPE_UNKNOWN) }
+        val selected = if (unknownMedia && Build.VERSION.SDK_INT >= 33) try {
+            manager.getAudioDevicesForAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).build())
+                .map { it.type }
+        } catch (_: RuntimeException) { emptyList() } else emptyList()
+        val outputs = if (!unknownMedia) emptyList() else mediaOutputs(selected,
+            manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type })
         val speakerRoute = configs.any { speakerMedia(it.usage, it.routedType, outputs) }
-        return PlaybackObservation(playbackState(configs, outputs, playing, volume), speakerRoute, playing, volume == 0, configs)
+        return PlaybackObservation(playbackState(configs, outputs, playing, volume), speakerRoute, playing, volume == 0, configs, selected)
     }
 }
 

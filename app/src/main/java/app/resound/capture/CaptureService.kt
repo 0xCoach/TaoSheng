@@ -103,12 +103,14 @@ class CaptureService : Service() {
             }
         }
         combine(observations, PlaybackListenerService.activeSources, AppGraph.playbackSettings.preferences) {
-            observation, sessions, prefs ->
+            raw, sessions, prefs ->
             val at = System.currentTimeMillis()
             val elapsed = SystemClock.elapsedRealtime()
+            val media = resolvePlaybackSource(sessions, null, elapsed)
+            val observation = raw.forNoRecord(media.sessionKey != null &&
+                prefs.rule(media.source.pkg) == PlaybackOverride.NoRecord)
             val audible = observation.state.speakerPlaying
             val attribution = if (audible) {
-                val media = resolvePlaybackSource(sessions, null, elapsed)
                 if (media.sessionKey != null) media
                 else resolvePlaybackSource(emptyList(), app.foregroundPlayback.current(at), elapsed)
             } else null

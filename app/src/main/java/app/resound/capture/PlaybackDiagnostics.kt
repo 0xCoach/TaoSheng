@@ -15,6 +15,7 @@ internal class PlaybackDiagnostics(context: Context) {
         val rendered = configs.joinToString(",") { "usage=${it.usage}/route=${it.routedType ?: "Unknown"}" }
         val line = "扬声器路由=${observation.speakerRoute} 外放=${observation.state.speakerPlaying} 音量为0=${observation.volumeZero} " +
             "isMusicActive=${observation.musicActive} 播放配置=[$rendered] " +
+            "媒体路由=${observation.mediaRoutes} 会话补判=${observation.sessionFallback} " +
             "App=${source?.pkg ?: "Unknown"} 途径=${source?.kind ?: "Unknown"} 档位=$rule 外放暂停=$paused"
         synchronized(lock) {
             if (last == line || last == null && !observation.musicActive && configs.isEmpty() && !paused) return

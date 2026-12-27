@@ -22,6 +22,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.resound.digest.MemoryEvent
+import app.resound.digest.MemoryRepository
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.key
+import java.time.Instant
+import java.time.ZoneId
 import app.resound.transcribe.SegmentDigestRules
 import app.resound.transcribe.SegmentTranscript
 import app.resound.transcribe.TranscriptRepository
@@ -89,7 +94,7 @@ internal fun RawHeader(item: RawItem.Header, modifier: Modifier = Modifier) {
 
 /** 一段对话的卡：和原话页同一个段落卡组件，长原话先收起 */
 @Composable
-internal fun RawSpanCard(item: RawItem.Span, waiting: Set<Long>, events: List<MemoryEvent>, date: LocalDate, transcripts: TranscriptRepository,
+internal fun RawSpanCard(item: RawItem.Span, waiting: Set<Long>, events: List<MemoryEvent>, date: LocalDate, transcripts: TranscriptRepository, memory: MemoryRepository,
                          modifier: Modifier = Modifier, onExport: (List<Long>, SegmentTranscript) -> Unit, onOpenEvent: (MemoryEvent) -> Unit) {
     val context = LocalContext.current
     val seg = item.shown
@@ -107,7 +112,7 @@ internal fun RawSpanCard(item: RawItem.Span, waiting: Set<Long>, events: List<Me
                 select = { openTranscriptPage(date, ids, select = true) },
                 openPage = { openTranscriptPage(date, ids, select = false) }),
             collapsedLines = 3,
-            footer = { DigestFooter(state, events, onOpenEvent) })
+            footer = { DigestFooter(state, events, date, memory, onOpenEvent) })
     }
 }
 
@@ -119,21 +124,47 @@ private fun openTranscriptPage(date: LocalDate, segmentIds: List<Long>, select: 
 
 /** 卡底一行：还等着整理的标小圆点；已整理的写整理成了哪件事，点了打开那件事 */
 @Composable
-private fun DigestFooter(state: SegmentDigestRules.State, events: List<MemoryEvent>, onOpenEvent: (MemoryEvent) -> Unit) {
+private fun DigestFooter(state: SegmentDigestRules.State, events: List<MemoryEvent>, date: LocalDate, memory: MemoryRepository, onOpenEvent: (MemoryEvent) -> Unit) {
     val c = Rs.colors
     when (state) {
         is SegmentDigestRules.State.Waiting -> Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(6.dp).clip(CircleShape).background(c.warning))
             Text("${state.lines} 句等着整理", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(start = 6.dp))
         }
-        is SegmentDigestRules.State.Digested -> {
-            val found = state.eventIds.mapNotNull { id -> events.firstOrNull { it.id == id } }
-            val first = found.firstOrNull()
+        is SegmentDigestRules.State.Digested -> key(date, state.eventIds, memory) {
+            val local = events.firstOrNull { it.id == state.eventIds.first() }
+            val linked by produceState<MemoryEvent?>(null, events) {
+                value = null
+                if (local == null) value = linkedEvent(state.eventIds, events, memory::eventById)
+            }
+            val first = local ?: linked
             if (first == null) Text("已整理", style = RsType.caption, color = c.textTertiary)
-            else Text("已整理成「${first.title}」" + (if (found.size > 1) " 等 ${found.size} 件事" else "") + " ›",
+            else Text(linkTitle(first, date) + (if (state.eventIds.size > 1) " 等 ${state.eventIds.size} 件事" else "") + " ›",
                 style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.accent, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.clip(CircleShape).springClick { onOpenEvent(first) }.padding(vertical = 2.dp))
         }
         SegmentDigestRules.State.None -> Unit
     }
+}
+
+/** 凌晨的原话可能并入昨天开始的事件。只对可见卡片缺失的关联按编号查询。 */
+internal suspend fun linkedEvent(ids: List<Long>, events: List<MemoryEvent>, lookup: suspend (Long) -> MemoryEvent?): MemoryEvent? {
+    for (id in ids) {
+        events.firstOrNull { it.id == id }?.let { return it }
+        try {
+            lookup(id)?.let { return it }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { app.resound.diagnostics.FailureNotes.record("timeline/linked-event", e) }
+    }
+    return null
+}
+
+internal fun linkTitle(event: MemoryEvent, date: LocalDate): String {
+    val start = Instant.ofEpochMilli(event.startAt).atZone(ZoneId.systemDefault()).toLocalDate()
+    val day = when (start) {
+        date -> ""
+        date.minusDays(1) -> "前一天的"
+        else -> "${start.monthValue}月${start.dayOfMonth}日的"
+    }
+    return "已整理成$day「${event.title}」"
 }

@@ -25,7 +25,7 @@ No hardware to buy. No account. Your data stays on your phone.
 
 [![Download APK](https://img.shields.io/badge/Download%20APK-v0.9.7-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk)
 
-**Android 0.9.7 · WeChat and agent connections**<br>Manage both connections in Settings → Official Service. After pairing, start either connection with one tap. [See what’s new](https://github.com/0xCoach/TaoSheng/releases/tag/v0.9.7)
+**Android 0.9.7 · Messaging apps and AI agent links**<br>Manage both connections in Settings → Official Service. After pairing, start either connection with one tap. [See what’s new](https://github.com/0xCoach/TaoSheng/releases/tag/v0.9.7)
 
 [简体中文](README.md) | English
 
@@ -160,7 +160,7 @@ TaoSheng can use the phone mic or any Bluetooth audio input as its source. Hang 
 
 ### 🤖 Built for geeks and AI agents
 
-**🔗 Agent connection: one prompt lets your own agent read your memory**
+**🔗 AI agent link: one prompt lets your own agent read your memory**
 
 - Copy the prompt from the Official Service page and send it to your agent; check connection availability on that page
 - Records are encrypted on the phone; the relay only passes them on, cannot read them and does not store them
@@ -247,7 +247,7 @@ TaoSheng can use the phone mic or any Bluetooth audio input as its source. Hang 
 
 ### 📤 Push channels
 
-PushPlus · WeCom bot · ServerChan · Feishu · DingTalk · Telegram · Email · Notion · sync folder (Nutstore / WebDAV / S3, works with Obsidian) · custom webhook
+PushPlus · enterprise messaging bot · ServerChan · Feishu · DingTalk · Telegram · Email · Notion · sync folder (Nutstore / WebDAV / S3, works with Obsidian) · custom webhook
 
 What can be pushed: daily reviews, to-do reminders, newly digested events, skill cards and the daily memory document (with transcripts), as plain text, Markdown or JSON.
 
@@ -268,14 +268,14 @@ What can be pushed: daily reviews, to-do reminders, newly digested events, skill
 
 | Version | Date | Download | Notes |
 | --- | --- | --- | --- |
-| **v0.9.7** (latest) | 2026-12-27 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.7-arm64.apk) | Open WeChat and agent connections from Settings → Official Service after pairing. [Full changelog](CHANGELOG.md#097--2026-12-27) |
-| **v0.9.6** | 2026-12-27 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.6/TaoSheng-v0.9.6-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.6-arm64.apk) | Ask TaoSheng via WeChat and enjoy more reliable transcription. [Full changelog](CHANGELOG.md#096--2026-12-27) |
+| **v0.9.7** (latest) | 2026-12-27 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.7-arm64.apk) | Manage messaging apps and AI agent links from Settings → Official Service after pairing. [Full changelog](CHANGELOG.md#097--2026-12-27) |
+| **v0.9.6** | 2026-12-27 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.6/TaoSheng-v0.9.6-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.6-arm64.apk) | Ask TaoSheng in a chat and enjoy more reliable transcription. [Full changelog](CHANGELOG.md#096--2026-12-27) |
 | **v0.9.5** | 2026-12-27 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.5/TaoSheng-v0.9.5-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.5-arm64.apk) | Local transcription can take over when the cloud is unreachable. Adds live audio for CB08 and QS668, improves recorder reconnection, daily review scheduling and screen time, and retries missed diary uploads. [Full changelog](CHANGELOG.md#095--2026-12-27) |
 | **v0.9.4** | 2026-12-26 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.4/TaoSheng-v0.9.4-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.4-arm64.apk) | New Storage page shows what takes up space and where it is kept, and clears caches and unused models; when two people are taken for one, you can now correct a single line; redo defaults to the model you use now; SoniCloud recorders fetch lost data again. Installs over the previous version. [Full changelog](CHANGELOG.md#094--2026-12-26) |
 | **v0.9.3** | 2026-12-24 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.3/TaoSheng-v0.9.3-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.3-arm64.apk) | Corrects recording times automatically when they drift from the phone clock; explains what to do when credits run out and resumes digesting once they arrive; redo uses your usual model and says why it failed; beta support for DayoTag, SoniCloud and QS668 recorders. Installs over the previous version. [Full changelog](CHANGELOG.md#093--2026-12-24) |
-| **v0.9.2** | 2026-12-24 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.2/TaoSheng-v0.9.2-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.2-arm64.apk) | Releases the microphone during WeChat and other internet calls and resumes after you hang up, to stay out of the way of the phone's own call recorder; recorder connection failures now say why; keys and passwords can be shown to check them; background setup steps for OPPO and vivo. Installs over the previous version. [Full changelog](CHANGELOG.md#092--2026-12-24) |
-| **v0.9.1** | 2026-12-23 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.1/TaoSheng-v0.9.1-arm64.apk) | Agent connection switches routes automatically when a network blocks the service, and says so; restoring a backup shows progress; stopping an import no longer leaves other recordings stuck; answers cut off by long thinking are retried with more room. Installs over the previous version. [Full changelog](CHANGELOG.md#091--2026-12-23) |
-| **v0.9.0** | 2026-12-23 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.0/TaoSheng-v0.9.0-arm64.apk) | New agent connection: copy one prompt and your own AI agent can read your memory, encrypted on the phone before it leaves; pushed recordings can be joined into one file every two hours with a transcript; pause until a time you choose; failed digests say why; lower memory use. Installs directly over 0.8.14. [Changelog (Chinese)](CHANGELOG.md#090--2026-12-23) |
+| **v0.9.2** | 2026-12-24 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.2/TaoSheng-v0.9.2-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.2-arm64.apk) | Releases the microphone during internet calls and resumes after you hang up, to stay out of the way of the phone's own call recorder; recorder connection failures now say why; keys and passwords can be shown to check them; background setup steps for OPPO and vivo. Installs over the previous version. [Full changelog](CHANGELOG.md#092--2026-12-24) |
+| **v0.9.1** | 2026-12-23 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.1/TaoSheng-v0.9.1-arm64.apk) | AI agent link switches routes automatically when a network blocks the service, and says so; restoring a backup shows progress; stopping an import no longer leaves other recordings stuck; answers cut off by long thinking are retried with more room. Installs over the previous version. [Full changelog](CHANGELOG.md#091--2026-12-23) |
+| **v0.9.0** | 2026-12-23 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.0/TaoSheng-v0.9.0-arm64.apk) | New AI agent link: copy one prompt and your own AI agent can read your memory, encrypted on the phone before it leaves; pushed recordings can be joined into one file every two hours with a transcript; pause until a time you choose; failed digests say why; lower memory use. Installs directly over 0.8.14. [Changelog (Chinese)](CHANGELOG.md#090--2026-12-23) |
 | **v0.8.14** | 2026-12-21 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.14/TaoSheng-v0.8.14-arm64.apk) | On HarmonyOS phones running TaoSheng inside Zhuoyitong, you can pick recordings directly, with directions to where the phone keeps them; it no longer opens an empty folder. Installs directly over 0.8.13. [Changelog (Chinese)](CHANGELOG.md#0814--2026-12-21) |
 | **v0.8.13** | 2026-12-20 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.13/TaoSheng-v0.8.13-arm64.apk) | Send feedback from inside the app, with screenshots, and read replies there; fixes imported recordings wrongly reported as missing, with clearer failure reasons; a simpler official service page and one-tap pasting of redemption codes. Installs directly over 0.8.12. [Changelog (Chinese)](CHANGELOG.md#0813--2026-12-20) |
 | **v0.8.12** | 2026-12-18 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.12/TaoSheng-v0.8.12-arm64.apk) | Fixes background memory growing steadily on some newer phones with ambient-sound detection on, until the system closed the app (#103); email and Telegram set to "only what changed" now send just the changes instead of the whole day again (#114); imported recordings read start times with milliseconds and time zones in the file name, and when no original time is found the import time is used and said so (#115). Installs directly over 0.8.11. [Changelog (Chinese)](CHANGELOG.md#0812--2026-12-18) |
@@ -480,7 +480,7 @@ More than two hundred task cards and their delivery notes are public in [`docs/�
 - [x] On-device voiceprints, multi-speaker segmentation
 - [x] AI digest, Ask, daily / weekly reviews, skill cards
 - [x] Ten push channels, incremental backup & restore (Nutstore / WebDAV / S3)
-- [x] Dictation capture (with WeChat screenshot OCR)
+- [x] Dictation capture (with chat screenshot OCR)
 - [x] Footprint, with sound, place and ambience linked
 - [x] Dedicated recorders (device cards + file plugins, beta)
 - [x] First-run wizard, three minutes to get going

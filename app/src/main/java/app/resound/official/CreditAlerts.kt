@@ -1,7 +1,7 @@
 package app.resound.official
 
 import android.content.SharedPreferences
-import app.resound.data.TranscriptLineEntity
+import app.resound.digest.LineTiming
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,7 +27,7 @@ class CreditAlerts(
     private val prefs: SharedPreferences,
     /** 某段日子里的说话毫秒数、事件数、待办数 */
     private val counts: suspend (LocalDate, LocalDate) -> Triple<Long, Int, Int>,
-    private val waiting: suspend () -> List<TranscriptLineEntity>,
+    private val waiting: suspend () -> List<LineTiming>,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val mutableReport = MutableStateFlow(readReport())
@@ -65,13 +65,13 @@ class CreditAlerts(
     suspend fun startByHand(official: Boolean, date: LocalDate? = null): Boolean {
         withTimeoutOrNull(HAND_WAIT_MS) { gate.recheck(force = true) }
         if (date != null) { backlog.allow(date); return true }
-        return !backlog.reopen(waiting(), official)
+        return !backlog.mayReopen() || !backlog.reopen(waiting(), official)
     }
 
     /** 首页回到前台、余额变化时调用：看点数到账没有、该不该提醒快用完、体验报告算好没有。返回 true 表示刚到账，该接着整理了 */
     suspend fun refresh(official: Boolean): Boolean {
         gate.recheck(force = true)
-        if (gate.state.value.toppedUpAt > 0) backlog.parked(waiting(), official)
+        if (official && backlog.needsAssessment()) backlog.parked(waiting(), true)
         val stop = gate.state.value.digestStop
         val wallet = service.wallet.value ?: service.lastWallet
         noteTrialCode(wallet)

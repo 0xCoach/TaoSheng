@@ -1,14 +1,15 @@
 package app.resound.data
 
 import androidx.room.*
+import app.resound.digest.LineTiming
 import kotlinx.coroutines.flow.Flow
 
 const val WAITING_FOR_ASR_SERVICE = "暂时无法连接转写服务，恢复后自动补转"
 
 @Entity(tableName = "transcript_lines", indices = [Index(value = ["digestedAt", "startAt"]), Index(value = ["speakerPersonId", "startAt"]), Index("voiceInputPendingUntil"), Index("segmentId"), Index("eventId"), Index("startAt")], foreignKeys = [ForeignKey(
     entity = SegmentEntity::class, parentColumns = ["id"], childColumns = ["segmentId"], onDelete = ForeignKey.CASCADE)])
-data class TranscriptLineEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val segmentId: Long,
-    val startAt: Long, val endAt: Long, val text: String, val speakerTag: String?, val speakerName: String? = null,
+data class TranscriptLineEntity(@PrimaryKey(autoGenerate = true) override val id: Long = 0, val segmentId: Long,
+    override val startAt: Long, override val endAt: Long, val text: String, val speakerTag: String?, val speakerName: String? = null,
     /** 整理进了哪件事；没整理或没归进事件为 null */
     val eventId: Long? = null,
     /** 整理过的时间；null 表示还没整理 */
@@ -19,7 +20,7 @@ data class TranscriptLineEntity(@PrimaryKey(autoGenerate = true) val id: Long = 
     /** 本地同音纠正前的整句；未纠正为 null。 */
     val originalText: String? = null,
     /** 卡 211：人工修改文字的时间；没改过为 null。重新转写会生成新行，自然回到机器结果 */
-    val textEditedAt: Long? = null)
+    val textEditedAt: Long? = null) : LineTiming
 @Entity(tableName = "asr_usage")
 data class AsrUsageEntity(@PrimaryKey val day: String, val sentMillis: Long,
     @ColumnInfo(defaultValue = "0") val inputTokens: Long = 0,
@@ -124,6 +125,8 @@ abstract class TranscribeDao(private val store: RoomDatabase) {
 
     @Query("SELECT EXISTS(SELECT 1 FROM segments WHERE path IN (:ogg, :m4a))")
     abstract suspend fun hasImportPath(ogg: String, m4a: String): Boolean
+    @Query("SELECT MAX(endAt) FROM segments WHERE path IN (:ogg, :m4a)")
+    abstract suspend fun importEndAt(ogg: String, m4a: String): Long?
     @Query("SELECT * FROM segments WHERE sourceId = 'import' AND localAudio >= 0 AND status NOT IN ('Running','Done','Empty','SkippedPlayback','SkippedEnv')")
     abstract suspend fun importedAudio(): List<SegmentEntity>
 

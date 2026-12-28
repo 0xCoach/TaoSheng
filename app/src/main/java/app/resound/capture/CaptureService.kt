@@ -49,7 +49,7 @@ class CaptureService : Service() {
     private val commands = Channel<Command>(Channel.UNLIMITED)
     private var receivedSamples = 0L
     private var processedSamples = 0L
-    private var discardOnFinish = false
+    @Volatile private var discardOnFinish = false
     private val app get() = application as ResoundApp
     private val store get() = app.store
     private val holders by lazy { MicHolderGuess(this) }
@@ -556,7 +556,10 @@ class CaptureService : Service() {
                         }
                         vad.reset()
                     }
-                    ((source as? LiveMicSource)?.captureEvents() ?: source.events()).collect { event ->
+                    val events = (source as? LiveMicSource)?.captureEvents() ?: source.events()
+                    events.withCaptureTail({ discardOnFinish }) {
+                        if (segmenter != null) vad.finish(consume)
+                    }.collect { event ->
                         when (event) {
                             is AudioEvent.Busy -> {
                                 // 让出麦克风期间：正在录的片段按正常结束收尾，恢复后从新片段开始计时

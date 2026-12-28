@@ -74,7 +74,13 @@ object LocalModels {
     val cpu = ModelSpec("sense-cpu-v1", "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",163002883,
         "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e", "model.int8.onnx",239233841,"c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51").withDomesticMirror()
     /** 本机芯片对应的 NPU 模型；芯片不在表里时给 SM8650 的（只作占位，npuSupported() 为假时不会下载或使用） */
-    val npu: ModelSpec by lazy { (NpuModels.forSoc(soc()) ?: NpuModels.forSoc("SM8650")!!).spec() }
+    internal val singleNpu: ModelSpec by lazy { (NpuModels.forSoc(soc()) ?: NpuModels.forSoc("SM8650")!!).spec() }
+    val npu: ModelSpec by lazy {
+        if (app.resound.BuildConfig.QNN_DUAL && NpuModels.normalize(soc()) == "SM8650")
+            singleNpu.copy(id = "sense-sm8650-dual-v1", modelName = "dual.bin",
+                modelBytes = QnnPool.DUAL_BYTES, modelHash = QnnPool.DUAL_HASH)
+        else singleNpu
+    }
     /** 系统报的芯片型号；安卓 12 以前拿不到，返回空 */
     fun soc(): String = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL.orEmpty() else ""
     val speakers = ModelSpec("speakers-v2", "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2", 6958444,

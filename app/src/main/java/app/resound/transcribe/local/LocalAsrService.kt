@@ -31,6 +31,8 @@ class LocalAsrService : Service() {
     private val accepted=ConcurrentHashMap.newKeySet<String>()
     // 同一语言和基础模型最多保留长短各一个。仅串行消费者操作原生对象。
     private val recognizers = mutableMapOf<Boolean, OfflineRecognizer>()
+    private var dual: DualRecognizer? = null
+    private var dualFailed = false
     private var family = ""
     private var shortKey = ""
     private var dropShort = false
@@ -80,6 +82,10 @@ class LocalAsrService : Service() {
         }.isSuccess
     }
     private fun release(short: Boolean) {
+        if (!short) {
+            dual?.close()
+            dual = null
+        }
         recognizers.remove(short)?.release()
     }
 
@@ -101,7 +107,9 @@ class LocalAsrService : Service() {
 
     private fun model(backend:LocalBackend,language:LocalAsrLanguage,spec:ModelSpec):OfflineRecognizer {
         require(backend!=LocalBackend.Npu || LocalModels.npuSupported())
-        val base=LocalModels.spec(backend);val dir=LocalModels.directory(this,base)
+        check(spec.modelHash != QnnPool.DUAL_HASH)
+        val base=if (backend == LocalBackend.Npu) LocalModels.singleNpu else LocalModels.cpu
+        val dir=LocalModels.directory(this,base)
         check(ModelVerification.ensure(dir,base))
         val key=localRecognizerKey(base,dir,language)
         if (family != key) {
@@ -205,7 +213,51 @@ class LocalAsrService : Service() {
                         } finally { stream.release() }
                     }
                 }
-                val decoded = if (backend == LocalBackend.Npu && request.data.getBoolean("allowShort")) {
+                suspend fun sharedDecode(): OfflineRecognizerResult {
+                    val frames = senseVoiceFrames(samples)
+                    require(frames <= 500)
+                    val allow = request.data.getBoolean("allowShort")
+                    if (allow && !dualFailed && frames > 0) {
+                        send(request,9) { putBoolean("active",true) }
+                        try {
+                            val result = tryShortOrBase(short = {
+                                val engine = timed("ModelLoad") {
+                                    dual ?: run {
+                                        release(true)
+                                        release(false)
+                                        family = ""
+                                        DualRecognizer(LocalModels.directory(this@LocalAsrService, spec),
+                                            spec, applicationInfo.nativeLibraryDir).also { dual = it; loads++ }
+                                    }
+                                }
+                                timed("Recognize") {
+                                    if (frames in 1..116 && !dropShort && !shortSpeech.failed) {
+                                        tryShortOrBase(short = {
+                                            engine.decode(pcmBlock, language, true).also { shortChunks++ }
+                                        }, disable = {
+                                            shortSpeech.failed = true
+                                            retries++
+                                        }, base = { engine.decode(pcmBlock, language, false) })
+                                    } else engine.decode(pcmBlock, language, false)
+                                }
+                            }, disable = {
+                                dualFailed = true
+                                release(false)
+                                retries++
+                                android.util.Log.w("TaoDual", "fallback to single", it)
+                            }, base = { null })
+                            if (result != null) return result
+                        } finally { send(request,9) { putBoolean("active",false) } }
+                    }
+                    // 共享上下文异常或服务重连后才准备独立长图，绝不把双图交给单图加载器。
+                    val single = LocalModels.singleNpu
+                    if (dual != null) release(false)
+                    if (!LocalModels.ready(this@LocalAsrService, single))
+                        BundledAsr.install(this@LocalAsrService, single)
+                    return decode(single)
+                }
+                val decoded = if (spec.modelHash == QnnPool.DUAL_HASH) sharedDecode()
+                else if (backend == LocalBackend.Npu && request.data.getBoolean("allowShort")) {
                     tryShortOrBase(short = {
                         val short = if (dropShort) null else shortSpeech.select(spec, samples)
                             ?.takeUnless { true !in recognizers && false in recognizers && memoryTight() }

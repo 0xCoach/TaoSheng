@@ -7,8 +7,10 @@ import java.nio.channels.FileChannel
 import java.security.MessageDigest
 import java.util.zip.Inflater
 
-/** TSWPOOL2。只展开请求的单图。共享双图不能送给仅取第一张图的旧版 sherpa。 */
+/** TSWPOOL2。0 表示 SM8650 共享上下文。共享双图不能送给仅取第一张图的旧版 sherpa。 */
 internal object QnnPool {
+    const val DUAL_HASH = "a93aae7525679a6e9cdc5e83ea8d2921ac90acf8894c105b743a6aa35bd38db9"
+    const val DUAL_BYTES = 280879104L
     private const val POOL = "800278d0ce9755b3b736d124b00b7dc052e8014cd4c21f393ce621284fff21fb"
     private const val BASE = "c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51"
     private fun ByteArray.hex() = joinToString("") { "%02x".format(it) }
@@ -32,8 +34,9 @@ internal object QnnPool {
     }
 
     fun restore(source: InputStream, cpu: File, output: File, chip: Int, seconds: Int, bytes: Long, sha: String) {
-        require(seconds == 8 || seconds == 30)
-        require(cpu.length() == 239233841L && bytes in 240000000L..260000000L && !output.exists())
+        if (seconds == 0) require(chip == 8650 && bytes == DUAL_BYTES && sha == DUAL_HASH)
+        else require((seconds == 8 || seconds == 30) && bytes in 240000000L..260000000L)
+        require(cpu.length() == 239233841L && !output.exists())
         val raw = ByteArray(32350856)
         DataInputStream(source).readFully(raw)
         require(source.read() == -1 && MessageDigest.getInstance("SHA-256").digest(raw).hex() == POOL)
@@ -62,12 +65,12 @@ internal object QnnPool {
         }
         require(offset == raw.size)
         val m = requireNotNull(meta)
-        val frames = if (seconds == 30) 500 else 133
+        val frames = when (seconds) { 0 -> (500 shl 16) or 133; 30 -> 500; else -> 133 }
         require(m.int == chip && m.int == frames && m.int.toLong() == bytes)
         val count = m.int
         val used = m.int
         val bits = m.int
-        require(count in 1..2000 && used in 1..(bytes.toInt()/128) && bits == (bytes.toInt()/128+7)/8)
+        require(count in 1..(if (seconds == 0) 5286 else 2000) && used in 1..(bytes.toInt()/128) && bits == (bytes.toInt()/128+7)/8)
         require(m.hash() == sha && m.remaining() == count*28 + bits + used*4)
         val scratch = File(output.parentFile, output.name + ".dictionary")
         try {
@@ -75,7 +78,7 @@ internal object QnnPool {
             fun map(f: File) = f.inputStream().use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, f.length()) }
             output.outputStream().use { file ->
                 val dst = file.buffered(131072)
-                expand(m, count, bits, map(cpu), map(scratch), dst, bytes.toInt())
+                expand(m, count, bits, map(cpu), map(scratch), dst, bytes.toInt(), seconds == 0)
                 dst.flush()
                 file.fd.sync()
             }
@@ -83,7 +86,7 @@ internal object QnnPool {
     }
 
     internal fun expand(m: ByteBuffer, count: Int, bits: Int, cpu: ByteBuffer, table: ByteBuffer,
-                       dst: OutputStream, size: Int) {
+                       dst: OutputStream, size: Int, dual: Boolean = false) {
         val mask = 56 + count*28
         var index = mask + bits
         var block = 0
@@ -122,7 +125,7 @@ internal object QnnPool {
             val width = m.int
             val zero = m.int
             require(rows in 1..2048 && stride in 1..25055 && col in 0 until stride)
-            require((width == 128 || width == 256) && zero in 0..255)
+            require((if (dual) width == 64 else width == 128 || width == 256) && zero in 0..255)
             val length = rows*stride
             require(length <= matrix.size && offset in 0..(cpu.capacity()-length))
             if (offset != prev || length != prevSize) {

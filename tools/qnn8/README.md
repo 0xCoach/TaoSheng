@@ -4,7 +4,7 @@ Release 默认内置。普通 Debug 保留下载流程，指定 `-PofflineModels
 
 - 在线构建按固定提交取 [涛声 SenseVoice 手机端离线加速包](https://modelscope.cn/models/OpenRecode/TaoSheng-SenseVoice-Edge) 和原版说话人分段压缩包，校验 SHA-256 后缓存到模块构建目录下的 asr-cache。Gradle --offline 只使用缓存，不发起下载。
 - 本地资源目录放 `TaoSheng-SenseVoiceSmall-INT8-CPU-QNN6-Kirin-v1.0.0.zip` 和 `sherpa-onnx-pyannote-segmentation-3-0.tar.bz2`，后者也可以用对应的 model.onnx。无需把整个目录拷进 assets。只生成经过校验的模型、词表、补充数据、许可和清单。
-- 初次准备在本地从 APK 安装，已验证的文件优先复用。QNN 按 SoC 只展开本机长图。SM8650 第一次遇到符合条件的短句时后台准备短图，本条仍可走长图。K8S1 麒麟资源和 SM8650 双图资源已包含，当前应用层仍使用 sherpa 单图接口，未启用未经验证的 HiAI 或多图运行时。
+- 初次准备在本地从 APK 安装，已验证的文件优先复用。QNN 按 SoC 只展开本机长图。SM8650 第一次遇到符合条件的短句时后台准备短图，本条仍可走长图。K8S1 麒麟资源和 SM8650 双图资源已包含，默认构建仍使用 sherpa 单图接口。共享双图验证包另见下方，未启用 HiAI。
 - 说话人分段与转写共用现有开关和任务状态，环境声音识别属于其他功能。原有调试用差量入口仅供复测，不要同时指定两种资产。
 
 ```sh
@@ -59,3 +59,19 @@ python3 tools/qnn8/pack.py "$BASE/model.bin" "$SHORT/model.bin" "$WORK/assets/sm
 | mixed30、mixed | 8 段极短和 8 段长句交替 |
 | cold30、cold | 仅第一段，分别测试进程冷启动 |
 | recover | 专用故障注入断言，需在短模型加载期间让独立测试服务退出，确认新服务用长模型完成同一请求 |
+
+## SM8650 共享上下文验证包
+
+仅在独立离线 Debug 包中传入 `-PdualNative`。用 macOS 的 NDK 28.2.13676358 和 QAIRT 2.40.0.251030 的头文件。运行时加载 APK 已有的 libQnnHtp 和 libQnnSystem。将以下两个压缩包核对 SHA-256 后解压到同一个外部依赖目录，不将 SDK、依赖或编译产物放进源码仓库。
+
+- [kaldi-native-fbank v1.22.4](https://codeload.github.com/csukuangfj/kaldi-native-fbank/tar.gz/refs/tags/v1.22.4) `257fea639585ca6ee00860493bb9d7ab32488b8a5407ffe434c1f361ea545fae`
+- [Kiss FFT](https://codeload.github.com/mborgerding/kissfft/zip/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec) `497103e664168ebe39580b757adbe616f6cf85a16572af581ca7bc42d0ab13fd`
+
+以下变量均使用绝对路径，DUAL 指向单独的输出目录。
+
+```sh
+bash tools/qnn8/dual/build.sh "$DEPS" "$QAIRT/include/QNN" "$DUAL"
+./gradlew --offline -PofflineModels="$MODELS" -PlocalAsrValidation -PdualNative="$DUAL" :app:assembleDebug :app:assembleDebugAndroidTest
+```
+
+沿用上面的 BundledDeviceTest。SM8650 上先验证短句，再用 10 秒 PCM 核对服务 PID、模型累计加载数保持不变。查看 TaoDual 日志，确认同一进程只打印一次加载、先后完成 graph=133 和 graph=500。仅出现安装成功或有转写文本不足以证明两张图均已执行。非 SM8650 设备仍走原有选择逻辑。

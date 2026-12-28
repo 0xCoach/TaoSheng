@@ -34,6 +34,14 @@ android {
         require(project.hasProperty("localAsrValidation"))
         sourceSets.getByName("debug").assets.srcDir(qnn8Assets)
     }
+    val dualRoot = providers.gradleProperty("dualNative").orNull
+    if (dualRoot != null) {
+        require(bundledDebug && project.hasProperty("localAsrValidation") && qnn8Assets == null)
+        val root = rootProject.file(dualRoot)
+        require(root.resolve("jni/arm64-v8a/libtaosheng_dual.so").isFile && root.resolve("assets/dual-notices.txt").isFile)
+        sourceSets.getByName("debug").jniLibs.srcDir(root.resolve("jni"))
+        sourceSets.getByName("debug").assets.srcDir(root.resolve("assets"))
+    }
     compileSdk = 36
 
     defaultConfig {
@@ -91,6 +99,7 @@ android {
 
     buildTypes {
         debug {
+            buildConfigField("boolean", "QNN_DUAL", (dualRoot != null).toString())
             buildConfigField("boolean", "BUNDLED_ASR", bundledDebug.toString())
             buildConfigField("boolean", "QNN_SHORT", (bundledDebug || qnn8Assets != null).toString())
             buildConfigField("String", "STRATEGY_PUBLIC_KEY", strategyKey("strategyDebugPublicKey"))
@@ -103,6 +112,7 @@ android {
             }
         }
         release {
+            buildConfigField("boolean", "QNN_DUAL", "false")
             buildConfigField("boolean", "BUNDLED_ASR", "true")
             buildConfigField("boolean", "QNN_SHORT", "true")
             buildConfigField("String", "STRATEGY_PUBLIC_KEY", strategyKey("strategyReleasePublicKey"))

@@ -11,7 +11,7 @@ import kotlin.coroutines.coroutineContext
 
 /** 完整版只从已签名的 APK 安装。CPU 和 NPU 工作可能同时排队。 */
 internal object BundledAsr {
-    private const val TOKENS = "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
+    const val TOKENS = "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
     private val lock = Mutex()
     private fun copy(context: Context, target: File, hash: String) {
         val temp = File(target.parentFile, target.name + ".part")
@@ -25,7 +25,7 @@ internal object BundledAsr {
     }
 
     suspend fun install(context: Context, spec: ModelSpec) = lock.withLock {
-        if (spec == LocalModels.npu) {
+        if (spec == LocalModels.npu || spec == LocalModels.singleNpu) {
             check(LocalModels.npuSupported())
             prepare(context, LocalModels.cpu)
         }
@@ -37,11 +37,11 @@ internal object BundledAsr {
         if (ModelVerification.ensure(dir, spec)) return
         coroutineContext.ensureActive()
         check(dir.isDirectory || dir.mkdirs())
-        val npu = spec == LocalModels.npu
+        val npu = spec == LocalModels.npu || spec == LocalModels.singleNpu
         check(dir.usableSpace >= spec.modelBytes + if (npu) 100000000L else 2000000L) { "space" }
         val target = File(dir, spec.modelName)
         if (npu) {
-            graph(context, target, spec, 30, LocalModels.soc())
+            graph(context, target, spec, if (spec.modelHash == QnnPool.DUAL_HASH) 0 else 30, LocalModels.soc())
         } else {
             check(spec == LocalModels.cpu || spec == LocalModels.speakers)
             copy(context, target, spec.modelHash)

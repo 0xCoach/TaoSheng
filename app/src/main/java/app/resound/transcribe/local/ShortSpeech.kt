@@ -34,7 +34,9 @@ internal data class ShortSpeech(val delta: ModelDelta, val tokensHash: String, v
         val file = File(dir, spec(base).modelName)
         require(ModelVerification.ensure(dir, base))
         require(LocalModels.hash(File(dir, "tokens.txt")) == tokensHash)
-        context.assets.open(asset).use { delta.install(File(dir, base.modelName), file, it) }
+        if (LocalModels.bundled) {
+            BundledAsr.graph(context, file, spec(base), 8, LocalModels.soc())
+        } else context.assets.open(asset).use { delta.install(File(dir, base.modelName), file, it) }
         val temp = File(dir, file.name + ".stamp")
         temp.writeText(stamp(dir, file, base))
         check(temp.renameTo(File(dir, file.name + ".verified")))

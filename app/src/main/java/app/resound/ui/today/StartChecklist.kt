@@ -86,7 +86,7 @@ fun StartChecklist(capture: CaptureController, hasLlmKey: Boolean, topGap: andro
     LaunchedEffect(listening, local, transcribeReady, asrDownloading) {
         // 用流量时不自动下（约 170～330 MB），清单里的“一键准备本机转写”照常可点
         if (listening && local && !transcribeReady && !asrDownloading && settings != null && !prefs.getBoolean(AUTO_PREPARED, false)
-            && !app.resound.ui.onboarding.metered(context)) {
+            && (LocalModels.bundled || !app.resound.ui.onboarding.metered(context))) {
             prefs.edit().putBoolean(AUTO_PREPARED, true).apply(); prepare()
         }
     }
@@ -96,6 +96,7 @@ fun StartChecklist(capture: CaptureController, hasLlmKey: Boolean, topGap: andro
         Step("选择转写方式",
             when {
                 asrDownloading -> "正在准备本机转写"
+                LocalModels.bundled -> "已内置本机转写，准备时无需联网，录音留在手机上"
                 official -> "本机转写免费、录音不出手机（约 ${if (LocalModels.npuSupported()) 330 else 170} MB，建议连 WiFi）；官方云端转写更准，按点数扣"
                 else -> "本机转写免费、录音不出手机（约 ${if (LocalModels.npuSupported()) 330 else 170} MB，建议连 WiFi）；或用豆包云端"
             },
@@ -115,13 +116,13 @@ fun StartChecklist(capture: CaptureController, hasLlmKey: Boolean, topGap: andro
             when {
                 !local -> "用云端转写时由云端区分，不用设置"
                 !speakersDownloaded -> "本机转写时分出不同的人，模型约 7 MB"
-                else -> "模型已下载，但开关没打开"
+                else -> "模型已就绪，开关还没打开"
             },
             !local || (speakersDownloaded && speakersOn), SettingsPage.Voiceprint,
             progress = if (local && !speakersDownloaded && speakerWork != null) "说话人模型：" + (asrPrefs.getString("download-Speakers", null) ?: "排队中") else null,
             actions = when {
                 !local || speakerWork != null -> null
-                !speakersDownloaded -> ({ SmallAction("下载", filled = true) { asrPrefs.edit().putBoolean("speakers-enabled", true).apply(); LocalModels.enqueueSpeakers(context) } })
+                !speakersDownloaded -> ({ SmallAction(if (LocalModels.bundled) "准备" else "下载", filled = true) { asrPrefs.edit().putBoolean("speakers-enabled", true).apply(); LocalModels.enqueueSpeakers(context) } })
                 !speakersOn -> ({ SmallAction("打开", filled = true) { asrPrefs.edit().putBoolean("speakers-enabled", true).apply() } })
                 else -> null
             }),

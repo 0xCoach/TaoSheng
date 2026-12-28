@@ -1,8 +1,24 @@
-# 安卓 SenseVoice 短句验证
+# 安卓内置 SenseVoice 与说话人模型
+
+Release 默认内置。普通 Debug 保留下载流程，指定 `-PofflineModels=/path/to/models` 或环境变量 `TAOSHENG_OFFLINE_MODELS` 时也可构建离线 Debug。构建需要 Python 3.9+ 和 JDK 21，手机无需 Python。模型不进 Git。
+
+- 在线构建按固定提交取 [涛声 SenseVoice 手机端离线加速包](https://modelscope.cn/models/OpenRecode/TaoSheng-SenseVoice-Edge) 和原版说话人分段压缩包，校验 SHA-256 后缓存到模块构建目录下的 asr-cache。Gradle --offline 只使用缓存，不发起下载。
+- 本地资源目录放 `TaoSheng-SenseVoiceSmall-INT8-CPU-QNN6-Kirin-v1.0.0.zip` 和 `sherpa-onnx-pyannote-segmentation-3-0.tar.bz2`，后者也可以用对应的 model.onnx。无需把整个目录拷进 assets。只生成经过校验的模型、词表、补充数据、许可和清单。
+- 初次准备在本地从 APK 安装，已验证的文件优先复用。QNN 按 SoC 只展开本机长图。SM8650 第一次遇到符合条件的短句时后台准备短图，本条仍可走长图。K8S1 麒麟资源和 SM8650 双图资源已包含，当前应用层仍使用 sherpa 单图接口，未启用未经验证的 HiAI 或多图运行时。
+- 说话人分段与转写共用现有开关和任务状态，环境声音识别属于其他功能。原有调试用差量入口仅供复测，不要同时指定两种资产。
+
+```sh
+./gradlew :app:assembleRelease
+./gradlew --offline -PofflineModels=/path/to/models -PlocalAsrValidation :app:assembleDebug :app:assembleDebugAndroidTest
+adb shell am instrument -w -e class app.resound.transcribe.BundledDeviceTest app.resound.validation.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+## 旧版单独差量验证方法
+
 
 SM8650 使用 133 帧短图，最多接收 116 帧。按送入识别器的实际 16 kHz 采样点计算，25 ms 窗长、10 ms 步长、不补边，LFR 每 6 帧合成一帧。保留 17 帧约 1.02 秒余量，111759 个采样点可进短图，111760 个采样点起使用 500 帧长图。不会为短图新增切点。
 
-只在指定差量目录的独立 Debug 验证包启用。普通 Debug 和 Release 不包含模型差量。使用 sherpa-onnx 的 [QNN 二进制发布](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models-qnn-binary) 中 SM8650 的 30 秒和 8 秒 SenseVoice 2024-07-17 INT8。两者的 tokens.txt 相同。编译时用空目录单独存放差量，不要传入模型或音频目录。
+TSQDELTA 路径仅在指定差量目录的独立 Debug 验证包启用。使用 sherpa-onnx 的 [QNN 二进制发布](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models-qnn-binary) 中 SM8650 的 30 秒和 8 秒 SenseVoice 2024-07-17 INT8。两者的 tokens.txt 相同。编译时用空目录单独存放差量，不要传入模型或音频目录。
 
 ```sh
 mkdir -p "$WORK/assets"

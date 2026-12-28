@@ -32,6 +32,12 @@ class ModelDownloadStallTest {
 
     @Test fun staleProgressWithoutRunningTaskBecomesRetryable() {
         assertEquals("下载 45% · 73/162 MB", downloadLine("下载 45% · 73/162 MB", WorkInfo.State.RUNNING))
+        if (LocalModels.bundled) {
+            assertEquals("待准备", downloadLine("下载 45% · 73/162 MB", null))
+            assertEquals("等待准备", downloadLine("", WorkInfo.State.ENQUEUED))
+            assertEquals("空间不足", downloadLine("空间不足", null))
+            return
+        }
         assertEquals("下载中断（45%），点重试接着下", downloadLine("下载 45% · 73/162 MB", null))
         assertTrue(downloadLine("下载 45% · 73/162 MB", WorkInfo.State.ENQUEUED).startsWith("排队中"))
     }

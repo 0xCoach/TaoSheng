@@ -738,25 +738,25 @@ private fun LocalModelOptions(settings: AndroidTranscribeSettings) {
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("${mode.title}模型 · 下载约 ${LocalModels.spec(mode).archiveBytes/1_000_000} MB",style=RsType.subhead,color=c.text)
-                Text(if(downloaded) "已下载并校验" else downloadLine(settings.downloadStatus(mode),work),style=RsType.caption,color=c.textSecondary)
+                Text(if (LocalModels.bundled) "${mode.title}模型 · 已内置" else "${mode.title}模型 · 下载约 ${LocalModels.spec(mode).archiveBytes/1_000_000} MB",style=RsType.subhead,color=c.text)
+                Text(if(downloaded) "已就绪" else downloadLine(settings.downloadStatus(mode),work),style=RsType.caption,color=c.textSecondary)
             }
             // 有任务在跑或排队时也给“重试”：换新任务从断点接着下，不会被卡住的旧任务挡住
             val active=work!=null
-            if(!downloaded) Pill(if(active || settings.downloadStatus(mode)!="未下载") "重试" else "下载",filled=false){
+            if(!downloaded) Pill(if(active || settings.downloadStatus(mode)!="未下载") "重试" else if (LocalModels.bundled) "准备" else "下载",filled=false){
                 settings.download(mode,retry=active)
             }
         }
     }
-    Text(if(supported) "从官方 GitHub 下载，建议连 WiFi。CPU 模型作备用，NPU 识别不可用时自动改用。" else "从官方 GitHub 下载，建议连 WiFi。",style=RsType.caption,color=c.textTertiary)
+    Text(if (LocalModels.bundled) "涛声 SenseVoice 端侧加速包 · 离线可用" else if(supported) "从官方 GitHub 下载，建议连 WiFi。CPU 模型作备用，NPU 识别不可用时自动改用。" else "从官方 GitHub 下载，建议连 WiFi。",style=RsType.caption,color=c.textTertiary)
 }
 
 /** 进度文字只在任务真的在跑时才可信；排队时说明在等什么，没任务时把过时的“下载 45%”改成可重试 */
 internal fun downloadLine(status: String, work: androidx.work.WorkInfo.State?): String = when (work) {
     androidx.work.WorkInfo.State.RUNNING -> status
-    androidx.work.WorkInfo.State.ENQUEUED -> if (status.startsWith("下载中断")) status else "排队中：等网络连上后开始，或点重试"
+    androidx.work.WorkInfo.State.ENQUEUED -> if (LocalModels.bundled) "等待准备" else if (status.startsWith("下载中断")) status else "排队中：等网络连上后开始，或点重试"
     androidx.work.WorkInfo.State.BLOCKED -> "排队中"
-    else -> if (status.startsWith("下载 ") || status.startsWith("连接") || status.startsWith("校验") || status.startsWith("解压"))
+    else -> if (LocalModels.bundled) (if (status.contains("失败") || status.contains("不足")) status else "待准备") else if (status.startsWith("下载 ") || status.startsWith("连接") || status.startsWith("校验") || status.startsWith("解压"))
         "下载中断（${status.substringAfter("下载 ").substringBefore(" ·")}），点重试接着下" else status
 }
 

@@ -56,6 +56,8 @@ internal class LocalResumeFiles(private val directory: File, private val note: (
             val decoded = initial.decoded.toMutableList()
             while (true) {
                 val line = reader.readLine() ?: break
+                // 仅写完换行就中断时，续写会留下空行。跳过分隔符，下一块仍须通过序号和校验和检查。
+                if (line.isEmpty()) continue
                 try {
                     val payload = line.substringAfter(' ')
                     check(decoded.size < initial.chunks.size && payload.startsWith("${decoded.size} "))

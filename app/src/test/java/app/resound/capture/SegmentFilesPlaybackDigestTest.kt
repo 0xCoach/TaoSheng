@@ -5,7 +5,9 @@ import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.sqlite.driver.AndroidSQLiteDriver
+import app.resound.data.CaptureDao
 import app.resound.data.CaptureDatabase
+import app.resound.data.SegmentEntity
 import app.resound.transcribe.PlaybackMode
 import app.resound.transcribe.PlaybackSettings
 import kotlinx.coroutines.CoroutineScope
@@ -135,6 +137,69 @@ class SegmentFilesPlaybackDigestTest {
             File(spool, "${files.last().nameWithoutExtension}.playback").writeText("0:false:false")
             withTimeout(6_000) { while (files.any { it.exists() }) delay(10) }
             assertEquals(listOf(start + 10_000), db.transcribe().allAudio().map { it.startAt })
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            db.close()
+        }
+    }
+
+    @Test fun damagedPlaybackStopsPollingButTransientStorageFailureStillRecovers() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java)
+            .setDriver(AndroidSQLiteDriver()).allowMainThreadQueries().build()
+        val spool = File(context.filesDir, "segment-spool").apply { mkdirs() }
+        val start = 1_700_000_000_000L
+        val broken = File(spool, "${start}_broken.pcm").apply { writeBytes(ByteArray(32000)) }
+        val metadata = File(spool, "${start}_broken.playback").apply { writeText("{") }
+        val valid = File(spool, "${start + 10000}_valid.pcm").apply { writeBytes(ByteArray(32000)) }
+        plantOgg(broken)
+        plantOgg(valid)
+        var attempts = 0
+        val dao = object : CaptureDao by db.capture() {
+            override suspend fun segment(row: SegmentEntity) {
+                if (row.startAt == start + 10000 && ++attempts == 1) {
+                    // 模拟积压。损坏片段的两秒复查到期时，首轮扫描仍在处理这一段。
+                    delay(2_500)
+                    throw java.io.IOException("临时写入失败")
+                }
+                db.capture().segment(row)
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val saver = SegmentFiles(context, dao, scope)
+        try {
+            saver.awaitReady()
+            withTimeout(6_000) {
+                while (valid.exists() || "等待重试=false" !in saver.diagnostics()) delay(20)
+            }
+            assertEquals(2, attempts)
+            assertEquals(listOf(start + 10000), db.transcribe().allAudio().map { it.startAt })
+            assertEquals(32000L, broken.length())
+            assertEquals("{", metadata.readText())
+            saver.withRecentDeletion(start, start + 1000) { Unit }
+            assertTrue(!broken.exists() && !metadata.exists())
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            db.close()
+        }
+    }
+
+    @Test fun interruptedPlaybackWriteUsesTheCommittedSkipDecision() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java)
+            .setDriver(AndroidSQLiteDriver()).allowMainThreadQueries().build()
+        val spool = File(context.filesDir, "segment-spool").apply { mkdirs() }
+        val base = "1700000000000_restore"
+        val pcm = File(spool, "$base.pcm").apply { writeBytes(ByteArray(32000)) }
+        plantOgg(pcm)
+        File(spool, "$base.playback").writeText("{")
+        File(spool, "$base.playback.bak").writeText("1000:true:false")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val saver = SegmentFiles(context, db.capture(), scope)
+        try {
+            saver.awaitReady()
+            withTimeout(5_000) { while (db.transcribe().allAudio().isEmpty()) delay(20) }
+            assertEquals("SkippedPlayback", db.transcribe().allAudio().single().status)
+            saver.withRecentDeletion(0, 1) { Unit }
+            assertTrue(spool.listFiles().orEmpty().none { it.name.startsWith(base) })
         } finally {
             scope.coroutineContext[Job]!!.cancelAndJoin()
             db.close()

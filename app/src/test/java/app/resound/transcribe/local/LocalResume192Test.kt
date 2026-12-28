@@ -54,6 +54,21 @@ class LocalResume192Test {
         assertEquals(replay(full), replay(store.load(key.segment)!!))
     }
 
+    @Test fun interruptedSeparatorDoesNotHideLaterVerifiedChunks() = files { store,dir,_ ->
+        store.save(initial())
+        store.append(key.segment, 0, values[0])
+        val file = dir.listFiles()!!.single { it.extension == "progress" }
+        file.appendText("\n") // 进程只写完分隔符就退出
+        assertEquals(values.take(1), store.restore(key)!!.decoded)
+        store.append(key.segment, 1, values[1])
+        val bytes = file.readBytes()
+        assertEquals(values.take(2), store.load(key.segment)!!.decoded)
+        assertArrayEquals(bytes, file.readBytes())
+        assertEquals(values.take(2), store.restore(key)!!.decoded)
+        store.append(key.segment, 2, values[2])
+        assertEquals(values, store.restore(key)!!.decoded)
+    }
+
     @Test fun incrementalCheckpointWritesOnlyNewChunks() = files { store,dir,_ ->
         val progress = initial().copy(chunks = List(16) { chunks.first() })
         store.save(progress)

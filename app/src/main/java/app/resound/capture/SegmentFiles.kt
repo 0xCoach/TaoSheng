@@ -7,6 +7,7 @@ import app.resound.transcribe.*
 import kotlinx.serialization.json.Json
 
 import android.content.Context
+import android.util.AtomicFile
 import app.resound.audio.SegmentEncoder
 import app.resound.audio.PlaybackSource
 import app.resound.data.CaptureDao
@@ -85,10 +86,6 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
     @Volatile private var retrying = false
     internal fun diagnostics() = "最近暂存时间=$lastQueued 最近入库时间=$lastSaved 保存失败次数=$failures 等待重试=$retrying"
 
-    private fun scan() {
-        rescan.set(true)
-        wake.trySend(Unit)
-    }
     // 暂存目录是最终依据。只在启动、溢出和失败重试时扫描，按文件名分页以免大量积压占满内存。
     private fun page(after: String): List<File> {
         val oldest = java.util.PriorityQueue<File>(compareByDescending { it.name })
@@ -127,21 +124,24 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
             }
 
             var backoff = 2_000L
-            val retryScheduled = AtomicBoolean(false)
+            // 计时器只发到期信号。消费者接手前仍算已安排，避免长扫描跨过到期点又安排一次。
+            val retryDue = AtomicBoolean(false)
             fun retryLater() {
-                if (!retryScheduled.compareAndSet(false, true)) return
+                if (retrying) return
                 val wait = backoff
                 backoff = (backoff * 5).coerceAtMost(300_000L)
                 retrying = true
-                launch { delay(wait); retryScheduled.set(false); scan() }
+                launch { delay(wait); retryDue.set(true); wake.trySend(Unit) }
             }
-            suspend fun encode(file: File) {
+            suspend fun encode(file: File, rechecking: Boolean = false) {
                 currentCoroutineContext().ensureActive()
-                if (!saveSafely(file)) retryLater()
+                if (saveNeedsRetry(file, rechecking)) retryLater()
             }
-            scan()
+            wake.trySend(Unit)
             for (signal in wake) {
-                if (rescan.getAndSet(false)) {
+                val rechecking = retryDue.getAndSet(false)
+                if (rescan.getAndSet(false) || rechecking) {
+                    if (rechecking) retrying = false
                     var after = ""
                     try {
                         while (true) {
@@ -149,19 +149,19 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
                             for (old in batch) {
                                 // 穿插处理新片段，避免旧积压挡住当天录音。
                                 queue.tryReceive().getOrNull()?.let { encode(it) }
-                                encode(old)
+                                encode(old, rechecking)
                             }
                             if (batch.size < 256) break
                             after = batch.last().name
                         }
-                        if (!retryScheduled.get()) { backoff = 2_000L; retrying = false }
+                        if (!retrying) backoff = 2_000L
                     } catch (e: Exception) {
                         currentCoroutineContext().ensureActive()
                         FailureNotes.record("capture/spool", e)
                         retryLater()
                     }
                 }
-                while (!rescan.get()) encode(queue.tryReceive().getOrNull() ?: break)
+                while (!rescan.get() && !retryDue.get()) encode(queue.tryReceive().getOrNull() ?: break)
             }
         }
     }
@@ -179,30 +179,49 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
         } else { partial.delete(); confirmed.delete(); File(spool, partial.nameWithoutExtension + ".source").delete() }
     }
 
-    private suspend fun saveSafely(pcm: File): Boolean = encoding.withLock {
-        try { save(pcm); true } catch (e: Exception) {
+    private class InvalidPlayback : Exception("外放信息不完整，已保留录音暂存")
+
+    private suspend fun saveNeedsRetry(pcm: File, rechecking: Boolean): Boolean = encoding.withLock {
+        try { save(pcm); false } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             failures++
-            // 保留 PCM。故障恢复后由同一消费者重试，删除期间仍由 encoding 互斥。
+            // 外放决策损坏时只主动复查一次。保留原件，后续启动或其他原因触发的扫描仍可补存。
+            // 读写、编码和数据库故障继续退避重试，不受同批损坏片段影响。
+            if (rechecking && e is InvalidPlayback) return@withLock false
             val detail = "${System.currentTimeMillis()} 片段保存失败，${pcm.name}: ${e.javaClass.simpleName}: ${e.message}"
             context.getSharedPreferences("capture", Context.MODE_PRIVATE).edit().putString("lastSegmentError", detail).commit()
             android.util.Log.e("SegmentFiles", detail)
-            false
+            true
         }
     }
+
+    private fun readPlayback(metadata: AtomicFile): String {
+        val path = metadata.baseFile
+        // 与写入端配对。旧系统中断写入后，已提交的外放选择可能只在备份里。
+        if (!path.exists() && !File(path.path + ".bak").exists()) {
+            if (File(path.path + ".new").exists()) throw InvalidPlayback()
+            return "" // 兼容没有外放信息的旧录音
+        }
+        return metadata.openRead().bufferedReader().use { it.readText() }
+    }
+
     private suspend fun save(pcm: File) {
         if (isDiscarded(pcm.nameWithoutExtension)) { removeDiscarded(pcm.nameWithoutExtension); return }
         if (!pcm.exists()) return
         val start = pcm.nameWithoutExtension.substringBefore('_').toLong()
         val end = start + pcm.length() / 2 * 1000 / CaptureTuning.SAMPLE_RATE
+        val metadata = AtomicFile(File(spool, pcm.nameWithoutExtension + ".playback"))
+        val text = readPlayback(metadata)
+        // 先核对外放选择。损坏的快照不能按普通人声转写，也不必反复编码。
+        val snapshot = if (text.startsWith("{")) {
+            try { Json.decodeFromString<PlaybackSnapshot>(text) }
+            catch (_: IllegalArgumentException) { throw InvalidPlayback() }
+        } else null
         val local = Instant.ofEpochMilli(start).atZone(ZoneId.systemDefault())
         val folder = File(context.filesDir, "segments/${local.toLocalDate()}").apply { check(mkdirs() || isDirectory) }
         val base = File(folder, "${local.format(DateTimeFormatter.ofPattern("HH-mm-ss-SSS"))}_${pcm.nameWithoutExtension}")
         val file = listOf(File(base.path + ".ogg"), File(base.path + ".m4a")).firstOrNull { it.exists() && it.length() > 0 }
             ?: SegmentEncoder.encode(pcm, base)
-        val metadata = File(spool, pcm.nameWithoutExtension + ".playback")
-        val text = metadata.takeIf { it.exists() }?.readText().orEmpty()
-        val snapshot = if (text.startsWith("{")) Json.decodeFromString<PlaybackSnapshot>(text) else null
         val decision = snapshot?.let {
             it.decide(start, end, if (it.spans.any { span -> span.source == null }) rows(start, end) else emptyList())
         } ?: LegacyPlaybackFile.recover(text, end - start)
@@ -254,7 +273,7 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
             val current = file ?: return
             val ms = playbackSamples * 1000 / CaptureTuning.SAMPLE_RATE
             val snapshot = PlaybackSnapshot(spans, settings.preferences.value)
-            val target = android.util.AtomicFile(File(spool, current.nameWithoutExtension + ".playback"))
+            val target = AtomicFile(File(spool, current.nameWithoutExtension + ".playback"))
             val stream = target.startWrite()
             try { stream.write(Json.encodeToString(snapshot).toByteArray()); target.finishWrite(stream) }
             catch (e: Exception) { target.failWrite(stream); throw e }

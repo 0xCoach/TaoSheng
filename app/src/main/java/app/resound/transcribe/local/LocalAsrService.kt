@@ -6,6 +6,7 @@ import app.resound.transcribe.TranscribePowerDiagnostics
 import app.resound.transcribe.readPcm16
 import app.resound.voiceprint.SpeakerTurns
 
+import android.app.ActivityManager
 import android.app.Service
 import android.content.Intent
 import android.os.*
@@ -28,9 +29,13 @@ class LocalAsrService : Service() {
     private val cancelled=ConcurrentHashMap.newKeySet<String>()
     private val queued=AtomicInteger()
     private val accepted=ConcurrentHashMap.newKeySet<String>()
-    private var recognizer:OfflineRecognizer?=null
-    private var recognizerKey=""
+    // 同一语言和基础模型最多保留长短各一个。仅串行消费者操作原生对象。
+    private val recognizers = mutableMapOf<Boolean, OfflineRecognizer>()
+    private var family = ""
+    private var shortKey = ""
+    private var dropShort = false
     private var loads=0
+    private val shortSpeech by lazy { ShortSpeechSession(this, scope) }
     private val diarizer by lazy { LocalSpeakerDiarizer(this) }
     private val incoming=Messenger(Handler(Looper.getMainLooper()){msg->
         val id=msg.data.getString("id") ?: return@Handler true
@@ -74,19 +79,52 @@ class LocalAsrService : Service() {
             FailureNotes.record("transcribe/local/LocalAsrService.kt:69", it)
         }.isSuccess
     }
-    private fun model(backend:LocalBackend,language:LocalAsrLanguage):OfflineRecognizer {
+    private fun release(short: Boolean) {
+        recognizers.remove(short)?.release()
+    }
+
+    private fun memoryTight(): Boolean {
+        val manager = getSystemService(ActivityManager::class.java)
+        val info = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(info)
+        // 冷加载时存在模型文件、解码缓冲及硬件上下文，预留至少三个模型大小。
+        return manager.isLowRamDevice || info.lowMemory || info.availMem - info.threshold < 3 * LocalModels.npu.modelBytes
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level in TRIM_MEMORY_RUNNING_LOW..TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_BACKGROUND) {
+            scope.launch { dropShort = true; release(true) }
+        }
+    }
+
+    private fun model(backend:LocalBackend,language:LocalAsrLanguage,spec:ModelSpec):OfflineRecognizer {
         require(backend!=LocalBackend.Npu || LocalModels.npuSupported())
-        val spec=LocalModels.spec(backend);val dir=LocalModels.directory(this,spec)
-        check(ModelVerification.ensure(dir,spec))
-        val key=localRecognizerKey(spec,dir,language)
-        if(recognizer!=null && key==recognizerKey)return recognizer!!
-        recognizer?.release();recognizer=null;recognizerKey=""
+        val base=LocalModels.spec(backend);val dir=LocalModels.directory(this,base)
+        check(ModelVerification.ensure(dir,base))
+        val key=localRecognizerKey(base,dir,language)
+        if (family != key) {
+            release(true)
+            release(false)
+            family = key
+        }
+        val short = spec.id != base.id
+        if (short) {
+            val target = localRecognizerKey(spec,dir,language)
+            if (shortKey != target) release(true)
+            shortKey = target
+        }
+        recognizers[short]?.let { return it }
+        if (!short && true in recognizers && memoryTight()) release(true)
         val libs=applicationInfo.nativeLibraryDir
         OfflineRecognizer.prependAdspLibraryPath(libs)
-        recognizer=OfflineRecognizer(config=localRecognizerConfig(backend,language,spec,dir,libs))
-        recognizerKey=key;loads++
-        return recognizer!!
+        return OfflineRecognizer(config=localRecognizerConfig(backend,language,spec,dir,libs)).also {
+            recognizers[short]=it
+            loads++
+        }
     }
+
     private suspend fun process(request:Request) {
         var phase="audio"
         var speakerDecision="未提供"
@@ -116,6 +154,8 @@ class LocalAsrService : Service() {
             val speakerSpec=LocalModels.speakers
             val speakerFile=File(LocalModels.directory(this,speakerSpec),speakerSpec.modelName)
             val speakers=separateSpeakers && (request.data.getInt("speakerCount", -1) == 2 || LocalModels.speakersEnabled(this))
+            var shortChunks = 0
+            var retries = 0
             val progressKey=LocalResumeKey(segment,pcm.size,LocalResumeFiles.pcmHash(pcm),
                 backend.name + ":" + localRecognizerKey(spec,LocalModels.directory(this,spec),language),language.code,
                 separateSpeakers,request.data.getInt("speakerCount",-1),request.data.getString("hotwords") ?: "",
@@ -148,25 +188,45 @@ class LocalAsrService : Service() {
             }
             progress.decoded.forEachIndexed { index,value -> replay(value,chunks[index]) }
             send(request,8){putString("reason","resume-start");putString("segment",segment);putInt("total",chunks.size);putInt("done",progress.decoded.size)}
-            val rec=if(progress.decoded.size<chunks.size) timed("ModelLoad") { model(backend,language) } else null
-            timed("Recognize") {
             for(index in progress.decoded.size until chunks.size){
                 val chunk=chunks[index]
                 currentCoroutineContext().ensureActive()
-                if(request.id in cancelled)return@timed
-                val stream=requireNotNull(rec).createStream()
-                try {
-                    stream.acceptWaveform(FloatArray(chunk.end-chunk.start){pcm[chunk.start+it]/32768f},16000)
-                    rec.decode(stream)
-                    val decoded=rec.getResult(stream)
-                    val value=ResumeDecoded(decoded.text,decoded.tokens.toList(),decoded.timestamps.map { it.toBits() },
-                        decoded.lang,tags.dominant(chunk.start,chunk.end))
-                    progress=progress.append(value)
-                    files.save(progress)
-                    replay(value,chunk)
-                } finally{stream.release()}
+                if(request.id in cancelled)return
+                val samples = chunk.end - chunk.start
+                val pcmBlock = FloatArray(samples) { pcm[chunk.start + it] / 32768f }
+                suspend fun decode(selected: ModelSpec): OfflineRecognizerResult {
+                    val rec = timed("ModelLoad") { model(backend,language,selected) }
+                    return timed("Recognize") {
+                        val stream = rec.createStream()
+                        try {
+                            stream.acceptWaveform(pcmBlock, 16000)
+                            rec.decode(stream)
+                            rec.getResult(stream)
+                        } finally { stream.release() }
+                    }
+                }
+                val decoded = if (backend == LocalBackend.Npu && request.data.getBoolean("allowShort")) {
+                    tryShortOrBase(short = {
+                        val short = if (dropShort) null else shortSpeech.select(spec, samples)
+                            ?.takeUnless { true !in recognizers && false in recognizers && memoryTight() }
+                        if (short == null) null else {
+                            send(request,9) { putBoolean("active",true) }
+                            try { decode(short).also { shortChunks++ } }
+                            finally { send(request,9) { putBoolean("active",false) } }
+                        }
+                    }, disable = {
+                        shortSpeech.failed = true
+                        runCatching { release(true) }
+                        retries++
+                        android.util.Log.w("ShortSpeech","fallback: ${it.javaClass.simpleName}")
+                    }, base = { null }) ?: decode(spec)
+                } else decode(spec)
+                val value=ResumeDecoded(decoded.text,decoded.tokens.toList(),decoded.timestamps.map { it.toBits() },
+                    decoded.lang,tags.dominant(chunk.start,chunk.end))
+                progress=progress.append(value)
+                files.save(progress)
+                replay(value,chunk)
                 send(request,2){putInt("done",index+1);putInt("total",chunks.size)}
-            }
             }
             if(request.id in cancelled)return
             val result=sentences.result()
@@ -174,6 +234,11 @@ class LocalAsrService : Service() {
                 timingFields()
                 putStringArrayList("texts",ArrayList(result.map{it.text}));putStringArrayList("tags",ArrayList(result.map{it.speakerTag ?: ""}))
                 putLongArray("starts",result.map{it.startMillis}.toLongArray());putLongArray("ends",result.map{it.endMillis}.toLongArray());putLong("duration",pcm.size/16L)
+                if (app.resound.BuildConfig.QNN_SHORT) {
+                    putLong("cpuMs", android.os.Process.getElapsedCpuTime())
+                    putLong("samples", pcm.size.toLong())
+                }
+                putInt("shortChunks", shortChunks);putInt("shortRetries", retries)
                 putInt("pid",Process.myPid());putInt("loads",loads);putInt("timedChunks",sentences.timedChunks);putInt("chunks",chunks.size)
                 putString("language",language.code);putStringArrayList("detectedLanguages",ArrayList(detectedLanguages))
             }
@@ -182,7 +247,7 @@ class LocalAsrService : Service() {
         catch(e:Exception){
             if(phase=="asr"){runCatching{
                 // 仅释放/清除临时资源；失败不改变已确定的业务结果，可忽略。
-                recognizer?.release()};recognizer=null;recognizerKey=""}
+                release(true); release(false)}}
             send(request,4){LocalAsrFailure.write(this,phase,e);timingFields()}
         } catch(e:LinkageError){send(request,4){LocalAsrFailure.write(this,phase,e);timingFields()}}
     }

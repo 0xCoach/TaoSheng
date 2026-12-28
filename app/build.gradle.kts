@@ -23,6 +23,12 @@ android {
     namespace = "app.resound"
     sourceSets.getByName("test").java.srcDir("../tools/ask-smoke/kotlin")
     sourceSets.getByName("main").java.srcDir("vendor/tinypinyin/java")
+    // 仅独立验证包包含本地生成的公开模型差量。
+    val qnn8Assets = providers.gradleProperty("qnn8Assets").orNull
+    if (qnn8Assets != null) {
+        require(project.hasProperty("localAsrValidation"))
+        sourceSets.getByName("debug").assets.srcDir(qnn8Assets)
+    }
     compileSdk = 36
 
     defaultConfig {
@@ -80,6 +86,7 @@ android {
 
     buildTypes {
         debug {
+            buildConfigField("boolean", "QNN_SHORT", (qnn8Assets != null).toString())
             buildConfigField("String", "STRATEGY_PUBLIC_KEY", strategyKey("strategyDebugPublicKey"))
             val api = providers.gradleProperty("officialApi").orNull
             if (api != null) {
@@ -90,6 +97,7 @@ android {
             }
         }
         release {
+            buildConfigField("boolean", "QNN_SHORT", "false")
             buildConfigField("String", "STRATEGY_PUBLIC_KEY", strategyKey("strategyReleasePublicKey"))
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName(if (releaseSigning != null) "release" else "debug")

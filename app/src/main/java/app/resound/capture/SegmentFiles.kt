@@ -12,6 +12,7 @@ import app.resound.audio.SegmentEncoder
 import app.resound.audio.PlaybackSource
 import app.resound.data.CaptureDao
 import app.resound.data.SegmentEntity
+import app.resound.privacy.FileCleanupPending
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
@@ -25,9 +26,7 @@ import kotlinx.coroutines.flow.first
 import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
+import java.util.concurrent.ConcurrentHashMap
 
 /** 先持久化完整 PCM 到队列，再串行编码；进程死亡后重试已经完成的片段。 */
 class SegmentFiles(private val context: Context, private val dao: CaptureDao, scope: CoroutineScope,
@@ -43,6 +42,9 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
     // 调度器读库核对全部待转写和专题。合并信号，不合并录音。
     private val saved = Channel<Unit>(Channel.CONFLATED)
     private val spool = File(context.filesDir, "segment-spool").apply { mkdirs() }
+    private val paths = SegmentPaths(File(context.filesDir, "segments"))
+    private val writing = ConcurrentHashMap.newKeySet<String>()
+    private val recoveryPending = AtomicBoolean(true)
     private val encoding = Mutex()
     private val discardedPrefs = context.getSharedPreferences("privacy-spool", Context.MODE_PRIVATE)
     private val discardLock = Any()
@@ -53,28 +55,39 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
             check(discardedPrefs.edit().putStringSet("discarded", all).commit()) { "无法保存隐私暂存删除标记" }
         }
     }
-    private fun deleteFile(file: File) {
-        try { check(file.delete() || !file.exists()) }
-        catch (caught: Exception) {
-            FailureNotes.record("capture/SegmentFiles.kt:38", caught)
-            android.util.Log.w("Privacy", "录音暂存文件删除失败") }
-    }
-    private fun removeDiscarded(base: String) {
-        spool.listFiles().orEmpty().filter { it.name.substringBefore('.') == base }.forEach(::deleteFile)
-        // 编码成功但数据库写入失败时，可能同时留下压缩录音与 PCM。
-        val start = base.substringBefore('_').toLongOrNull() ?: return
-        val local = Instant.ofEpochMilli(start).atZone(ZoneId.systemDefault())
-        val path = File(context.filesDir, "segments/${local.toLocalDate()}/${local.format(DateTimeFormatter.ofPattern("HH-mm-ss-SSS"))}_$base")
-        val encoded = listOf(".ogg", ".m4a").map { File(path.path + it) }
-        encoded.forEach(::deleteFile)
-        // 已清干净时不保留标记，避免全天录音的短片段让偏好文件无限增长。
-        if (spool.listFiles().orEmpty().none { it.name.substringBefore('.') == base } && encoded.none { it.exists() }) {
-            synchronized(discardLock) {
-                val remaining = discardedPrefs.getStringSet("discarded", emptySet())!!.toSet() - base
-                discardedPrefs.edit().putStringSet("discarded", remaining).commit()
+    // 删除标记独立于音频文件存在。即使只剩压缩文件，也能在重启后继续清理。
+    private fun removeDiscarded(bases: Set<String>, neverEncoded: Boolean = false): Boolean {
+        if (bases.isEmpty()) return true
+        val outputs = if (neverEncoded) null else paths.batch(bases.asSequence())
+        val removed = mutableSetOf<String>()
+        var complete = true
+        for (base in bases) {
+            if (base in writing) continue // 由正在写入的片段在关闭时清理
+            try {
+                require('/' !in base && '.' !in base && base.substringBefore('_').toLongOrNull() != null)
+                outputs?.deleteEncoded(base)
+                for (suffix in spoolSuffixes) Files.deleteIfExists(File(spool, base + suffix).toPath())
+                removed += base
+            } catch (e: Exception) {
+                complete = false
+                FailureNotes.record("capture/discard", e)
             }
         }
+        if (removed.isNotEmpty()) synchronized(discardLock) {
+            val remaining = discardedPrefs.getStringSet("discarded", emptySet())!!.toSet() - removed
+            if (!discardedPrefs.edit().putStringSet("discarded", remaining).commit()) complete = false
+        }
+        return complete
     }
+    private val spoolSuffixes = listOf(".recording", ".recording.confirmed", ".pcm", ".source",
+        ".playback", ".playback.bak", ".playback.new")
+
+    private fun requestRecovery() {
+        recoveryPending.set(true)
+        rescan.set(true)
+        wake.trySend(Unit)
+    }
+
     private val ready = CompletableDeferred<Unit>()
     suspend fun awaitReady() = ready.await()
     private val queue = Channel<File>(32)
@@ -112,17 +125,6 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
             }
         }
         scope.launch(Dispatchers.IO) {
-            try {
-                // confirmed 保存本段已达到的人声样本门槛，兼容旧版固定一秒的标记。
-                Files.newDirectoryStream(spool.toPath(), "*.recording").use { files ->
-                    for (path in files) recoverPartial(path.toFile())
-                }
-                ready.complete(Unit)
-            } catch (e: Exception) {
-                ready.completeExceptionally(e)
-                return@launch
-            }
-
             var backoff = 2_000L
             // 计时器只发到期信号。消费者接手前仍算已安排，避免长扫描跨过到期点又安排一次。
             val retryDue = AtomicBoolean(false)
@@ -133,23 +135,31 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
                 retrying = true
                 launch { delay(wait); retryDue.set(true); wake.trySend(Unit) }
             }
-            suspend fun encode(file: File, rechecking: Boolean = false) {
+            suspend fun encode(file: File, rechecking: Boolean = false, outputs: SegmentPaths = paths) {
                 currentCoroutineContext().ensureActive()
-                if (saveNeedsRetry(file, rechecking)) retryLater()
+                if (saveNeedsRetry(file, rechecking, outputs)) retryLater()
             }
             wake.trySend(Unit)
             for (signal in wake) {
                 val rechecking = retryDue.getAndSet(false)
                 if (rescan.getAndSet(false) || rechecking) {
                     if (rechecking) retrying = false
+                    if (recoveryPending.getAndSet(false)) {
+                        if (!recoverSpool()) {
+                            recoveryPending.set(true)
+                            retryLater()
+                        }
+                        ready.complete(Unit)
+                    }
                     var after = ""
                     try {
                         while (true) {
                             val batch = page(after)
+                            val outputs = paths.batch(batch.asSequence().map { it.nameWithoutExtension })
                             for (old in batch) {
                                 // 穿插处理新片段，避免旧积压挡住当天录音。
                                 queue.tryReceive().getOrNull()?.let { encode(it) }
-                                encode(old, rechecking)
+                                encode(old, rechecking, outputs)
                             }
                             if (batch.size < 256) break
                             after = batch.last().name
@@ -166,23 +176,54 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
         }
     }
 
-    private fun recoverPartial(partial: File) {
-        if (isDiscarded(partial.nameWithoutExtension)) {
-            removeDiscarded(partial.nameWithoutExtension)
-            return
+    /** 首次检查结束就允许收音。异常文件留在原地，和入库失败共用退避计时器。 */
+    private suspend fun recoverSpool(): Boolean = encoding.withLock {
+        var complete = true
+        try {
+            check(spool.isDirectory || spool.mkdirs())
+            complete = removeDiscarded(discardedPrefs.getStringSet("discarded", emptySet())!!.toSet())
+            Files.newDirectoryStream(spool.toPath(), "*.recording").use { files ->
+                for (path in files) {
+                    currentCoroutineContext().ensureActive()
+                    try {
+                        recoverPartial(path.toFile())
+                    } catch (e: Exception) {
+                        complete = false
+                        FailureNotes.record("capture/recover-partial", e)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            complete = false
+            FailureNotes.record("capture/recover-spool", e)
         }
+        complete
+    }
+
+    private fun recoverPartial(partial: File) {
+        val base = partial.nameWithoutExtension
+        if (base in writing || isDiscarded(base) || Files.notExists(partial.toPath())) return
         val confirmed = File(partial.path + ".confirmed")
-        val minimum = confirmed.takeIf { it.isFile }?.readText()?.toIntOrNull()
-            ?.takeIf { it > 0 } ?: CaptureTuning.MIN_SPEECH_SAMPLES
-        if (confirmed.exists() && partial.length() >= minimum.toLong() * 2) {
-            if (partial.renameTo(File(spool, partial.nameWithoutExtension + ".pcm"))) confirmed.delete()
-        } else { partial.delete(); confirmed.delete(); File(spool, partial.nameWithoutExtension + ".source").delete() }
+        if (!Files.notExists(confirmed.toPath())) {
+            // 无法读取和从未确认是两种情况。旧版空标记仍按一秒处理。
+            check(Files.size(confirmed.toPath()) <= 64) // 标记只存一个样本数，损坏的大文件不能整份读入
+            val minimum = confirmed.readText().toIntOrNull()?.takeIf { it > 0 } ?: CaptureTuning.MIN_SPEECH_SAMPLES
+            if (Files.size(partial.toPath()) >= minimum.toLong() * 2) {
+                Files.move(partial.toPath(), File(spool, "$base.pcm").toPath())
+                confirmed.delete()
+                return
+            }
+        }
+        Files.deleteIfExists(partial.toPath())
+        confirmed.delete()
+        File(spool, "$base.source").delete()
     }
 
     private class InvalidPlayback : Exception("外放信息不完整，已保留录音暂存")
 
-    private suspend fun saveNeedsRetry(pcm: File, rechecking: Boolean): Boolean = encoding.withLock {
-        try { save(pcm); false } catch (e: Exception) {
+    private suspend fun saveNeedsRetry(pcm: File, rechecking: Boolean, outputs: SegmentPaths): Boolean = encoding.withLock {
+        try { save(pcm, outputs); false } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
             failures++
             // 外放决策损坏时只主动复查一次。保留原件，后续启动或其他原因触发的扫描仍可补存。
@@ -205,8 +246,8 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
         return metadata.openRead().bufferedReader().use { it.readText() }
     }
 
-    private suspend fun save(pcm: File) {
-        if (isDiscarded(pcm.nameWithoutExtension)) { removeDiscarded(pcm.nameWithoutExtension); return }
+    private suspend fun save(pcm: File, outputs: SegmentPaths) {
+        if (isDiscarded(pcm.nameWithoutExtension)) return
         if (!pcm.exists()) return
         val start = pcm.nameWithoutExtension.substringBefore('_').toLong()
         val end = start + pcm.length() / 2 * 1000 / CaptureTuning.SAMPLE_RATE
@@ -217,11 +258,12 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
             try { Json.decodeFromString<PlaybackSnapshot>(text) }
             catch (_: IllegalArgumentException) { throw InvalidPlayback() }
         } else null
-        val local = Instant.ofEpochMilli(start).atZone(ZoneId.systemDefault())
-        val folder = File(context.filesDir, "segments/${local.toLocalDate()}").apply { check(mkdirs() || isDirectory) }
-        val base = File(folder, "${local.format(DateTimeFormatter.ofPattern("HH-mm-ss-SSS"))}_${pcm.nameWithoutExtension}")
-        val file = listOf(File(base.path + ".ogg"), File(base.path + ".m4a")).firstOrNull { it.exists() && it.length() > 0 }
-            ?: SegmentEncoder.encode(pcm, base)
+        val base = outputs.target(pcm.nameWithoutExtension)
+        val file = outputs.existing(pcm.nameWithoutExtension, base) ?: run {
+            val folder = checkNotNull(base.parentFile)
+            check(folder.isDirectory || folder.mkdirs())
+            SegmentEncoder.encode(pcm, base)
+        }
         val decision = snapshot?.let {
             it.decide(start, end, if (it.spans.any { span -> span.source == null }) rows(start, end) else emptyList())
         } ?: LegacyPlaybackFile.recover(text, end - start)
@@ -249,17 +291,29 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
     suspend fun <T> withRecentDeletion(from: Long, until: Long, block: suspend () -> T): T {
         awaitReady()
         return encoding.withLock {
-            val result = block()
-            val pending = spool.listFiles().orEmpty().filter {
-                it.name.substringBefore('_').toLongOrNull()?.let { start -> start in from..until } == true &&
-                    it.extension != "recording" && !it.name.endsWith(".recording.confirmed")
+            val bases = mutableSetOf<String>()
+            Files.newDirectoryStream(spool.toPath()).use { files ->
+                for (path in files) {
+                    val name = path.fileName.toString()
+                    val start = name.substringBefore('_').toLongOrNull() ?: continue
+                    if (start in from..until) bases += name.substringBefore('.')
+                }
             }
-            val bases = pending.map { it.name.substringBefore('.') }.toSet()
-            // 文件删不掉也不能在队列/下次启动时重新入库。
-            markDiscarded(bases)
-            bases.forEach(::removeDiscarded)
+            // 数据库已提交但已入库文件尚待清理时，同一范围的暂存也必须阻止补存。
+            val result = try { block() } catch (e: FileCleanupPending) {
+                discardPending(bases)
+                throw e
+            }
+            if (!discardPending(bases)) throw FileCleanupPending()
             result
         }
+    }
+
+    private fun discardPending(bases: Set<String>): Boolean {
+        markDiscarded(bases)
+        val complete = removeDiscarded(bases)
+        if (!complete) requestRecovery()
+        return complete
     }
 
     fun sink(epoch: Long, sourceId: String = "mic", minSpeechSamples: Int = CaptureTuning.MIN_SPEECH_SAMPLES): SpeechSegmenter.Sink = object : SpeechSegmenter.Sink {
@@ -300,10 +354,18 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
         }
         override fun begin(startSample: Long) {
             val start = epoch + startSample * 1000 / CaptureTuning.SAMPLE_RATE
-            file = File(spool, "${start}_${java.util.UUID.randomUUID()}.recording")
-            // 与暂存音频同寿命；进程重启后编码仍能恢复真实 sourceId。
-            File(spool, file!!.nameWithoutExtension + ".source").writeText(sourceId)
-            output = file!!.outputStream().buffered()
+            val base = paths.newName(start)
+            val current = File(spool, "$base.recording")
+            writing.add(base)
+            try {
+                // 与暂存音频同寿命；进程重启后编码仍能恢复真实 sourceId。
+                File(spool, "$base.source").writeText(sourceId)
+                output = current.outputStream().buffered()
+                file = current
+            } catch (e: Exception) {
+                writing.remove(base)
+                throw e
+            }
             spans.clear()
             playbackSamples = 0; savedMillis = -1000
         }
@@ -324,18 +386,25 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
             File(file!!.path + ".confirmed").writeText(minSpeechSamples.toString())
         }
         override fun end(endSample: Long, keep: Boolean) {
-            output?.close(); output = null
             val current = file ?: return
-            savePlayback()
-            file = null
-            if (!keep) {
-                markDiscarded(setOf(current.nameWithoutExtension))
-                removeDiscarded(current.nameWithoutExtension)
-                return
+            val base = current.nameWithoutExtension
+            val complete = File(spool, "$base.pcm")
+            var discarded = !keep
+            try {
+                output.use { if (!keep) markDiscarded(setOf(base)) }
+                if (keep) {
+                    savePlayback()
+                    check(current.renameTo(complete))
+                    File(current.path + ".confirmed").delete()
+                }
+            } finally {
+                output = null
+                file = null
+                writing.remove(base)
+                discarded = discarded || isDiscarded(base)
+                if (discarded && !removeDiscarded(setOf(base), neverEncoded = !keep)) requestRecovery()
             }
-            val complete = File(spool, current.nameWithoutExtension + ".pcm")
-            check(current.renameTo(complete))
-            File(current.path + ".confirmed").delete()
+            if (discarded) return
             lastQueued = System.currentTimeMillis()
             if (queue.trySend(complete).isFailure) rescan.set(true)
             wake.trySend(Unit)

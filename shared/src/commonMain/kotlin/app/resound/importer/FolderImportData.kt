@@ -28,6 +28,12 @@ interface FolderImportDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun remember(row: ImportFingerprint)
     @Query("SELECT * FROM folder_observations WHERE folderId = :id")
     suspend fun observations(id: String): List<FolderObservation>
+    @Query("SELECT * FROM folder_observations WHERE folderId=:id AND documentId IN (:uris)")
+    suspend fun observed(id: String, uris: List<String>): List<FolderObservation>
+    @Query("SELECT documentId FROM folder_observations WHERE folderId=:id AND documentId>:after ORDER BY documentId LIMIT 128")
+    suspend fun observedKeys(id: String, after: String): List<String>
+    @Query("DELETE FROM folder_observations WHERE folderId=:id AND documentId IN (:uris)")
+    suspend fun forget(id: String, uris: List<String>)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun observe(rows: List<FolderObservation>)
     @Query("DELETE FROM folder_observations WHERE folderId = :id") suspend fun clearObservations(id: String)
 }

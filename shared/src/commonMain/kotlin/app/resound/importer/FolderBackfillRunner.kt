@@ -8,16 +8,6 @@ import kotlinx.coroutines.sync.withLock
 /** 平台只提供读文件、入队、时钟和通知；排队、续做、去重、整轮完成由共用层决定。 */
 data class FolderQueueProbe(val size: Long, val modified: Long, val fingerprint: String)
 
-/** 停掉的历史录音退出这一轮补转：它不会自己变成 Done，留着会一直占住唯一的补转名额。 */
-suspend fun FolderRecordingDao.leaveStopped(imports: ImportRecordDao) {
-    for (row in all()) {
-        val id = row.importRecordId?.takeIf { row.backfill && !row.notified } ?: continue
-        val record = imports.get(id)?.takeIf { it.status != "Done" } ?: continue
-        if (record.error != IMPORT_STOPPED && imports.segments(id).none { it.error == IMPORT_STOPPED }) continue
-        update(row.copy(backfill = false, notified = true))
-    }
-}
-
 class FolderBackfillRunner(
     private val dao: FolderRecordingDao, private val imports: ImportRecordDao,
     private val now: () -> Long, private val paused: () -> Boolean, private val newFilesPending: () -> Boolean,
@@ -32,29 +22,31 @@ class FolderBackfillRunner(
     private val gate = Mutex()
     suspend fun transcribe(ids: List<Long>) = gate.withLock { FolderHistoryStore(dao).transcribe(ids) }
     suspend fun pump() = gate.withLock {
-        var current = dao.all()
-        for (row in current.filter { it.pendingId != null && it.importRecordId == null }) {
-            val pending = requireNotNull(row.pendingId)
-            val record = imports.byPending(pending)
-            if (record != null) dao.attached(pending,record.id)
-            else if (!pendingExists(pending)) dao.update(row.copy(pendingId=null,state="Queued"))
-        }
-        // 停止时已经处理过；这里再看一次，让 0.9.0 里已经卡住的也能接着补转
-        dao.leaveStopped(imports)
-        current = dao.all()
-        val records = current.mapNotNull { it.importRecordId }.distinct().associateWith { imports.get(it) }
-        for ((folder, round) in current.filter { it.backfill && !it.notified }.groupBy { it.folderId }) {
-            if (round.isNotEmpty() && round.all { records[it.importRecordId]?.status == "Done" }) {
-                complete(folder,round.size)
-                dao.notified(folder)
+        var after = 0L
+        while (true) {
+            val page = dao.unattached(after)
+            if (page.isEmpty()) break
+            for ((id, pending) in page) {
+                val record = imports.byPending(pending)
+                if (record != null) dao.attached(pending,record.id)
+                else if (!pendingExists(pending)) dao.retryLost(id, pending)
             }
+            after = page.last().id
         }
+        // 兼容旧版遗留的停止标记。只处理活跃轮次，不把所有历史导入加载到内存。
+        dao.leaveStopped(IMPORT_STOPPED)
+        for ((folder, total) in dao.completedFolders()) {
+            complete(folder, total)
+            dao.notified(folder)
+        }
+        if (running()) return@withLock
         val queued = queuedBackfill()
-        val manual = current.any { it.state == "Queued" && !it.backfill && it.pendingId == null }
-        if (running() || (queued != null && (!queued || !manual))) return@withLock
-        // 未完成或失败的补转只占一个槽；失败等待用户处理，手动请求仍优先。
-        if (!manual && current.any { it.backfill && !it.notified && it.importRecordId != null && records[it.importRecordId]?.status != "Done" }) return@withLock
-        val row = FolderHistoryPolicy.next(current.filter { it.folderId in enabledFolders() },paused() || newFilesPending()) ?: return@withLock
+        val manual = dao.hasManual()
+        if (queued != null && (!queued || !manual)) return@withLock
+        if (!manual && dao.hasUnfinished()) return@withLock
+        val enabled = enabledFolders()
+        if (enabled.isEmpty()) return@withLock
+        val row = dao.nextQueued(enabled.toList(), paused() || newFilesPending()) ?: return@withLock
         var admissionId: String? = null
         try {
             val file = probe(row)
@@ -66,7 +58,7 @@ class FolderBackfillRunner(
                 return@withLock
             }
             if (file.modified > 0 && file.modified >= now() - 120_000) return@withLock
-            val duplicate = current.firstOrNull { it.id != row.id && it.fingerprint == file.fingerprint && (it.importRecordId != null || it.pendingId != null) }
+            val duplicate = dao.duplicate(row.id, file.fingerprint)
             if (duplicate != null) {
                 dao.update(row.copy(fingerprint=file.fingerprint,pendingId=duplicate.pendingId,importRecordId=duplicate.importRecordId,
                     state=if (duplicate.importRecordId != null) "Imported" else "Queued",backfill=false,notified=true))

@@ -37,7 +37,7 @@ class CallRecording199AndroidTest {
         override fun acquire(tree: Uri) { check(granted) }
         override fun granted(tree: Uri)=granted
         override fun root(tree: Uri)=FolderDocument(tree,"通话录音",0,0,"vnd.android.document/directory")
-        override fun files(tree: Uri)=files.toList()
+        override fun visit(tree: Uri, emit: (FolderDocument) -> Unit) = files.forEach(emit)
         override fun stat(uri: Uri)=files.first { it.uri==uri }
         override fun fingerprint(document: FolderDocument)=audioFingerprint(ByteArrayInputStream(bytes(document)))
         var date: String? = null
@@ -228,6 +228,16 @@ class CallRecording199AndroidTest {
         db.folderRecordings().attached(entry.pending.id,id);importer.finish(entry.pending.id,null);db.imports().delete(id)
         assertEquals("Listed",db.folderRecordings().all().single().state);assertNull(db.folderRecordings().all().single().importRecordId)
         folders.scan();assertNull(importer.next())
+    }
+    @Test fun boundedSearchPreservesUnicodeCaseAndLatestFirst() = runBlocking {
+        repeat(240) { i ->
+            db.folderRecordings().insert(FolderRecordingRow(folderId=tree.toString(), documentUri="test/$i", fileName="test",
+                size=10, modified=0, startAt=i.toLong(), durationMillis=1, createdAt=0, kind="Call",partyName="Émilie"))
+        }
+        val results = folders.recordings.search("émilie").first()
+        assertEquals(200,results.size)
+        assertEquals(239L,results.first().startAt)
+        assertEquals(40L,results.last().startAt)
     }
     @Test fun searchSuffixAndPermissionRestore()=runBlocking {
         docs.add("张三(13800138000).wav",1);folders.addHistory(tree,ImportKind.Call,FolderHistory.ListAll)

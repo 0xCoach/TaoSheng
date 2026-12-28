@@ -3,6 +3,7 @@ package app.resound.importer
 import android.content.Context
 import android.net.Uri
 import app.resound.data.CaptureDatabase
+import app.resound.data.readSql
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import java.util.UUID
@@ -69,8 +70,25 @@ internal class AndroidFolderRecordings(
         displayed({ dao.observeImport(importRecordId) }, { dao.byImport(importRecordId) }), folders, problems
     ) { row, state, p -> row?.let { view(it, state, p) } }
 
-    override fun search(query: String) = combine(displayed(dao::observe, dao::all), folders, problems) { rows, state, p ->
-        rows.asSequence().filter { FolderHistoryPolicy.matches(it, query) }.take(200).map { view(it, state, p) }.toList()
+    override fun search(query: String): Flow<List<FolderRecording>> {
+        val name = query.trim()
+        if (name.isEmpty()) return flowOf(emptyList())
+        val digits = name.replace(" ", "").replace("-", "").removePrefix("+86")
+            .takeIf { it.length >= 4 && it.all(Char::isDigit) }.orEmpty()
+        suspend fun queryRows(): List<FolderRecordingRow> {
+            if (name.none { it.code > 127 && it.uppercaseChar() != it.lowercaseChar() }) return dao.search(name, digits)
+            // SQLite 的 lower 对非 ASCII 大小写不完整。按顺序流读名字，只保留匹配的编号。
+            val ids = db.readSql("SELECT id,partyName FROM folder_recordings WHERE partyName IS NOT NULL ORDER BY startAt DESC,id DESC") { cursor ->
+                buildList {
+                    while (size < 200 && cursor.step()) if (cursor.getText(1).contains(name, true)) add(cursor.getLong(0))
+                }
+            }
+            return if (ids.isEmpty()) emptyList() else dao.matching(ids)
+        }
+        val matches = displayed({ db.invalidationTracker.createFlow("folder_recordings").mapLatest { queryRows() } }, ::queryRows)
+        return combine(matches, folders, problems) { rows, state, p ->
+            rows.map { view(it, state, p) }
+        }
     }
 
     override fun transcribe(ids: List<Long>) { scope.launch {

@@ -52,6 +52,7 @@ internal class LocalProblemReports(
                 val exits = ExitRecords(context)
                 appendLine(exits.dump())
                 appendLine(exits.diagnostics())
+                appendLine(app.resound.MediaWorkBudget.dump())
                 appendLine("\n其他运行日志"); appendLine(diagnostics.readText())
                 appendLine("\n外放判定（最近 60 次状态变化，时间戳为毫秒）")
                 (context.applicationContext as? app.resound.ResoundApp)?.let { appendLine(it.playbackDiagnostics.dump()) }

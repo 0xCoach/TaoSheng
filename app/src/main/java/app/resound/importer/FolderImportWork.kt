@@ -60,7 +60,11 @@ internal class FolderImportForeground(private val folders: AndroidFolderImports)
     private var started = 0
     private var changingConfiguration = false
     override fun onActivityStarted(activity: Activity) { if (started++ == 0 && !changingConfiguration) folders.foreground() }
-    override fun onActivityStopped(activity: Activity) { started--; changingConfiguration = activity.isChangingConfigurations }
+    override fun onActivityStopped(activity: Activity) {
+        started--
+        changingConfiguration = activity.isChangingConfigurations
+        if (started == 0 && !changingConfiguration) folders.background()
+    }
     override fun onActivityCreated(activity: Activity, state: Bundle?) {}
     override fun onActivityResumed(activity: Activity) {}
     override fun onActivityPaused(activity: Activity) {}

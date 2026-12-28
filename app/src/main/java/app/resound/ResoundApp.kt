@@ -290,6 +290,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             afterSegment = { app.resound.topic.TopicWork.enqueue(this) },
             updateProgress = { total, done -> transcripts.updateProgress(total, done); if (total > 0) PipelineProgress.progress(done, total) },
             identity = settings::queueIdentity, ready = { settings.queueReady }, networkAllowed = { sourceNetwork(settings.queueSource) })
+        transcribeRunner.candidateDirectory = cacheDir
         transcribeRunner.localResume = app.resound.transcribe.local.LocalResumeQueue(this)
         settings.testCloudConnection = asrProvider::testCloudConnection
         settings.testWithCapability = { key, capability ->

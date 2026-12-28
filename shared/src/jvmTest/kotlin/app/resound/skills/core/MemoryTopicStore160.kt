@@ -1,14 +1,13 @@
 package app.resound.skills.core
 import app.resound.topic.core.*
 import app.resound.digest.core.*
-import kotlinx.coroutines.flow.flowOf
 /** 只替代事务/落库；时段操作仍完整经过生产仓库规则。 */
 internal class MemoryTopicStore160 : TopicStore {
  val events=mutableListOf<MemoryEventData>()
  private val rows=linkedMapOf<Long,TopicRow>()
  private val spans=mutableListOf<TopicSpanRow>()
  private val marks=mutableListOf<TopicMarkRow>()
- override fun observeAll()=flowOf(emptyList<TopicGroup>())
+ override fun observeAll()=kotlinx.coroutines.flow.flow { emit(all()) }
  override suspend fun all()=rows.keys.mapNotNull { get(it) }
  override suspend fun get(id: Long)=rows[id]?.let { row -> TopicGroup(row,spans.filter { it.topicId==id },marks.filter { it.topicId==id }) }
  override suspend fun insert(row: TopicRow): Long { val id=rows.size+1L;rows[id]=row.copy(id=id);return id }

@@ -44,7 +44,7 @@ class FolderImports117Test {
         override fun acquire(tree: Uri) { if (!allowed) throw SecurityException() }
         override fun granted(tree: Uri) = allowed
         override fun root(tree: Uri) = FolderDocument(tree, "录音笔", 0, 0, android.provider.DocumentsContract.Document.MIME_TYPE_DIR)
-        override fun files(tree: Uri) = rows.toList()
+        override fun visit(tree: Uri, emit: (FolderDocument) -> Unit) = rows.forEach(emit)
         override fun stat(uri: Uri) = rows.single { it.uri == uri }
         override fun fingerprint(document: FolderDocument): String {
             if (document.uri == unreadable) throw java.io.IOException("文件暂不可读")
@@ -71,6 +71,73 @@ class FolderImports117Test {
     }
     private fun repository() = AndroidFolderImports(context, db, scope, importer, source, { now }, { _, _, count -> notifications += count }, {})
     @After fun close() = runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin(); db.close(); AndroidAudioImporter.directory(context).deleteRecursively(); Unit }
+
+    @Test fun largeDirectoryDeduplicatesAcrossPagesAndClosesOnFailure() = runBlocking {
+        val large = object : FolderDocuments by source {
+            override fun visit(tree: Uri, emit: (FolderDocument) -> Unit) {
+                repeat(10_100) { i ->
+                    val key = i % 10_000
+                    emit(FolderDocument(Uri.parse("content://recordings/$key"),"$key.wav",10,0))
+                }
+            }
+        }
+        var count = 0
+        FolderScanIndex.read(context, large, tree) { index ->
+            index.pages { rows ->
+                assertTrue(rows.size <= FolderScanIndex.PAGE)
+                count += rows.size
+            }
+        }
+        assertEquals(10_000, count)
+        val interrupted = object : FolderDocuments by source {
+            override fun visit(tree: Uri, emit: (FolderDocument) -> Unit) {
+                emit(FolderDocument(tree,"partial.wav",1,0))
+                throw java.io.IOException()
+            }
+        }
+        val failure = runCatching { FolderScanIndex.read(context, interrupted, tree) { fail("不能核对半份目录") } }
+        assertTrue(failure.exceptionOrNull() is java.io.IOException)
+        assertTrue(File(context.cacheDir,"folder-scans").listFiles().orEmpty().isEmpty())
+    }
+
+    @Test fun interruptedAutomaticScanCoolsDownButManualScanCanResume() = runBlocking {
+        folders.addFolder(tree, ImportKind.Normal, false)
+        source.file()
+        val prefs = context.getSharedPreferences("folder-imports", 0)
+        prefs.edit().putLong("scan-start-$tree", now).commit()
+        folders.scan()
+        assertEquals(0, folders.state.value.waiting)
+        folders.scanNow()
+        withTimeout(5000) { folders.state.first { !it.running && it.waiting == 1 } }
+        assertFalse(prefs.contains("scan-start-$tree"))
+        folders.scan()
+        assertNotNull(importer.next())
+    }
+
+    @Test fun baselineAndMissingChecksCrossPageBoundary() = runBlocking {
+        repeat(260) { i -> source.file("$i.wav", byteArrayOf(i.toByte())) }
+        folders.addHistory(tree, ImportKind.Normal, FolderHistory.ListAll)
+        assertEquals(260, db.folderRecordings().listedCounts().single().total)
+        source.rows.removeAt(200)
+        folders.scan()
+        assertEquals(1, db.folderRecordings().all().count { it.state == "Missing" })
+        assertTrue(db.folderImports().observations(tree.toString()).all { it.ignored })
+        assertNull(importer.next())
+    }
+
+    @Test fun newFilesAboveQueueLimitAreDeferredAndResumeWhenSpaceIsAvailable() = runBlocking {
+        folders.addFolder(tree, ImportKind.Normal, false)
+        repeat(14) { i -> source.file("$i.wav",ByteArray(300) { i.toByte() }) }
+        folders.scan()
+        folders.scan()
+        assertEquals(12,importer.progress.value.queued)
+        assertEquals(2,folders.state.value.waiting)
+        repeat(2) { importer.finish(requireNotNull(importer.next()).pending.id, null) }
+        folders.scan()
+        assertEquals(12,importer.progress.value.queued)
+        assertEquals(0,folders.state.value.waiting)
+        assertEquals(14,folders.state.value.folders.single().imported)
+    }
 
     @Test fun stableFileImportsOnceEvenAfterRenameAndRepositoryRestart() = runBlocking {
         val original = source.file()

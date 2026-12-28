@@ -38,6 +38,26 @@ class TranscribePersistenceTest {
     private fun provider(action: suspend (AsrAudio, suspend () -> Unit) -> AsrResult) = object : AsrProvider {
         override suspend fun recognize(audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit) = action(audio, beforeAudio)
     }
+    @Test fun orderedSnapshotDoesNotSkipOrRepeatAfterFirstPageRemoved() = runBlocking {
+        val count = CandidateWindow.PAGE * 2 + 3
+        repeat(count) { i ->
+            db.capture().segment(SegmentEntity(startAt=(count-i).toLong(),endAt=1000,sourceId="mic",path="sample-$i",sizeBytes=1))
+        }
+        val expected = dao.candidates(10_000).map { it.id }
+        val actual = mutableListOf<Long>()
+        CandidateWindow(context.cacheDir).use { window ->
+            dao.visitCandidates(10_000) { id, _, _ -> window.add(id) }
+            assertEquals(count, window.size)
+            while (window.remaining > 0) {
+                val page = window.next()
+                assertTrue(page.size in 1..CandidateWindow.PAGE)
+                actual.addAll(page)
+                dao.update(dao.segment(page.first()).copy(status="Done"))
+            }
+        }
+        assertEquals(expected, actual)
+    }
+
     @Test fun offlineOfficialSegmentCompletesBehindWaitingDoubaoSegment() = runBlocking {
         val doubao = insert(1000)
         val official = insert(2000)

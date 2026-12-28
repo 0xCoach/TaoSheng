@@ -50,14 +50,4 @@ class FolderHistoryStore(private val dao: FolderRecordingDao) {
             dao.update(it.copy(state="Queued",backfill=false,notified=true))
         }
     }
-    /** 新设备 SAF 地址可能变；仅唯一匹配，避免同名同大小的多个录音被错误合并。 */
-    suspend fun rebind(folder: String, files: List<FolderMediaSnapshot>, accessibleFolders: Set<String>) {
-        val old = dao.all().filter { it.folderId !in accessibleFolders && it.state != "Imported" }
-        for (file in files) {
-            if (dao.find(folder,file.uri) != null) continue
-            if (files.count { it.name == file.name && it.size == file.size } > 1) continue
-            val match = old.filter { it.documentUri == file.uri || (it.fileName == file.name && it.size == file.size) }.singleOrNull() ?: continue
-            dao.update(match.copy(folderId=folder,documentUri=file.uri,state="Listed",pendingId=null,backfill=false))
-        }
-    }
 }

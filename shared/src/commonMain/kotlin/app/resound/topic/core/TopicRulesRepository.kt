@@ -75,13 +75,12 @@ class TopicRulesRepository(
     override fun observeDay(date: LocalDate): Flow<List<Topic>> {
         val start = date.atStartOfDayIn(zone()).toEpochMilliseconds()
         val end = date.plus(1, DateTimeUnit.DAY).atStartOfDayIn(zone()).toEpochMilliseconds()
-        return dao.observeAll().map { rows -> rows.filter { g -> g.spans.any {
+        return dao.observeDayCandidates(start, end).map { rows -> rows.filter { g -> g.spans.any {
             TopicPolicy.overlaps(it.startAt, it.endAt ?: g.deadline(), start, end)
         } || g.row.createdAt in start until end }.map { titled(it) } }
     }
-    override fun observe(topicId: Long) = dao.observeAll().map { rows -> rows.firstOrNull { it.row.id == topicId }?.let { titled(it) } }.distinctUntilChanged()
-    override fun observeScheduled() = dao.observeAll().map { rows -> rows.filter { it.row.status == "Scheduled" }
-        .sortedBy { it.row.plannedStartAt }.map { it.topic() } }.distinctUntilChanged()
+    override fun observe(topicId: Long) = dao.observeById(topicId).map { it?.let { group -> titled(group) } }.distinctUntilChanged()
+    override fun observeScheduled() = dao.observePlanned().map { rows -> rows.map { it.topic() } }.distinctUntilChanged()
 
     override suspend fun start(kind: TopicKind, name: String?, durationMinutes: Int?): StartResult {
         val outcome = result { edit {

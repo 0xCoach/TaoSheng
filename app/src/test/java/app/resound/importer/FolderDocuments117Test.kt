@@ -53,7 +53,7 @@ class FolderDocuments117Test {
         }
         ShadowContentResolver.registerProviderInternal("folder117", provider)
         val source = AndroidFolderDocuments(RuntimeEnvironment.getApplication())
-        val files = source.files(Uri.parse("content://folder117/tree/root"))
+        val files = buildList<FolderDocument> { source.visit(Uri.parse("content://folder117/tree/root")) { add(it) } }
         assertEquals(listOf("top.M4A", "new.wav", "empty.wav"), files.map { it.name })
         assertEquals(listOf("root", "root/children", "child/children"), queried)
     }

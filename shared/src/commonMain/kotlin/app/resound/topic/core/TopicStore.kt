@@ -5,6 +5,9 @@ import app.resound.digest.core.*
 /** 事务包括读取、冲突复核、修改和恢复凭据；调用者不依赖平台。 */
 interface TopicStore {
 fun observeAll(): Flow<List<TopicGroup>>
+fun observeById(id: Long) = observeAll().map { rows -> rows.firstOrNull { it.row.id == id } }
+fun observePlanned() = observeAll().map { rows -> rows.filter { it.row.status == "Scheduled" }.sortedBy { it.row.plannedStartAt } }
+fun observeDayCandidates(start: Long, end: Long) = observeAll()
 /** 旧内存实现保留默认行为；Room 用带状态条件的查询覆盖。 */
 fun observeCurrent(): Flow<TopicGroup?> = observeAll().map { rows -> rows.firstOrNull { it.row.status in setOf("Running", "Paused") } }
 suspend fun all(): List<TopicGroup>

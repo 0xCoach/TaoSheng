@@ -38,7 +38,7 @@ class ImportStorage340Test {
         override fun acquire(tree: Uri) {}
         override fun granted(tree: Uri) = true
         override fun root(tree: Uri) = FolderDocument(tree, "通话录音", 0, 0, "vnd.android.document/directory")
-        override fun files(tree: Uri) = files.toList()
+        override fun visit(tree: Uri, emit: (FolderDocument) -> Unit) = files.forEach(emit)
         override fun stat(uri: Uri) = files.first { it.uri == uri }
         override fun fingerprint(document: FolderDocument) = audioFingerprint(ByteArrayInputStream(bytes))
         override fun metadata(document: FolderDocument) = AudioMetadata(60_000, null)

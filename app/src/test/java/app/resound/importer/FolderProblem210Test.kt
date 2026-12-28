@@ -34,7 +34,7 @@ class FolderProblem210Test {
         override fun acquire(tree: Uri) {}
         override fun granted(tree: Uri)=true
         override fun root(tree: Uri)=FolderDocument(tree,"通话录音",0,0,"vnd.android.document/directory")
-        override fun files(tree: Uri)=listOf(file)
+        override fun visit(tree: Uri, emit: (FolderDocument) -> Unit) = listOf(file).forEach(emit)
         override fun stat(uri: Uri): FolderDocument { statError?.let { throw it };return file }
         override fun fingerprint(document: FolderDocument)=audioFingerprint(ByteArrayInputStream(ByteArray(100) { it.toByte() }))
         override fun metadata(document: FolderDocument)=AudioMetadata(60_000,null)
@@ -69,7 +69,7 @@ class FolderProblem210Test {
         val picked=Uri.parse("content://com.android.externalstorage.documents/tree/primary%3ASounds%2FSecretName")
         var failure: Exception?=java.io.IOException("/storage/SecretName broken")
         val source=object: FolderDocuments by docs {
-            override fun files(tree: Uri): List<FolderDocument> { failure?.let { throw it };return emptyList() }
+            override fun visit(tree: Uri, emit: (FolderDocument) -> Unit) { failure?.let { throw it } }
         }
         val importer=AndroidAudioImporter(context,scope,inspect={ AudioMetadata(60_000,null) },enqueue={},fingerprints=db.folderImports())
         val folders=AndroidFolderImports(context,db,scope,importer,source,{now},{_,_,_->},{})

@@ -24,6 +24,9 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 object CaptureNotifications {
+    const val OPEN_RECOVERY = "app.resound.capture.OPEN_RECOVERY"
+    private const val LAST_ALERT = "lastRecoveryAlert"
+    private const val ALERT_HEARTBEAT = "recoveryAlertHeartbeat"
     const val ONGOING = 1
     const val INTERRUPTED = 2
     const val SILENT_MIC = 3
@@ -54,7 +57,9 @@ object CaptureNotifications {
             .putExtra("open", "topic").putExtra("topicId", id), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     fun ongoing(context: Context, paused: Boolean): Notification {
         val prefs = context.getSharedPreferences("capture", Context.MODE_PRIVATE)
-        val speakerPause = (context.applicationContext as? app.resound.ResoundApp)?.controller?.status?.value?.isSpeakerPause == true
+        val status = (context.applicationContext as? app.resound.ResoundApp)?.controller?.status?.value
+        val speakerPause = status?.isSpeakerPause == true
+        val micMuted = !paused && status?.busyDetail == PhoneMicGate.DETAIL
         val quietName = prefs.getString("quietName", null).takeIf { paused }
         val until = prefs.getLong("pausedUntil", 0)
         // 通知是界面：今天只写时刻，第二天写“明天”，更远才写日期（文件、推送正文才一律写全）
@@ -67,8 +72,10 @@ object CaptureNotifications {
             if (AppGraph.isNightReady) CaptureNotificationPolicy.sleepKind(AppGraph.night.live.value) else null)
         val kind = if (AppGraph.isQuickPrefsReady) AppGraph.quickPrefs.lastTopicKind.value else QuickPrefsRules.defaultTopic
         return NotificationCompat.Builder(context, "listening")
-        .setSmallIcon(R.drawable.ic_notify).setContentTitle(notice.title)
-        .setContentText(if (speakerPause) SPEAKER_PAUSE_DETAIL else if (!paused && AppGraph.isInputsReady)
+        .setSmallIcon(R.drawable.ic_notify).setContentTitle(if (micMuted) PhoneMicGate.DETAIL else notice.title)
+        .setContentText(if (speakerPause) SPEAKER_PAUSE_DETAIL
+            else if (micMuted) "打开系统麦克风后，按当前收音计划恢复"
+            else if (!paused && AppGraph.isInputsReady)
             AppGraph.inputs.status.value.note?.takeIf { it.startsWith(app.resound.audio.MicYield.PLAYBACK) } ?: notice.text
             else notice.text)
         .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
@@ -93,17 +100,45 @@ object CaptureNotifications {
         }
         .build()
     }
-    fun interrupted(context: Context) {
-        // 与现有中断判定共用入口，即使没有通知权限也保留事实。
-        LocalOnboarding.captureInterrupted(context)
-        channels(context)
-        if (!permitted(context)) return
-        try { NotificationManagerCompat.from(context).notify(INTERRUPTED, NotificationCompat.Builder(context, "interrupted")
-            .setSmallIcon(R.drawable.ic_notify).setContentTitle(CaptureNotificationPolicy.interrupted(context.appName))
-            .setContentText(CaptureNotificationPolicy.INTERRUPTED_DETAIL).setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setContentIntent(action(context, CaptureService.RESUME)).setAutoCancel(true).build()) } catch (caught: SecurityException) {
-                FailureNotes.record("capture/CaptureNotificationsAndroid.kt:95", caught)
-                }
+    internal fun recoveryMuted(context: Context) = context.getSystemService(NotificationManager::class.java)
+        .getNotificationChannel("interrupted")?.importance == NotificationManager.IMPORTANCE_NONE
+
+    @Synchronized internal fun clearInterruption(context: Context) {
+        try {
+            NotificationManagerCompat.from(context).cancel(INTERRUPTED)
+            val prefs = context.getSharedPreferences("exit-records", Context.MODE_PRIVATE)
+            if (prefs.contains(LAST_ALERT)) prefs.edit().remove(LAST_ALERT).remove(ALERT_HEARTBEAT).apply()
+        } catch (e: RuntimeException) { FailureNotes.record("capture/clear-interruption", e) }
+    }
+
+    internal fun heartbeatRestored(context: Context) {
+        if (context.getSharedPreferences("exit-records", Context.MODE_PRIVATE).contains(LAST_ALERT))
+            clearInterruption(context)
+    }
+
+    @Synchronized fun interrupted(context: Context, stalled: Boolean = false) {
+        try {
+            LocalOnboarding.captureInterrupted(context)
+            channels(context)
+            if (!permitted(context) || recoveryMuted(context)) return
+            val prefs = context.getSharedPreferences("exit-records", Context.MODE_PRIVATE)
+            val heartbeat = context.getSharedPreferences("capture", Context.MODE_PRIVATE).getLong("heartbeat", 0)
+            val now = System.currentTimeMillis()
+            if (prefs.getLong(ALERT_HEARTBEAT, -1) == heartbeat &&
+                now - prefs.getLong(LAST_ALERT, 0) in 0 until 30 * 60_000L) return
+            // 旧提醒可能在用户暂停或停止后才点开，必须先到前台，重新检查开关和当前停录规则。
+            val open = PendingIntent.getActivity(context, 27, Intent(context, MainActivity::class.java)
+                .setAction(OPEN_RECOVERY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_REORDER_TO_FRONT), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            NotificationManagerCompat.from(context).notify(INTERRUPTED, NotificationCompat.Builder(context, "interrupted")
+                .setSmallIcon(R.drawable.ic_notify)
+                .setContentTitle(if (stalled) "${context.appName}收音状态异常" else "${context.appName}收音中断")
+                .setContentText(if (stalled) "服务一直没有响应，点此检查收音状态。" else "点此检查并恢复收音，暂停期间不会提前开启。")
+                .setPriority(NotificationCompat.PRIORITY_HIGH).setOnlyAlertOnce(true)
+                .setContentIntent(open).setAutoCancel(true).build())
+            prefs.edit().putLong(LAST_ALERT, now).putLong(ALERT_HEARTBEAT, heartbeat).apply()
+            BackgroundTrace.alert(context, now)
+        } catch (e: RuntimeException) { FailureNotes.record("capture/interruption", e) }
     }
     /** 卡 112：麦克风一直收不到声音，重开也没用 */
     fun silentMic(context: Context) {

@@ -24,16 +24,16 @@ class NetworkCallYield367Test {
     private val comm = AudioManager.MODE_IN_COMMUNICATION
 
     @Test fun holdsWhileOthersRecordAndEndsWithTheCall() {
-        val hold = NetworkCallHold(0)
+        val hold = NetworkCallHold(0, allowEarlyProbe = true)
         assertTrue(hold.waiting(comm, true, 0))
         assertTrue(hold.waiting(comm, true, 60 * 60_000L))
         assertFalse(hold.waiting(AudioManager.MODE_NORMAL, true, 60 * 60_000L + 500))
         // 中途来了普通电话：交给来电那套等
-        assertFalse(NetworkCallHold(0).waiting(AudioManager.MODE_RINGTONE, true, 500))
+        assertFalse(NetworkCallHold(0, allowEarlyProbe = true).waiting(AudioManager.MODE_RINGTONE, true, 500))
     }
 
     @Test fun comesBackWhenNobodyRecordsEvenIfTheCallStateIsStuck() {
-        val hold = NetworkCallHold(0)
+        val hold = NetworkCallHold(0, allowEarlyProbe = true)
         assertTrue(hold.waiting(comm, true, 0))
         assertTrue(hold.waiting(comm, false, 1_000))
         assertTrue("短暂空档不算结束", hold.waiting(comm, true, 2_500))
@@ -41,12 +41,21 @@ class NetworkCallYield367Test {
         assertFalse(hold.waiting(comm, false, 3_000 + NetworkCallHold.QUIET_MS))
     }
 
-    @Test fun retriesLaterWhenTheSystemHidesWhoIsRecording() {
-        val hold = NetworkCallHold(0)
+    @Test fun retriesLaterAfterTheFirstProbeWasSilenced() {
+        val hold = NetworkCallHold(0, allowEarlyProbe = false)
         assertTrue(hold.waiting(comm, false, 0))
         assertTrue(hold.waiting(comm, false, NetworkCallHold.UNSEEN_RETRY_MS - 1))
         assertFalse(hold.waiting(comm, false, NetworkCallHold.UNSEEN_RETRY_MS))
-        assertFalse(NetworkCallHold(0).apply { waiting(comm, true, 0) }.waiting(comm, true, MicYield.CALL_LIMIT_MS))
+        assertFalse(NetworkCallHold(0, allowEarlyProbe = true).apply { waiting(comm, true, 0) }.waiting(comm, true, MicYield.CALL_LIMIT_MS))
+    }
+
+    @Test fun transientSilenceHasOneEarlyProbeOnlyAfterConfirmedQuiet() {
+        val hold = NetworkCallHold(0, allowEarlyProbe = true)
+        assertTrue(hold.waiting(comm, false, 0))
+        assertTrue(hold.waiting(comm, null, 2_000))
+        assertTrue(hold.waiting(comm, false, 3_000))
+        assertTrue(hold.waiting(comm, false, 4_999))
+        assertFalse(hold.waiting(comm, false, 5_000))
     }
 
     private fun config(session: Int, silenced: Boolean): AudioRecordingConfiguration {
@@ -90,14 +99,30 @@ class NetworkCallYield367Test {
 
     @Test fun silencedInWeChatCallReleasesTheMicrophoneUntilHangup() = run(comm) { opens, closes, seen, manager, until ->
         shadowOf(manager).setActiveRecordingConfigurations(listOf(config(ownSession(), true), config(999_999, false)), true)
-        until { closes.get() == 1 }
-        assertEquals(AudioEvent.Busy(MicYield.IN_CALL), seen.last())
+        until { closes.get() == 1 && seen.lastOrNull() == AudioEvent.Busy(MicYield.IN_CALL) }
         repeat(150) { shadowOf(Looper.getMainLooper()).idle(); delay(10) }
         assertEquals("通话没结束，不能又去占麦克风", 1, opens.get())
         shadowOf(manager).setActiveRecordingConfigurations(emptyList(), true)
         manager.mode = AudioManager.MODE_NORMAL
         until { opens.get() == 2 }
         until { seen.last() == AudioEvent.Available }
+    }
+
+    @Test fun transientMuteReopensEvenWhenCommunicationModeStaysOn() = run(comm) { opens, closes, seen, manager, until ->
+        shadowOf(manager).setActiveRecordingConfigurations(listOf(config(ownSession(), true), config(999_999, true)), true)
+        until { closes.get() == 1 && seen.lastOrNull() == AudioEvent.Busy(MicYield.IN_CALL) }
+        shadowOf(manager).setActiveRecordingConfigurations(listOf(config(999_999, true)), true)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(3))
+        until { opens.get() == 2 && seen.lastOrNull() == AudioEvent.Available }
+        assertEquals(comm, manager.mode)
+        shadowOf(manager).setActiveRecordingConfigurations(listOf(config(ownSession(), true)), true)
+        until { closes.get() == 2 }
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(10))
+        delay(1_700)
+        assertEquals("再次被静音，不应循环抢占", 2, opens.get())
+        shadowOf(manager).setActiveRecordingConfigurations(emptyList(), true)
+        manager.mode = AudioManager.MODE_NORMAL
+        until { opens.get() == 3 }
     }
 
     /** 不在通话时被别的应用静音（例如语音输入），照旧只丢静音、不关录音 */

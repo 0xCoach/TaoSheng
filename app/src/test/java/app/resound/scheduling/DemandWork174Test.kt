@@ -149,9 +149,12 @@ class DemandWork174Test {
         prefs.edit().putBoolean("enabled", true).commit()
         shadowOf(android.os.Looper.getMainLooper()).idle()
         assertEquals(1, active("capture-watchdog").size)
+        repeat(3) { CaptureWatchdog.afterTaskRemoved(context) }
+        assertEquals(90_000L, active(CaptureWatchdog.TASK_REMOVED).single().initialDelayMillis)
         prefs.edit().putBoolean("enabled", false).commit()
         shadowOf(android.os.Looper.getMainLooper()).idle()
         assertTrue(active("capture-watchdog").isEmpty())
+        assertTrue(active(CaptureWatchdog.TASK_REMOVED).isEmpty())
         prefs.unregisterOnSharedPreferenceChangeListener(listener)
     }
 }

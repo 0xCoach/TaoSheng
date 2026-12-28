@@ -48,6 +48,8 @@ import kotlinx.coroutines.flow.*
 
 class ResoundApp : Application(), app.resound.official.RecoveryOwner {
     override val recovery by lazy { app.resound.official.AndroidRecoveryStore(this) }
+    internal lateinit var exitScan: Job
+        private set
     private lateinit var watchdogPreferences: android.content.SharedPreferences.OnSharedPreferenceChangeListener
     internal lateinit var claw: app.resound.claw.ClawService
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -153,7 +155,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             override fun onReceive(context: android.content.Context, intent: android.content.Intent) { asrSpeed.refresh() }
         }, android.content.IntentFilter(android.content.Intent.ACTION_TIME_CHANGED))
         app.resound.audio.OggGuard.init(this)
-        scope.launch(Dispatchers.IO) { app.resound.diagnostics.ExitRecords(this@ResoundApp).collect() }
+        exitScan = scope.launch(Dispatchers.IO) { app.resound.diagnostics.ExitRecords(this@ResoundApp).collect() }
         // 仅回收上个进程遗留的临时文件；原录音在 files/segments。
         val processStartedAt = System.currentTimeMillis() - (android.os.SystemClock.elapsedRealtime() - android.os.Process.getStartElapsedRealtime())
         scope.launch(Dispatchers.IO) { app.resound.platform.LeftoverFiles.clean(cacheDir, noBackupFilesDir, processStartedAt) }
@@ -523,6 +525,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
         ImportAudioCleanupWork.schedule(this)
         app.resound.envsound.EnvSoundHistoryWork.schedule(this)
         watchdogPreferences = CaptureWatchdog.observe(this, store.prefs)
+        CaptureWatchdog.processStarted(this)
     }
 
     private fun installActivityHistory(situation: SituationLookup) {

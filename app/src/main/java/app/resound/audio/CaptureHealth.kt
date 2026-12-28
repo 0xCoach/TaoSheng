@@ -29,10 +29,16 @@ internal object CaptureHealth {
 
     class ZeroWatch(private val limitMs: Long = ZERO_LIMIT_MS) {
         private var since: Long? = null
-        fun reset() { since = null }
+        /** 最近一批是否有非零样本。 */
+        var hasSound = false
+            private set
+        fun reset() { since = null; hasSound = false }
         /** 返回 true：已连续全零超过上限 */
         fun accept(buffer: ShortArray, n: Int, now: Long): Boolean {
-            for (i in 0 until minOf(n, buffer.size)) if (buffer[i].toInt() != 0) { since = null; lastSoundAt = now; return false }
+            hasSound = false
+            for (i in 0 until minOf(n, buffer.size)) if (buffer[i].toInt() != 0) {
+                hasSound = true; since = null; lastSoundAt = now; return false
+            }
             if (n <= 0) return false
             val start = since ?: now.also { since = it }
             return now - start >= limitMs
@@ -42,6 +48,16 @@ internal object CaptureHealth {
     /** 别的应用在录音：不是本应用的录音，也不是系统唤醒词（小爱同学等常驻监听，不能因它让麦） */
     fun others(configs: List<AudioRecordingConfiguration>): Boolean = configs.any {
         !OwnRecordingSessions.contains(it.clientAudioSessionId) && it.clientAudioSource != HOTWORD
+    }
+
+    /** 网络通话已经让出后，静音的其他录音客户端不代表仍在收音。查询异常与空列表分开处理。 */
+    fun networkRecording(manager: AudioManager): Boolean? = try {
+        manager.activeRecordingConfigurations.any {
+            !it.isClientSilenced && !OwnRecordingSessions.contains(it.clientAudioSessionId) && it.clientAudioSource != HOTWORD
+        }
+    } catch (e: RuntimeException) {
+        FailureNotes.record("audio/network-recording", e)
+        null
     }
 
     fun othersRecording(manager: AudioManager): Boolean = runCatching { others(manager.activeRecordingConfigurations) }.onFailure {

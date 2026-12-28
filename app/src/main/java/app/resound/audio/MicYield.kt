@@ -36,14 +36,18 @@ object MicYield {
  * 通话状态结束就接着录；有的应用挂断后不退出通话状态，所以别的应用都不录音了也接着录，不会一直停着。
  * 每次通话新建一个。
  */
-internal class NetworkCallHold(private val startedAt: Long) {
+internal class NetworkCallHold(private val startedAt: Long, private val allowEarlyProbe: Boolean) {
     private var othersSeen = false
     private var quietSince: Long? = null
-    fun waiting(mode: Int, othersRecording: Boolean, now: Long): Boolean {
+    fun waiting(mode: Int, othersRecording: Boolean?, now: Long): Boolean {
         if (mode != android.media.AudioManager.MODE_IN_COMMUNICATION || now - startedAt >= MicYield.CALL_LIMIT_MS) return false
-        if (othersRecording) { othersSeen = true; quietSince = null; return true }
-        // 有的系统不告诉我们谁在录：隔一会儿试着接回来，仍被静音就会再放开
-        if (!othersSeen) return now - startedAt < UNSEEN_RETRY_MS
+        if (othersRecording == true) { othersSeen = true; quietSince = null; return true }
+        // 查询失败不能算空闲。接通瞬间短暂静音、随后一直查到空闲时，允许提前试一次。
+        // 再次被静音就沿用长退避，避免不断打断手机自带的通话录音。
+        if (othersRecording == null || (!othersSeen && !allowEarlyProbe)) {
+            quietSince = null
+            return now - startedAt < UNSEEN_RETRY_MS
+        }
         return now - (quietSince ?: now.also { quietSince = it }) < QUIET_MS
     }
     companion object {

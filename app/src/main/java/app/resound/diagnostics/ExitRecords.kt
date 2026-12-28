@@ -29,11 +29,20 @@ internal class ExitRecords(private val context: Context) {
             prefs.edit().putLong("queryAt", System.currentTimeMillis())
                 .putInt("queryTotal", all.size).putInt("queryMain", all.count { it.processName == context.packageName }).commit()
             if (fresh.isEmpty()) return
+            val editor = prefs.edit()
+            val crashes by lazy { CrashRecords(context) }
             val lines = (saved() + fresh.map { exit ->
-                line(exit.timestamp, exit.reason, exit.status, exit.importance, exit.pss, exit.rss, exit.description,
-                    runCatching { exit.processStateSummary }.getOrNull().summary())
+                val summary = runCatching { exit.processStateSummary }.getOrNull().summary()
+                val cause = if (exit.reason == ApplicationExitInfo.REASON_CRASH &&
+                    runCatching { crashes.heapExhausted(exit.pid, exit.timestamp) }.getOrDefault(false))
+                    CaptureExit.HeapExhausted else CaptureExit.classify(exit.reason, exit.description)
+                CaptureExit.activeHeartbeat(summary, exit.timestamp)?.let { heartbeat ->
+                    editor.putLong("captureExitHeartbeat", heartbeat).putLong("captureExitAt", exit.timestamp)
+                        .putString("captureExitCause", cause?.name)
+                }
+                line(exit.timestamp, exit.reason, exit.status, exit.importance, exit.pss, exit.rss, exit.description, summary, cause)
             }).takeLast(LIMIT)
-            val editor = prefs.edit().putString("lines", lines.joinToString("\n")).putLong("lastAt", fresh.last().timestamp)
+            editor.putString("lines", lines.joinToString("\n")).putLong("lastAt", fresh.last().timestamp)
             // 只在上次死亡刚抄下时记启动现场；后续导出不再覆盖成导出时刻的状态。
             val capture = context.getSharedPreferences("capture", Context.MODE_PRIVATE)
             val now = System.currentTimeMillis()
@@ -51,9 +60,25 @@ internal class ExitRecords(private val context: Context) {
         }.onFailure { FailureNotes.record("diagnostics/ExitRecords.kt:collect", it) }
     }
 
+    fun captureCause(lastHeartbeat: Long, now: Long): CaptureExit? {
+        if (lastHeartbeat <= 0 || lastHeartbeat != prefs.getLong("captureExitHeartbeat", 0) ||
+            prefs.getLong("captureExitAt", 0) !in lastHeartbeat..now) return null
+        return CaptureExit.entries.find { it.name == prefs.getString("captureExitCause", null) }
+    }
+
     fun dump(): String = when {
         Build.VERSION.SDK_INT < 30 -> "安卓 10 查不到"
         else -> { collect(); saved().joinToString("\n").ifEmpty { "暂无" } }
+    }
+
+    /** Android 15 起可直接查询本次是否为强停后的首次启动。只在导出时查询，不猜操作者。 */
+    private fun afterForceStop(): Boolean? {
+        if (Build.VERSION.SDK_INT < 35) return null
+        return runCatching {
+            context.getSystemService(ActivityManager::class.java).getHistoricalProcessStartReasons(5)
+                .firstOrNull { it.pid == android.os.Process.myPid() && it.processName == context.packageName }
+                ?.wasForceStopped()
+        }.getOrNull()
     }
 
     /** 区分“系统没给退出原因”和“确实没有退出记录”，并附上上次死亡时的录音现场。 */
@@ -62,6 +87,7 @@ internal class ExitRecords(private val context: Context) {
         else -> listOfNotNull(
             "系统退出记录接口 上次查询=${prefs.getLong("queryAt", 0)} 返回=${prefs.getInt("queryTotal", -1)}条 主进程=${prefs.getInt("queryMain", -1)}条",
             prefs.getString("scene", null),
+            afterForceStop()?.let { "本次为强停后首次启动=$it" },
         ).joinToString("\n")
     }
 
@@ -75,8 +101,8 @@ internal class ExitRecords(private val context: Context) {
             ?.joinToString("")?.replace(Regex("\\s+"), " ")?.trim()?.take(160)?.takeIf { it.isNotEmpty() }
 
         fun line(at: Long, reason: Int, status: Int, importance: Int, pssKb: Long, rssKb: Long, description: String?,
-                 stateSummary: String? = null): String =
-            "$at ${Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDateTime().withNano(0)} 原因=${name(reason)}($reason) " +
+                 stateSummary: String? = null, cause: CaptureExit? = CaptureExit.classify(reason, description)): String =
+            "$at ${Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()).toLocalDateTime().withNano(0)} 原因=${cause?.label ?: name(reason)}($reason) " +
                 "status=$status importance=$importance pss=${pssKb / 1024}MB rss=${rssKb / 1024}MB" +
                 // 系统写的说明（如哪家的清理程序），只留一行
                 description?.replace(Regex("\\s+"), " ")?.trim()?.take(160)?.takeIf { it.isNotEmpty() }?.let { " 说明=$it" }.orEmpty() +
@@ -93,7 +119,7 @@ internal class ExitRecords(private val context: Context) {
             7 -> "启动失败"
             8 -> "权限变更"
             9 -> "资源占用过多"
-            10 -> "用户强行停止或划掉"
+            10 -> "应用被停止或移除"
             11 -> "用户停用"
             12 -> "依赖的进程没了"
             13 -> "系统其他原因"

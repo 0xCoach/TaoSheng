@@ -16,7 +16,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 
 class AndroidSetupGuide(private val context: Context) : SetupGuide {
@@ -30,11 +29,23 @@ class AndroidSetupGuide(private val context: Context) : SetupGuide {
         val vendor = if (huawei) PhoneVendor.Other else PhoneVendor.of()
         val xiaomi = PhoneVendor.of() == PhoneVendor.Xiaomi
         val container = system == BackgroundSystem.Type.Container
+        val notifications = CaptureNotifications.permitted(context)
+        val muted = PhoneMicGate.read(context.getSystemService(android.media.AudioManager::class.java))
+        val restricted = runCatching { context.getSystemService(android.app.ActivityManager::class.java).isBackgroundRestricted }.getOrNull()
+        val exact = Build.VERSION.SDK_INT < 31 ||
+            runCatching { context.getSystemService(android.app.AlarmManager::class.java).canScheduleExactAlarms() }.getOrNull() != false
         return listOfNotNull<SetupItem>(
             SetupItem("mic", "麦克风权限", "在应用权限里允许使用麦克风。", ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED),
-            SetupItem("notify", "通知权限", "允许通知，并允许录音中断提醒显示。", NotificationManagerCompat.from(context).areNotificationsEnabled() && (Build.VERSION.SDK_INT < 33 ||
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)),
+            if (muted == true) SetupItem("system_mic", PhoneMicGate.DETAIL,
+                "请在快捷设置或隐私设置里打开麦克风使用权限，手机收音才能恢复。", false) else null,
+            SetupItem("notify", "通知权限", "允许通知，并允许录音中断提醒显示。", notifications),
+            if (notifications && CaptureNotifications.recoveryMuted(context))
+                SetupItem("recovery", "中断提醒", "打开“需要恢复”通知，以便及时发现收音中断。", false) else null,
             SetupItem("battery", "忽略电池优化", "允许${context.appName}不受电池优化限制。", context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName)),
+            if (restricted == true) SetupItem("restricted", "系统已限制后台运行",
+                "请在应用信息的电池设置里允许后台运行，避免收音和转写被限制。", false) else null,
+            if (!exact) SetupItem("exact_alarm", "允许准时恢复",
+                "在闹钟和提醒里允许准时执行，减少休眠时停录结束后恢复的延迟。", false) else null,
             if (!xiaomi) null else SetupItem("autostart", "小米自启动", "在安全中心为${context.appName}开启自启动；系统不提供可靠查询，设置后请手动确认。", manual("autostart")),
             if (!xiaomi) null else SetupItem("powerkeeper", "省电策略：无限制", "将${context.appName}的省电策略设为无限制，设置后请手动确认。", manual("powerkeeper")),
             if (!huawei) null else SetupItem("huawei_startup", "应用启动管理：改成手动", "允许自启动、允许关联启动、允许后台活动三项全开；不同版本叫法略有不同，设置后请手动确认。", manual("huawei_startup")),
@@ -76,6 +87,11 @@ class AndroidSetupGuide(private val context: Context) : SetupGuide {
             "powerkeeper" -> Intent().setComponent(ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"))
                 .putExtra("package_name", context.packageName).putExtra("package_label", context.appName)
             "battery" -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
+            "system_mic" -> Intent(Settings.ACTION_PRIVACY_SETTINGS)
+            "exact_alarm" -> if (Build.VERSION.SDK_INT >= 31)
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}")) else details
+            "recovery" -> Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName).putExtra(Settings.EXTRA_CHANNEL_ID, "interrupted")
             "notify" -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
             else -> details
         }

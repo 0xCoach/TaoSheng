@@ -40,7 +40,7 @@ internal class CrashRecords(context: Context) {
     @Synchronized internal fun record(thread: Thread, error: Throwable, at: Long = System.currentTimeMillis()) {
         check(directory.isDirectory || directory.mkdirs())
         val text = buildString {
-            appendLine("at=$at $version")
+            appendLine("at=$at $version pid=${Process.myPid()}")
             val safeName = thread.name.takeIf { it.matches(Regex("main|Thread-[0-9]+|DefaultDispatcher-worker-[0-9]+|pool-[0-9]+-thread-[0-9]+|WM.task-[0-9]+")) }
             appendLine("thread=${safeName ?: "自定义线程"} id=${thread.id}")
             val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Throwable, Boolean>())
@@ -63,6 +63,17 @@ internal class CrashRecords(context: Context) {
     }
     @Synchronized fun files(): List<File> = directory.listFiles().orEmpty()
         .filter { it.isFile && it.extension == "txt" }.sortedBy { it.name }
+    /** 主进程和本机转写进程共用此目录。只看短时间内同一 PID 的异常类型，旧记录缺 PID 时不猜。 */
+    internal fun heapExhausted(pid: Int, at: Long): Boolean = pid > 0 && files().any { file ->
+        val written = file.name.substringBefore('-').toLongOrNull() ?: return@any false
+        if (written !in (at - 10_000L)..at) return@any false
+        file.bufferedReader().use { input ->
+            if (input.readLine()?.endsWith(" pid=$pid") != true) return@use false
+            input.readLine() // 线程
+            input.readLine() == "exception=java.lang.OutOfMemoryError"
+        }
+    }
+
     fun latestAt(): Long? = files().lastOrNull()?.name?.substringBefore('-')?.toLongOrNull()
     fun dump(): String = files().takeLast(10).joinToString("\n") { it.readText() }
 }

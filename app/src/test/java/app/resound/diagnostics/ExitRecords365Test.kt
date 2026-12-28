@@ -16,10 +16,10 @@ import org.robolectric.shadows.ShadowActivityManager
 @Config(sdk = [35], manifest = Config.NONE, application = Application::class)
 class ExitRecords365Test {
     private val context get() = RuntimeEnvironment.getApplication()
-    private fun exit(at: Long, reason: Int, process: String = context.packageName, description: String = "") {
+    private fun exit(at: Long, reason: Int, process: String = context.packageName, description: String = "", summary: String = "", pid: Int = 1) {
         Shadows.shadowOf(context.getSystemService(ActivityManager::class.java)).addApplicationExitInfo(
-            ShadowActivityManager.ApplicationExitInfoBuilder.newBuilder().setProcessName(process).setPid(1).setTimestamp(at)
-                .setReason(reason).setImportance(125).setDescription(description).build())
+            ShadowActivityManager.ApplicationExitInfoBuilder.newBuilder().setProcessName(process).setPid(pid).setTimestamp(at)
+                .setReason(reason).setImportance(125).setDescription(description).setProcessStateSummary(summary.toByteArray()).build())
     }
 
     @Test fun keepsMainProcessExitsOnceAcrossRestarts() {
@@ -29,8 +29,46 @@ class ExitRecords365Test {
         exit(3_000, ApplicationExitInfo.REASON_SIGNALED)
         val lines = ExitRecords(context).dump().lines()
         assertEquals(listOf(1_000L, 3_000L), lines.map { it.substringBefore(' ').toLong() })
-        assertTrue(lines[0].contains("用户强行停止或划掉(10)") && lines[0].endsWith("说明=clean by system"))
+        assertTrue(lines[0].contains("应用被停止或移除(10)") && lines[0].endsWith("说明=clean by system"))
         assertEquals(lines, ExitRecords(context).dump().lines())
+    }
+
+    @Test fun causeRequiresSameFreshActiveMainProcessHeartbeat() {
+        val active = "fg=1 cap=1 state=Listening hb=1000 paused=false"
+        exit(2_000, 10, description = "SwipeUpClean", summary = active)
+        exit(3_000, 4, process = context.packageName + ":local_asr", summary = active)
+        exit(4_000, 3, summary = active.replace("paused=false", "paused=true"))
+        val records = ExitRecords(context)
+        records.collect()
+        assertEquals(CaptureExit.TaskCleanup, records.captureCause(1_000, 5_000))
+        assertNull(records.captureCause(1_001, 5_000))
+        assertNull(records.captureCause(1_000, 1_999))
+        assertNull(CaptureExit.activeHeartbeat(active, 200_000))
+    }
+
+    @Test fun localHeapFailureRequiresTheSamePidTimeAndCrashReason() {
+        org.robolectric.shadows.ShadowProcess.setPid(5432)
+        val pid = android.os.Process.myPid()
+        val crashes = CrashRecords(context)
+        crashes.record(Thread.currentThread(), OutOfMemoryError(), 20_000L)
+        assertFalse(crashes.heapExhausted(pid + 1, 20_100L))
+        assertFalse(crashes.heapExhausted(pid, 35_000L))
+        val active = "fg=1 cap=1 state=Recording hb=19000 paused=false"
+        exit(20_100, ApplicationExitInfo.REASON_CRASH, summary = active, pid = pid)
+        val records = ExitRecords(context)
+        records.collect()
+        assertEquals(CaptureExit.HeapExhausted, records.captureCause(19_000, 21_000))
+        assertTrue(records.dump().contains("应用内存耗尽"))
+        assertEquals(CaptureExit.Memory, CaptureExit.classify(ApplicationExitInfo.REASON_LOW_MEMORY, null))
+    }
+
+    @Test fun recognizesOnlyDocumentedCleanupSignalsAndKnownFailures() {
+        assertEquals(CaptureExit.SecurityCenter, CaptureExit.classify(10, "[FORCE STOP] by com.miui.securitycenter"))
+        assertEquals(CaptureExit.VendorCleanup, CaptureExit.classify(13, "o-kill(4012)"))
+        assertEquals(CaptureExit.Stopped, CaptureExit.classify(10, null))
+        assertNull(CaptureExit.classify(13, "other"))
+        assertEquals(CaptureExit.Crash, CaptureExit.classify(4, "SwipeUpClean"))
+        assertEquals(CaptureExit.Memory, CaptureExit.classify(3, null))
     }
 
     @Test fun keepsOnlyRecentExits() {

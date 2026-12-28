@@ -78,6 +78,7 @@ import app.resound.capture.CaptureState
 import app.resound.capture.CaptureStatsRepository
 import app.resound.capture.DayStats
 import app.resound.capture.SetupGuide
+import app.resound.capture.PhoneMicGate
 import app.resound.capture.SetupItem
 import app.resound.capture.WatchdogEvent
 import app.resound.capture.WatchdogEventType
@@ -326,7 +327,8 @@ private fun StatusCard(capture: CaptureController) {
             Dot(dotColor, 9.dp)
             Spacer(Modifier.width(8.dp))
             AnimatedContent(
-                targetState = status.quietName?.let { "${it}中" } ?: stateTitle(status.state),
+                targetState = if (status.busyDetail == PhoneMicGate.DETAIL) PhoneMicGate.DETAIL
+                    else status.quietName?.let { "${it}中" } ?: stateTitle(status.state),
                 transitionSpec = {
                     (slideInVertically { it / 2 } + fadeIn()) togetherWith (slideOutVertically { -it / 2 } + fadeOut())
                 },
@@ -381,7 +383,8 @@ private fun stateDetail(state: CaptureState, elapsed: Long, pausedUntil: Long?, 
     CaptureState.Listening -> "安静中 · 已持续 ${formatDuration(elapsed)}"
     CaptureState.Recording -> "检测到人声 · 本段 ${formatDuration(elapsed, seconds = true)}"
     CaptureState.Paused -> resumeAt(pausedUntil)?.let { "将在 ${formatUpcoming(it)} 自动恢复" } ?: "手动暂停中"
-    CaptureState.MicBusy -> busyDetail?.let { "$it，结束后自动恢复" } ?: "通话或其他 App 在用麦克风，结束后自动恢复"
+    CaptureState.MicBusy -> if (busyDetail == PhoneMicGate.DETAIL) "打开系统麦克风后，按当前收音计划恢复"
+        else busyDetail?.let { "$it，结束后自动恢复" } ?: "通话或其他 App 在用麦克风，结束后自动恢复"
     CaptureState.NoPermission -> "需要麦克风和通知权限"
 }
 
@@ -412,11 +415,11 @@ private fun StatsGrid(day: DayStats?) {
         Triple("录音片段", day?.let { "${it.segmentCount} 段" } ?: "—", null),
         Triple("服务在跑", day?.let { formatDuration(it.runningMillis) } ?: "—", null),
         Triple(
-            "被关掉 / 已恢复",
+            "中断 / 服务恢复",
             day?.let { "${it.killedCount} / ${it.recoveredCount}" } ?: "—",
             day?.let { if (it.killedCount > it.recoveredCount) c.critical else if (it.killedCount > 0) c.warning else c.good },
         ),
-        Triple("漏录时长", day?.let { formatDuration(it.gapMillis) } ?: "—", day?.let { if (it.gapMillis > 0) c.warning else null }),
+        Triple("中断时长上限", day?.let { formatDuration(it.gapMillis) } ?: "—", day?.let { if (it.gapMillis > 0) c.warning else null }),
         Triple("${appDisplayName}自身耗电（估算）", day?.appPowerPerHour?.let { String.format(Locale.CHINA, "约 %.1f%%/时", it) } ?: "数据不足", null),
     )
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -494,14 +497,20 @@ private fun humanDetail(raw: String?): String? {
         "controller" -> "在 App 里开启"
         "system-sticky" -> "系统自动重新拉起"
         "notification" -> "从通知栏恢复"
+        "foreground-recovery" -> "回到应用后恢复"
+        "recovery-notice" -> "打开中断提醒后恢复"
         "pause-timer", "alarm" -> "暂停到点自动恢复"
         "watchdog" -> "定时检查发现后拉起"
         else -> null
     }
     if (raw.contains("PACKAGE_REPLACED") || raw.contains("BOOT_COMPLETED")) return "安卓不允许后台自己开麦克风，打开${appDisplayName}或点通知即可恢复"
     Regex("约 (\\d+)ms").find(raw)?.let { m ->
-        val sec = m.groupValues[1].toLong() / 1000
-        return "中断约 " + if (sec >= 60) "${sec / 60} 分 ${sec % 60} 秒" else "$sec 秒"
+        val millis = m.groupValues[1].toLongOrNull() ?: return null
+        val sec = millis / 1000 + if (millis % 1000 > 0) 1 else 0
+        val duration = if (sec >= 60) "${sec / 60} 分 ${sec % 60} 秒" else "$sec 秒"
+        if (!raw.contains("上界估计")) return "中断约 $duration"
+        val cause = app.resound.diagnostics.CaptureExit.entries.find { raw.endsWith("退出原因=" + it.name) }
+        return listOfNotNull(cause?.label, "心跳缺口上限约 $duration", cause?.advice).joinToString(" · ")
     }
     return raw
 }
@@ -566,15 +575,15 @@ private fun EventRow(e: WatchdogEvent, last: Boolean) {
     val (title, color) = when (e.type) {
         WatchdogEventType.ServiceStarted -> "开始聆听" to c.good
         WatchdogEventType.ServiceStopped -> "停止" to c.textTertiary
-        WatchdogEventType.Killed -> "被系统关掉" to c.critical
-        WatchdogEventType.Recovered -> "自动恢复" to c.good
+        WatchdogEventType.Killed -> "收音中断" to c.critical
+        WatchdogEventType.Recovered -> "服务已恢复" to c.good
         WatchdogEventType.Paused -> "暂停" to c.warning
         WatchdogEventType.Resumed -> "恢复" to c.good
-        WatchdogEventType.MicBusy -> "麦克风让给别的应用" to c.warning
+        WatchdogEventType.MicBusy -> (if (e.detail == PhoneMicGate.DETAIL) "等待麦克风开启" else "麦克风让给别的应用") to c.warning
         WatchdogEventType.MicReleased -> "收回麦克风" to c.good
         WatchdogEventType.InputSwitched -> "录音输入切换" to c.accent
         WatchdogEventType.BootRestart ->
-            (if (e.detail?.contains("PACKAGE_REPLACED") == true) "App 升级后待恢复" else "开机后待恢复") to c.warning
+            (if (e.detail?.contains("PACKAGE_REPLACED") == true) "App 升级后待恢复" else "等待恢复收音") to c.warning
     }
     Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.Top) {
         Text(formatClock(e.at), style = RsType.subhead, color = c.textSecondary, modifier = Modifier.widthIn(min = 48.dp))
@@ -596,11 +605,25 @@ private fun SetupSection(setup: SetupGuide) {
     val c = Rs.colors
     var version by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { version++ }
+    val context = LocalContext.current
+    androidx.compose.runtime.DisposableEffect(context) {
+        val receiver = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: android.content.Context, intent: Intent) { version++ }
+        }
+        val registered = runCatching {
+            androidx.core.content.ContextCompat.registerReceiver(context, receiver,
+                android.content.IntentFilter(android.media.AudioManager.ACTION_MICROPHONE_MUTE_CHANGED),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        }.isSuccess
+        onDispose { if (registered) context.unregisterReceiver(receiver) }
+    }
     val items = remember(version) { setup.items() }
     val doneCount = items.count { it.done == true }
     Section("后台设置", trailing = {
         Text("$doneCount / ${items.size} 已完成", style = RsType.caption, color = if (doneCount == items.size) c.good else c.accent)
     }) {
+        Text("系统权限会自动复查。自启动、厂商省电策略和最近任务锁定等手动确认项，请在系统更新或清理后重新核对。",
+            style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 8.dp))
         // 卓易通里的设置要对卓易通本身做，先说清楚，免得在涛声的设置里找半天
         val container = (LocalContext.current.applicationContext as? app.resound.ResoundApp)?.pipelineDiagnostics?.system ==
             app.resound.scheduling.BackgroundSystem.Type.Container

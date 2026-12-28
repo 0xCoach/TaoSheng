@@ -138,6 +138,7 @@ internal class LocalAsrConnection(private val context:Context) {
     }
     private var shortCrashed = false
     internal var baselineOnly = false
+    internal var allowPause = app.resound.BuildConfig.DEBUG && app.resound.BuildConfig.QNN_DUAL
     suspend fun recognize(audio:AsrAudio,backend:LocalBackend,language:LocalAsrLanguage=LocalAsrLanguage.Auto,progress:(String)->Unit):AsrResult=withContext(Dispatchers.Main.immediate){
         val kirin = backend == LocalBackend.Cpu && language == LocalAsrLanguage.Auto &&
             KirinRecognizer.candidate && context.getSharedPreferences("local-asr", 0).getBoolean("kirinAuto", true)
@@ -159,7 +160,7 @@ internal class LocalAsrConnection(private val context:Context) {
         var messenger:Messenger?=null
         try {
             messenger=connect()
-            messenger.send(Message.obtain(null,1).apply{replyTo=receiver;data=Bundle().apply{putBoolean("allowShort",allowShort);putString("id",id);putString("segment", request.timings?.segmentId?.let { "segment:$it" } ?: "audio:${LocalResumeFiles.hash(audio.file.path.toByteArray())}");putString("hotwords", currentCoroutineContext()[LocalResumeRequest]?.hotwords ?: "");putString("path",audio.file.path);putString("pcmPath",
+            messenger.send(Message.obtain(null,1).apply{replyTo=receiver;data=Bundle().apply{putBoolean("allowShort",allowShort);putBoolean("allowPause",allowPause);putString("id",id);putString("segment", request.timings?.segmentId?.let { "segment:$it" } ?: "audio:${LocalResumeFiles.hash(audio.file.path.toByteArray())}");putString("hotwords", currentCoroutineContext()[LocalResumeRequest]?.hotwords ?: "");putString("path",audio.file.path);putString("pcmPath",
                 audio.pcmFile?.path);putString("backend",backend.name);putString("language",language.code);putBoolean("separateSpeakers",audio.separateSpeakers);putInt(
                 "speakerCount", audio.speakerCount ?: -1);putLong("timeoutMillis",InferenceWakeLock.timeoutMillis(audio.durationMillis))}})
             // 排队期间不消耗模型执行超时，调用方取消仍会立即生效。

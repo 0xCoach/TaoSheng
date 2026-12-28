@@ -232,7 +232,22 @@ class LocalAsrService : Service() {
                                     }
                                 }
                                 timed("Recognize") {
-                                    if (frames in 1..116 && !dropShort && !shortSpeech.failed) {
+                                    val canShort = !dropShort && !shortSpeech.failed
+                                    val cut = if (canShort && request.data.getBoolean("allowPause") &&
+                                        chunk.overlapSamples == 0 && (chunks.getOrNull(index+1)?.overlapSamples ?: 0) == 0)
+                                        ShortPause.cut(pcmBlock) else null
+                                    if (cut != null) {
+                                        val pair = tryShortOrBase(short = {
+                                            decodeShortPair(pcmBlock, cut) { engine.decode(it, language, true) }
+                                        }, disable = { shortSpeech.failed = true }, base = { null })
+                                        if (pair == null) {
+                                            retries++
+                                            engine.decode(pcmBlock, language, false)
+                                        } else {
+                                            shortChunks += 2
+                                            pair
+                                        }
+                                    } else if (canShort && frames in 1..ShortPause.MAX_FRAMES) {
                                         tryShortOrBase(short = {
                                             engine.decode(pcmBlock, language, true).also { shortChunks++ }
                                         }, disable = {

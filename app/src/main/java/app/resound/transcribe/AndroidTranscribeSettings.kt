@@ -229,13 +229,22 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
         status.update { it.copy(requests = it.requests + (request to value)) }
     }
     internal fun clearLocalStatus(request: Any) {
-        val idle = LocalEngine.status(localFacts())
+        val idle = localIdle(localFacts())
         status.update { it.copy(idle = idle, requests = it.requests - request) }
     }
     fun setSource(value: TranscribeSource) {
         preferences.setSource(value)
         if (value == TranscribeSource.Local) prepareBundledBackend()
     }
+    val kirinAuto get() = localPrefs.getBoolean("kirinAuto", true)
+    fun setKirinAuto(enabled: Boolean) {
+        localPrefs.edit().putBoolean("kirinAuto", enabled).apply()
+        prepareBundledBackend()
+    }
+    internal fun localIdle(facts: LocalFacts): String =
+        if (app.resound.transcribe.local.KirinRecognizer.candidate && kirinAuto && facts.cpuReady &&
+            language.value == LocalAsrLanguage.Auto) "自动识别 · HiAI 自检通过后启用，否则使用 CPU"
+        else LocalEngine.status(facts)
     fun setBackend(value: LocalBackend) {
         preferences.setBackend(value)
         prepareBundledBackend()
@@ -280,7 +289,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     private fun keyField() = keyFieldFor(source.value)
     private fun refreshLocal(facts: LocalFacts) {
         if (source.value == TranscribeSource.Local) _ready.value = LocalEngine.choose(facts) != null
-        val idle = LocalEngine.status(facts)
+        val idle = localIdle(facts)
         status.update { it.copy(idle = idle) }
     }
     fun refreshReady() {

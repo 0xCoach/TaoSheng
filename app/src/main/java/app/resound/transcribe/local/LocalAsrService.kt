@@ -31,6 +31,7 @@ class LocalAsrService : Service() {
     private val accepted=ConcurrentHashMap.newKeySet<String>()
     // 同一语言和基础模型最多保留长短各一个。仅串行消费者操作原生对象。
     private val recognizers = mutableMapOf<Boolean, OfflineRecognizer>()
+    private val kirin by lazy { KirinRecognizer(this) }
     private var dual: DualRecognizer? = null
     private var dualFailed = false
     private var family = ""
@@ -256,7 +257,27 @@ class LocalAsrService : Service() {
                         BundledAsr.install(this@LocalAsrService, single)
                     return decode(single)
                 }
-                val decoded = if (spec.modelHash == QnnPool.DUAL_HASH) sharedDecode()
+                var usedKirin = false
+                suspend fun kirinOrCpu(): OfflineRecognizerResult {
+                    for (graph in KirinPolicy.graphs(senseVoiceFrames(samples),language)) {
+                        currentCoroutineContext().ensureActive()
+                        if (request.id in cancelled) break
+                        send(request,9) { putBoolean("active",true) }
+                        val value = try {
+                            timed("Recognize") { kirin.decode(graph, pcmBlock) }
+                        } finally { send(request,9) { putBoolean("active",false) } }
+                        if (value != null) {
+                            if (graph == 128) shortChunks++
+                            usedKirin = true
+                            return value
+                        }
+                    }
+                    android.util.Log.i("TaoKirin", "backend=CPU frames=${senseVoiceFrames(samples)}")
+                    return decode(spec)
+                }
+                val decoded = if (backend == LocalBackend.Cpu && request.data.getBoolean("allowShort") &&
+                    KirinRecognizer.candidate) kirinOrCpu()
+                else if (spec.modelHash == QnnPool.DUAL_HASH) sharedDecode()
                 else if (backend == LocalBackend.Npu && request.data.getBoolean("allowShort")) {
                     tryShortOrBase(short = {
                         val short = if (dropShort) null else shortSpeech.select(spec, samples)
@@ -278,7 +299,7 @@ class LocalAsrService : Service() {
                 progress=progress.append(value)
                 files.save(progress)
                 replay(value,chunk)
-                send(request,2){putInt("done",index+1);putInt("total",chunks.size)}
+                send(request,2){putInt("done",index+1);putInt("total",chunks.size);putBoolean("kirin",usedKirin)}
             }
             if(request.id in cancelled)return
             val result=sentences.result()

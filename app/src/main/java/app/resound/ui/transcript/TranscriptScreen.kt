@@ -729,7 +729,14 @@ private fun LocalModelOptions(settings: AndroidTranscribeSettings) {
     Spacer(Modifier.height(10.dp))
     // 不支持 NPU 的手机不给选项，免得看到了却用不了
     if(supported) Choice(LocalBackend.entries.toList(),backend,{if (it == LocalBackend.Npu) "自动（优先 NPU）" else it.title}){settings.setBackend(it)}
-    Text(if(supported) "已识别 ${LocalModels.soc()}。自动模式优先使用匹配的 NPU，准备中或不可用时改用 CPU。" else LocalModels.npuUnsupportedReason(),style=RsType.caption,color=c.textSecondary)
+    if (app.resound.transcribe.local.KirinRecognizer.candidate) {
+        Choice(LocalBackend.entries.toList(), if (settings.kirinAuto) LocalBackend.Npu else LocalBackend.Cpu,
+            { if (it == LocalBackend.Npu) "自动（试用 HiAI）" else it.title }) {
+            settings.setKirinAuto(it == LocalBackend.Npu)
+        }
+        Text("自动语言模式下，用内置语音检查麒麟加速。检查失败、指定语言或超出长度时使用 CPU。",
+            style=RsType.caption,color=c.textSecondary)
+    } else Text(if(supported) "已识别 ${LocalModels.soc()}。自动模式优先使用匹配的 NPU，准备中或不可用时改用 CPU。" else LocalModels.npuUnsupportedReason(),style=RsType.caption,color=c.textSecondary)
     Text(actual,style=RsType.caption,color=c.accent)
     val context=androidx.compose.ui.platform.LocalContext.current
     LocalBackend.entries.filter { it==LocalBackend.Cpu || supported }.forEach { mode ->

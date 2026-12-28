@@ -46,7 +46,7 @@ internal class LocalAsrConnection(private val context:Context) {
             2->{
                 val done=data.getInt("done");val total=data.getInt("total").coerceAtLeast(1)
                 request.progress(if(data.getString("phase")!=null) "区分说话人 · ${done*100/total}%"
-                    else "${if(request.backend==LocalBackend.Npu) "NPU" else "CPU"} 识别文字 · 第 $done/$total 小段")
+                    else "${if(data.getBoolean("kirin")) "HiAI" else if(request.backend==LocalBackend.Npu) "NPU" else "CPU"} 识别文字 · 第 $done/$total 小段")
             }
             5->if(data.getInt("position")>1)request.progress("等待前面的本地转写 · 队列 ${data.getInt("position")}")
             6->request.started.complete(Unit)
@@ -139,11 +139,14 @@ internal class LocalAsrConnection(private val context:Context) {
     private var shortCrashed = false
     internal var baselineOnly = false
     suspend fun recognize(audio:AsrAudio,backend:LocalBackend,language:LocalAsrLanguage=LocalAsrLanguage.Auto,progress:(String)->Unit):AsrResult=withContext(Dispatchers.Main.immediate){
-        val allow = app.resound.BuildConfig.QNN_SHORT && backend == LocalBackend.Npu && !baselineOnly && !shortCrashed
+        val kirin = backend == LocalBackend.Cpu && language == LocalAsrLanguage.Auto &&
+            KirinRecognizer.candidate && context.getSharedPreferences("local-asr", 0).getBoolean("kirinAuto", true)
+        val allow = ((app.resound.BuildConfig.QNN_SHORT && backend == LocalBackend.Npu) || kirin) &&
+            !baselineOnly && !shortCrashed
         try { runRequest(audio,backend,language,allow,progress) }
         catch (e: AsrException) {
             if (!allow || e.detail != "short-engine-lost") throw e
-            // 短模型 JNI 导致服务退出时只重新绑定一次，从已保存的完整块继续。
+            // 加速 JNI 导致服务退出时只重新绑定一次，从已保存的完整块继续。
             shortCrashed = true
             runRequest(audio,backend,language,false,progress)
         }

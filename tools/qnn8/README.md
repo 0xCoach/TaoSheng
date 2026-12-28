@@ -77,3 +77,16 @@ bash tools/qnn8/dual/build.sh "$DEPS" "$QAIRT/include/QNN" "$DUAL"
 采样版使用 `./gradlew -Pprofileable -PdualNative="$DUAL" :app:assembleRelease`，与已安装版本核对签名后才可覆盖。普通 Release 仍使用原有加载器。
 
 独立 Debug 验证包沿用上面的 BundledDeviceTest。SM8650 上先验证短句，再用 10 秒 PCM 核对服务 PID、模型累计加载数保持不变。查看 TaoDual 日志，确认同一进程只打印一次加载、先后完成 graph=133 和 graph=500。仅出现安装成功或有转写文本不足以证明两张图均已执行。非 SM8650 设备仍走原有选择逻辑。
+
+## 麒麟 HiAI 自动试用（可采样版）
+
+需要外部华为 HiAI DDK 6.0.1.0、K8S1 解码与 SenseVoice 前端头文件（文件名和摘要见 kirin/headers.sha256）。KIRIN 为单独的外部输出目录。原生构建使用 macOS 和 Android NDK 28.2.13676358，SDK 与模型数据不提交。
+
+```sh
+bash tools/qnn8/kirin/build.sh "$HIAI_ROOT" "$K8S1_HEADERS" "$KIRIN"
+./gradlew -Pprofileable -PdualNative="$DUAL" -PkirinNative="$KIRIN" :app:assembleRelease
+```
+
+首次使用本机自动语言转写时，如果设备标识命中华为、荣耀、麒麟或相关容器且没有匹配的 QNN，独立转写服务按需测试 HiAI。自检使用包内 3 秒语音，不访问个人录音作为测试样本。选择 CPU 可关闭尝试。如果容器完全隐藏机型和运行环境，可能无法命中。DDK 以 NPU 设备类型逐片校验和加载 OM，执行七片推理。只对通过文本检查的图尝试转写。每张图按系统指纹、安装包更新时间和模型摘要缓存检查结果。自检日志使用 TaoKirin，驱动层是否真正调度 NPU 需另行核实。
+
+在目标设备上分别测试短句与 10 秒以上的音频，确认 128 和 404 两组的执行记录，区分自检、实际执行、降级和超时。检查 107/108 与 400/401 帧边界、手动 CPU、重新安装后复测、无驱动回退。不要把 CPU 识别成功视为 NPU 验证通过。

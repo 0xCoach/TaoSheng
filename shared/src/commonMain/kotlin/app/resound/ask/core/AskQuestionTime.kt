@@ -13,6 +13,7 @@ internal object AskQuestionTime {
         "中午" to 11..13, "下午" to 12..17, "傍晚" to 17..18, "晚上" to 18..23,
         "夜里" to 18..23, "深夜" to 23..23)
     private val part = hours.keys.joinToString("|")
+    private val nightPeriods = setOf("深夜", "晚上", "夜里")
     private const val number = "[0-9零〇一二两三四五六七八九十]{1,3}"
     private val clock = """(?:$number(?:点|时)(?:半|${number}分?)?|[0-9]{1,2}[:：][0-9]{2})(?:多|左右|前后)?"""
     private val expression = Regex("""(?<![0-9])(?:(昨晚|$day)[ \t]*($part)?[ \t]*($clock)?|($part)[ \t]*($clock)?|($clock))""")
@@ -60,7 +61,7 @@ internal object AskQuestionTime {
         if (clockText.isEmpty()) return span.first * 60..span.last * 60 + 59
         val (h, half, m, qualifier) = clockFields.matchEntire(clockText)?.destructured ?: return null
         var hour = numeral(h)?.takeIf { it in 0..23 } ?: return null
-        if (hour == 12 && period in setOf("深夜", "晚上", "夜里")) hour = 24
+        if (hour == 12 && period in nightPeriods) hour = 24
         else if (hour == 12 && period in setOf("凌晨", "半夜")) hour = 0
         else if (hour in 1..11 && (span.first >= 12 || (period == "中午" && hour in 1..2))) hour += 12
         val minute = when {
@@ -76,6 +77,13 @@ internal object AskQuestionTime {
         }
     }
 
+    private fun inheritedPeriod(period: String, clockText: String, startHour: Int): String {
+        if (period !in nightPeriods) return period
+        val hour = clockFields.matchEntire(clockText)?.groupValues?.get(1)?.let(::numeral) ?: return period
+        // 只有换算后仍能接在当晚起点之后，才沿用晚间时段。十二点由 minutes 处理。
+        return if (hour in 1..11 && (startHour < 12 || hour + 12 < startHour)) "" else period
+    }
+
     private fun LocalDate.atMinute(offset: Int): LocalDateTime {
         val minute = offset.mod(1440)
         return plus((offset - minute) / 1440, DateTimeUnit.DAY).atTime(minute / 60, minute % 60)
@@ -89,20 +97,22 @@ internal object AskQuestionTime {
         val remaining = StringBuilder()
         var cursor = 0
         var previousPeriod = ""
+        var previousClock: LocalDateTime? = null
         while (true) {
             val match = expression.find(question, cursor) ?: break
             val (date, attached, timed, standalone, standaloneTime, bareTime) = match.destructured
             val between = question.substring(cursor, match.range.first)
             val previous = windows.lastOrNull()
             val connected = previous != null && between.trim() in connectors
+            val anchor = previousClock.takeIf { connected && date.isEmpty() }
             val period = when {
                 date == "昨晚" -> "晚上"
                 attached.isNotEmpty() -> attached
                 standalone.isNotEmpty() -> standalone
-                connected && date.isEmpty() -> previousPeriod
+                anchor != null -> inheritedPeriod(previousPeriod, bareTime, anchor.hour)
                 else -> ""
             }
-            val base = if (connected && date.isEmpty()) requireNotNull(previous).to.date else today
+            val base = anchor?.date ?: today
             val dates = dates(if (date == "昨晚") "昨天" else date, base)
             val clockText = timed + standaloneTime + bareTime
             var span = minutes(period, clockText)
@@ -119,8 +129,13 @@ internal object AskQuestionTime {
                     cursor = end.range.last + 1
                 }
             }
+            // 起止日期按钟点中心推断，避免“左右”的五分钟余量把日期多推一天。
+            if (anchor != null && anchor.hour >= 12 && (span.first + span.last) / 2 in 0 until 12 * 60) {
+                span = (span.first + 1440)..(span.last + 1440)
+            }
             val first = dates.first.atMinute(span.first)
             val lastDay = dates.second.minus(1, DateTimeUnit.DAY)
+            previousClock = lastDay.atMinute((span.first + span.last) / 2)
             val last = lastDay.atMinute(span.last)
             val wholeNight = clockText.isEmpty() && period in setOf("","晚上","夜里")
             val rolling = recent.matches(date)

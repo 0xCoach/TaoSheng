@@ -276,20 +276,20 @@ class TranscribeRunner(
     }
 
     private suspend fun reserve(state: Attempt) {
-        check(dao.findSegment(state.candidate.id) != null)
         val audio = state.audio
         // 官方转写按点数计费，不计入“云端转写用量”（分钟与 token），只记这段已发送
         if (state.selected == TranscribeSource.OfficialCloud) dao.addSegmentUsage(state.candidate.id, audio.durationMillis)
         else dao.reserveAudio(today(), audio.durationMillis, state.candidate.id)
-        state.reserved += audio.durationMillis
+        state.reserved = audio.durationMillis
         state.uploadReserved = true
     }
 
     private suspend fun recognize(state: Attempt): AsrResult {
         val audio = state.audio
+        val beforeAudio = dao.audioSendGuard(state.candidate.id) { reserve(state) }
         return if (state.selected != null && provider is SourceAsrProvider)
-            provider.recognize(state.selected, audio, state.credential, { reserve(state) })
-        else provider.recognize(audio, state.credential, { reserve(state) })
+            provider.recognize(state.selected, audio, state.credential, beforeAudio)
+        else provider.recognize(audio, state.credential, beforeAudio)
     }
 
     /** 标记与云端请求同时做。本机识别开始前要先等它（避免两个模型同时占内存），返回前也一定做完（标记先于原话入库）。 */
@@ -585,11 +585,11 @@ class TranscribeRunner(
         var failure: Exception? = null
         fun sanitizedLog() = TranscribePolicy.safeLogId(response?.logId ?: (failure as? AsrException)?.logId, credential)
         try {
-            response = routed.recognize(custom, audio, credential) {
-                check(dao.findSegment(segment.id) != null)
+            val beforeAudio = dao.audioSendGuard(segment.id) {
+                dao.reserveAudio(today(), audio.durationMillis, segment.id)
                 uploaded = audio.durationMillis
-                dao.reserveAudio(today(), uploaded, segment.id)
             }
+            response = routed.recognize(custom, audio, credential, beforeAudio)
         } catch (error: Exception) {
             failure = error
             if (error is CancellationException) throw error
@@ -623,10 +623,11 @@ class TranscribeRunner(
         var error: AsrError? = null
         var logId: String? = null
         try {
-            val response = provider.recognize(audio, credential) {
+            val beforeAudio = dao.audioSendGuard(null) {
+                dao.reserveAudio(today(), audio.durationMillis, null)
                 reserved = audio.durationMillis
-                dao.reserveAudio(today(), reserved, null)
             }
+            val response = provider.recognize(audio, credential, beforeAudio)
             withContext(NonCancellable) { dao.recordTokens(today(), response.inputTokens, response.outputTokens) }
             onResult(response)
             result = if (response.sentences.isEmpty()) "Empty" else "Done"

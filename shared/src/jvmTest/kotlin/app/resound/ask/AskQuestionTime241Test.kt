@@ -124,6 +124,29 @@ class AskQuestionTime241Test {
         assertEquals(3, AskQuestionTime.parse("近三天傍晚", today).windows.size)
     }
 
+    @Test fun overnightQueriesUseOneContinuousCalendarRange() {
+        val january = LocalDate(2027, 1, 1)
+        for ((text, end) in mapOf("昨晚十一点到凌晨两点" to "02:00", "昨天23:00-01:10" to "01:10",
+            "昨晚十一点至两点半" to "02:30", "昨天晚上十一点到半夜十二点" to "00:00",
+            "昨晚23:00到07:45" to "07:45", "昨天23:00到00:02左右" to "00:07")) {
+            val parsed = AskQuestionTime.parse(text + "讨论", january)
+            val range = parsed.windows.single().sourceRange("events")
+            assertEquals(text, "2026-12-31 23:00", range.from)
+            assertEquals(text, "2027-01-01 " + end, range.to)
+            assertEquals(text, "讨论", parsed.withoutTime.trim())
+        }
+    }
+
+    @Test fun explicitDatesSeparateClocksAndDaytimeKeepTheirMeaning() {
+        for (text in listOf("今天23:00到昨天02:00", "昨晚十一点和凌晨两点", "下午五点到三点")) {
+            assertEquals(text, 2, AskQuestionTime.parse(text, today).windows.size)
+        }
+        val range = AskQuestionTime.parse("昨晚八点到十点", today).windows.single().sourceRange("events")
+        assertEquals("2026-12-01 22:00", range.to)
+        val nearMidnight = AskQuestionTime.parse("昨天23:57左右至23:59", today).windows.single().sourceRange("events")
+        assertEquals("2026-12-02 00:02", nearMidnight.to)
+    }
+
     @Test fun keywordsPreserveTermsAndAddShortHanFragmentsWithinToolLimit() {
         fun words(question: String) = AskKeywords.from(listOf(AskQuestionTime.parse(question, today).withoutTime))
         val destination = words("我想了解一下目的地")

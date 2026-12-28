@@ -7,6 +7,9 @@ import androidx.room.Room
 import app.resound.data.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
@@ -195,6 +198,37 @@ class TranscribePersistenceTest {
             assertEquals(3000, migrated.transcribe().observeUsage().first().single().sentMillis)
         } finally { migrated.close(); context.deleteDatabase(name) }
     }
+    private suspend fun formatRetry(row: SegmentEntity, deleteAfterFirst: Boolean): Int = MockWebServer().use { server ->
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.body.readUtf8().contains("verbose_json")) {
+                    if (deleteAfterFirst) runBlocking { db.privacy().deleteSegment(row.id) }
+                    return MockResponse().setResponseCode(400).setBody("unsupported")
+                }
+                return MockResponse().setBody("""{"text":"已识别"}""")
+            }
+        }
+        val settings = AndroidTranscribeSettings(context)
+        settings.saveCustomAll(server.url("/asr").toString(), "test", "", CustomEndpointMode.Full)
+        TranscribeRunner(dao, CustomAsrProvider(settings), { "" }, { _, _ -> }).run()
+        server.requestCount
+    }
+
+    @Test fun formatRetryFinishesWithOneDurationAcrossAllRecords() = runBlocking {
+        val row = insert(1000)
+        assertEquals(2, formatRetry(row, deleteAfterFirst = false))
+        assertEquals("Done", dao.segment(row.id).status)
+        assertEquals(3000L, dao.segment(row.id).sentMillis)
+        assertEquals(3000L, dao.recentAttempts().single().sentMillis)
+        assertEquals(3000L, dao.observeUsage().first().single().sentMillis)
+    }
+
+    @Test fun deletionBetweenFormatsPreventsResendingTheFile() = runBlocking {
+        val row = insert(1000)
+        assertEquals(1, formatRetry(row, deleteAfterFirst = true))
+        assertNull(dao.findSegment(row.id))
+    }
+
     @Test fun finalResultsReplaceLinesAndPreserveLedgerAcrossManualRetry() = runBlocking {
         val segment = insert(1000)
         var n = 0

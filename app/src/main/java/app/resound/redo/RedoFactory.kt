@@ -42,14 +42,17 @@ internal fun createRedoEngine(context: Context, db: CaptureDatabase, chooser: An
         val key = settings.credential(source)
         var sent = 0L; var error: AsrError? = null; var outcome = "Failed"; var log: String? = null
         try {
-            val result = provider.recognize(source, AsrAudio(File(segment.path), File(segment.path).extension, segment.endAt - segment.startAt, separateSpeakers = segment
-                .separateSpeakers ?: true), key) {
+            val file = File(segment.path)
+            val audio = AsrAudio(file, file.extension, segment.endAt - segment.startAt, separateSpeakers = segment.separateSpeakers ?: true)
+            val dao = db.transcribe()
+            val beforeAudio = dao.audioSendGuard(segment.id) {
                 if (source != TranscribeSource.Local) {
-                    sent = segment.endAt - segment.startAt
-                    if (source == TranscribeSource.OfficialCloud) db.transcribe().addSegmentUsage(segment.id, sent)
-                    else db.transcribe().reserveAudio(LocalDate.now().toString(), sent, segment.id)
+                    if (source == TranscribeSource.OfficialCloud) dao.addSegmentUsage(segment.id, audio.durationMillis)
+                    else dao.reserveAudio(LocalDate.now().toString(), audio.durationMillis, segment.id)
+                    sent = audio.durationMillis
                 }
             }
+            val result = provider.recognize(source, audio, key, beforeAudio)
             if (source != TranscribeSource.OfficialCloud) withContext(NonCancellable) { db.transcribe().recordTokens(LocalDate.now().toString(), result.inputTokens, result.outputTokens) }
             outcome = if (result.sentences.isEmpty()) "Empty" else "Done"
             log = TranscribePolicy.safeLogId(result.logId, key)

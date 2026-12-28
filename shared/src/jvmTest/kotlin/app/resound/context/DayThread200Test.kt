@@ -50,6 +50,13 @@ class DayThread200Test {
         assertFalse(DayThreads.markdown(result,zones).contains("秘密地点"))
         assertNull(result.overview.phoneMillis); assertNull(result.overview.places)
     }
+    @Test fun narrowingScreenSubscriptionMatchesBuildingWithoutScreen() {
+        val input = input().copy(gaps = listOf(ThreadGap(t(0), t(8), "采集中断", screen = true),
+            ThreadGap(t(10), t(55))), events = listOf(ThreadEvent(1, t(60), t(70), "屏幕时间：讨论")))
+        val all = DayThreads.build(input, zones)
+        assertEquals(3, all.entries.size)
+        assertEquals(DayThreads.build(input.copy(screen = false), zones), DayThreads.restrict(all, location = true, screen = false))
+    }
     @Test fun markdownGolden() {
         val result=DayThreads.build(input().copy(speechMillis=144*60_000L,
             events=listOf(ThreadEvent(12,t(90),t(100),"安排今天要做的事","公司")),

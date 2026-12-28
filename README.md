@@ -25,7 +25,7 @@
 
 [![下载 APK](https://img.shields.io/badge/下载安装包-v0.9.7-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk)
 
-**安卓 0.9.7 · 首次绑定微信小程序可领 300 体验点**<br>在「设置 → 官方服务」点「绑定」，到「涛声工具箱」确认。体验点 14 天内有效。<br>新增「微信连接」，配对后可在微信里问涛声。[查看操作步骤](https://github.com/0xCoach/TaoSheng/releases/tag/v0.9.7)
+**安卓 0.9.7 · 微信连接与智能体连接**<br>两种连接都可以在「设置 → 官方服务」中管理，配对后可一键开启。[查看操作步骤](https://github.com/0xCoach/TaoSheng/releases/tag/v0.9.7)
 
 简体中文 | [English](README_EN.md)
 
@@ -160,7 +160,7 @@
 
 **🔗 智能体连接：一段提示词，让你的智能体读懂你的记忆**
 
-- 在“官方服务”里复制提示词发给智能体，会员或体验点有效期内可用（只买加量包不包含）
+- 在“官方服务”里复制提示词发给智能体，连接状态以页面提示为准
 - 记录在手机上加密后发出，官方只负责转送，看不到内容，也不保存
 - 时间范围、原话、位置、睡眠、屏幕时间都能自己选，随时断开
 
@@ -266,8 +266,8 @@ PushPlus · 企业微信机器人 · Server 酱 · 飞书 · 钉钉 · Telegram 
 
 | 版本 | 发布日期 | 下载 | 说明 |
 | --- | --- | --- | --- |
-| **v0.9.7**（最新） | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.7-arm64.apk) | 首次绑定微信小程序可领 300 体验点。微信连接和智能体连接都在「设置 → 官方服务」，配对后可一键开启。[详细更新日志](CHANGELOG.md#097--2026-12-27) |
-| **v0.9.6** | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.6/TaoSheng-v0.9.6-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.6-arm64.apk) | 首次绑定微信小程序可领 300 体验点，新增「微信连接」，降低持续转写时闪退的风险。可直接覆盖安装。[详细更新日志](CHANGELOG.md#096--2026-12-27) |
+| **v0.9.7**（最新） | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.7-arm64.apk) | 微信连接和智能体连接都在「设置 → 官方服务」，配对后可一键开启。[详细更新日志](CHANGELOG.md#097--2026-12-27) |
+| **v0.9.6** | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.6/TaoSheng-v0.9.6-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.6-arm64.apk) | 新增「微信连接」，降低持续转写时闪退的风险。可直接覆盖安装。[详细更新日志](CHANGELOG.md#096--2026-12-27) |
 | **v0.9.5** | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.5/TaoSheng-v0.9.5-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.5-arm64.apk) | 云端连不上时可自动用本机转写，声云 CB08 和 QS668 试用实时收音，改善录音豆重连、每日回顾时间和熄屏统计，支持补传日记。可直接覆盖安装。[详细更新日志](CHANGELOG.md#095--2026-12-27) |
 | **v0.9.4** | 2026-12-26 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.4/TaoSheng-v0.9.4-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.4-arm64.apk) | 新增“存储空间”：看各类数据占多少、存在哪里，清理缓存和不用的模型；两个人的话被认成一个人时可以逐句改开；重做默认选现在用的模型；声云录音卡丢了数据会自动重取。可直接覆盖安装。[详细更新日志](CHANGELOG.md#094--2026-12-26) |
 | **v0.9.3** | 2026-12-24 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.3/TaoSheng-v0.9.3-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.3-arm64.apk) | 录音时间不准时自动对时；点数用完会说明并给出继续使用的办法，到账后自动接着整理；重做默认用平时的模型，失败写明原因；试用支持 DayoTag、声云（SoniCloud）录音卡和 QS668。可直接覆盖安装。[详细更新日志](CHANGELOG.md#093--2026-12-24) |
@@ -289,10 +289,10 @@ PushPlus · 企业微信机器人 · Server 酱 · 飞书 · 钉钉 · Telegram 
 | **v0.8.2** | 2026-12-06 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.2/TaoSheng-v0.8.2-arm64.apk) | 专题整理更稳更快、纪要按半小时分段更精简；事件里不再出现“说话人1”这类编号；本机外放的声音可以选择不录；环境声音标签更准；修复安卓 15/16 上应用内更新被“更新前备份”拦住。可直接覆盖安装。[详细更新日志](CHANGELOG.md#082--2026-12-06) |
 | **v0.8.1** | 2026-12-05 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.1/TaoSheng-v0.8.1-arm64.apk) | 修复整理一直卡在“本地数据暂时无法保存”；灵感、关键信息、决定、知识提得更全，认不出是谁说的也进待确认，待办只记自己要做的事，不再自动生成备忘；坚果云备份减少请求、限流后自动续传。数据库小升级，不能直接降级。[详细更新日志](CHANGELOG.md#081--2026-12-05) |
 | **v0.8.0** | 2026-12-04 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.8.0/TaoSheng-v0.8.0-arm64.apk) | 大版本更新。**问问全面重做**：睡眠、电量、足迹、屏幕使用、人物、通话等都能问，能给完整清单和统计，资料不够会自动补查，出处更可靠；**整理**更贴近原话、不再切碎，保存失败能自动恢复；**认人**更容易认出你，不再拖住转写；**推送**只发新增和有变化的日子，可只推昨天；历史再长也不变慢，备份只处理改动的日子；适配系统大字体。数据库升级，不能直接降级。[详细更新日志](CHANGELOG.md#080--2026-12-04) |
-| **v0.7.3** | 2026-12-02 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.7.3/TaoSheng-v0.7.3-arm64.apk) | 我的整理规则：在官方规则上补充自己的口径；记忆里每一类内容都能删，支持多选和右滑；体验点领到就能直接整理和问问。[详细更新日志](CHANGELOG.md#073--2026-12-02) |
+| **v0.7.3** | 2026-12-02 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.7.3/TaoSheng-v0.7.3-arm64.apk) | 我的整理规则：在官方规则上补充自己的口径；记忆里每一类内容都能删，支持多选和右滑。[详细更新日志](CHANGELOG.md#073--2026-12-02) |
 | **v0.7.2** | 2026-12-01 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.7.2/TaoSheng-v0.7.2-arm64.apk) | 整理结果都能改：人名、待办、技能卡都能自己改，重复待办可合并；整理不再越切越碎；技能可设推送时段，新增课堂笔记。[详细更新日志](CHANGELOG.md#072--2026-12-01) |
-| **v0.7.1** | 2026-12-01 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.7.1/TaoSheng-v0.7.1-arm64.apk) | 待办更准：“整理前先思考”改回默认打开，官方整理也先思考；新增待办去重；购买页改版，点数一眼对比。[详细更新日志](CHANGELOG.md#071--2026-12-01) |
-| **v0.7.0** | 2026-11-30 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.7.0/TaoSheng-v0.7.0-arm64.apk) | 官方服务上线：不用自己申请密钥，也能用整理、问问和云端转写，按点数扣费，云端转写仍默认关闭；“整理前先思考”默认关；问问回答可复制；卡片原话引用可点；推送新增腾讯 ima；停录时段不再定位更省电。数据库小升级，不能直接降级。[详细更新日志](CHANGELOG.md#070--2026-11-30) |
+| **v0.7.1** | 2026-12-01 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.7.1/TaoSheng-v0.7.1-arm64.apk) | 待办更准：“整理前先思考”改回默认打开，官方整理也先思考；新增待办去重。[详细更新日志](CHANGELOG.md#071--2026-12-01) |
+| **v0.7.0** | 2026-11-30 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.7.0/TaoSheng-v0.7.0-arm64.apk) | 官方服务上线：不用自己申请密钥，也能用整理、问问和云端转写，云端转写仍默认关闭；“整理前先思考”默认关；问问回答可复制；卡片原话引用可点；推送新增腾讯 ima；停录时段不再定位更省电。数据库小升级，不能直接降级。[详细更新日志](CHANGELOG.md#070--2026-11-30) |
 | **v0.6.0** | 2026-11-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.6.0/TaoSheng-v0.6.0-arm64.apk) | 原话页新增小时刻度和录音菜单，记忆页可直接跳到同一天的原话。继续兼容已有录音与设置。 [详细更新日志](CHANGELOG.md#060--2026-11-27) |
 | **v0.5.9** | 2026-11-26 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.5.9/TaoSheng-v0.5.9-arm64.apk) | 豆包整段没听出字时，可选用「自定义」转写服务（如千问）再转一次，默认关闭。不改数据库。[详细更新日志](CHANGELOG.md#059--2026-11-26) |
 
@@ -495,7 +495,7 @@ $env:JAVA_HOME = 'C:\Users\你的用户名\.jdks\你的JDK21目录'
 
 - [ ] 持续优化录音、转写和 AI 整理体验
 - [ ] 完善新手引导和使用文档
-- [ ] 探索开箱即用、按量付费的 AI 服务
+- [ ] 探索开箱即用的 AI 服务
 - [ ] 逐步适配 ESP32 等录音设备，探索开放接入协议
 - [x] iPhone 版开放 TestFlight 测试
 - [ ] 推进 Google Play 上架

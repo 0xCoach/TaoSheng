@@ -166,7 +166,7 @@ fun CreditsPage(
     var claiming by remember { mutableStateOf(false) }
     LaunchedEffect(service, wallet?.trialClaimed, wallet?.paidMillicredits) {
         val w = wallet
-        // 先绑定拿到赠点的人余额不为 0，但新用户体验点还没领，以服务端的领取记录为准
+        // 余额不能代表领取状态，以服务端记录为准
         trialOffer = if (w != null && (w.trialClaimed || w.paidMillicredits > 0)) null
             else service.trialStatus()?.takeIf { it.available }?.credits
     }

@@ -17,7 +17,7 @@ data class BindStatus(
     val maskedOpenid: String?,
     val deviceCount: Int?,
     val grantedCredits: Int?,
-    /** 没绑定时，这台手机首次绑定能领的点数；不送时为 null */
+    /** 可选字段，缺失时保持 null */
     val giftCredits: Int? = null,
 )
 

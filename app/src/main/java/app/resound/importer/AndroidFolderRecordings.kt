@@ -32,6 +32,13 @@ internal class AndroidFolderRecordings(
     }.stateIn(scope, SharingStarted.Eagerly, BackfillState(0, 0, paused.value))
 
     internal fun start() {
+        // 降到半满时才补一批。只监听阈值变化，不随单条进度反复复查文件。
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            importer.progress.map { it.queued <= AndroidFolderImports.MAX_QUEUED / 2 }
+                .distinctUntilChanged().drop(1).collect { ready ->
+                    if (ready && newFilesPending()) resumeQueue()
+                }
+        }
         // 进度只给队列执行机会，不枚举系统目录。设置修改由文件夹仓储显式唤醒。
         scope.launch {
             configured.flatMapLatest { active ->

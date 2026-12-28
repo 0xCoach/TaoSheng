@@ -38,14 +38,22 @@ class FolderImports117Test {
     private val notifications = mutableListOf<Int>()
     private inner class FakeDocuments : FolderDocuments {
         var allowed = true
+        var visits = 0
+        val checked = mutableSetOf<Uri>()
         var unreadable: Uri? = null
         var rows = mutableListOf<FolderDocument>()
         val bytes = mutableMapOf<Uri, ByteArray>()
         override fun acquire(tree: Uri) { if (!allowed) throw SecurityException() }
         override fun granted(tree: Uri) = allowed
         override fun root(tree: Uri) = FolderDocument(tree, "录音笔", 0, 0, android.provider.DocumentsContract.Document.MIME_TYPE_DIR)
-        override fun visit(tree: Uri, emit: (FolderDocument) -> Unit) = rows.forEach(emit)
-        override fun stat(uri: Uri) = rows.single { it.uri == uri }
+        override fun visit(tree: Uri, emit: (FolderDocument) -> Unit) {
+            visits++
+            rows.forEach(emit)
+        }
+        override fun stat(uri: Uri): FolderDocument {
+            checked.add(uri)
+            return rows.singleOrNull { it.uri == uri } ?: throw java.io.FileNotFoundException()
+        }
         override fun fingerprint(document: FolderDocument): String {
             if (document.uri == unreadable) throw java.io.IOException("文件暂不可读")
             return audioFingerprint(ByteArrayInputStream(bytes.getValue(document.uri)))
@@ -127,16 +135,105 @@ class FolderImports117Test {
 
     @Test fun newFilesAboveQueueLimitAreDeferredAndResumeWhenSpaceIsAvailable() = runBlocking {
         folders.addFolder(tree, ImportKind.Normal, false)
-        repeat(14) { i -> source.file("$i.wav",ByteArray(300) { i.toByte() }) }
+        repeat(20) { i -> source.file("$i.wav",ByteArray(300) { i.toByte() }) }
         folders.scan()
         folders.scan()
         assertEquals(12,importer.progress.value.queued)
-        assertEquals(2,folders.state.value.waiting)
+        assertEquals(8,folders.state.value.waiting)
+        val visits = source.visits
+        source.checked.clear()
+        folders.recordings.start()
+        repeat(6) { importer.finish(requireNotNull(importer.next()).pending.id, null) }
+        withTimeout(4000) { folders.state.first { !it.running && it.waiting == 2 } }
+        assertEquals(12, importer.progress.value.queued)
+        assertEquals(6, source.checked.size)
+        source.checked.clear()
         repeat(2) { importer.finish(requireNotNull(importer.next()).pending.id, null) }
-        folders.scan()
+        folders.foreground()
+        withTimeout(5000) { folders.state.first { !it.running && it.waiting == 0 } }
+        assertEquals(visits, source.visits)
+        assertEquals(2, source.checked.size)
         assertEquals(12,importer.progress.value.queued)
         assertEquals(0,folders.state.value.waiting)
-        assertEquals(14,folders.state.value.folders.single().imported)
+        assertEquals(20,folders.state.value.folders.single().imported)
+    }
+
+    @Test fun pendingRetryStopsAtCapacityWithoutLookingUpRemainingPages() = runBlocking {
+        folders.addFolder(tree, ImportKind.Normal, false)
+        repeat(135) { i -> source.file("$i.wav", byteArrayOf(i.toByte())) }
+        folders.scan()
+        val visits = source.visits
+        folders.foreground()
+        withTimeout(5000) { folders.state.first { !it.running && it.waiting == 123 } }
+        assertEquals(12, source.checked.size)
+        assertEquals(12, importer.progress.value.queued)
+        assertEquals(visits, source.visits)
+    }
+
+    @Test fun sameCountReplacementCleansOldKeyAndKeepsBaseline() = runBlocking {
+        val old = source.file("old.wav")
+        folders.addFolder(tree, ImportKind.Normal, false)
+        source.rows.clear()
+        val fresh = source.file("fresh.wav", byteArrayOf(1, 2))
+        folders.scan()
+        val seen = db.folderImports().observations(tree.toString()).associateBy { it.documentId }
+        assertEquals(setOf("", fresh.uri.toString()), seen.keys)
+        assertFalse(seen.getValue(fresh.uri.toString()).ignored)
+        assertFalse(seen.containsKey(old.uri.toString()))
+        assertNull(importer.next())
+    }
+
+    @Test fun pendingRetrySkipsMissingAndHiddenFilesAndLeavesCleanupToNextFullScan() = runBlocking {
+        val old = source.file("old.wav")
+        folders.addFolder(tree, ImportKind.Normal, false)
+        val gone = source.file("gone.wav")
+        val renamed = source.file("renamed.wav")
+        val growing = source.file("growing.wav", byteArrayOf(1), modified = 0)
+        folders.scan()
+        val fullAt = now
+        val visits = source.visits
+        now += 130_000
+        source.rows.removeAll { it.uri == gone.uri || it.uri == old.uri }
+        source.rows[0] = renamed.copy(name = ".hidden.wav")
+        source.file("growing.wav", byteArrayOf(1, 2), modified = 0)
+        val fresh = source.file("fresh.wav", byteArrayOf(9))
+        folders.foreground()
+        withTimeout(5000) { folders.state.first { !it.running && it.waiting == 1 } }
+        assertNull(importer.next())
+        assertEquals(setOf(gone.uri, renamed.uri, growing.uri), source.checked)
+        assertEquals(visits, source.visits)
+        assertEquals(fullAt, folders.state.value.folders.single().lastScanAt)
+        assertTrue(folders.state.value.folders.single().accessible)
+        val observed = db.folderImports().observations(tree.toString()).map { it.documentId }
+        assertTrue(gone.uri.toString() in observed && old.uri.toString() in observed)
+        assertFalse(fresh.uri.toString() in observed)
+        source.rows.removeAll { it.hidden }
+        folders.scan()
+        assertEquals("growing.wav", importer.next()!!.pending.info.displayName)
+        assertEquals(1, folders.state.value.waiting)
+        assertEquals(setOf("", growing.uri.toString(), fresh.uri.toString()),
+            db.folderImports().observations(tree.toString()).map { it.documentId }.toSet())
+        folders.scan()
+        assertEquals(2, importer.progress.value.queued)
+    }
+
+    @Test fun pendingRetryCrossesPagesAndDoesNotRunAfterRevocation() = runBlocking {
+        folders.addFolder(tree, ImportKind.Normal, false)
+        repeat(129) { i -> source.file("a$i.wav", byteArrayOf(i.toByte()), modified = now) }
+        source.file("z.wav", byteArrayOf(7, 6))
+        folders.scan()
+        val visits = source.visits
+        folders.foreground()
+        withTimeout(5000) { folders.state.first { !it.running && it.waiting == 129 } }
+        assertEquals("z.wav", importer.next()!!.pending.info.displayName)
+        assertEquals(visits, source.visits)
+        source.allowed = false
+        source.checked.clear()
+        folders.foreground()
+        withTimeout(5000) { folders.state.first { !it.running && !it.folders.single().accessible } }
+        assertTrue(source.checked.isEmpty())
+        assertEquals(0, folders.state.value.waiting)
+        assertEquals(1, importer.progress.value.queued)
     }
 
     @Test fun stableFileImportsOnceEvenAfterRenameAndRepositoryRestart() = runBlocking {

@@ -34,11 +34,16 @@ internal class AndroidFolderImports(
     private var expiry: Job? = null
     private var previewAt = 0L
     private var previewTree: Uri? = null
+    private enum class Scan { Automatic, Manual, Pending }
     private var scanQueued = false
     private var forceQueued = false
     private var resumeQueued = false
     private val prefs = context.getSharedPreferences("folder-imports", 0)
-    private data class Setting(val folder: WatchedFolder, val baseline: Boolean)
+    // 只保留本进程已完整扫描过的待复查数量。文件地址和上次属性由观察表按页提供。
+    private data class Setting(val folder: WatchedFolder, val baseline: Boolean, val waiting: Int = 0, val failed: Boolean = false) {
+        val pending get() = waiting > 0 || failed
+        val active get() = folder.enabled && folder.accessible
+    }
     private val folders = mutableListOf<Setting>()
     private val mutex = Mutex()
     private val commands = Channel<suspend () -> Unit>(Channel.UNLIMITED)
@@ -46,7 +51,6 @@ internal class AndroidFolderImports(
     override val state = _state.asStateFlow()
     @Volatile private var pendingNewFiles = false
     private var scanning = false
-    private var waiting = 0
     private var recheck: Job? = null
     private var rechecks = 0
     private var lastImported: Int? = if (prefs.contains("lastImported")) prefs.getInt("lastImported", 0) else null
@@ -85,12 +89,16 @@ internal class AndroidFolderImports(
         resumeQueued = true
         commands.trySend {
             synchronized(this) { resumeQueued = false }
-            if (pendingNewFiles && hasEnabled() && importer.progress.value.queued < MAX_QUEUED) scanLocked()
+            if (pendingNewFiles && importer.progress.value.queued < MAX_QUEUED) scanLocked(Scan.Pending)
             else if (folders.isNotEmpty()) { recordings.pump(); updateListed() }
         }
     }
-    private fun hasEnabled() = folders.any { it.folder.enabled && it.folder.accessible }
-    private fun publish() { _state.value = FolderImportState(folders.map { it.folder }, scanning, lastImported, lastImportedAt, waiting) }
+    private fun hasEnabled() = folders.any { it.active }
+    private fun publish() {
+        pendingNewFiles = folders.any { it.active && it.pending }
+        val waiting = folders.sumOf { if (it.active) it.waiting else 0 }
+        _state.value = FolderImportState(folders.map { it.folder }, scanning, lastImported, lastImportedAt, waiting)
+    }
     private fun save() {
         val rows = JSONArray(folders.map { s -> JSONObject().apply {
             val f = s.folder
@@ -259,7 +267,7 @@ internal class AndroidFolderImports(
                 scanQueued = false
                 forceQueued.also { forceQueued = false }
             }
-            if (hasEnabled()) scanLocked(force)
+            if (hasEnabled()) scanLocked(if (force) Scan.Manual else Scan.Automatic)
         }
     }
     internal fun background() {
@@ -268,22 +276,24 @@ internal class AndroidFolderImports(
     internal fun foreground() {
         val due = state.value.folders.any { f -> f.enabled && f.accessible &&
             (f.lastScanAt == null || clock() - f.lastScanAt >= 15 * 60_000L) }
-        if (due || pendingNewFiles) requestScan()
+        if (due) requestScan() else if (pendingNewFiles) resumeQueue()
     }
     internal suspend fun scan() = withContext(Dispatchers.IO) { mutex.withLock { scanLocked() } }
-    private suspend fun scanLocked(manual: Boolean = false) {
+    private suspend fun scanLocked(mode: Scan = Scan.Automatic) {
+        val manual = mode == Scan.Manual
         if (!manual && MediaWorkBudget.deferScan()) {
             previews.evictAll()
             return
         }
-        pendingNewFiles = false; waiting = 0
         scanning = true; publish()
         try {
             importer.rememberQueued()
             val before = folders.sumOf { it.folder.imported }
             for (index in folders.indices) {
-                val folder = folders[index].folder
-                if (!folder.enabled || !folder.accessible) continue
+                val setting = folders[index]
+                if (!setting.active) continue
+                if (mode == Scan.Pending && (!setting.pending || importer.progress.value.queued >= MAX_QUEUED)) continue
+                val folder = setting.folder
                 // 进程在扫描期间消失时，给这个目录一个冷却窗口；手动查看仍可立即重试。
                 val key = "scan-start-" + folder.id
                 if (!manual && prefs.contains(key) && clock() - prefs.getLong(key, 0L) in 0 until 900_000L) {
@@ -291,7 +301,7 @@ internal class AndroidFolderImports(
                     continue
                 }
                 check(prefs.edit().putLong(key, clock()).commit())
-                try { scanFolder(index, automatic = !manual) }
+                try { scanFolder(index, mode = mode) }
                 catch (e: CancellationException) {
                     prefs.edit().remove(key).commit()
                     throw e
@@ -309,18 +319,25 @@ internal class AndroidFolderImports(
      * 不申请唤醒。连续 3 次仍没写完就交回平时的节奏。
      */
     private fun recheckLater() {
-        if (waiting == 0) { rechecks = 0; return }
+        if (state.value.waiting == 0) {
+            recheck?.cancel()
+            recheck = null
+            rechecks = 0
+            return
+        }
         if (recheck?.isActive == true || rechecks >= 3) return
         rechecks++
-        recheck = scope.launch { delay(RECHECK_MS); recheck = null; requestScan() }
+        recheck = scope.launch { delay(RECHECK_MS); resumeQueue() }
     }
-    private suspend fun scanFolder(index: Int, snapshot: FolderScanIndex? = null, automatic: Boolean = false) {
+    private suspend fun scanFolder(
+        index: Int, snapshot: FolderScanIndex? = null, mode: Scan = Scan.Manual,
+    ) {
         var setting = folders[index]
         val f = setting.folder
         val tree = Uri.parse(f.id)
         val now = clock()
-        var imported = 0
-        var error: String? = null
+        val pendingOnly = mode == Scan.Pending
+        val pass = FolderPass(f, tree, now, mode != Scan.Manual)
         try {
             if (!documents.granted(tree)) throw SecurityException(PERMISSION_ERROR)
             val dao = db.folderImports()
@@ -338,73 +355,37 @@ internal class AndroidFolderImports(
                     save()
                 }
                 indexed.pages { files ->
-                    if (automatic && MediaWorkBudget.deferScan()) {
-                        previews.evictAll()
-                        throw java.io.IOException("内存紧张，稍后自动重试")
-                    }
+                    pass.checkBudget()
                     val previous = dao.observed(f.id, files.map { it.uri.toString() }).associateBy { it.documentId }
-                    val observations = mutableListOf<FolderObservation>()
+                    val changes = mutableListOf<FolderObservation>()
                     for (file in files) {
-                        currentCoroutineContext().ensureActive()
                         val old = previous[file.uri.toString()]
-                        val same = old != null && old.size == file.size && old.modified == file.modified
-                        // 没有修改时间时用两次扫描的非零大小判断，复制前后仍会复查状态和指纹。
-                        val stable = same && file.size > 0 && (file.modified <= 0 || file.modified < now - 120_000)
-                        var row = FolderObservation(f.id, file.uri.toString(), file.size, file.modified,
-                            old?.ignored == true, if (same) old?.fingerprint else null)
-                        try {
-                            if (row.ignored && file.size > 0 && row.fingerprint == null) {
-                                val key = documents.fingerprint(file)
-                                dao.remember(ImportFingerprint(key, now)); row = row.copy(fingerprint = key)
-                            } else if (!row.ignored && stable && row.fingerprint == null && importer.progress.value.queued < MAX_QUEUED) {
-                                val key = documents.fingerprint(file)
-                                if (!documents.granted(tree)) throw SecurityException(PERMISSION_ERROR)
-                                if (documents.stat(file.uri) != file) throw ImportFailure("文件仍在写入，稍后重试")
-                                if (!dao.contains(key)) {
-                                    val media = MediaWorkBudget.heavy.withLock { inspect(file) }
-                                    val pending = java.util.UUID.randomUUID().toString()
-                                    val receivedAt = clock()
-                                    val recording = historyStore.row(f.id,f.kind,media,receivedAt)
-                                        .copy(fingerprint=key,pendingId=pending,state="Queued")
-                                    val rowId = queueRow(recording)
-                                    val original = if (file.modified > 0) recording.startAt else media.recordedAt
-                                    if (importer.receiveFolder(file, f.kind, key, original, pending, receivedAt = receivedAt) {
-                                            documents.stat(file.uri) == file && documents.granted(tree)
-                                        }) {
-                                        imported++
-                                        if (rowId > 0) db.folderRecordings().get(rowId)?.let { db.folderRecordings().update(it.copy(state="Imported", startAt=importer.entry(pending)?.startAt ?: it.startAt,
-                                            durationMillis=importer.entry(pending)?.pending?.info?.durationMillis ?: it.durationMillis)) }
-                                    }
-                                }
-                                row = row.copy(fingerprint = key)
-                            }
-                            if (!row.ignored && row.fingerprint == null && file.size > 0) { pendingNewFiles = true; waiting++ }
-                            if (old != row) observations += row
-                        } catch (e: CancellationException) { throw e }
-                        catch (e: SecurityException) { throw e }
-                        catch (e: Exception) {
-                            if (!row.ignored) pendingNewFiles = true
-                            observations += row.copy(fingerprint = null)
-                            error = "${file.name}：${e.message ?: "读取失败，下次扫描重试"}"
-                        }
+                        val row = pass.observe(file, old)
+                        if (old != row) changes += row
                     }
-                    if (observations.isNotEmpty()) dao.observe(observations)
+                    if (changes.isNotEmpty()) dao.observe(changes)
                 }
                 if (!documents.granted(tree)) throw SecurityException()
                 indexed.reconcile(f.id, db.folderRecordings(), dao)
             }
-            if (snapshot != null) process(snapshot) else previewLock.withLock {
-                FolderScanIndex.read(context, documents, tree, ::process)
+            when {
+                pendingOnly -> pass.retry()
+                snapshot != null -> process(snapshot)
+                else -> previewLock.withLock { FolderScanIndex.read(context, documents, tree, ::process) }
             }
-            setting = setting.copy(baseline = false, folder = f.copy(lastScanAt = now, imported = f.imported + imported, lastError = error))
+            // 短复查没有枚举整个目录，不能推迟下一次完整扫描。
+            setting = setting.copy(waiting = pass.waiting, failed = pass.failed, folder = f.copy(
+                lastScanAt = if (pendingOnly) f.lastScanAt else now, lastError = pass.error))
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
             val lost = e is SecurityException || e is java.io.FileNotFoundException || !runCatching { documents.granted(tree) }.onFailure {
                 FailureNotes.record("importer/AndroidFolderImports.kt:179", it)
             }.getOrDefault(false)
-            setting = setting.copy(folder = f.copy(accessible = !lost, lastScanAt = now, imported = f.imported + imported,
+            setting = setting.copy(folder = f.copy(accessible = !lost, lastScanAt = if (pendingOnly) f.lastScanAt else now,
                 lastError = if (lost) PERMISSION_ERROR else "扫描失败：${e.message ?: "请稍后重试"}"))
+            if (!pendingOnly || lost) setting = setting.copy(waiting = 0, failed = false)
         } finally {
+            val imported = pass.imported
             folders[index] = setting.copy(folder = setting.folder.copy(imported = f.imported + imported))
             if (imported > 0) { lastImported = imported; lastImportedAt = now }
             save()
@@ -413,6 +394,111 @@ internal class AndroidFolderImports(
             }
         }
     }
+
+    /** 完整扫描与短复查共用稳定性判断、去重、复制前后核验和入队逻辑。 */
+    private inner class FolderPass(
+        private val f: WatchedFolder, private val tree: Uri, private val now: Long, private val automatic: Boolean,
+    ) {
+        private val dao = db.folderImports()
+        var imported = 0
+        var waiting = 0
+        var failed = false
+        var error: String? = null
+
+        fun checkBudget() {
+            if (automatic && MediaWorkBudget.deferScan()) {
+                previews.evictAll()
+                throw java.io.IOException("内存紧张，稍后自动重试")
+            }
+        }
+
+        suspend fun retry() {
+            var after = ""
+            while (true) {
+                checkBudget()
+                val rows = dao.pendingFiles(f.id, after)
+                if (rows.isEmpty()) break
+                val changes = mutableListOf<FolderObservation>()
+                var checked = 0
+                for (old in rows) {
+                    currentCoroutineContext().ensureActive()
+                    if (importer.progress.value.queued >= MAX_QUEUED) break
+                    checked++
+                    val uri = Uri.parse(old.documentId)
+                    val file = try { documents.stat(uri) }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) {
+                        // 单个文件可能改名或移走，不能据此判定目录撤权或清理观察记录。
+                        if (!documents.granted(tree)) throw SecurityException(PERMISSION_ERROR, e)
+                        if (e !is java.io.FileNotFoundException) {
+                            failed = true
+                            error = "文件暂时无法读取，下次扫描重试"
+                        }
+                        continue
+                    }
+                    if (file.uri != uri || !file.importable) continue
+                    val row = observe(file, old)
+                    if (old != row) changes += row
+                }
+                if (changes.isNotEmpty()) dao.observe(changes)
+                after = rows.last().documentId
+                if (checked < rows.size || importer.progress.value.queued >= MAX_QUEUED) {
+                    // 本页未处理的直接计数。还有后续页时只查数量，不再访问文件或加载详情。
+                    waiting += rows.size - checked
+                    if (rows.size == FolderScanIndex.PAGE) waiting += dao.pendingFileCount(f.id, after)
+                    break
+                }
+                if (rows.size < FolderScanIndex.PAGE) break
+            }
+            if (!documents.granted(tree)) throw SecurityException()
+        }
+
+        suspend fun observe(file: FolderDocument, old: FolderObservation?): FolderObservation {
+            currentCoroutineContext().ensureActive()
+            val same = old != null && old.size == file.size && old.modified == file.modified
+            if (same && old?.fingerprint != null) return old
+            // 没有修改时间时用两次扫描的非零大小判断，复制前后仍会复查状态和指纹。
+            val stable = same && file.size > 0 && (file.modified <= 0 || file.modified < now - 120_000)
+            var row = FolderObservation(f.id, file.uri.toString(), file.size, file.modified,
+                old?.ignored == true)
+            try {
+                if (row.ignored && file.size > 0) {
+                    val key = documents.fingerprint(file)
+                    dao.remember(ImportFingerprint(key, now)); row = row.copy(fingerprint = key)
+                } else if (!row.ignored && stable && importer.progress.value.queued < MAX_QUEUED) {
+                    val key = documents.fingerprint(file)
+                    if (!documents.granted(tree)) throw SecurityException(PERMISSION_ERROR)
+                    if (documents.stat(file.uri) != file) throw ImportFailure("文件仍在写入，稍后重试")
+                    if (!dao.contains(key)) {
+                        val media = MediaWorkBudget.heavy.withLock { inspect(file) }
+                        val pending = java.util.UUID.randomUUID().toString()
+                        val receivedAt = clock()
+                        val recording = historyStore.row(f.id,f.kind,media,receivedAt)
+                            .copy(fingerprint=key,pendingId=pending,state="Queued")
+                        val rowId = queueRow(recording)
+                        val original = if (file.modified > 0) recording.startAt else media.recordedAt
+                        if (importer.receiveFolder(file, f.kind, key, original, pending, receivedAt = receivedAt) {
+                                documents.stat(file.uri) == file && documents.granted(tree)
+                            }) {
+                            imported++
+                            if (rowId > 0) db.folderRecordings().get(rowId)?.let { db.folderRecordings().update(it.copy(state="Imported", startAt=importer.entry(pending)?.startAt ?: it.startAt,
+                                durationMillis=importer.entry(pending)?.pending?.info?.durationMillis ?: it.durationMillis)) }
+                        }
+                    }
+                    row = row.copy(fingerprint = key)
+                }
+                if (!row.ignored && row.fingerprint == null && file.size > 0) waiting++
+                return row
+            } catch (e: CancellationException) { throw e }
+            catch (e: SecurityException) { throw e }
+            catch (e: Exception) {
+                if (!row.ignored) failed = true
+                error = "${file.name}：${e.message ?: "读取失败，下次扫描重试"}"
+                return row.copy(fingerprint = null)
+            }
+        }
+    }
+
     /** 上次没导成的录音已有一行；沿用它重新排队，否则导入成功后那一行仍显示“未转写”。 */
     private suspend fun queueRow(recording: FolderRecordingRow): Long {
         val dao = db.folderRecordings()
@@ -434,7 +520,7 @@ internal class AndroidFolderImports(
     }
     internal fun recordingChanged() { commands.trySend { schedule(hasEnabled()) } }
     companion object {
-        private const val MAX_QUEUED = 12
+        const val MAX_QUEUED = 12
         private const val BASELINE_MARKER = "" // SAF document URI 不会为空。
         private const val RECHECK_MS = 130_000L
         const val PERMISSION_ERROR = "文件夹读取授权已失效或目录已删除，请重新选择文件夹" }

@@ -40,12 +40,14 @@ internal class FolderScanIndex private constructor(private val db: SQLiteDatabas
         }
     }
 
+    private var fileCount = 0
+
     private suspend fun collect(source: FolderDocuments, tree: Uri) {
         val coroutine = currentCoroutineContext()
-        var count = 0
-        db.execSQL("CREATE TABLE files(uri TEXT UNIQUE NOT NULL, name TEXT, size INTEGER, modified INTEGER, mime TEXT)")
         db.beginTransaction()
         try {
+            // 建表和填充同一次提交，避免每轮扫描额外同步一次临时清单。
+            db.execSQL("CREATE TABLE files(uri TEXT UNIQUE NOT NULL, name TEXT, size INTEGER, modified INTEGER, mime TEXT)")
             db.compileStatement("INSERT OR IGNORE INTO files VALUES(?,?,?,?,?)").use { insert ->
                 source.visit(tree) { file ->
                     coroutine.ensureActive()
@@ -54,11 +56,11 @@ internal class FolderScanIndex private constructor(private val db: SQLiteDatabas
                     insert.bindLong(3, file.size)
                     insert.bindLong(4, file.modified)
                     insert.bindString(5, file.mime)
-                    if (insert.executeInsert() != -1L) count++
+                    if (insert.executeInsert() != -1L) fileCount++
                 }
             }
             db.setTransactionSuccessful()
-            app.resound.MediaWorkBudget.directory(count)
+            app.resound.MediaWorkBudget.directory(fileCount)
         } finally {
             db.endTransaction()
         }
@@ -101,7 +103,9 @@ internal class FolderScanIndex private constructor(private val db: SQLiteDatabas
             }
             after = rows.last().id
         }
-        // 空字符串是首次基线标记，不参与清理。
+        // 调用前已按去重清单逐页确认或写入全部当前文件，观察记录的写入也由扫描锁串行。
+        // 此时当前集合是观察集合的子集，排除空串基线后等量才可省掉第二遍核对。
+        if (observations.observedFileCount(folder) == fileCount.toLong()) return
         var key = ""
         while (true) {
             val keys = observations.observedKeys(folder, key)

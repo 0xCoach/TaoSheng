@@ -11,6 +11,7 @@ internal data class FolderDocument(val uri: Uri, val name: String, val size: Lon
     val mime: String = "audio/*") {
     val directory get() = mime == DocumentsContract.Document.MIME_TYPE_DIR
     val hidden get() = name.startsWith(".")
+    val importable get() = !hidden && !directory && ImportMedia.accepts(name, mime)
 }
 
 internal interface FolderDocuments {
@@ -51,7 +52,7 @@ internal class AndroidFolderDocuments(private val context: Context) : FolderDocu
         fun children(directory: Uri, action: (FolderDocument) -> Unit) =
             query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(directory)), tree, action)
         fun accept(file: FolderDocument) {
-            if (!file.hidden && !file.directory && ImportMedia.accepts(file.name, file.mime)) emit(file)
+            if (file.importable) emit(file)
         }
         children(root(tree).uri) { entry ->
             if (entry.directory && !entry.hidden) children(entry.uri, ::accept) else accept(entry)

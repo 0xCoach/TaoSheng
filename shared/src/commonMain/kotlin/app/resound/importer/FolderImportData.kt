@@ -10,6 +10,9 @@ data class ImportFingerprint(@PrimaryKey val fingerprint: String, val seenAt: Lo
 data class FolderObservation(val folderId: String, val documentId: String, val size: Long,
     val modified: Long, val ignored: Boolean, val fingerprint: String? = null)
 
+private const val PENDING_FILES = """ FROM folder_observations WHERE folderId=:id AND documentId>:after
+    AND ignored=0 AND size>0 AND fingerprint IS NULL"""
+
 @Dao
 interface FolderImportDao {
     @Query("SELECT EXISTS(SELECT 1 FROM import_fingerprints WHERE fingerprint = :key)")
@@ -30,6 +33,12 @@ interface FolderImportDao {
     suspend fun observations(id: String): List<FolderObservation>
     @Query("SELECT * FROM folder_observations WHERE folderId=:id AND documentId IN (:uris)")
     suspend fun observed(id: String, uris: List<String>): List<FolderObservation>
+    @Query("SELECT COUNT(*) FROM folder_observations WHERE folderId=:id AND documentId>''")
+    suspend fun observedFileCount(id: String): Long
+    @Query("SELECT COUNT(*)" + PENDING_FILES)
+    suspend fun pendingFileCount(id: String, after: String): Int
+    @Query("SELECT *" + PENDING_FILES + " ORDER BY documentId LIMIT 128")
+    suspend fun pendingFiles(id: String, after: String): List<FolderObservation>
     @Query("SELECT documentId FROM folder_observations WHERE folderId=:id AND documentId>:after ORDER BY documentId LIMIT 128")
     suspend fun observedKeys(id: String, after: String): List<String>
     @Query("DELETE FROM folder_observations WHERE folderId=:id AND documentId IN (:uris)")

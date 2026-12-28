@@ -65,7 +65,7 @@ internal object NpuModels {
             255995904, "f66bc5b70ce1d0c7c5abab3f45bbe59fdc266952ab6defc99d9864149ffd0098"),
     )
     /** 系统报的芯片型号可能带后缀（如 SM8750-AC、SM8650P），只认前面的 SMxxxx */
-    fun normalize(soc: String?): String = Regex("^SM\\d{4}").find(soc.orEmpty().trim().uppercase())?.value.orEmpty()
+    fun normalize(soc: String?): String = Regex("^SM\\d{4}(?!\\d)").find(soc.orEmpty().trim().uppercase())?.value.orEmpty()
     fun forSoc(soc: String?): NpuModel? = normalize(soc).let { s -> all.firstOrNull { it.soc == s } }
 }
 
@@ -106,11 +106,16 @@ object LocalModels {
     /** NPU 检查结果的有效范围：App 版本或 NPU 模型文件变了就要重查 */
     fun npuCheckKey(context: Context): String {
         val version = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
-        return "$version:${File(directory(context, npu), npu.modelName).lastModified()}"
+        return "$version:${npu.id}:${Build.VERSION.INCREMENTAL}:${File(directory(context, npu), npu.modelName).lastModified()}"
     }
     fun ready(context: Context, spec: ModelSpec): Boolean {
         val d = directory(context, spec)
         return ModelVerification.matches(d,spec) || ModelVerification.legacy(d,spec)
+    }
+    internal fun missingBackends(facts: LocalFacts): List<LocalBackend> = buildList {
+        if (!facts.cpuReady) add(LocalBackend.Cpu)
+        if (facts.wish == LocalBackend.Npu && facts.npuSupported && !facts.npuReady)
+            add(LocalBackend.Npu)
     }
     fun supportedSoc(soc: String) = NpuModels.forSoc(soc) != null
     fun npuSupported(): Boolean = Build.VERSION.SDK_INT >= 31 && supportedSoc(soc())
@@ -156,6 +161,7 @@ class ModelDownloadWork(context: Context, params: WorkerParameters) : CoroutineW
             if (LocalModels.bundled) {
                 status("正在准备内置模型")
                 BundledAsr.install(applicationContext, spec)
+                android.util.Log.i("TaoRoute", "ready=${spec.id}")
                 status("已就绪")
                 return@withContext Result.success()
             }

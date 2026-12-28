@@ -728,8 +728,8 @@ private fun LocalModelOptions(settings: AndroidTranscribeSettings) {
     LocalLanguageChoice(language, settings::setLanguage)
     Spacer(Modifier.height(10.dp))
     // 不支持 NPU 的手机不给选项，免得看到了却用不了
-    if(supported) Choice(LocalBackend.entries.toList(),backend,{it.title}){settings.setBackend(it)}
-    Text(if(supported) "您的手机（${LocalModels.soc()}）支持 NPU 识别，更快、更省电；不成功时自动改用 CPU。" else LocalModels.npuUnsupportedReason(),style=RsType.caption,color=c.textSecondary)
+    if(supported) Choice(LocalBackend.entries.toList(),backend,{if (it == LocalBackend.Npu) "自动（优先 NPU）" else it.title}){settings.setBackend(it)}
+    Text(if(supported) "已识别 ${LocalModels.soc()}。自动模式优先使用匹配的 NPU，准备中或不可用时改用 CPU。" else LocalModels.npuUnsupportedReason(),style=RsType.caption,color=c.textSecondary)
     Text(actual,style=RsType.caption,color=c.accent)
     val context=androidx.compose.ui.platform.LocalContext.current
     LocalBackend.entries.filter { it==LocalBackend.Cpu || supported }.forEach { mode ->

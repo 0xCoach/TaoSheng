@@ -62,7 +62,7 @@ python3 tools/qnn8/pack.py "$BASE/model.bin" "$SHORT/model.bin" "$WORK/assets/sm
 
 ## SM8650 共享上下文验证包
 
-仅在独立离线 Debug 包中传入 `-PdualNative`。用 macOS 的 NDK 28.2.13676358 和 QAIRT 2.40.0.251030 的头文件。运行时加载 APK 已有的 libQnnHtp 和 libQnnSystem。将以下两个压缩包核对 SHA-256 后解压到同一个外部依赖目录，不将 SDK、依赖或编译产物放进源码仓库。
+独立离线 Debug 包或显式启用采样的 Release 包可以传入 `-PdualNative`。用 macOS 的 NDK 28.2.13676358 和 QAIRT 2.40.0.251030 的头文件。运行时加载 APK 已有的 libQnnHtp 和 libQnnSystem。将以下两个压缩包核对 SHA-256 后解压到同一个外部依赖目录，不将 SDK、依赖或编译产物放进源码仓库。
 
 - [kaldi-native-fbank v1.22.4](https://codeload.github.com/csukuangfj/kaldi-native-fbank/tar.gz/refs/tags/v1.22.4) `257fea639585ca6ee00860493bb9d7ab32488b8a5407ffe434c1f361ea545fae`
 - [Kiss FFT](https://codeload.github.com/mborgerding/kissfft/zip/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec) `497103e664168ebe39580b757adbe616f6cf85a16572af581ca7bc42d0ab13fd`
@@ -74,4 +74,6 @@ bash tools/qnn8/dual/build.sh "$DEPS" "$QAIRT/include/QNN" "$DUAL"
 ./gradlew --offline -PofflineModels="$MODELS" -PlocalAsrValidation -PdualNative="$DUAL" :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-沿用上面的 BundledDeviceTest。SM8650 上先验证短句，再用 10 秒 PCM 核对服务 PID、模型累计加载数保持不变。查看 TaoDual 日志，确认同一进程只打印一次加载、先后完成 graph=133 和 graph=500。仅出现安装成功或有转写文本不足以证明两张图均已执行。非 SM8650 设备仍走原有选择逻辑。
+采样版使用 `./gradlew -Pprofileable -PdualNative="$DUAL" :app:assembleRelease`，与已安装版本核对签名后才可覆盖。普通 Release 仍使用原有加载器。
+
+独立 Debug 验证包沿用上面的 BundledDeviceTest。SM8650 上先验证短句，再用 10 秒 PCM 核对服务 PID、模型累计加载数保持不变。查看 TaoDual 日志，确认同一进程只打印一次加载、先后完成 graph=133 和 graph=500。仅出现安装成功或有转写文本不足以证明两张图均已执行。非 SM8650 设备仍走原有选择逻辑。

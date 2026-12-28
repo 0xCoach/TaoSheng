@@ -35,12 +35,14 @@ android {
         sourceSets.getByName("debug").assets.srcDir(qnn8Assets)
     }
     val dualRoot = providers.gradleProperty("dualNative").orNull
+    val dualProfile = dualRoot != null && project.hasProperty("profileable") && !project.hasProperty("localAsrValidation")
     if (dualRoot != null) {
-        require(bundledDebug && project.hasProperty("localAsrValidation") && qnn8Assets == null)
+        require(qnn8Assets == null && (dualProfile || (bundledDebug && project.hasProperty("localAsrValidation"))))
         val root = rootProject.file(dualRoot)
         require(root.resolve("jni/arm64-v8a/libtaosheng_dual.so").isFile && root.resolve("assets/dual-notices.txt").isFile)
-        sourceSets.getByName("debug").jniLibs.srcDir(root.resolve("jni"))
-        sourceSets.getByName("debug").assets.srcDir(root.resolve("assets"))
+        val target = sourceSets.getByName(if (dualProfile) "release" else "debug")
+        target.jniLibs.srcDir(root.resolve("jni"))
+        target.assets.srcDir(root.resolve("assets"))
     }
     compileSdk = 36
 
@@ -99,7 +101,7 @@ android {
 
     buildTypes {
         debug {
-            buildConfigField("boolean", "QNN_DUAL", (dualRoot != null).toString())
+            buildConfigField("boolean", "QNN_DUAL", (dualRoot != null && !dualProfile).toString())
             buildConfigField("boolean", "BUNDLED_ASR", bundledDebug.toString())
             buildConfigField("boolean", "QNN_SHORT", (bundledDebug || qnn8Assets != null).toString())
             buildConfigField("String", "STRATEGY_PUBLIC_KEY", strategyKey("strategyDebugPublicKey"))
@@ -112,7 +114,7 @@ android {
             }
         }
         release {
-            buildConfigField("boolean", "QNN_DUAL", "false")
+            buildConfigField("boolean", "QNN_DUAL", dualProfile.toString())
             buildConfigField("boolean", "BUNDLED_ASR", "true")
             buildConfigField("boolean", "QNN_SHORT", "true")
             buildConfigField("String", "STRATEGY_PUBLIC_KEY", strategyKey("strategyReleasePublicKey"))

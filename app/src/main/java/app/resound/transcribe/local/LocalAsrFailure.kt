@@ -9,8 +9,8 @@ import java.io.IOException
 internal class MissingLocalAudioException : IOException()
 
 /** 路径检查与解码属于同一个 audio 阶段；测试可注入解码器，不加载原生识别模型。 */
-internal suspend fun readLocalAudio(path: String?, filesDir: File, cacheDir: File,
-    decode: suspend (File) -> ShortArray): ShortArray {
+internal suspend fun <T> readLocalAudio(path: String?, filesDir: File, cacheDir: File,
+    decode: suspend (File) -> T): T {
     val audio = File(requireNotNull(path)).canonicalFile
     require(audio.path.startsWith(filesDir.canonicalPath + "/") || audio.path.startsWith(cacheDir.canonicalPath + "/"))
     if (!audio.exists()) throw MissingLocalAudioException()

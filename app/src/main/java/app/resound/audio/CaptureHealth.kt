@@ -27,6 +27,10 @@ internal object CaptureHealth {
     /** 最近一次收到非零声音的时间（elapsedRealtime）；采集服务据此判断重开有没有用 */
     @Volatile var lastSoundAt = 0L
 
+    // Available 代表占用解除。只有路由已经核对的帧才能确认恢复，微弱底噪也有效。
+    fun recovered(event: AudioEvent, live: Boolean): Boolean =
+        event is AudioEvent.Frame && event.samples.isNotEmpty() && (!live || event.samples.any { it.toInt() != 0 })
+
     class ZeroWatch(private val limitMs: Long = ZERO_LIMIT_MS) {
         private var since: Long? = null
         /** 最近一批是否有非零样本。 */

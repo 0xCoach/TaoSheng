@@ -281,7 +281,7 @@ internal class AndroidFolderImports(
     internal suspend fun scan() = withContext(Dispatchers.IO) { mutex.withLock { scanLocked() } }
     private suspend fun scanLocked(mode: Scan = Scan.Automatic) {
         val manual = mode == Scan.Manual
-        if (!manual && MediaWorkBudget.deferScan()) {
+        if (!manual && MediaWorkBudget.deferScan(context)) {
             previews.evictAll()
             return
         }
@@ -406,7 +406,7 @@ internal class AndroidFolderImports(
         var error: String? = null
 
         fun checkBudget() {
-            if (automatic && MediaWorkBudget.deferScan()) {
+            if (automatic && MediaWorkBudget.deferScan(context)) {
                 previews.evictAll()
                 throw java.io.IOException("内存紧张，稍后自动重试")
             }

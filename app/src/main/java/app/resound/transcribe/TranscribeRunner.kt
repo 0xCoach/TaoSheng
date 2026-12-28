@@ -213,6 +213,8 @@ class TranscribeRunner(
             val markDuringCloud = !candidate.redoPending && deferred == null &&
                 selected != null && selected != TranscribeSource.Local && marksOnly(candidate)
             state.markDuringCloud = markDuringCloud
+            if (!candidate.redoPending && (state.usedLocal || deferred != null) && candidate.separateSpeakers != false)
+                sharedPcm?.requestSpeech(File(candidate.path))
             if (!candidate.redoPending && !markDuringCloud && round.heavy.withLock { beforeTranscribe(candidate) } && dao.finishEnvSkip(candidate.id, now()) > 0) {
                 state.outcome = "SkippedEnv"
                 return RoundDecision.Continue
@@ -224,7 +226,8 @@ class TranscribeRunner(
             dao.rememberSpeakers(candidate.id, distinguish)
             val file = File(candidate.path)
             state.audio = AsrAudio(file, file.extension, (candidate.endAt - candidate.startAt).coerceAtLeast(0),
-                separateSpeakers = distinguish, pcmFile = sharedPcm?.find(file), speakerCount = candidate.speakerCount)
+                separateSpeakers = distinguish, pcmFile = sharedPcm?.find(file), speakerCount = candidate.speakerCount,
+                sharedSpeech = if (distinguish) sharedPcm?.speech(file) else null)
             state.origin = origin
             state.distinguish = distinguish
             if (state.usedLocal) localResume?.begin(candidate.id)

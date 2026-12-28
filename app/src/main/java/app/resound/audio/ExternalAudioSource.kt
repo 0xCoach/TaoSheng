@@ -84,15 +84,18 @@ internal class RoutedRecording(
         if (ignoreCallUntilNormal) return
         var since = SystemClock.elapsedRealtime()
         CallYieldLog.note("让出", manager.mode, kind)
-        while (true) {
-            while (MicYield.phoneCall(manager.mode) && SystemClock.elapsedRealtime() - since < MicYield.CALL_LIMIT_MS) {
-                report(MicYield.IN_CALL); delay(500)
+        CallWaitSignals(manager, network = false).use { signals ->
+            while (true) {
+                while (MicYield.phoneCall(manager.mode) && SystemClock.elapsedRealtime() - since < MicYield.CALL_LIMIT_MS) {
+                    report(MicYield.IN_CALL)
+                    signals.await(stable = SystemClock.elapsedRealtime() - since >= 2_000L)
+                }
+                // 只有等满上限仍在通话状态才算卡住；等线路的 1 秒里新来的电话照常让出
+                if (MicYield.phoneCall(manager.mode)) { ignoreCallUntilNormal = true; break }
+                delay(1_000)
+                if (!MicYield.phoneCall(manager.mode)) break
+                since = SystemClock.elapsedRealtime() // 上限按单通电话算，新来的电话重新计时
             }
-            // 只有等满上限仍在通话状态才算卡住；等线路的 1 秒里新来的电话照常让出
-            if (MicYield.phoneCall(manager.mode)) { ignoreCallUntilNormal = true; break }
-            delay(1_000)
-            if (!MicYield.phoneCall(manager.mode)) break
-            since = SystemClock.elapsedRealtime() // 上限按单通电话算，新来的电话重新计时
         }
         CallYieldLog.note("恢复", manager.mode, kind)
     }
@@ -105,24 +108,30 @@ internal class RoutedRecording(
         val start = SystemClock.elapsedRealtime()
         val hold = NetworkCallHold(start, allowEarlyProbe = start >= nextNetworkProbe)
         report(MicYield.IN_CALL)
-        while (true) {
-            val mode = manager.mode
-            val occupied = if (mode == AudioManager.MODE_IN_COMMUNICATION) CaptureHealth.networkRecording(manager) else null
-            if (hold.waiting(mode, occupied, SystemClock.elapsedRealtime())) { delay(500); continue }
-            delay(1_000)
-            // 线路切换期间另一端可能再次开始收音。只有通信模式未结束时才需要复查。
-            val settledMode = manager.mode
-            if (settledMode == AudioManager.MODE_IN_COMMUNICATION) {
-                val now = SystemClock.elapsedRealtime()
-                if (hold.waiting(settledMode, CaptureHealth.networkRecording(manager), now)) continue
-                nextNetworkProbe = now + NetworkCallHold.UNSEEN_RETRY_MS
-                CallYieldLog.note("网络通话尝试重开", settledMode, kind)
-            } else {
-                nextNetworkProbe = 0
-                CallYieldLog.note("网络通话结束尝试重开", settledMode, kind)
+        CallWaitSignals(manager, network = true).use { signals ->
+            while (true) {
+                val mode = manager.mode
+                val occupied = if (mode == AudioManager.MODE_IN_COMMUNICATION) CaptureHealth.networkRecording(manager) else null
+                val checkedAt = SystemClock.elapsedRealtime()
+                if (hold.waiting(mode, occupied, checkedAt)) {
+                    signals.await(stable = occupied == true && checkedAt - start >= 2_000L)
+                    continue
+                }
+                delay(1_000)
+                // 线路切换期间另一端可能再次开始收音。只有通信模式未结束时才需要复查。
+                val settledMode = manager.mode
+                if (settledMode == AudioManager.MODE_IN_COMMUNICATION) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (hold.waiting(settledMode, CaptureHealth.networkRecording(manager), now)) continue
+                    nextNetworkProbe = now + NetworkCallHold.UNSEEN_RETRY_MS
+                    CallYieldLog.note("网络通话尝试重开", settledMode, kind)
+                } else {
+                    nextNetworkProbe = 0
+                    CallYieldLog.note("网络通话结束尝试重开", settledMode, kind)
+                }
+                awaitingCallAudio = true
+                break
             }
-            awaitingCallAudio = true
-            break
         }
     }
 

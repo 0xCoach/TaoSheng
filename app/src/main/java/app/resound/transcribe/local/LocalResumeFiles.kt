@@ -1,6 +1,8 @@
 package app.resound.transcribe.local
 
 import java.io.FileOutputStream
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.encodeToString
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.io.File
@@ -30,12 +32,59 @@ internal class LocalResumeFiles(private val directory: File, private val note: (
         }.toMap()
         return if (owners.size==active.size) owners.values.toSet() else null
     }
-    fun load(segment: String): LocalResumeProgress? = read(file(segment, "progress"))?.let {
-        try { LocalResumeCodec.decode(it) }
-        catch (_: Exception) { note("progress-corrupt"); deleteProgress(segment); null }
+    // 旧文件的前两行仍是校验和与完整进度，后面每行只追加一个已完成的块。
+    // 主进程可能在取消时同时读取，只允许单写者在重新接手时修复不完整的末尾。
+    fun load(segment: String): LocalResumeProgress? = try { load(segment, repair = false) }
+    catch (_: java.io.IOException) { note("progress-read-failed"); null }
+    private fun load(segment: String, repair: Boolean): LocalResumeProgress? {
+        val target = file(segment, "progress")
+        if (!target.exists()) return null
+        var damagedTail = false
+        val valid = target.bufferedReader().use { reader ->
+            val checksum = reader.readLine()
+            val base = reader.readLine()
+            if (base == null || hash(base.toByteArray()) != checksum) {
+                note("progress-read-failed")
+                if (repair) deleteProgress(segment)
+                return null
+            }
+            val initial = try { LocalResumeCodec.decode(base) } catch (_: Exception) {
+                note("progress-corrupt")
+                if (repair) deleteProgress(segment)
+                return null
+            }
+            val decoded = initial.decoded.toMutableList()
+            while (true) {
+                val line = reader.readLine() ?: break
+                try {
+                    val payload = line.substringAfter(' ')
+                    check(decoded.size < initial.chunks.size && payload.startsWith("${decoded.size} "))
+                    check(hash(payload.toByteArray()) == line.substringBefore(' '))
+                    decoded += Json.decodeFromString<ResumeDecoded>(payload.substringAfter(' '))
+                } catch (_: Exception) {
+                    damagedTail = true
+                    break
+                }
+            }
+            initial.copy(decoded = decoded)
+        }
+        if (damagedTail && repair) {
+            note("progress-corrupt")
+            save(valid)
+        }
+        return valid
+    }
+    fun append(segment: String, index: Int, value: ResumeDecoded) {
+        val target = file(segment, "progress")
+        check(target.isFile)
+        val payload = "$index " + Json.encodeToString(value)
+        FileOutputStream(target, true).use { stream ->
+            stream.write(("\n" + hash(payload.toByteArray()) + " " + payload).toByteArray())
+            stream.fd.sync()
+        }
     }
     fun restore(key: LocalResumeKey): LocalResumeProgress? {
-        val previous = load(key.segment) ?: return null
+        val previous = load(key.segment, repair = true) ?: return null
         if (previous.matches(key)) return previous
         note("progress-invalidated"); deleteProgress(key.segment); return null
     }

@@ -3,7 +3,7 @@ package app.resound.transcribe.local
 import app.resound.diagnostics.FailureNotes
 
 import app.resound.transcribe.TranscribePowerDiagnostics
-import app.resound.transcribe.readPcm16
+import app.resound.transcribe.SharedSpeech
 import app.resound.voiceprint.SpeakerTurns
 
 import android.app.Service
@@ -69,7 +69,14 @@ class LocalAsrService : Service() {
     }
     private fun send(request:Request,type:Int,fields:Bundle.()->Unit={}): Boolean {
         return runCatching {request.reply.send(Message.obtain(null,type).apply{data=Bundle().apply{
-            putString("id",request.id);putString("processInstance",processInstance);putInt("pid",Process.myPid());fields()
+            putString("id",request.id);putString("processInstance",processInstance);putInt("pid",Process.myPid())
+            if (type == 3 || type == 4 || type == 8) {
+                val runtime = Runtime.getRuntime()
+                putLong("heap", runtime.totalMemory() - runtime.freeMemory())
+                putLong("limit", runtime.maxMemory())
+                putLong("native", runCatching { Debug.getNativeHeapAllocatedSize() }.getOrDefault(0L))
+            }
+            fields()
         }})}.onFailure {
             FailureNotes.record("transcribe/local/LocalAsrService.kt:69", it)
         }.isSuccess
@@ -97,12 +104,20 @@ class LocalAsrService : Service() {
         }
         fun Bundle.timingFields() { times.forEach { (name,value) -> putLong(name,value) }; putString("speakerDecision",speakerDecision) }
         send(request,6)
+        var opened: WindowedPcm? = null
         try {
             val shared=request.data.getString("pcmPath")
             val pcm=timed("Prepare") { if(shared != null) readLocalAudio(shared, filesDir, cacheDir) { file ->
                 require(file.canonicalPath.startsWith(cacheDir.canonicalPath + "/asr-shared-"))
-                readPcm16(file)
-            } else readLocalAudio(request.data.getString("path"), filesDir, cacheDir, AsrAudioReader(cacheDir)::readPcm) }
+                WindowedPcm.open(file)
+            } else readLocalAudio(request.data.getString("path"), filesDir, cacheDir) { file ->
+                val temp = File.createTempFile("asr-voiceprint-", ".pcm", cacheDir)
+                try {
+                    AsrAudioReader(cacheDir).decodeForExport(file, temp)
+                    WindowedPcm.open(temp)
+                } finally { temp.delete() }
+            } }
+            opened = pcm
             // 音频已解码；后续进度文件 I/O 失败不能误判为录音损坏。
             phase="asr"
             val segment = requireNotNull(request.data.getString("segment"))
@@ -116,23 +131,26 @@ class LocalAsrService : Service() {
             val speakerSpec=LocalModels.speakers
             val speakerFile=File(LocalModels.directory(this,speakerSpec),speakerSpec.modelName)
             val speakers=separateSpeakers && (request.data.getInt("speakerCount", -1) == 2 || LocalModels.speakersEnabled(this))
-            val progressKey=LocalResumeKey(segment,pcm.size,LocalResumeFiles.pcmHash(pcm),
+            val progressKey=LocalResumeKey(segment,pcm.size,pcm.fingerprint(),
                 backend.name + ":" + localRecognizerKey(spec,LocalModels.directory(this,spec),language),language.code,
                 separateSpeakers,request.data.getInt("speakerCount",-1),request.data.getString("hotwords") ?: "",
                 "${packageManager.getPackageInfo(packageName,0).longVersionCode}:${speakerFile.length()}:${speakerFile.lastModified()}",speakers)
             val saved=files.prepare(progressKey) {
                 phase="speakers"
                 val turns=if (!separateSpeakers) listOf(SpeakerTurns.Turn(0,pcm.size,null)) else timed("Diarize") {
-                    diarizer.turns(pcm,request.data.getInt("speakerCount",-1)) { done,total ->
+                    val speech = request.data.getByteArray("vadFrames")?.let {
+                        SharedSpeech(request.data.getString("vadPcm").orEmpty(), it).ranges(pcm.size, progressKey.fingerprint)
+                    }
+                    diarizer.turns(pcm, request.data.getInt("speakerCount",-1), speech) { done,total ->
                         send(request,2){putInt("done",done);putInt("total",total);putString("phase","区分说话人")}
                     }
                 }
                 speakerDecision=if(separateSpeakers)diarizer.lastDecision else "关闭"
                 phase="asr"
                 LocalResumeProgress(progressKey,turns.map { ResumeTurn(it.start,it.end,it.speaker) },speakerDecision,
-                    PauseChunks.split(pcm).map { ResumeChunk(it.start,it.end,it.speaker,it.overlapSamples,it.groupStart) })
+                    pcm.split().map { ResumeChunk(it.start,it.end,it.speaker,it.overlapSamples,it.groupStart) })
             }
-            var progress=requireNotNull(saved)
+            val progress=requireNotNull(saved)
             speakerDecision=progress.speakerDecision
             if(request.id in cancelled)return
             phase="asr"
@@ -156,13 +174,12 @@ class LocalAsrService : Service() {
                 if(request.id in cancelled)return@timed
                 val stream=requireNotNull(rec).createStream()
                 try {
-                    stream.acceptWaveform(FloatArray(chunk.end-chunk.start){pcm[chunk.start+it]/32768f},16000)
+                    stream.acceptWaveform(pcm.waveform(chunk.start,chunk.end),16000)
                     rec.decode(stream)
                     val decoded=rec.getResult(stream)
                     val value=ResumeDecoded(decoded.text,decoded.tokens.toList(),decoded.timestamps.map { it.toBits() },
                         decoded.lang,tags.dominant(chunk.start,chunk.end))
-                    progress=progress.append(value)
-                    files.save(progress)
+                    files.append(segment, index, value)
                     replay(value,chunk)
                 } finally{stream.release()}
                 send(request,2){putInt("done",index+1);putInt("total",chunks.size)}
@@ -185,6 +202,7 @@ class LocalAsrService : Service() {
                 recognizer?.release()};recognizer=null;recognizerKey=""}
             send(request,4){LocalAsrFailure.write(this,phase,e);timingFields()}
         } catch(e:LinkageError){send(request,4){LocalAsrFailure.write(this,phase,e);timingFields()}}
+        finally { runCatching { opened?.close() } }
     }
     override fun onBind(intent:Intent):IBinder=incoming.binder
     override fun onDestroy(){

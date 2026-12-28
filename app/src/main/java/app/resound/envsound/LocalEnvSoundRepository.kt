@@ -110,15 +110,22 @@ class LocalEnvSoundRepository(
             val dispatcher = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread({ android.os.Process.setThreadPriority(android.os.Process
                 .THREAD_PRIORITY_BACKGROUND); r.run() }, "env-sound") }.asCoroutineDispatcher()
             val record: (String) -> Unit = { PipelineTimes.record(context, "${System.currentTimeMillis()} $it") }
-            val analysis = EnvSoundAnalysis({ file -> sharedPcm?.prepare(file) ?: reader.readPcm(file) }, { pcm ->
-                val timing = currentCoroutineContext()[SegmentTimings]
-                model.infer(pcm, record) { load, prepare, infer ->
-                    timing?.add(AsrPart.EnvLoad, load); timing?.add(AsrPart.EnvPrepare, prepare); timing?.add(AsrPart.EnvInfer, infer)
-                }
-            }, me,
-                phase = { PipelineProgress.detail(it) }, log = record, extractGaps = gaps::extract)
+            fun analysis(source: File): EnvSoundAnalysis {
+                var remember: ((ByteArray) -> Unit)? = null
+                return EnvSoundAnalysis({ file ->
+                    sharedPcm?.prepare(file) { decoded, fingerprint ->
+                        remember = { frames -> sharedPcm.remember(source, decoded, SharedSpeech(fingerprint, frames)) }
+                    } ?: reader.readPcm(file)
+                }, { pcm ->
+                    val timing = currentCoroutineContext()[SegmentTimings]
+                    model.infer(pcm, record) { load, prepare, infer ->
+                        timing?.add(AsrPart.EnvLoad, load); timing?.add(AsrPart.EnvPrepare, prepare); timing?.add(AsrPart.EnvInfer, infer)
+                    }
+                }, me, phase = { PipelineProgress.detail(it) }, log = record,
+                    extractGaps = { pcm -> gaps.extract(pcm, remember) })
+            }
             return LocalEnvSoundRepository(db,context.getSharedPreferences("env-sound",0),scope,model.state,model::download,
-                { file -> withContext(dispatcher) { analysis.analyze(file) } },schedule,record,zoneProvider = zoneProvider, now = now, io = io).also { repo ->
+                { file -> withContext(dispatcher) { analysis(file).analyze(file) } },schedule,record,zoneProvider = zoneProvider, now = now, io = io).also { repo ->
                 repo.nightScores = { pcm -> withContext(dispatcher) { check(model.checkReady()); model.infer(pcm) } }
                 model.threads = { if (repo.settings.value.media == MediaMode.SkipTranscribe) 2 else 1 }
                 repo.beginNight = model::beginBatch

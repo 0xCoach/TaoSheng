@@ -1,6 +1,7 @@
 package app.resound.voiceprint
 
 import android.content.Context
+import app.resound.transcribe.local.WindowedPcm
 import app.resound.transcribe.local.LocalModels
 import app.resound.transcribe.local.ModelVerification
 import app.resound.audio.SileroVad
@@ -15,18 +16,28 @@ class LocalSpeakerDiarizer(private val context: Context) : AutoCloseable {
     private var clusters = -1
     private var precheckEmbedding: CampPlusEmbedding? = null
     var lastDecision: String = "完整"; private set
-    fun turns(pcm: ShortArray, speakerCount: Int = -1, progress: (Int,Int) -> Unit): List<SpeakerTurns.Turn> {
+    fun turns(pcm: ShortArray, speakerCount: Int = -1, progress: (Int,Int) -> Unit): List<SpeakerTurns.Turn> =
+        analyze(pcm.size, speakerCount, progress, { FloatArray(pcm.size) { pcm[it] / 32768f } },
+            { start, n -> pcm.copyOfRange(start, start + n) }, null) { consume -> consume(pcm) }
+
+    internal fun turns(pcm: WindowedPcm, speakerCount: Int, speech: List<IntRange>? = null,
+        progress: (Int,Int) -> Unit): List<SpeakerTurns.Turn> =
+        analyze(pcm.size, speakerCount, progress, { pcm.waveform(0, pcm.size) }, pcm::samples, speech, pcm::forEachBlock)
+
+    private fun analyze(size: Int, speakerCount: Int, progress: (Int,Int) -> Unit,
+        waveform: () -> FloatArray, read: (Int, Int) -> ShortArray, speech: List<IntRange>?,
+        blocks: ((ShortArray) -> Unit) -> Unit): List<SpeakerTurns.Turn> {
         lastDecision = "完整"
         val spec=LocalModels.speakers
         if(speakerCount != 2 && !LocalModels.speakersEnabled(context)) {
             lastDecision = "关闭"
-            return SpeakerTurns.partition(emptyList(),pcm.size,Int.MAX_VALUE)
+            return SpeakerTurns.partition(emptyList(),size,Int.MAX_VALUE)
         }
         val dir=LocalModels.directory(context,spec)
         check(ModelVerification.ensure(dir,spec))
-        if (speakerCount < 1 && SpeakerPrecheck.ENABLED && confidentSingle(pcm)) {
+        if (speakerCount < 1 && SpeakerPrecheck.ENABLED && confidentSingle(size, read, speech, blocks)) {
             lastDecision = "跳过"
-            return listOf(SpeakerTurns.Turn(0, pcm.size, 0))
+            return listOf(SpeakerTurns.Turn(0, size, 0))
         }
         val segmentation=File(dir,spec.modelName)
         if(model==null || stamp!=segmentation.lastModified() || clusters != speakerCount) {
@@ -42,31 +53,34 @@ class LocalSpeakerDiarizer(private val context: Context) : AutoCloseable {
                 stamp=segmentation.lastModified(); clusters=speakerCount
             } finally { embedding.delete() }
         }
-        val result=model!!.processWithCallback(FloatArray(pcm.size){pcm[it]/32768f},object:(Int,Int,Long)->Int {
+        val result=model!!.processWithCallback(waveform(),object:(Int,Int,Long)->Int {
             // JNI 要求 invoke(IIJ)Integer，显式对象保留该桥接方法。
             override fun invoke(done:Int,total:Int,arg:Long):Int {progress(done,total);return 0}
         })
         val ordered=result.sortedBy{it.start}.map{it.speaker}.distinct()
         return SpeakerTurns.partition(result.map {
             SpeakerTurns.Turn((it.start*16000).toInt(),(it.end*16000).toInt(),ordered.indexOf(it.speaker))
-        },pcm.size,Int.MAX_VALUE)
+        },size,Int.MAX_VALUE)
     }
-    private fun confidentSingle(pcm: ShortArray): Boolean {
-        if (SpeakerPrecheck.windows(pcm.size).isEmpty()) return false
+    private fun confidentSingle(size: Int, read: (Int, Int) -> ShortArray, known: List<IntRange>?,
+        blocks: ((ShortArray) -> Unit) -> Unit): Boolean {
+        if (SpeakerPrecheck.windows(size).isEmpty()) return false
         return try {
             var offset = 0
-            val speech = mutableListOf<IntRange>()
-            SileroVad(context).use { vad ->
+            val speech = known ?: SileroVad(context).use { vad ->
+                val ranges = mutableListOf<IntRange>()
                 val consume = StreamingVad.FrameConsumer { frame, voiced, _ ->
-                    if (voiced) speech += offset until offset + frame.size
+                    if (voiced) ranges += offset until offset + frame.size
                     offset += frame.size
                 }
-                vad.accept(pcm, consume); vad.finish(consume)
+                blocks { vad.accept(it, consume) }
+                vad.finish(consume)
+                ranges
             }
-            SpeakerPrecheck.single(pcm, speech, SpeakerEmbedding { window ->
+            SpeakerPrecheck.single(size, speech, SpeakerEmbedding { window ->
                 val engine = precheckEmbedding ?: CampPlusEmbedding(context).also { precheckEmbedding = it }
                 engine.compute(window)
-            })
+            }) { read(it.first, it.last - it.first + 1) }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             // 预判不可用不阻断完整分人，也不能以“预判失败”作为单人的证据。

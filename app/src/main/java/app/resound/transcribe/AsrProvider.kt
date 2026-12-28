@@ -11,4 +11,5 @@ interface AsrProvider {
 interface SourceAsrProvider : AsrProvider {
     suspend fun recognize(source: TranscribeSource, audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit): AsrResult
 }
-data class AsrAudio(val file: File, val format: String, val durationMillis: Long, val separateSpeakers: Boolean = true, val pcmFile: File? = null, val speakerCount: Int? = null)
+data class AsrAudio(val file: File, val format: String, val durationMillis: Long, val separateSpeakers: Boolean = true, val pcmFile: File? = null, val speakerCount: Int? = null,
+    val sharedSpeech: SharedSpeech? = null)

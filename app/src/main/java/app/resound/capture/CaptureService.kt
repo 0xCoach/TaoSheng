@@ -47,6 +47,8 @@ class CaptureService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private data class Command(val intent: Intent, val completion: CompletableDeferred<Unit>? = null)
     private val commands = Channel<Command>(Channel.UNLIMITED)
+    private var receivedSamples = 0L
+    private var processedSamples = 0L
     private var discardOnFinish = false
     private val app get() = application as ResoundApp
     private val store get() = app.store
@@ -435,11 +437,15 @@ class CaptureService : Service() {
                     if (route.pausedForPlayback) {
                         controller.level(0f)
                         transition(CaptureState.MicBusy, detail = note)
+                        // 用户选择播放时暂停，当前已没有设备在录。新来源打开前会重新获取。
+                        releaseWakeLock()
                         try { awaitCancellation() } finally {
                             finishPlaybackYield(route)
                         }
                     }
                 }
+                // 播放暂停期间设备可能休眠，唤醒后不能越过手动暂停或计划停录边界。
+                if (wakeLock?.isHeld != true) awaitResumeAllowed()
                 try {
                     if (route.device.kind == InputKind.Phone) listenOnPhone(route, note)
                     else {
@@ -454,9 +460,15 @@ class CaptureService : Service() {
         } finally { app.cardDevices.recording(false) }
     }
     private suspend fun finishPlaybackYield(route: InputRoute) = withContext(NonCancellable) {
-        store.event(WatchdogEventType.MicReleased, "播放让麦等待结束，重新选择录音输入")
+        if (!route.pausedForPlayback) store.event(WatchdogEventType.MicReleased, "播放让麦等待结束，重新选择录音输入")
         app.inputs.report(route.device, null)
         refreshNotification(false)
+    }
+    private suspend fun awaitResumeAllowed() {
+        while (plannedPause() || !store.prefs.getBoolean("enabled", false) || speakerPause != false || playbackHeld) {
+            recheck()
+            delay(1_000)
+        }
     }
     private suspend fun listenOnPhone(route: InputRoute, note: String?) {
         phoneMic.run(waiting = {
@@ -468,12 +480,8 @@ class CaptureService : Service() {
         }) { resuming ->
             if (resuming) {
                 // 休眠期间可能跨过停录边界，先让串行命令处理暂停，再决定是否开启。
-                while (plannedPause() || !store.prefs.getBoolean("enabled", false) || speakerPause != false || playbackHeld) {
-                    recheck()
-                    delay(1_000)
-                }
-                captureMaintenance("capture/unmuted") { store.event(WatchdogEventType.MicReleased, "系统麦克风开关已恢复") }
-                transition(CaptureState.Listening)
+                awaitResumeAllowed()
+                transition(CaptureState.MicBusy, detail = "正在确认麦克风收音")
                 refreshNotification(false)
             }
             ensureWakeLock()
@@ -482,7 +490,7 @@ class CaptureService : Service() {
     }
 
     private suspend fun listenTo(route: InputRoute, note: String?) {
-        var busy = false
+        var busy = state == CaptureState.MicBusy
         var busyDetail: String? = null
         var reported = false
         // 卡 112：因“全是静音”重开的次数；中间收到过真声音就清零
@@ -539,12 +547,21 @@ class CaptureService : Service() {
                             if (elapsed - levelAt >= 50) { controller.level(levelPeak); levelPeak = 0f; levelAt = elapsed }
                         } else levelPeak = 0f
                     }
+                    fun closeBoundary() {
+                        // 不把上一段不足 512 个采样的尾音和模型状态带进下一段。
+                        if (segmenter != null) {
+                            vad.finish(consume)
+                            segmenter?.finish()
+                            segmenter = null
+                        }
+                        vad.reset()
+                    }
                     ((source as? LiveMicSource)?.captureEvents() ?: source.events()).collect { event ->
                         when (event) {
                             is AudioEvent.Busy -> {
                                 // 让出麦克风期间：正在录的片段按正常结束收尾，恢复后从新片段开始计时
-                                segmenter?.finish(); segmenter = null
-                                if (!busy) {
+                                closeBoundary()
+                                if (!busy || busyDetail == null) {
                                     // 被占的那一刻猜一次；之后前台换了也不重猜，免得猜成后来打开的应用
                                     busyDetail = if (event.reason == MicYield.OTHER_APP) holders.describe() ?: event.reason else event.reason
                                     store.event(WatchdogEventType.MicBusy, if (busyDetail == event.reason) event.reason else "${event.reason}；$busyDetail")
@@ -555,11 +572,20 @@ class CaptureService : Service() {
                                 return@collect
                             }
                             AudioEvent.Available -> {
-                                if (busy) { store.event(WatchdogEventType.MicReleased); busy = false }
-                                transition(CaptureState.Listening)
+                                if (busy) transition(CaptureState.MicBusy, detail = "正在确认麦克风收音")
                                 return@collect
                             }
                             is AudioEvent.Frame -> Unit
+                        }
+                        val frame = (event as AudioEvent.Frame).samples
+                        receivedSamples += frame.size
+                        if (busy) {
+                            if (!CaptureHealth.recovered(event, source is LiveMicSource)) return@collect
+                            busy = false
+                            busyDetail = null
+                            captureMaintenance("capture/recovered") { store.event(WatchdogEventType.MicReleased) }
+                            transition(CaptureState.Listening)
+                            refreshNotification(false)
                         }
                         if (!reported) {
                             val previous = app.inputs.status.value.using
@@ -569,21 +595,20 @@ class CaptureService : Service() {
                                 store.inputSwitched("${previous.name} → ${route.device.name}；${note ?: "录音输入切换"}")
                             reported = true
                         }
-                        val frame = (event as AudioEvent.Frame).samples
-                        if (busy) { store.event(WatchdogEventType.MicReleased); busy = false }
                         if (zeroAlerted && CaptureHealth.lastSoundAt > zeroFailAt) {
                             zeroAlerted = false; zeroFails = 0
                             CaptureNotifications.cancelSilentMic(this@CaptureService)
                         }
                         // 卡 372：中间少收了声音，重新对过时间：前一段先收尾，从这一帧起按新时间另记
                         val revision = timeline?.clockRevision ?: 0
-                        if (revision != clockRevision) { clockRevision = revision; segmenter?.finish(); segmenter = null }
+                        if (revision != clockRevision) { closeBoundary(); clockRevision = revision }
                         if (segmenter == null) {
                             sampleAt = timeline?.frameEpochMillis ?: (System.currentTimeMillis() - frame.size * 1000L / AudioSource.SAMPLE_RATE)
                             segmenter = SpeechSegmenter(app.segmentFiles.sink(sampleAt,
                                 timeline?.frameArchiveId ?: source.id, sensitivity.minSpeechSamples), sensitivity.minSpeechSamples)
                         }
                         vad.accept(frame, consume)
+                        processedSamples += frame.size
                         timeline?.processed(frame.size)
                     }
                 }
@@ -596,6 +621,7 @@ class CaptureService : Service() {
                     awaitCancellation()
                 }
                 if (e.message == CaptureHealth.ZERO_PCM) {
+                    busy = true
                     phoneMic.refresh()
                     if (CaptureHealth.lastSoundAt > zeroFailAt) zeroFails = 0
                     zeroFails++; zeroFailAt = SystemClock.elapsedRealtime()
@@ -636,7 +662,12 @@ class CaptureService : Service() {
             store.dao.heartbeat(HeartbeatEntity(at = now, intervalStart = minOf(intervalStart, now), running = running(state), session = session))
         }
         intervalStart = now
-        captureMaintenance("capture/heartbeat") { store.prefs.edit().putLong("heartbeat", now).commit() }
+        captureMaintenance("capture/heartbeat") {
+            // 与服务心跳分开记录，只保留最近一次计数，不保存声音。
+            store.prefs.edit().putLong("heartbeat", now)
+                .putString("audioProgress", "状态=$snapshot 收到样本=$receivedSamples 已处理样本=$processedSamples " +
+                    app.segmentFiles.diagnostics()).commit()
+        }
         if (android.os.Build.VERSION.SDK_INT >= 30) captureMaintenance("capture/exit-summary") {
             val lastSound = CaptureHealth.lastSoundAt
             val age = if (lastSound > 0) (SystemClock.elapsedRealtime() - lastSound).coerceAtLeast(0) else -1L

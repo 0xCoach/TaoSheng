@@ -36,6 +36,41 @@ class LocalResume192Test {
         val dir=Files.createTempDirectory("resume192").toFile(); val notes=mutableListOf<String>()
         try { block(LocalResumeFiles(dir,notes::add),dir,notes) } finally { dir.deleteRecursively() }
     }
+    @Test fun appendResumesLegacyDataAfterPartialWriteAndKeepsExactResults() = files { store,dir,_ ->
+        val first = initial().append(values[0])
+        store.save(first)
+        val file = dir.listFiles()!!.single { it.extension == "progress" }
+        val old = file.readBytes()
+        store.append(key.segment, 1, values[1])
+        assertArrayEquals(old, file.readBytes().copyOf(old.size))
+        file.appendText("\npartial")
+        val size = file.length()
+        assertEquals(first.append(values[1]), store.load(key.segment))
+        assertEquals(size, file.length())
+        assertEquals(first.append(values[1]), store.restore(key))
+        store.append(key.segment, 2, values[2])
+        val full = values.fold(initial()) { progress, value -> progress.append(value) }
+        assertEquals(full, store.restore(key))
+        assertEquals(replay(full), replay(store.load(key.segment)!!))
+    }
+
+    @Test fun incrementalCheckpointWritesOnlyNewChunks() = files { store,dir,_ ->
+        val progress = initial().copy(chunks = List(16) { chunks.first() })
+        store.save(progress)
+        val file = dir.listFiles()!!.single { it.extension == "progress" }
+        var legacy = file.length()
+        var expected = progress
+        for (index in progress.chunks.indices) {
+            val value = values[index % values.size]
+            expected = expected.append(value)
+            legacy += 65 + LocalResumeCodec.encode(expected).toByteArray().size
+            store.append(key.segment, index, value)
+        }
+        assertEquals(expected, store.restore(key))
+        println("16 chunks legacyBytes=$legacy incrementalBytes=${file.length()}")
+        assertTrue(file.length() < legacy / 3)
+    }
+
     @Test fun everyKeyDimensionInvalidatesOldProgress() = files { store,_,_ ->
         val changes=listOf(key.copy(segment="segment:8"),key.copy(samples=480001),key.copy(fingerprint="new"),
             key.copy(recognizer="npu"),key.copy(language="en"),key.copy(separate=false),key.copy(speakerCount=2),

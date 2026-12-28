@@ -249,6 +249,7 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
     private suspend fun save(pcm: File, outputs: SegmentPaths) {
         if (isDiscarded(pcm.nameWithoutExtension)) return
         if (!pcm.exists()) return
+        check(pcm.isFile) { "暂存路径不是音频文件" }
         val start = pcm.nameWithoutExtension.substringBefore('_').toLong()
         val end = start + pcm.length() / 2 * 1000 / CaptureTuning.SAMPLE_RATE
         val metadata = AtomicFile(File(spool, pcm.nameWithoutExtension + ".playback"))
@@ -390,12 +391,13 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
             val base = current.nameWithoutExtension
             val complete = File(spool, "$base.pcm")
             var discarded = !keep
+            var retryMove = false
             try {
                 output.use { if (!keep) markDiscarded(setOf(base)) }
                 if (keep) {
                     savePlayback()
-                    check(current.renameTo(complete))
-                    File(current.path + ".confirmed").delete()
+                    retryMove = !current.renameTo(complete)
+                    if (!retryMove) File(current.path + ".confirmed").delete()
                 }
             } finally {
                 output = null
@@ -405,6 +407,11 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
                 if (discarded && !removeDiscarded(setOf(base), neverEncoded = !keep)) requestRecovery()
             }
             if (discarded) return
+            if (retryMove) {
+                // 已关流并保存外放选择。退出 writing 后才能补扫，保留确认标记供恢复校验。
+                requestRecovery()
+                return
+            }
             lastQueued = System.currentTimeMillis()
             if (queue.trySend(complete).isFailure) rescan.set(true)
             wake.trySend(Unit)

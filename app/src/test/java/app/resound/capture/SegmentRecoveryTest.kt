@@ -43,6 +43,37 @@ class SegmentRecoveryTest {
         } finally { scope.coroutineContext[Job]!!.cancelAndJoin() }
     }
 
+    @Test fun failedMoveRecoversInProcessWithoutBlockingNextRecording() = withDb { db ->
+        db.worker { files ->
+            val sink = files.sink(start)
+            fun record(offset: Long): File {
+                sink.begin(offset)
+                sink.write(ShortArray(16000))
+                sink.confirmed()
+                val live = spool.listFiles()!!.single {
+                    it.extension == "recording" && it.name.startsWith("${start + offset / 16}_")
+                }
+                encoded(live.nameWithoutExtension)
+                return live
+            }
+            val first = record(0)
+            val blocked = File(spool, first.nameWithoutExtension + ".pcm")
+            assertTrue(blocked.mkdir())
+            sink.end(16000, true)
+            record(32000)
+            sink.end(48000, true)
+            withTimeout(5000) { while (db.transcribe().allAudio().isEmpty()) delay(20) }
+            assertEquals(start + 2000, db.transcribe().allAudio().single().startAt)
+            assertTrue(first.isFile && File(first.path + ".confirmed").isFile)
+            assertTrue(blocked.delete())
+            withTimeout(7000) { while (db.transcribe().allAudio().size < 2) delay(20) }
+            val rows = db.transcribe().allAudio()
+            assertEquals(listOf(start, start + 2000), rows.map { it.startAt }.sorted())
+            assertTrue(rows.all { it.status == "Pending" })
+            assertFalse(first.exists() || File(first.path + ".confirmed").exists())
+        }
+    }
+
     @Test fun brokenConfirmationIsIsolatedThenRetriedWithoutTouchingLiveAudio() = withDb { db ->
         val stale = File(spool, "${start}_old.recording").apply { writeBytes(ByteArray(32000)) }
         val marker = File(stale.path + ".confirmed").apply { mkdir() } // 可稳定模拟读取异常

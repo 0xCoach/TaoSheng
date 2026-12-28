@@ -112,8 +112,11 @@ class NetworkCallYield367Test {
         shadowOf(manager).setActiveRecordingConfigurations(listOf(config(ownSession(), true), config(999_999, true)), true)
         until { closes.get() == 1 && seen.lastOrNull() == AudioEvent.Busy(MicYield.IN_CALL) }
         shadowOf(manager).setActiveRecordingConfigurations(listOf(config(999_999, true)), true)
-        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(3))
-        until { opens.get() == 2 && seen.lastOrNull() == AudioEvent.Available }
+        // Busy 先于首次安静采样发出。逐步推进模拟时钟，避免一次跳时落在采样前。
+        until {
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(20))
+            opens.get() == 2 && seen.lastOrNull() == AudioEvent.Available
+        }
         assertEquals(comm, manager.mode)
         shadowOf(manager).setActiveRecordingConfigurations(listOf(config(ownSession(), true)), true)
         until { closes.get() == 2 }
@@ -122,7 +125,7 @@ class NetworkCallYield367Test {
         assertEquals("再次被静音，不应循环抢占", 2, opens.get())
         shadowOf(manager).setActiveRecordingConfigurations(emptyList(), true)
         manager.mode = AudioManager.MODE_NORMAL
-        until { opens.get() == 3 }
+        until { opens.get() == 3 && seen.lastOrNull() == AudioEvent.Available }
     }
 
     /** 不在通话时被别的应用静音（例如语音输入），照旧只丢静音、不关录音 */

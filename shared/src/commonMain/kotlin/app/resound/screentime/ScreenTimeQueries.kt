@@ -70,10 +70,13 @@ class ScreenTimeQueries(
                 add(ScreenEvent(record.id, record.at, record.pkg, record.cls, type))
             }
         }
-        val privacyIntervals = gaps.filter { it.code in SESSION_BLOCKING_GAP_CODES }
-            .map { it.from to it.until } + settings.disabledWindows()
-        val rawUsage = ScreenTimeRules.sessions(sequence, from, until, coverage ?: from, excluded, config)
-        val sessions = ScreenTimeRules.exclude(rawUsage, privacyIntervals).map { session ->
+        // 重放从回看起点开始，查询区间之前的缺口同样会截断使用段。
+        val earlierGaps = dao.gaps(SCREEN_SOURCE, from - config.lookbackMillis, from)
+            .filter { it.code in SESSION_BLOCKING_GAP_CODES }.map { it.fromAt to it.untilAt }
+        val blocked = gaps.filter { it.code in SESSION_BLOCKING_GAP_CODES }
+            .map { it.from to it.until } + earlierGaps + settings.disabledWindows()
+        val rawUsage = ScreenTimeRules.sessions(sequence, from, until, coverage ?: from, excluded, config, blocked)
+        val sessions = ScreenTimeRules.exclude(rawUsage, blocked).map { session ->
             val caption = labels[session.pkg]?.name ?: session.pkg
             val title = ScreenTimeText.clean(caption, config.titleMaxCodePoints)
             NamedAppSession(session.pkg, title, session.from, session.until)

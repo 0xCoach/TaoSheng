@@ -20,6 +20,8 @@ object ScreenTimeRules {
      * 函数从头重放建立「起点前已在前台」等初始状态，再裁剪到 `[from, until)`。
      * [coveredUntil] 是采集侧已覆盖的截止时刻，重放结束仍开着的段截止于 `min(until, coveredUntil)`。
      * [excluded] 中的包名不输出，但其 RESUMED 照样给上一段收尾。
+     * [blocked] 是没有记录可依的左闭右开区间（已删除、停采、拉取失败）。区间里可能熄过屏、换过应用，
+     * 所以使用段在区间起点收尾，之后要有新的前台证据才重新计时，宁可少算也不把整夜算进去。
      */
     fun sessions(
         events: List<ScreenEvent>,
@@ -28,11 +30,14 @@ object ScreenTimeRules {
         coveredUntil: Long,
         excluded: Set<String>,
         config: ScreenTimeConfig = ScreenTimeConfig(),
+        blocked: List<Pair<Long, Long>> = emptyList(),
     ): List<AppSession> {
         var foreground: Activity? = null
         var screenLit = true
         var locked = false
         var current: OpenSession? = null
+        // 进入缺口时正在使用的页面，从缺口终点起算；只等缺口后的第一条事件来证实。
+        var unproven: OpenSession? = null
         val visible = ArrayList<ClosedSession>()
 
         fun finish(at: Long, canJoinNext: Boolean = false) {
@@ -62,9 +67,32 @@ object ScreenTimeRules {
             if (current == null) current = OpenSession(activity, at)
         }
 
+        fun enterBlocked(start: Long, end: Long) {
+            unproven = (current ?: unproven)?.let { OpenSession(it.activity, end) }
+            finish(start)
+            foreground = null
+            screenLit = true
+            locked = false
+        }
+
+        val cuts = mergeIntervals(blocked.filter { it.first < it.second })
+        var nextCut = 0
         val orderedEvents = events.sortedWith(compareBy<ScreenEvent> { it.at }.thenBy { it.id })
         for (event in orderedEvents) {
+            while (nextCut < cuts.size && cuts[nextCut].first <= event.at) {
+                enterBlocked(cuts[nextCut].first, cuts[nextCut].second)
+                nextCut++
+            }
             val activity = Activity(event.pkg, event.cls)
+            val resumedAfterGap = unproven
+            unproven = null
+            // 缺口后第一条就是原页面离开前台，说明它一直在前台，这一截照算。
+            if (resumedAfterGap != null && event.type == ScreenEventType.PAUSED &&
+                resumedAfterGap.activity == activity && event.at > resumedAfterGap.startedAt
+            ) {
+                foreground = activity
+                current = resumedAfterGap
+            }
             when (event.type) {
                 ScreenEventType.RESUMED -> {
                     // 部分设备恢复前台时只上报 RESUMED。
@@ -102,6 +130,10 @@ object ScreenTimeRules {
                     begin(event.at)
                 }
             }
+        }
+        while (nextCut < cuts.size && cuts[nextCut].first < minOf(until, coveredUntil)) {
+            enterBlocked(cuts[nextCut].first, cuts[nextCut].second)
+            nextCut++
         }
         finish(minOf(until, coveredUntil))
         return visible.map { it.interval }

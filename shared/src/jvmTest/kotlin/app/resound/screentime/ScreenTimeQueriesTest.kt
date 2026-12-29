@@ -268,6 +268,22 @@ class ScreenTimeQueriesTest {
         assertTrue(around.sessions.none { it.from < f + 120_000 && it.until > f + 60_000 })
     }
 
+    /** #141：删除发生在查询区间之前，使用段也不能越过它延续进来。 */
+    @Test fun deletedGapBeforeQueryWindowStillStopsReplay() = runBlocking {
+        val dao = QDao()
+        val f = T - HOUR
+        dao.insertEvents(listOf(
+            ScreenEventRow(at = f - 600_000, pkg = "player", cls = "Main", type = 1),
+            ScreenEventRow(at = f + 1_800_000, pkg = "android", cls = "", type = 15),
+        ))
+        dao.recordGap(ScreenCoverageGapRow(source = SCREEN_SOURCE, fromAt = f - 300_000, untilAt = f - 240_000, code = GapCode.PRIVACY_DELETED))
+        dao.advanceCoveredUntil(SCREEN_SOURCE, T)
+        val env = Env(on = true).apply { lastPull = T }
+        val result = env.queries(QSource(), dao).sessions(f, T)
+        assertEquals(emptyList<NamedAppSession>(), result.sessions)
+        assertTrue(result.gaps.isEmpty())
+    }
+
     /** 停采、拉取失败缺口同样不得被推算成使用。 */
     @Test fun disabledAndPullFailedGapsStopReplay() = runBlocking {
         val dao = QDao()

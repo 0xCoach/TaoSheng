@@ -189,7 +189,7 @@ dependencies {
     implementation("org.bouncycastle:bcprov-jdk18on:1.81") // Ed25519 在 minSdk 29 上也可验签
     implementation(project(":devices"))
     implementation(project(":shared"))
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0") // 与共用模块一致；技能门槛 JSON 可供 iOS 复用
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0") // 与共用模块一致
     implementation("org.ahocorasick:ahocorasick:0.4.0") // 随包 TinyPinyin 的依赖
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     implementation("androidx.documentfile:documentfile:1.0.0")

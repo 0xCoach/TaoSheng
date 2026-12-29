@@ -23,9 +23,9 @@
 ![On-device](https://img.shields.io/badge/声纹%20%2F%20人声检测-本机运行-F07B2E)
 [![Stars](https://img.shields.io/github/stars/0xCoach/TaoSheng?style=social)](https://github.com/0xCoach/TaoSheng/stargazers)
 
-[![下载 APK](https://img.shields.io/badge/下载安装包-v0.9.7-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk)
+[![下载 APK](https://img.shields.io/badge/下载安装包-v0.10.0-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.0/TaoSheng-v0.10.0-arm64.apk)
 
-**安卓 0.9.7 · 即时通信工具和智能体链接**<br>两种连接都可以在「设置 → 官方服务」中管理，配对后可一键开启。[查看操作步骤](https://github.com/0xCoach/TaoSheng/releases/tag/v0.9.7)
+**安卓 0.10.0 · 本机转写性能升级**<br>重新编译 SenseVoice 端侧模型，内置六款骁龙 NPU 加速模型，新增麒麟 HiAI 自动试用。短句更快，长录音按电量和温度调整算力。[查看更新说明](https://github.com/0xCoach/TaoSheng/releases/tag/v0.10.0)
 
 简体中文 | [English](README_EN.md)
 
@@ -82,7 +82,8 @@
 
 **🗣️ 离线转写 + 本机声纹认人**
 
-- 可选 SenseVoice 本地完全离线识别，骁龙 NPU 加速
+- 正式安装包内置 SenseVoice。支持六款骁龙的 QNN 加速，部分麒麟设备可自动试用 HiAI，不兼容时回退 CPU。
+- 在小米 14 Pro 上，用同一批 87 段短句对照，预热后从提交录音到返回文字的耗时中位数从 769 毫秒降至 584 毫秒。[查看测试方法和结果](docs/任务卡/QNN短句-交付说明.md)
 - 也支持豆包云端（普通 API，或火山方舟 Agent Plan 套餐的专属 Key）、阿里百炼千问（自带说话人区分）和自定义 OpenAI 兼容接口，可逐句看时间和说话人、点一下回听
 - 识别错的原话长按就能直接改，标“已修正”，需要时一键重新整理
 - 本机声纹自动区分“我”和熟人，长按原话选一次“是谁说的”就能学会
@@ -130,7 +131,7 @@
 
 - 会议、培训、通话·访谈、口播稿一键开始；支持预约、暂停和事后补选
 - 边开边整理：每 10 分钟一块，录完就整理，会后很快出纪要；哪块变了只重做那一块，认不出参会人也能出纪要
-- 录音或回放时点“📍记一下”随时打点，前后的内容整理得更细，重点原声保留
+- 轻点首页星星标记此刻，长按查看今日标记。回放时可以标记播放位置，长按原话也能标记。若要把整件事列为重点，在时间线上左滑事件即可。
 - 每天 / 每周自动生成回顾和任务卡
 
 ### 🔒 隐私优先，后台够稳够省电
@@ -199,7 +200,7 @@
 **⚡ 快捷交互与顺滑体验**
 
 - **三分钟开箱向导**：先说明再要权限，后台自动准备本机模型；一键去 DeepSeek 拿密钥并自动识别剪贴板，现场说一句就能看到效果
-- **桌面小组件“涛声快捷”**：直接看聆听和专题状态，一键加待办、开专题、暂停 / 恢复；专题进行中秒变“记一下”打点
+- **桌面小组件“涛声快捷”**：直接看聆听和专题状态，一键加待办、开专题、暂停 / 恢复；专题进行中可以直接标记
 - **设置搜索**：搜“耗电”“不录”直达对应选项，附体检入口
 - **视觉细节**：纯黑夜间模式，适配大字体
 - **App 内更新**：差异包更新，国内走魔搭镜像；新版本先在后台下载、备份好再提醒，点一下就装；离线更新日志随时回看
@@ -266,7 +267,8 @@ PushPlus · 企业即时通信机器人 · Server 酱 · 飞书 · 钉钉 · Tel
 
 | 版本 | 发布日期 | 下载 | 说明 |
 | --- | --- | --- | --- |
-| **v0.9.7**（最新） | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.7-arm64.apk) | 即时通信工具和智能体链接都可在「设置 → 官方服务」中管理，配对后可一键开启。[详细更新日志](CHANGELOG.md#097--2026-12-27) |
+| **v0.10.0**（最新） | 2026-12-29 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.0/TaoSheng-v0.10.0-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.10.0-arm64.apk) | 本机转写性能升级。短句加速、长录音按需调度，降低内存占用，改善后台录音恢复。[详细更新日志](CHANGELOG.md#0100--2026-12-29) |
+| **v0.9.7** | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.7-arm64.apk) | 即时通信工具和智能体链接都可在「设置 → 官方服务」中管理，配对后可一键开启。[详细更新日志](CHANGELOG.md#097--2026-12-27) |
 | **v0.9.6** | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.6/TaoSheng-v0.9.6-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.6-arm64.apk) | 新增即时通信工具链接，降低持续转写时闪退的风险。可直接覆盖安装。[详细更新日志](CHANGELOG.md#096--2026-12-27) |
 | **v0.9.5** | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.5/TaoSheng-v0.9.5-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.5-arm64.apk) | 云端连不上时可自动用本机转写，声云 CB08 和 QS668 试用实时收音，改善录音豆重连、每日回顾时间和熄屏统计，支持补传日记。可直接覆盖安装。[详细更新日志](CHANGELOG.md#095--2026-12-27) |
 | **v0.9.4** | 2026-12-26 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.4/TaoSheng-v0.9.4-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.4-arm64.apk) | 新增“存储空间”：看各类数据占多少、存在哪里，清理缓存和不用的模型；两个人的话被认成一个人时可以逐句改开；重做默认选现在用的模型；声云录音卡丢了数据会自动重取。可直接覆盖安装。[详细更新日志](CHANGELOG.md#094--2026-12-26) |
@@ -345,7 +347,7 @@ PushPlus · 企业即时通信机器人 · Server 酱 · 飞书 · 钉钉 · Tel
 
 第一次打开涛声会有开箱向导，跟着点就行：
 
-1. **打开必要权限**：麦克风、通知、电池白名单，每项都先说明用途再弹系统确认；同时在后台自动下载本机转写模型（约 170～330 MB，用流量时会提醒）。
+1. **打开必要权限**。系统询问前会说明麦克风、通知和电池白名单的用途。正式安装包内置本机转写模型，首次使用时在手机上准备即可。
 2. **配置整理模型**：点“去 DeepSeek 获取密钥”，在网页里创建密钥并复制，回到涛声会自动识别并测试；也可以“以后再说”，或之后在 设置 →「整理模型」换成别家 / 自定义接口。
 3. **说句话试试**：模型装好后说一句话，当场看到转写和整理出的事件、待办。
 4. **其他设置（可选）**：向导最后会问要不要现在设置后台保活、备份、推送、足迹。小米 / 澎湃 OS 建议打开自启动、电池设为无限制；华为、荣耀、鸿蒙建议在“应用启动管理”里把涛声改成手动、三项全开（在卓易通里使用的，要对卓易通本身设置），“设置 → 录音管理”里有逐项引导。
@@ -542,7 +544,7 @@ $env:JAVA_HOME = 'C:\Users\你的用户名\.jdks\你的JDK21目录'
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)（Apache-2.0）——本地转写、分段与声纹的运行框架
 - [Silero VAD](https://github.com/snakers4/silero-vad)（MIT）——人声检测
 - [CAM++ / 3D-Speaker](https://github.com/modelscope/3D-Speaker)（Apache-2.0）——声纹模型
-- [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)——本地语音识别模型（运行时下载，遵循其原始许可）
+- [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)——本地语音识别模型（正式安装包内置，遵循其原始许可）
 - [pyannote segmentation](https://github.com/pyannote/pyannote-audio)（MIT）——多人分段
 
 第三方组件的详细来源与许可见 [`docs/third-party/`](docs/third-party)。其中高通 QNN 运行库取自 sherpa-onnx 官方发布包，遵循高通原始许可。

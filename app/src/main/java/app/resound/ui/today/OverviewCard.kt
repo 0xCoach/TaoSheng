@@ -6,13 +6,14 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -31,11 +32,14 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -47,7 +51,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.resound.AppGraph
 import app.resound.PipelineProgress.Stage
-import app.resound.R
 import app.resound.capture.CaptureController
 import app.resound.capture.CaptureState
 import app.resound.digest.MemoryRepository
@@ -310,19 +313,40 @@ private fun ColumnScope.LiveCard(
           }
           Spacer(Modifier.width(4.dp))
             fun buzz() = haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            var lastMark by remember(topic?.id) { mutableStateOf<Long?>(null) }
+            var savingMark by remember(topic?.id) { mutableStateOf(false) }
+            fun saveMark(write: suspend () -> HomeSnack?) {
+                if (savingMark) return
+                savingMark = true
+                lastMark = null
+                scope.launch {
+                    try {
+                        val snack = write()
+                        buzz()
+                        if (snack != null) {
+                            HomeSnacks.current = snack
+                            lastMark = snack.id
+                        } else {
+                            Toast.makeText(context, "已标记这个时刻", Toast.LENGTH_SHORT).show()
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "标记失败，请重试", Toast.LENGTH_SHORT).show()
+                    } finally {
+                        savingMark = false
+                    }
+                }
+            }
             when (controls) {
                 HomeControls.Pause, HomeControls.Resume -> {
                     if (controls == HomeControls.Pause && active && AppGraph.isMarksReady) {
-                        MarkKey {
-                            buzz()
-                            scope.launch {
-                                runCatching { AppGraph.marks.recording() }
-                                    .onSuccess { mark ->
-                                        HomeSnacks.current = HomeSnack(app.resound.marks.MarkFeedback.text(mark.at), "撤销") {
-                                            runCatching { AppGraph.marks.undo(mark.id) }
-                                        }
-                                    }
-                                    .onFailure { Toast.makeText(context, "标记失败，请重试", Toast.LENGTH_SHORT).show() }
+                        MarkKey(ink, lastMark) {
+                            saveMark {
+                                val mark = AppGraph.marks.recording()
+                                HomeSnack(app.resound.marks.MarkFeedback.text(mark.at), "撤销") {
+                                    runCatching { AppGraph.marks.undo(mark.id) }
+                                }
                             }
                         }
                     }
@@ -339,14 +363,12 @@ private fun ColumnScope.LiveCard(
                     val paused = t.status == app.resound.topic.TopicStatus.Paused
                     var confirmEnd by remember(t.id) { mutableStateOf(false) }
                     LaunchedEffect(confirmEnd) { if (confirmEnd) { delay(4000); confirmEnd = false } }
-                    MarkKey(badge = t.marks.size) {
-                        buzz(); scope.launch {
-                            // 记下后底部给“撤销”，误触当场就能撤
-                            val r = runCatching { app.resound.ui.topic.TopicMarks.markAndGet() }
-                            val got = r.getOrNull()
-                            if (got != null) HomeSnacks.current = HomeSnack("已标记 ${formatClock(got.third)}", "撤销") {
+                    MarkKey(ink, lastMark, badge = t.marks.size) {
+                        saveMark {
+                            val got = app.resound.ui.topic.TopicMarks.markAndGet() ?: return@saveMark null
+                            HomeSnack("已标记 ${formatClock(got.third)}", "撤销") {
                                 runCatching { app.resound.ui.topic.TopicMarks.unmark(got.first, got.second) }
-                            } else if (r.isSuccess) Toast.makeText(context, "已标记这个时刻", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                     RoundKey(ink, filled = false, glyph = if (paused) Glyph.Play else Glyph.Pause, label = if (paused) "继续专题" else "暂停专题") {
@@ -605,12 +627,36 @@ private fun Chevron(down: Boolean, color: Color) {
     }
 }
 
-/** 星形和光影一起绘制在静态图标里，四周留白不缩小点击区域。 */
+/** 只有保存成功才短暂填充。撤销或再次标记会中断上一次反馈，星星始终是新增入口。 */
 @Composable
-private fun MarkKey(badge: Int = 0, onClick: () -> Unit) {
-    val icon = if (Rs.colors.isDark) R.drawable.ic_mark_amber else R.drawable.ic_mark_gold
+private fun MarkKey(ink: CardInk, lastMark: Long?, badge: Int = 0, onClick: () -> Unit) {
+    val star = remember {
+        PathParser().parsePathString(
+            "M11.07 3.35Q12 1.45 12.93 3.35L15.25 8.1L20.5 8.88Q22.47 9.17 21.04 10.56" +
+                "L17.24 14.25L18.13 19.44Q18.48 21.49 16.67 20.54L12 18.08L7.33 20.54" +
+                "Q5.52 21.49 5.87 19.44L6.76 14.25L2.96 10.56Q1.53 9.17 3.5 8.88L8.75 8.1Z"
+        ).toPath()
+    }
+    val outline = remember { Stroke(1.95f, join = StrokeJoin.Round) }
+    val fill = remember { Animatable(0f) }
+    val confirmation = lastMark?.takeIf { it == HomeSnacks.current?.id }
+    LaunchedEffect(confirmation) {
+        fill.snapTo(0f)
+        if (confirmation != null) {
+            fill.animateTo(1f, tween(90))
+            delay(800)
+            fill.animateTo(0f, tween(160))
+        }
+    }
     Box(Modifier.size(48.dp, 44.dp).springClick(onClick).semanticsLabel("标记"), contentAlignment = Alignment.Center) {
-        Image(painterResource(icon), contentDescription = null, modifier = Modifier.size(26.dp))
+        Box(Modifier.size(34.dp).clip(CircleShape).background(ink.pill), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.size(17.5.dp)) {
+                scale(size.width / 24f, size.height / 24f, pivot = Offset.Zero) {
+                    if (fill.value > 0f) drawPath(star, ink.pillText, alpha = fill.value)
+                    drawPath(star, ink.pillText, style = outline)
+                }
+            }
+        }
         // 记下了几处：右上角小数字，不另占一行
         if (badge > 0) Text(if (badge > 9) "9+" else "$badge", style = RsType.caption.copy(fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold),
             color = Color.White, modifier = Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 3.dp)

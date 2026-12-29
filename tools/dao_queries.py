@@ -5,7 +5,7 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 LITERAL = r'(?:"""[\s\S]*?"""|"(?:\\.|[^"\\])*")'
-ATOM = LITERAL + r'|\w+'
+ATOM = LITERAL + r'|\w+(?:\.\w+)*'
 EXPRESSION = '(?:' + ATOM + r')(?:\s*\+\s*(?:' + ATOM + '))*'
 REFERENCE = re.compile(r'\$(?:\{([\w.]+)\}|(\w+))')
 
@@ -15,13 +15,19 @@ def catalog():
                    for path in (ROOT / source).rglob('*.kt'))
     constants = {}
     for path in files:
-        for name, literal in re.findall(r'const val (\w+)\s*=\s*(' + LITERAL + ')', path.read_text()):
-            constants[name] = constants[f'{path.stem}.{name}'] = literal.strip('"')
+        source = path.read_text()
+        package = re.search(r'^package\s+([\w.]+)', source, re.M)
+        # Kotlin 允许使用包名引用顶层常量，也会在编译时展开整数插值。
+        for name, value in re.findall(r'const val (\w+)\s*=\s*(' + LITERAL + r'|-?\d[\d_]*L?\b)', source):
+            literal = value.strip('"') if value.startswith('"') else str(int(value.rstrip('L')))
+            constants[name] = constants[f'{path.stem}.{name}'] = literal
+            if package:
+                constants[f'{package[1]}.{name}'] = literal
 
     def expand(sql, stack=()):
         def replace(match):
             name = match[1] or match[2]
-            key = '.'.join(name.split('.')[-2:])
+            key = name if name in constants else '.'.join(name.split('.')[-2:])
             if key in stack or key not in constants:
                 raise ValueError(f'Unresolved Room constant: {stack} -> {name}')
             return expand(constants[key], stack + (key,))

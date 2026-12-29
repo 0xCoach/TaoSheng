@@ -26,6 +26,7 @@ internal class AndroidFolderImports(
     private val notify: (String, String, Int) -> Unit = { id, name, n -> FolderImportWork.notify(context, id, name, n) },
     private val schedule: (Boolean) -> Unit = { enabled -> FolderImportWork.schedule(context, enabled) },
     private val deferScan: () -> Boolean = { MediaWorkBudget.deferScan(context) },
+    private val cacheConstrained: () -> Boolean = { MediaWorkBudget.constrained() },
 ) : FolderImports {
     internal val recordings by lazy { AndroidFolderRecordings(context,db,scope,importer,documents,clock,state,::requestScan,newFilesPending={ pendingNewFiles },
         resumeQueue=::resumeQueue) }
@@ -166,7 +167,7 @@ internal class AndroidFolderImports(
             try {
                 documents.acquire(tree)
                 check(documents.granted(tree))
-                if (tree != previewTree || clock()-previewAt !in 0..600_000 || MediaWorkBudget.constrained()) previews.evictAll()
+                if (tree != previewTree || clock()-previewAt !in 0..600_000 || cacheConstrained()) previews.evictAll()
                 previewTree = tree
                 previewAt = clock()
                 FolderScanIndex.read(context, documents, tree, action)
@@ -190,7 +191,7 @@ internal class AndroidFolderImports(
                 files += if (cached != null && cached.size == file.size && cached.modified == file.modified) cached
                     else MediaWorkBudget.heavy.withLock { inspect(file) }.also { previews.put(key, it) }
             }
-            if (MediaWorkBudget.constrained()) previews.evictAll()
+            if (cacheConstrained()) previews.evictAll()
             if (files.isNotEmpty()) action(files)
         }
     }

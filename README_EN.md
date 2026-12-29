@@ -23,9 +23,9 @@ No hardware to buy. No account. Your data stays on your phone.
 ![On-device](https://img.shields.io/badge/VAD%20%2F%20voiceprint-on--device-F07B2E)
 [![Stars](https://img.shields.io/github/stars/0xCoach/TaoSheng?style=social)](https://github.com/0xCoach/TaoSheng/stargazers)
 
-[![Download APK](https://img.shields.io/badge/Download%20APK-v0.9.7-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk)
+[![Download APK](https://img.shields.io/badge/Download%20APK-v0.10.0-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.0/TaoSheng-v0.10.0-arm64.apk)
 
-**Android 0.9.7 · Messaging apps and AI agent links**<br>Manage both connections in Settings → Official Service. After pairing, start either connection with one tap. [See what’s new](https://github.com/0xCoach/TaoSheng/releases/tag/v0.9.7)
+**Android 0.10.0 · Faster on-device transcription**<br>Recompiled SenseVoice models, built-in acceleration for six Snapdragon chips, experimental Kirin HiAI support and adaptive CPU scheduling. [Release notes](https://github.com/0xCoach/TaoSheng/releases/tag/v0.10.0)
 
 [简体中文](README.md) | English
 
@@ -84,7 +84,8 @@ TaoSheng can use the phone mic or any Bluetooth audio input as its source. Hang 
 
 **🗣️ Offline transcription + on-device voiceprints**
 
-- Fully offline SenseVoice on the phone, accelerated by the Snapdragon NPU
+- The Android release includes SenseVoice. It supports QNN on six Snapdragon chips and probes for HiAI on compatible Kirin devices. If acceleration is unavailable, it falls back to the CPU.
+- On a Xiaomi 14 Pro, the median time from request to text for 87 warm short utterances fell from 769 ms to 584 ms in a dedicated comparison. [Test details](docs/任务卡/QNN短句-交付说明.md)
 - Or Doubao cloud (pay-as-you-go API, or the dedicated key of a Volcengine Ark Agent Plan), Alibaba Bailian Qwen (with speaker separation) and any custom OpenAI-compatible ASR, with per-sentence times and speakers and tap-to-replay
 - Long-press a misheard sentence to fix it in place; it's marked "corrected" and can be re-digested in one tap
 - On-device voiceprints tell you apart from people you know — long-press a line once and pick "who is this?"
@@ -132,7 +133,7 @@ TaoSheng can use the phone mic or any Bluetooth audio input as its source. Hang 
 
 - Start a meeting, training, call·interview or voice-script session in one tap; schedule, pause or pick it afterwards
 - Digest as you go: meetings are processed in 10-minute blocks while still running, so notes arrive soon after the end; only a changed block is redone, and notes come out even when attendees aren't recognized
-- Tap "📍 Mark" while recording or playing back: the moments around it are written up in more detail and the key audio is kept
+- Tap the star to mark a moment or hold it to see today’s marks. You can also mark a playback position or long-press a transcript line. Swipe left on an event to star the whole event.
 - Daily / weekly reviews and skill cards are generated automatically
 
 ### 🔒 Privacy first, steady and frugal in the background
@@ -268,7 +269,8 @@ What can be pushed: daily reviews, to-do reminders, newly digested events, skill
 
 | Version | Date | Download | Notes |
 | --- | --- | --- | --- |
-| **v0.9.7** (latest) | 2026-12-27 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.7-arm64.apk) | Manage messaging apps and AI agent links from Settings → Official Service after pairing. [Full changelog](CHANGELOG.md#097--2026-12-27) |
+| **v0.10.0** (latest) | 2026-12-29 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.0/TaoSheng-v0.10.0-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.10.0-arm64.apk) | Faster short utterances, adaptive CPU scheduling, lower memory use and a built-in offline model. [Full changelog](CHANGELOG.md#0100--2026-12-29) |
+| **v0.9.7** | 2026-12-27 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.7-arm64.apk) | Manage messaging apps and AI agent links from Settings → Official Service after pairing. [Full changelog](CHANGELOG.md#097--2026-12-27) |
 | **v0.9.6** | 2026-12-27 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.6/TaoSheng-v0.9.6-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.6-arm64.apk) | Ask TaoSheng in a chat and enjoy more reliable transcription. [Full changelog](CHANGELOG.md#096--2026-12-27) |
 | **v0.9.5** | 2026-12-27 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.5/TaoSheng-v0.9.5-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.5-arm64.apk) | Local transcription can take over when the cloud is unreachable. Adds live audio for CB08 and QS668, improves recorder reconnection, daily review scheduling and screen time, and retries missed diary uploads. [Full changelog](CHANGELOG.md#095--2026-12-27) |
 | **v0.9.4** | 2026-12-26 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.4/TaoSheng-v0.9.4-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.4-arm64.apk) | New Storage page shows what takes up space and where it is kept, and clears caches and unused models; when two people are taken for one, you can now correct a single line; redo defaults to the model you use now; SoniCloud recorders fetch lost data again. Installs over the previous version. [Full changelog](CHANGELOG.md#094--2026-12-26) |
@@ -348,7 +350,7 @@ What can be pushed: daily reviews, to-do reminders, newly digested events, skill
 
 A first-run wizard walks you through it:
 
-1. **Permissions** — microphone, notifications and battery whitelist, each explained before the system prompt; the on-device ASR model (about 170–330 MB) downloads in the background, with a warning on mobile data.
+1. **Permissions** — The app explains microphone access, notifications and battery settings before each prompt. The release APK includes the on-device transcription model and prepares it locally.
 2. **Digest model** — tap "Get a DeepSeek key", create and copy a key on the web page, and TaoSheng detects and tests it when you come back; or skip for now, or switch to another provider / custom endpoint later in Settings → 整理模型 (digest model).
 3. **Say something** — once the model is ready, speak a sentence and see the transcript and the events / to-dos it produces.
 4. **Everything else (optional)** — the wizard offers keep-alive, backup, push and footprint at the end. On Xiaomi / HyperOS enable autostart and set battery to unrestricted; on Huawei, Honor and HarmonyOS set TaoSheng to manual in app launch management with all three switches on (inside Zhuoyitong, apply it to Zhuoyitong itself); Settings → 录音管理 (recording) guides you step by step.
@@ -545,7 +547,7 @@ More than two hundred task cards and their delivery notes are public in [`docs/�
 - [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0) — runtime for on-device ASR, segmentation and voiceprints
 - [Silero VAD](https://github.com/snakers4/silero-vad) (MIT) — speech detection
 - [CAM++ / 3D-Speaker](https://github.com/modelscope/3D-Speaker) (Apache-2.0) — voiceprint model
-- [SenseVoice](https://github.com/FunAudioLLM/SenseVoice) — on-device ASR model (downloaded at runtime under its original license)
+- [SenseVoice](https://github.com/FunAudioLLM/SenseVoice) — on-device ASR model (bundled with the release APK under its original license)
 - [pyannote segmentation](https://github.com/pyannote/pyannote-audio) (MIT) — multi-speaker segmentation
 
 Third-party sources and licenses: [`docs/third-party/`](docs/third-party). The Qualcomm QNN runtime comes from the official sherpa-onnx release and follows Qualcomm's original license.

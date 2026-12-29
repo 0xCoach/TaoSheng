@@ -32,6 +32,12 @@ import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 import java.util.concurrent.Executors
 
+/** 仅手机实时收音放宽到累计半秒，检测门槛和其他输入保持原值。 */
+internal fun liveCaptureSensitivity(kind: InputKind): VadSensitivity {
+    val profile = VadSensitivity.forInput(kind)
+    return if (kind == InputKind.Phone) profile.copy(minSpeechSamples = CaptureTuning.SAMPLE_RATE / 2) else profile
+}
+
 /** 一个串行调度器管理命令/状态/心跳，麦克风读取和文件编码各自使用 IO。 */
 class CaptureService : Service() {
     private val dispatcher = Executors.newSingleThreadExecutor { r -> Thread(r, "capture-state") }.asCoroutineDispatcher()
@@ -412,7 +418,7 @@ class CaptureService : Service() {
                 // 卡 143：设备音源可带设备时间和存档来源，并在人声检测后回报“已处理”
                 timeline = source as? AudioTimeline
                 var clockRevision = timeline?.clockRevision ?: 0
-                val sensitivity = VadSensitivity.forInput(route.device.kind)
+                val sensitivity = liveCaptureSensitivity(route.device.kind)
                 SileroVad(this, sensitivity).use { vad ->
                     var levelAt = 0L
                     var levelPeak = 0f

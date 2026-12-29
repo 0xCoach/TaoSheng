@@ -14,6 +14,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -253,6 +254,9 @@ private fun ColumnScope.LiveCard(
     val controls = HomeRules.controls(homeCapture(status.state, inCall), topic != null)
     val lastPause = if (AppGraph.isQuickPrefsReady) AppGraph.quickPrefs.lastPauseMinutes.collectAsStateWithLifecycle().value else 30
 
+    var marksOpen by remember { mutableStateOf(false) }
+    if (marksOpen) TodayMarksSheet { marksOpen = false }
+
     var listenOpen by remember { mutableStateOf(false) }
     val forgetRequested by app.resound.ui.ShellNav.forgetRecent.collectAsStateWithLifecycle()
     if (listenOpen || forgetRequested) ListenSheet(capture, startOnForget = forgetRequested) {
@@ -341,7 +345,7 @@ private fun ColumnScope.LiveCard(
             when (controls) {
                 HomeControls.Pause, HomeControls.Resume -> {
                     if (controls == HomeControls.Pause && active && AppGraph.isMarksReady) {
-                        MarkKey(ink, lastMark) {
+                        MarkKey(ink, lastMark, onHold = { marksOpen = true }) {
                             saveMark {
                                 val mark = AppGraph.marks.recording()
                                 HomeSnack(app.resound.marks.MarkFeedback.text(mark.at), "撤销") {
@@ -363,7 +367,7 @@ private fun ColumnScope.LiveCard(
                     val paused = t.status == app.resound.topic.TopicStatus.Paused
                     var confirmEnd by remember(t.id) { mutableStateOf(false) }
                     LaunchedEffect(confirmEnd) { if (confirmEnd) { delay(4000); confirmEnd = false } }
-                    MarkKey(ink, lastMark, badge = t.marks.size) {
+                    MarkKey(ink, lastMark, onHold = { marksOpen = true }) {
                         saveMark {
                             val got = app.resound.ui.topic.TopicMarks.markAndGet() ?: return@saveMark null
                             HomeSnack("已标记 ${formatClock(got.third)}", "撤销") {
@@ -629,7 +633,7 @@ private fun Chevron(down: Boolean, color: Color) {
 
 /** 只有保存成功才短暂填充。撤销或再次标记会中断上一次反馈，星星始终是新增入口。 */
 @Composable
-private fun MarkKey(ink: CardInk, lastMark: Long?, badge: Int = 0, onClick: () -> Unit) {
+private fun MarkKey(ink: CardInk, lastMark: Long?, onHold: () -> Unit, onClick: () -> Unit) {
     val star = remember {
         PathParser().parsePathString(
             "M11.07 3.35Q12 1.45 12.93 3.35L15.25 8.1L20.5 8.88Q22.47 9.17 21.04 10.56" +
@@ -648,7 +652,9 @@ private fun MarkKey(ink: CardInk, lastMark: Long?, badge: Int = 0, onClick: () -
             fill.animateTo(0f, tween(160))
         }
     }
-    Box(Modifier.size(48.dp, 44.dp).springClick(onClick).semanticsLabel("标记"), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(48.dp, 44.dp).semanticsLabel("标记").clip(CircleShape)
+        .combinedClickable(onLongClickLabel = "查看今日标记", onLongClick = onHold, onClick = onClick),
+        contentAlignment = Alignment.Center) {
         Box(Modifier.size(34.dp).clip(CircleShape).background(ink.pill), contentAlignment = Alignment.Center) {
             Canvas(Modifier.size(17.5.dp)) {
                 scale(size.width / 24f, size.height / 24f, pivot = Offset.Zero) {
@@ -657,10 +663,6 @@ private fun MarkKey(ink: CardInk, lastMark: Long?, badge: Int = 0, onClick: () -
                 }
             }
         }
-        // 记下了几处：右上角小数字，不另占一行
-        if (badge > 0) Text(if (badge > 9) "9+" else "$badge", style = RsType.caption.copy(fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold),
-            color = Color.White, modifier = Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 3.dp)
-                .clip(CircleShape).background(if (Rs.colors.isDark) BrandOrange else Rs.colors.accent).padding(horizontal = 4.dp, vertical = 1.dp))
     }
 }
 

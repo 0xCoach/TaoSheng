@@ -36,8 +36,18 @@ internal const val LINE_MARKS = """
     ) AS lineId FROM marks m WHERE m.at>=:from AND m.at<:until ORDER BY m.at,m.id
 """
 
+/** 按标记时刻归日，原话尚未生成时也保留该行。 */
+data class DayMark(val id: Long, val at: Long, val label: String?, @Embedded val line: MarkedLine?)
+data class MarkedLine(val lineId: Long, val segmentId: Long, val startAt: Long, val endAt: Long, val text: String)
+
 @Dao
 interface MarkDao {
+    @Query("""SELECT k.id, k.at, m.label, l.id AS lineId, l.segmentId, l.startAt, l.endAt, l.text
+        FROM ($LINE_MARKS) k JOIN marks m ON m.id=k.id
+        LEFT JOIN transcript_lines l ON l.id=k.lineId ORDER BY k.at DESC, k.id DESC""")
+    fun dayMarks(from: Long, until: Long): Flow<List<DayMark>>
+    @Query("UPDATE marks SET label = :label WHERE id = :id")
+    suspend fun updateLabel(id: Long, label: String?): Int
     @Query(LINE_MARKS) fun observeLines(from: Long, until: Long): Flow<List<LineMark>>
     @Insert suspend fun insert(row: MarkRow): Long
     @Query("SELECT * FROM marks WHERE id = :id") suspend fun get(id: Long): MarkRow?
@@ -71,6 +81,11 @@ class MarkRepository(private val db: CaptureDatabase, private val now: () -> Lon
     suspend fun atAudio(at: Long, segmentId: Long, lineId: Long? = null): MarkRow {
         require(segmentId > 0 && (lineId == null || lineId > 0))
         return add(at, "Playback", null, if (lineId == null) "Playback#$segmentId" else "Line#$segmentId#$lineId")
+    }
+    fun dayMarks(from: Long, until: Long) = db.marks().dayMarks(from, until)
+    suspend fun setLabel(id: Long, text: String) {
+        require(text.length <= 80)
+        check(db.marks().updateLabel(id, text.trim().ifEmpty { null }) == 1)
     }
     fun lineMarks(from: Long, until: Long) = db.marks().observeLines(from, until)
     private suspend fun add(at: Long, source: String, label: String?, anchor: String = source): MarkRow {

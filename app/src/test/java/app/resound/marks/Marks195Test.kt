@@ -8,6 +8,7 @@ import app.resound.privacy.RoomPrivacyActions
 import app.resound.backup.*
 import app.resound.transcribe.originalAudioRemainingDays
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
@@ -31,6 +32,45 @@ class Marks195Test {
     private fun repository(range: () -> MarkRange = { MarkRange() }) = MarkRepository(db, { at }, range) { topicId, markId -> RoomTopicStore(db).unmark(topicId, markId) }
     private suspend fun segment(id: Long, start: Long) { db.capture().segment(SegmentEntity(id, start, start + 10_000, "mic", "/missing/mark195-$id", 0)) }
     private suspend fun topic(): Long = db.topics().insert(TopicRow(kind = "Meeting", name = null, status = "Running", createdAt = at))
+    @Test fun todayUsesMarkInstantNotWindowAndKeepsRepeatedTaps() = runBlocking {
+        val repo = repository()
+        repo.playback(at - 1, 0, 1)
+        val first = repo.recording()
+        val second = repo.recording()
+        val last = repo.playback(at + 99, 0, 1)
+        repo.playback(at + 100, 0, 1)
+        val rows = repo.dayMarks(at, at + 100).first()
+        assertEquals(listOf(last.id, second.id, first.id), rows.map { it.id })
+        assertTrue(rows.all { it.line == null })
+    }
+
+    @Test fun savedNoteSurvivesTranscriptionAndClearingDoesNotRemoveMark() = runBlocking {
+        val repo = repository()
+        val mark = repo.recording()
+        repo.setLabel(mark.id, "  记得确认  ")
+        segment(1, at - 2000)
+        db.transcribe().insertLines(listOf(TranscriptLineEntity(7, 1, at - 2000, at - 500, "约好明天", null)))
+        val row = repo.dayMarks(at, at + 1).first().single()
+        assertEquals("记得确认", row.label)
+        assertEquals(MarkedLine(7, 1, at - 2000, at - 500, "约好明天"), row.line)
+        repo.setLabel(mark.id, "  ")
+        assertEquals(mark, db.marks().get(mark.id))
+    }
+
+    @Test fun topicNoteKeepsLinkAndCannotReviveDeletedMark() = runBlocking {
+        val id = topic()
+        RoomTopicStore(db).mark(app.resound.topic.core.TopicMarkRow(topicId = id, at = at))
+        val repo = repository()
+        val mark = repo.dayMarks(at, at + 1).first().single()
+        repo.setLabel(mark.id, "确认".repeat(40))
+        assertTrue(runCatching { repo.setLabel(mark.id, "多".repeat(81)) }.isFailure)
+        assertEquals(80, db.marks().get(mark.id)!!.label!!.length)
+        repo.undo(mark.id)
+        assertTrue(db.topics().get(id)!!.marks.isEmpty())
+        assertTrue(runCatching { repo.setLabel(mark.id, "补记") }.isFailure)
+        assertTrue(repo.dayMarks(at, at + 1).first().isEmpty())
+    }
+
     @Test fun recordingPlaybackUndoAndRangeSnapshot() = runBlocking {
         var range = MarkRange(); val repo = repository { range }
         val first = repo.recording("重要")

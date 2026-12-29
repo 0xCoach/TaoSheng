@@ -30,6 +30,7 @@ class CallRecording199AndroidTest {
     private lateinit var importer: AndroidAudioImporter
     private lateinit var docs: Documents
     private lateinit var folders: AndroidFolderImports
+    @Volatile private var cachePressure = false
     private val tree=Uri.parse("content://calls/tree/root")
     private val now=1794902400000L
     private inner class Documents: FolderDocuments {
@@ -55,7 +56,7 @@ class CallRecording199AndroidTest {
         scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
         docs=Documents()
         importer=AndroidAudioImporter(context,scope,inspect={ AudioMetadata(60_000,null) },enqueue={},fingerprints=db.folderImports())
-        folders=AndroidFolderImports(context,db,scope,importer,docs,{now},{_,_,_->},{}, deferScan = { false })
+        folders=AndroidFolderImports(context,db,scope,importer,docs,{now},{_,_,_->},{}, deferScan = { false }, cacheConstrained = { cachePressure })
     }
     @After fun close()=runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin();db.close();AndroidAudioImporter.directory(context).deleteRecursively();Unit }
     @Test fun sameInstantForFilesCallsAndFolderPreview() = runBlocking {
@@ -166,6 +167,19 @@ class CallRecording199AndroidTest {
         assertEquals(file.modified - 60_000, preview.oldestAt)
         folders.addHistory(tree, ImportKind.Call, FolderHistory.ListAll)
         assertEquals(preview.oldestAt, db.folderRecordings().all().single().startAt)
+    }
+    @Test fun memoryPressureDiscardsMetadataAndCacheResumesAfterward() = runBlocking {
+        docs.add("录音.wav", 1)
+        assertEquals(1, folders.preview(tree).total)
+        val initial = docs.reads
+        cachePressure = true
+        assertEquals(1, folders.preview(tree).total)
+        assertEquals(initial + 1, docs.reads)
+        cachePressure = false
+        assertEquals(1, folders.preview(tree).total)
+        assertEquals(initial + 2, docs.reads)
+        folders.preview(tree)
+        assertEquals(initial + 2, docs.reads)
     }
     @Test fun previewThreeHundredFilesCachedAndAddReusesMetadata()=runBlocking {
         repeat(300) { docs.add("录音$it.wav",1+it%40) }

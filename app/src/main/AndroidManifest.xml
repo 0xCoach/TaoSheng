@@ -89,6 +89,7 @@
 
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />
         <uses-native-library android:name="libadsprpc.so" android:required="false" />
+        <service android:name=".envsound.EnvHtpService" android:process=":env_htp" android:exported="false" />
         <service android:name=".transcribe.local.LocalAsrService" android:process=":local_asr" android:exported="false" />
         <service android:name=".capture.CaptureTileService" android:exported="true"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"

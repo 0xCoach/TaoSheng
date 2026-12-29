@@ -98,6 +98,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
         private set
     override fun onCreate() {
         super.onCreate()
+        if (getProcessName().endsWith(":env_htp")) return
         val platform = app.resound.platform.PlatformServices(
             now = app.resound.platform.SystemNow,
             zone = app.resound.platform.SystemZone,

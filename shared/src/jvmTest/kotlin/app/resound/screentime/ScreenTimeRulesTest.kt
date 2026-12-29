@@ -87,6 +87,51 @@ class ScreenTimeRulesTest {
         assertEquals(emptyList<AppSession>(), ScreenTimeRules.exclude(listOf(AppSession("private.app", t + 60_000, t + 120_000)), listOf(t + 60_000 to t + 120_000)))
     }
 
+    private fun runCut(events: List<ScreenEvent>, vararg blocked: Pair<Long, Long>) = ScreenTimeRules.sessions(
+        events, t, t + 36_000_000, t + 36_000_000, emptySet(), blocked = blocked.toList(),
+    ).let { ScreenTimeRules.exclude(it, blocked.toList()) }
+
+    /** #141：删除区间带走了熄屏事件，次日亮屏前的整夜不得算给睡前的播放器。 */
+    @Test fun deletedScreenOffDoesNotExtendSessionOvernight() {
+        val events = listOf(
+            ev(1, t, "player", ScreenEventType.RESUMED),
+            ev(2, t + 28_800_000, "android", ScreenEventType.SCREEN_ON),
+            ev(3, t + 28_801_000, "android", ScreenEventType.KEYGUARD_HIDDEN),
+            ev(4, t + 28_802_000, "home", ScreenEventType.RESUMED),
+            ev(5, t + 28_862_000, "home", ScreenEventType.PAUSED),
+        )
+        val home = AppSession("home", t + 28_802_000, t + 28_862_000)
+        assertEquals(listOf(AppSession("player", t, t + 60_000), home), runCut(events, t + 60_000 to t + 120_000))
+        // 连续删除多次、中间留有空隙，也不能从空隙里续上。
+        assertEquals(
+            listOf(AppSession("player", t, t + 60_000), home),
+            runCut(events, t + 60_000 to t + 120_000, t + 180_000 to t + 240_000),
+        )
+        assertEquals(listOf(AppSession("player", t, t + 60_000)), runCut(events.take(1), t + 60_000 to t + 120_000))
+    }
+
+    /** 缺口后第一条是原页面离开前台，证明一直在用，缺口之后那一截照算。 */
+    @Test fun usageAfterDeletedWindowIsKeptWhenPauseProvesIt() {
+        val events = listOf(
+            ev(1, t, "A", ScreenEventType.RESUMED),
+            ev(2, t + 600_000, "A", ScreenEventType.PAUSED),
+        )
+        assertEquals(
+            listOf(AppSession("A", t, t + 60_000), AppSession("A", t + 120_000, t + 600_000)),
+            runCut(events, t + 60_000 to t + 120_000),
+        )
+    }
+
+    /** 亮屏事件被删掉时，之后新打开的应用仍要正常计时。 */
+    @Test fun deletedScreenOnDoesNotHideLaterUsage() {
+        val events = listOf(
+            ev(1, t, "android", ScreenEventType.SCREEN_OFF),
+            ev(2, t + 180_000, "B", ScreenEventType.RESUMED),
+            ev(3, t + 240_000, "B", ScreenEventType.PAUSED),
+        )
+        assertEquals(listOf(AppSession("B", t + 180_000, t + 240_000)), runCut(events, t + 60_000 to t + 120_000))
+    }
+
     /** 测试 4：关机无熄屏，A 在 SHUTDOWN 时刻收尾；重启后的桌面被过滤。 */
     @Test fun shutdownClosesSessionWithoutScreenOff() {
         val events = listOf(

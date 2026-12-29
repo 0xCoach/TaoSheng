@@ -12,6 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -34,6 +35,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -45,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.resound.AppGraph
 import app.resound.PipelineProgress.Stage
+import app.resound.R
 import app.resound.capture.CaptureController
 import app.resound.capture.CaptureState
 import app.resound.digest.MemoryRepository
@@ -68,7 +71,6 @@ import java.util.Locale
 
 /** 夜间整个应用只用黑白灰，品牌橙只留在首页主卡：暖光、圆点、声波、“现在整理”、★ */
 private val BrandOrange = Color(0xFFD47A44)
-private val MarkGold = Color(0xFFFFE58A)
 
 /** 主卡用色：日间是暖橙渐变上的白字；夜间是深灰卡片 + 左上角一束淡淡暖光，橙色只做点缀 */
 private class CardInk(
@@ -311,7 +313,7 @@ private fun ColumnScope.LiveCard(
             when (controls) {
                 HomeControls.Pause, HomeControls.Resume -> {
                     if (controls == HomeControls.Pause && active && AppGraph.isMarksReady) {
-                        RoundKey(ink, filled = false, glyph = Glyph.Star, label = "标记") {
+                        MarkKey {
                             buzz()
                             scope.launch {
                                 runCatching { AppGraph.marks.recording() }
@@ -337,7 +339,7 @@ private fun ColumnScope.LiveCard(
                     val paused = t.status == app.resound.topic.TopicStatus.Paused
                     var confirmEnd by remember(t.id) { mutableStateOf(false) }
                     LaunchedEffect(confirmEnd) { if (confirmEnd) { delay(4000); confirmEnd = false } }
-                    RoundKey(ink, filled = false, glyph = Glyph.Star, label = "标记", badge = t.marks.size) {
+                    MarkKey(badge = t.marks.size) {
                         buzz(); scope.launch {
                             // 记下后底部给“撤销”，误触当场就能撤
                             val r = runCatching { app.resound.ui.topic.TopicMarks.markAndGet() }
@@ -603,25 +605,28 @@ private fun Chevron(down: Boolean, color: Color) {
     }
 }
 
-private enum class Glyph { Pause, Play, Star }
-
-/** 标记只画一颗小星星，保留独立的触控区域和读屏名称。 */
+/** 星形和光影一起绘制在静态图标里，四周留白不缩小点击区域。 */
 @Composable
-private fun RoundKey(ink: CardInk, filled: Boolean, glyph: Glyph, label: String, badge: Int = 0, onClick: () -> Unit) {
-    val star = glyph == Glyph.Star
-    val bg = when {
-        star -> Color.Transparent
-        filled -> ink.primary
-        else -> ink.pill
+private fun MarkKey(badge: Int = 0, onClick: () -> Unit) {
+    val icon = if (Rs.colors.isDark) R.drawable.ic_mark_amber else R.drawable.ic_mark_gold
+    Box(Modifier.size(48.dp, 44.dp).springClick(onClick).semanticsLabel("标记"), contentAlignment = Alignment.Center) {
+        Image(painterResource(icon), contentDescription = null, modifier = Modifier.size(26.dp))
+        // 记下了几处：右上角小数字，不另占一行
+        if (badge > 0) Text(if (badge > 9) "9+" else "$badge", style = RsType.caption.copy(fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold),
+            color = Color.White, modifier = Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 3.dp)
+                .clip(CircleShape).background(if (Rs.colors.isDark) BrandOrange else Rs.colors.accent).padding(horizontal = 4.dp, vertical = 1.dp))
     }
-    val fg = when {
-        star -> if (Rs.colors.isDark) BrandOrange else MarkGold
-        filled -> ink.primaryText
-        else -> ink.pillText
-    }
-    Box(Modifier.width(if (star) 48.dp else 44.dp).height(44.dp).springClick(onClick).semanticsLabel(label), contentAlignment = Alignment.Center) {
+}
+
+private enum class Glyph { Pause, Play }
+
+@Composable
+private fun RoundKey(ink: CardInk, filled: Boolean, glyph: Glyph, label: String, onClick: () -> Unit) {
+    val bg = if (filled) ink.primary else ink.pill
+    val fg = if (filled) ink.primaryText else ink.pillText
+    Box(Modifier.size(44.dp).springClick(onClick).semanticsLabel(label), contentAlignment = Alignment.Center) {
         Box(Modifier.size(34.dp).clip(CircleShape).background(bg), contentAlignment = Alignment.Center) {
-            androidx.compose.foundation.Canvas(Modifier.size(if (star) 18.dp else 12.dp)) {
+            androidx.compose.foundation.Canvas(Modifier.size(12.dp)) {
                 val w = size.width; val h = size.height
                 when (glyph) {
                     Glyph.Pause -> {
@@ -631,26 +636,9 @@ private fun RoundKey(ink: CardInk, filled: Boolean, glyph: Glyph, label: String,
                     Glyph.Play -> drawPath(androidx.compose.ui.graphics.Path().apply {
                         moveTo(w * 0.2f, 0f); lineTo(w, h / 2); lineTo(w * 0.2f, h); close()
                     }, fg)
-                    Glyph.Star -> {
-                        val path = androidx.compose.ui.graphics.Path()
-                        for (i in 0 until 10) {
-                            val r = if (i % 2 == 0) w * 0.49f else w * 0.245f
-                            val a = Math.toRadians(-90.0 + i * 36.0)
-                            val x = w / 2 + (r * kotlin.math.cos(a)).toFloat(); val y = h * 0.54f + (r * kotlin.math.sin(a)).toFloat()
-                            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                        }
-                        path.close()
-                        drawPath(path, fg)
-                        drawPath(path, fg, style = androidx.compose.ui.graphics.drawscope.Stroke(
-                            width = 1.5.dp.toPx(), join = androidx.compose.ui.graphics.StrokeJoin.Round))
-                    }
                 }
             }
         }
-        // 记下了几处：右上角小数字，不另占一行
-        if (badge > 0) Text(if (badge > 9) "9+" else "$badge", style = RsType.caption.copy(fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold),
-            color = Color.White, modifier = Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 3.dp)
-                .clip(CircleShape).background(if (Rs.colors.isDark) BrandOrange else Rs.colors.accent).padding(horizontal = 4.dp, vertical = 1.dp))
     }
 }
 

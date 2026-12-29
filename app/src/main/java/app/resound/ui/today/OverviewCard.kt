@@ -68,7 +68,7 @@ import java.util.Locale
 
 /** 夜间整个应用只用黑白灰，品牌橙只留在首页主卡：暖光、圆点、声波、“现在整理”、★ */
 private val BrandOrange = Color(0xFFD47A44)
-private val BrandOrangeSoft = Color(0xFF3A2618)
+private val MarkGold = Color(0xFFFFE58A)
 
 /** 主卡用色：日间是暖橙渐变上的白字；夜间是深灰卡片 + 左上角一束淡淡暖光，橙色只做点缀 */
 private class CardInk(
@@ -311,7 +311,7 @@ private fun ColumnScope.LiveCard(
             when (controls) {
                 HomeControls.Pause, HomeControls.Resume -> {
                     if (controls == HomeControls.Pause && active && AppGraph.isMarksReady) {
-                        CardPill("标记", ink) {
+                        RoundKey(ink, filled = false, glyph = Glyph.Star, label = "标记") {
                             buzz()
                             scope.launch {
                                 runCatching { AppGraph.marks.recording() }
@@ -337,7 +337,7 @@ private fun ColumnScope.LiveCard(
                     val paused = t.status == app.resound.topic.TopicStatus.Paused
                     var confirmEnd by remember(t.id) { mutableStateOf(false) }
                     LaunchedEffect(confirmEnd) { if (confirmEnd) { delay(4000); confirmEnd = false } }
-                    RoundKey(ink, filled = false, glyph = Glyph.Star, label = "标记", accent = true, badge = t.marks.size) {
+                    RoundKey(ink, filled = false, glyph = Glyph.Star, label = "标记", badge = t.marks.size) {
                         buzz(); scope.launch {
                             // 记下后底部给“撤销”，误触当场就能撤
                             val r = runCatching { app.resound.ui.topic.TopicMarks.markAndGet() }
@@ -605,23 +605,23 @@ private fun Chevron(down: Boolean, color: Color) {
 
 private enum class Glyph { Pause, Play, Star }
 
-/** 圆形按键：画出来 34dp，可点区域按 44dp 留足 */
+/** 标记只画一颗小星星，保留独立的触控区域和读屏名称。 */
 @Composable
-private fun RoundKey(ink: CardInk, filled: Boolean, glyph: Glyph, label: String, accent: Boolean = false, badge: Int = 0, onClick: () -> Unit) {
-    val c = Rs.colors
+private fun RoundKey(ink: CardInk, filled: Boolean, glyph: Glyph, label: String, badge: Int = 0, onClick: () -> Unit) {
+    val star = glyph == Glyph.Star
     val bg = when {
+        star -> Color.Transparent
         filled -> ink.primary
-        accent && c.isDark -> BrandOrangeSoft
         else -> ink.pill
     }
     val fg = when {
+        star -> if (Rs.colors.isDark) BrandOrange else MarkGold
         filled -> ink.primaryText
-        accent && c.isDark -> BrandOrange
         else -> ink.pillText
     }
-    Box(Modifier.size(44.dp).springClick(onClick).semanticsLabel(label), contentAlignment = Alignment.Center) {
+    Box(Modifier.width(if (star) 48.dp else 44.dp).height(44.dp).springClick(onClick).semanticsLabel(label), contentAlignment = Alignment.Center) {
         Box(Modifier.size(34.dp).clip(CircleShape).background(bg), contentAlignment = Alignment.Center) {
-            androidx.compose.foundation.Canvas(Modifier.size(12.dp)) {
+            androidx.compose.foundation.Canvas(Modifier.size(if (star) 18.dp else 12.dp)) {
                 val w = size.width; val h = size.height
                 when (glyph) {
                     Glyph.Pause -> {
@@ -634,12 +634,15 @@ private fun RoundKey(ink: CardInk, filled: Boolean, glyph: Glyph, label: String,
                     Glyph.Star -> {
                         val path = androidx.compose.ui.graphics.Path()
                         for (i in 0 until 10) {
-                            val r = if (i % 2 == 0) w * 0.55f else w * 0.24f
+                            val r = if (i % 2 == 0) w * 0.49f else w * 0.245f
                             val a = Math.toRadians(-90.0 + i * 36.0)
-                            val x = w / 2 + (r * kotlin.math.cos(a)).toFloat(); val y = h / 2 + (r * kotlin.math.sin(a)).toFloat()
+                            val x = w / 2 + (r * kotlin.math.cos(a)).toFloat(); val y = h * 0.54f + (r * kotlin.math.sin(a)).toFloat()
                             if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
                         }
-                        path.close(); drawPath(path, fg)
+                        path.close()
+                        drawPath(path, fg)
+                        drawPath(path, fg, style = androidx.compose.ui.graphics.drawscope.Stroke(
+                            width = 1.5.dp.toPx(), join = androidx.compose.ui.graphics.StrokeJoin.Round))
                     }
                 }
             }

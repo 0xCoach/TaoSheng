@@ -208,9 +208,10 @@ private fun ColumnScope.Permissions(capture: CaptureController, onNext: () -> Un
         Reason("🔋", "不被系统关掉", "全天收音需要，不然锁屏一会儿就会被系统停掉。")
     }
     Spacer(Modifier.height(16.dp))
-    Text(if (metered(context)) "同时会下载本机转写模型（约 170～330 MB）。你现在用的是流量，会消耗流量；连上 WiFi 再打开也可以。"
+    Text(if (app.resound.BuildConfig.BUNDLED_ASR) "已内置本机转写与说话人模型，首次使用会在手机上准备，无需联网。"
+        else if (metered(context)) "同时会下载本机转写模型（约 170～330 MB）。你现在用的是流量，会消耗流量；连上 WiFi 再打开也可以。"
         else "同时会下载本机转写模型（约 170～330 MB）：转写免费，录音不出手机。",
-        style = RsType.caption, color = if (metered(context)) c.warning else c.textTertiary)
+        style = RsType.caption, color = if (!app.resound.BuildConfig.BUNDLED_ASR && metered(context)) c.warning else c.textTertiary)
     if (denied) {
         Spacer(Modifier.height(16.dp))
         Text("没有麦克风权限，涛声就录不了音。可以再试一次；如果系统不再弹窗，请到系统设置里手动打开。", style = RsType.subhead, color = c.warning)
@@ -527,7 +528,7 @@ private fun ColumnScope.TryIt(capture: CaptureController, transcripts: Transcrip
     if (!ready) {
         // 模型装好之前转写不了：先显示进度，装好后自动进入试一试
         Spacer(Modifier.height(8.dp))
-        Text("本机转写模型装好后就能开始。下载期间可以停在这一页，建议连着 WiFi。", style = RsType.body, color = c.textSecondary)
+        Text(if (app.resound.BuildConfig.BUNDLED_ASR) "正在本机准备内置模型，完成后即可开始。" else "本机转写模型装好后就能开始。下载期间可以停在这一页，建议连着 WiFi。", style = RsType.body, color = c.textSecondary)
         Spacer(Modifier.height(24.dp))
         ModelProgress(big = true)
         Spacer(Modifier.weight(1f).heightIn(min = 28.dp))
@@ -551,7 +552,7 @@ private fun ColumnScope.TryIt(capture: CaptureController, transcripts: Transcrip
     RsCard(Modifier.fillMaxWidth(), padding = PaddingValues(horizontal = 18.dp, vertical = 16.dp)) {
         Text("转写", style = RsType.caption, color = c.textTertiary)
         Spacer(Modifier.height(6.dp))
-        Text(line?.text ?: "等你说话…（本机模型还在准备时，下载完会自动转写）", style = RsType.body,
+        Text(line?.text ?: "等你说话…（本机模型还在准备时，准备好会自动转写）", style = RsType.body,
             color = if (line != null) c.text else c.textTertiary)
         if (line != null && hasKey) {
             Box(Modifier.padding(vertical = 14.dp).fillMaxWidth().height(0.5.dp).background(c.separator))

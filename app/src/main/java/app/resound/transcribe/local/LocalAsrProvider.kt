@@ -29,7 +29,8 @@ class LocalAsrProvider(
             when (LocalEngine.choose(facts)) {
                 null -> throw AsrException(AsrError.ModelMissing, detail = LocalEngine.status(facts))
                 LocalBackend.Cpu -> {
-                    showStatus(LocalEngine.status(facts))
+                    if (!KirinRecognizer.candidate) android.util.Log.i("TaoRoute", "recognize=CPU")
+                    showStatus(settings.localIdle(facts))
                     return call(audio, LocalBackend.Cpu, language, showStatus)
                 }
                 LocalBackend.Npu -> {
@@ -50,6 +51,7 @@ class LocalAsrProvider(
                         showStatus("NPU 这次没成功，已改用 CPU")
                         return call(audio, LocalBackend.Cpu, language, showStatus)
                     }
+                    android.util.Log.i("TaoRoute", "recognize=NPU soc=${LocalModels.soc()}")
                     if (facts.npuCheck != true) settings.recordNpuCheck(checkKey, true)
                     return result
                 }

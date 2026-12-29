@@ -48,6 +48,8 @@ internal class WindowedPcm private constructor(private val input: RandomAccessFi
         }
     }
 
+    // 并行识别共享文件游标和读缓冲区。只串行取样，推理在锁外执行。
+    @Synchronized
     fun waveform(start: Int, end: Int): FloatArray {
         require(start in 0..size && end in start..size)
         val result = FloatArray(end - start)

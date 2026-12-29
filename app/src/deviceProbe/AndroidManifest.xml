@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission tools:node="removeAll" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <queries tools:node="removeAll" />
+    <application android:name=".transcribe.DeviceProbeApp"
+        android:label="涛声转写自测" android:allowBackup="false" android:extractNativeLibs="true"
+        android:theme="@style/Theme.Resound" android:icon="@mipmap/ic_launcher" tools:node="replace">
+        <uses-native-library android:name="libcdsprpc.so" android:required="false" />
+        <uses-native-library android:name="libadsprpc.so" android:required="false" />
+        <service android:name=".transcribe.local.LocalAsrService"
+            android:process=":local_asr" android:exported="false" />
+        <activity android:name=".transcribe.DeviceProbeActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

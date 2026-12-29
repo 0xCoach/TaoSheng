@@ -227,6 +227,7 @@ fun SpeakerSegmentationSettings() {
                 Spacer(Modifier.height(2.dp))
                 Text(
                     if (downloaded) "本地转写时先分出不同的人。人多嘈杂时可能分错，长按原话可纠正。"
+                    else if (LocalModels.bundled) "已内置说话人模型，准备后即可启用。"
                     else "需要先下载约 7 MB 的模型。",
                     style = RsType.caption, color = c.textSecondary,
                 )
@@ -240,7 +241,7 @@ fun SpeakerSegmentationSettings() {
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val retry = work != null || downloadState.isNotBlank()
-                Pill(if (retry) "重试" else "下载模型", filled = !retry) { LocalModels.enqueueSpeakers(context, retry = work != null) }
+                Pill(if (retry) "重试" else if (LocalModels.bundled) "准备模型" else "下载模型", filled = !retry) { LocalModels.enqueueSpeakers(context, retry = work != null) }
                 Spacer(Modifier.width(10.dp))
                 if (downloadState.isNotBlank() || work != null)
                     Text(app.resound.ui.transcript.downloadLine(downloadState, work), style = RsType.caption, color = c.textTertiary)

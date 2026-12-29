@@ -229,11 +229,26 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
         status.update { it.copy(requests = it.requests + (request to value)) }
     }
     internal fun clearLocalStatus(request: Any) {
-        val idle = LocalEngine.status(localFacts())
+        val idle = localIdle(localFacts())
         status.update { it.copy(idle = idle, requests = it.requests - request) }
     }
-    fun setSource(value: TranscribeSource) = preferences.setSource(value)
-    fun setBackend(value: LocalBackend) = preferences.setBackend(value)
+    fun setSource(value: TranscribeSource) {
+        preferences.setSource(value)
+        if (value == TranscribeSource.Local) prepareBundledBackend()
+    }
+    val kirinAuto get() = localPrefs.getBoolean("kirinAuto", true)
+    fun setKirinAuto(enabled: Boolean) {
+        localPrefs.edit().putBoolean("kirinAuto", enabled).apply()
+        prepareBundledBackend()
+    }
+    internal fun localIdle(facts: LocalFacts): String =
+        if (app.resound.transcribe.local.KirinRecognizer.candidate && kirinAuto && facts.cpuReady &&
+            language.value == LocalAsrLanguage.Auto) "自动识别 · HiAI 自检通过后启用，否则使用 CPU"
+        else LocalEngine.status(facts)
+    fun setBackend(value: LocalBackend) {
+        preferences.setBackend(value)
+        prepareBundledBackend()
+    }
     fun saveCustom(endpoint: String, model: String, mode: CustomEndpointMode = endpointMode.value) = customSettings.save(endpoint, model, mode)
     private fun sourceChanged() {
         _hasKey.value = runCatching { readKey().isNotBlank() || headers(source.value.name).any { it.value.isNotBlank() } }.onFailure {
@@ -274,7 +289,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     private fun keyField() = keyFieldFor(source.value)
     private fun refreshLocal(facts: LocalFacts) {
         if (source.value == TranscribeSource.Local) _ready.value = LocalEngine.choose(facts) != null
-        val idle = LocalEngine.status(facts)
+        val idle = localIdle(facts)
         status.update { it.copy(idle = idle) }
     }
     fun refreshReady() {
@@ -302,7 +317,23 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
         set(value) { preferences.onChanged = value }
     var testKey: suspend (String) -> Result<String> = { Result.failure(AsrException(AsrError.Storage)) }
 
-    init { refreshReady() }
+    init {
+        refreshReady()
+        if (LocalModels.bundled && (source.value == TranscribeSource.Local ||
+                LocalModels.ready(context, LocalModels.singleNpu) || modelReady(LocalBackend.Cpu))) {
+            prepareBundledBackend()
+        }
+    }
+
+    // NPU 任务先准备 CPU。用独立 CPU 任务确保长图准备期间转写也能继续。
+    private fun prepareBundledBackend() {
+        if (!LocalModels.bundled) return
+        runCatching {
+            val facts = localFacts()
+            for (mode in LocalModels.missingBackends(facts)) download(mode)
+            android.util.Log.i("TaoRoute", "soc=${LocalModels.soc()} selected=${LocalEngine.choose(facts)} auto=${facts.wish == LocalBackend.Npu}")
+        }.onFailure { FailureNotes.record("transcribe/准备内置模型", it) }
+    }
 
     private fun secret(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

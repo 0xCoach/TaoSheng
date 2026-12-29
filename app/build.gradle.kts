@@ -19,10 +19,50 @@ fun strategyKey(property: String): String {
     return "\"$key\""
 }
 
+// 完整版使用固定摘要的制品，支持本地缓存。普通源码构建仍可在没有模型缓存时编译。
+val offlineRoot = providers.gradleProperty("offlineModels")
+    .orElse(providers.environmentVariable("TAOSHENG_OFFLINE_MODELS")).orNull
+val bundledDebug = offlineRoot != null
+
 android {
     namespace = "app.resound"
     sourceSets.getByName("test").java.srcDir("../tools/ask-smoke/kotlin")
     sourceSets.getByName("main").java.srcDir("vendor/tinypinyin/java")
+    // 仅独立验证包包含本地生成的公开模型差量。
+    val qnn8Assets = providers.gradleProperty("qnn8Assets").orNull
+    if (qnn8Assets != null) {
+        require(project.hasProperty("localAsrValidation"))
+        sourceSets.getByName("debug").assets.srcDir(qnn8Assets)
+    }
+    val dualRoot = providers.gradleProperty("dualNative").orNull
+    val dualProfile = dualRoot != null && project.hasProperty("profileable") && !project.hasProperty("localAsrValidation")
+    if (dualRoot != null) {
+        require(qnn8Assets == null && (dualProfile || (bundledDebug && project.hasProperty("localAsrValidation"))))
+        val root = rootProject.file(dualRoot)
+        require(root.resolve("jni/arm64-v8a/libtaosheng_dual.so").isFile && root.resolve("assets/dual-notices.txt").isFile)
+        val target = sourceSets.getByName(if (dualProfile) "release" else "debug")
+        target.jniLibs.srcDir(root.resolve("jni"))
+        target.assets.srcDir(root.resolve("assets"))
+    }
+    val kirinRoot = providers.gradleProperty("kirinNative").orNull
+    val kirinValidation = kirinRoot != null && dualRoot != null && bundledDebug && project.hasProperty("localAsrValidation")
+    if (kirinRoot != null) {
+        require(dualProfile || kirinValidation)
+        val root = rootProject.file(kirinRoot)
+        require(root.resolve("jni/arm64-v8a/libtaosheng_kirin.so").isFile &&
+            root.resolve("jni/arm64-v8a/libhiai.so").isFile && root.resolve("assets/HiAI-notices.doc").isFile)
+        val target = sourceSets.getByName(if (kirinValidation) "debug" else "release")
+        target.jniLibs.srcDir(root.resolve("jni"))
+        target.assets.srcDir(root.resolve("assets"))
+    }
+    // 仅无 ADB 云真机使用这个入口。普通构建不编译自测页。
+    if (project.hasProperty("deviceProbe")) {
+        require(dualRoot != null && bundledDebug && project.hasProperty("localAsrValidation"))
+        sourceSets.getByName("debug").apply {
+            manifest.srcFile("src/deviceProbe/AndroidManifest.xml")
+            java.srcDir("src/deviceProbe/java")
+        }
+    }
     compileSdk = 36
 
     defaultConfig {
@@ -80,6 +120,10 @@ android {
 
     buildTypes {
         debug {
+            buildConfigField("boolean", "KIRIN_HIAI", kirinValidation.toString())
+            buildConfigField("boolean", "QNN_DUAL", (dualRoot != null && !dualProfile).toString())
+            buildConfigField("boolean", "BUNDLED_ASR", bundledDebug.toString())
+            buildConfigField("boolean", "QNN_SHORT", (bundledDebug || qnn8Assets != null).toString())
             buildConfigField("String", "STRATEGY_PUBLIC_KEY", strategyKey("strategyDebugPublicKey"))
             val api = providers.gradleProperty("officialApi").orNull
             if (api != null) {
@@ -90,6 +134,10 @@ android {
             }
         }
         release {
+            buildConfigField("boolean", "KIRIN_HIAI", (kirinRoot != null && dualProfile).toString())
+            buildConfigField("boolean", "QNN_DUAL", dualProfile.toString())
+            buildConfigField("boolean", "BUNDLED_ASR", "true")
+            buildConfigField("boolean", "QNN_SHORT", "true")
             buildConfigField("String", "STRATEGY_PUBLIC_KEY", strategyKey("strategyReleasePublicKey"))
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName(if (releaseSigning != null) "release" else "debug")
@@ -203,9 +251,45 @@ abstract class ChangelogAsset : DefaultTask() {
 val changelogAsset = tasks.register<ChangelogAsset>("changelogAsset") {
     source.set(rootProject.layout.projectDirectory.file("CHANGELOG.md"))
 }
+abstract class OfflineAssets : DefaultTask() {
+    @get:Input abstract val offline: Property<Boolean>
+    @get:LocalState abstract val cache: DirectoryProperty
+    @get:Optional @get:InputFile abstract val bundle: RegularFileProperty
+    @get:Optional @get:InputFile abstract val speaker: RegularFileProperty
+    @get:InputFile abstract val script: RegularFileProperty
+    @get:OutputDirectory abstract val output: DirectoryProperty
+    @TaskAction fun prepare() {
+        val dir = output.get().asFile
+        val staging = File(dir, "offline-asr")
+        check(!staging.exists() || staging.deleteRecursively())
+        val cmd = listOf("python3", script.get().asFile.path) + if (bundle.isPresent) {
+            listOf(bundle.get().asFile.path, speaker.get().asFile.path, dir.path)
+        } else {
+            listOf(if (offline.get()) "--cached" else "--fetch", cache.get().asFile.path, dir.path)
+        }
+        check(ProcessBuilder(cmd).inheritIO().start().waitFor() == 0) { "内置模型校验或提取失败" }
+    }
+}
 androidComponents {
     onVariants { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(changelogAsset, ChangelogAsset::output)
+        if (variant.buildType == "release" || bundledDebug) {
+            val root = offlineRoot?.let { rootProject.file(it) }
+            val localOnly = gradle.startParameter.isOffline
+            val modelCache = layout.buildDirectory.dir("asr-cache/${variant.name}")
+            val assetsTask = tasks.register<OfflineAssets>("offlineAssets" + variant.name.replaceFirstChar { it.uppercase() }) {
+                offline.set(localOnly)
+                cache.set(modelCache)
+                if (root != null) {
+                    bundle.set(root.resolve("TaoSheng-SenseVoiceSmall-INT8-CPU-QNN6-Kirin-v1.0.0.zip")
+                        .takeIf { it.isFile } ?: root.resolve("SenseVoice-QNN6-Kirin-offline.zip"))
+                    speaker.set(root.resolve("model.onnx").takeIf { it.isFile }
+                        ?: root.resolve("sherpa-onnx-pyannote-segmentation-3-0.tar.bz2"))
+                }
+                script.set(rootProject.file("tools/qnn8/offline_assets.py"))
+            }
+            variant.sources.assets?.addGeneratedSourceDirectory(assetsTask, OfflineAssets::output)
+        }
         if (storeBuild) variant.sources.manifests.addStaticManifestFile("src/store/AndroidManifest.xml")
     }
 }

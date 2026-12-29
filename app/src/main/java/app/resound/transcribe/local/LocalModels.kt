@@ -65,15 +65,22 @@ internal object NpuModels {
             255995904, "f66bc5b70ce1d0c7c5abab3f45bbe59fdc266952ab6defc99d9864149ffd0098"),
     )
     /** 系统报的芯片型号可能带后缀（如 SM8750-AC、SM8650P），只认前面的 SMxxxx */
-    fun normalize(soc: String?): String = Regex("^SM\\d{4}").find(soc.orEmpty().trim().uppercase())?.value.orEmpty()
+    fun normalize(soc: String?): String = Regex("^SM\\d{4}(?!\\d)").find(soc.orEmpty().trim().uppercase())?.value.orEmpty()
     fun forSoc(soc: String?): NpuModel? = normalize(soc).let { s -> all.firstOrNull { it.soc == s } }
 }
 
 object LocalModels {
+    const val bundled = app.resound.BuildConfig.BUNDLED_ASR
     val cpu = ModelSpec("sense-cpu-v1", "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",163002883,
         "7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e", "model.int8.onnx",239233841,"c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51").withDomesticMirror()
     /** 本机芯片对应的 NPU 模型；芯片不在表里时给 SM8650 的（只作占位，npuSupported() 为假时不会下载或使用） */
-    val npu: ModelSpec by lazy { (NpuModels.forSoc(soc()) ?: NpuModels.forSoc("SM8650")!!).spec() }
+    internal val singleNpu: ModelSpec by lazy { (NpuModels.forSoc(soc()) ?: NpuModels.forSoc("SM8650")!!).spec() }
+    val npu: ModelSpec by lazy {
+        if (app.resound.BuildConfig.QNN_DUAL && NpuModels.normalize(soc()) == "SM8650")
+            singleNpu.copy(id = "sense-sm8650-dual-v1", modelName = "dual.bin",
+                modelBytes = QnnPool.DUAL_BYTES, modelHash = QnnPool.DUAL_HASH)
+        else singleNpu
+    }
     /** 系统报的芯片型号；安卓 12 以前拿不到，返回空 */
     fun soc(): String = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL.orEmpty() else ""
     val speakers = ModelSpec("speakers-v2", "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2", 6958444,
@@ -86,7 +93,7 @@ object LocalModels {
     private fun enqueueDownload(context: Context, name: String, data: Data, retry: Boolean) {
         WorkManager.getInstance(context).enqueueUniqueWork(name, if (retry) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
             OneTimeWorkRequestBuilder<ModelDownloadWork>().setInputData(data)
-                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(if (bundled) NetworkType.NOT_REQUIRED else NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build())
     }
     const val SPEAKERS_WORK = "speaker-model"
@@ -99,11 +106,16 @@ object LocalModels {
     /** NPU 检查结果的有效范围：App 版本或 NPU 模型文件变了就要重查 */
     fun npuCheckKey(context: Context): String {
         val version = context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
-        return "$version:${File(directory(context, npu), npu.modelName).lastModified()}"
+        return "$version:${npu.id}:${Build.VERSION.INCREMENTAL}:${File(directory(context, npu), npu.modelName).lastModified()}"
     }
     fun ready(context: Context, spec: ModelSpec): Boolean {
         val d = directory(context, spec)
         return ModelVerification.matches(d,spec) || ModelVerification.legacy(d,spec)
+    }
+    internal fun missingBackends(facts: LocalFacts): List<LocalBackend> = buildList {
+        if (!facts.cpuReady) add(LocalBackend.Cpu)
+        if (facts.wish == LocalBackend.Npu && facts.npuSupported && !facts.npuReady)
+            add(LocalBackend.Npu)
     }
     fun supportedSoc(soc: String) = NpuModels.forSoc(soc) != null
     fun npuSupported(): Boolean = Build.VERSION.SDK_INT >= 31 && supportedSoc(soc())
@@ -139,13 +151,20 @@ class ModelDownloadWork(context: Context, params: WorkerParameters) : CoroutineW
         }.getOrElse { return@withContext Result.failure() }
         if (backend == LocalBackend.Npu && !LocalModels.npuSupported()) { status("您的手机暂不支持 NPU 识别，请下载 CPU 模型");return@withContext Result.failure() }
         val spec=if(speakers) LocalModels.speakers else LocalModels.spec(backend);val dir=LocalModels.directory(applicationContext,spec)
-        if(LocalModels.ready(applicationContext,spec)){status("已下载并校验");return@withContext Result.success()}
+        if(!LocalModels.bundled && LocalModels.ready(applicationContext,spec)){status("已下载并校验");return@withContext Result.success()}
         val archive=File(applicationContext.noBackupFilesDir,"${spec.id}.part")
         val staging=File(dir.parentFile,"${spec.id}.staging")
         // “重试”会替换旧任务，旧任务可能还没完全停下；同一个文件只让一个任务写
         val lock = synchronized(locks) { locks.getOrPut(spec.id) { kotlinx.coroutines.sync.Mutex() } }
         lock.lock()
         try {
+            if (LocalModels.bundled) {
+                status("正在准备内置模型")
+                BundledAsr.install(applicationContext, spec)
+                android.util.Log.i("TaoRoute", "ready=${spec.id}")
+                status("已就绪")
+                return@withContext Result.success()
+            }
             setForeground(getForegroundInfo())
             if(applicationContext.noBackupFilesDir.usableSpace < (if(speakers) 30_000_000L else 650_000_000L)) {status("空间不足，请预留至少 650 MB");return@withContext Result.failure()}
             status("连接国内模型源…")
@@ -174,10 +193,14 @@ class ModelDownloadWork(context: Context, params: WorkerParameters) : CoroutineW
             dir.parentFile?.mkdirs();dir.deleteRecursively();check(staging.renameTo(dir))
             archive.delete();status("已下载并校验")
             Result.success()
-        } catch(e: kotlinx.coroutines.CancellationException){status("下载已暂停，可点击继续");throw e}
+        } catch(e: kotlinx.coroutines.CancellationException){status(if (LocalModels.bundled) "准备已暂停" else "下载已暂停，可点击继续");throw e}
         catch(caught: Exception){
             FailureNotes.record("transcribe/local/LocalModels.kt:127", caught)
-           status("下载未完成，请检查网络后重试；已校验失败的文件会重新下载");Result.failure()}
+           status(when {
+               !LocalModels.bundled -> "下载未完成，请检查网络后重试；已校验失败的文件会重新下载"
+               caught.message == "space" -> "本机空间不足，请清理后重试"
+               else -> "内置模型准备失败，请重试"
+           });Result.failure()}
         finally{staging.deleteRecursively();lock.unlock()}
     }
     private companion object {

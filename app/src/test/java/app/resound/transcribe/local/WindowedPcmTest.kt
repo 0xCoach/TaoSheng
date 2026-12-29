@@ -13,6 +13,32 @@ import java.nio.ByteOrder
 class WindowedPcmTest {
     @get:Rule val tmp = TemporaryFolder()
 
+    @Test fun parallelWindowsResumeInOrderWithoutSharingSamples() = runBlocking {
+        val length = 32_013
+        val count = 12
+        val pcm = ShortArray(length * count) { (it * 179).toShort() }
+        val bytes = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+        bytes.asShortBuffer().put(pcm)
+        val file = tmp.newFile().apply { writeBytes(bytes.array()) }
+        WindowedPcm.open(file).use { audio ->
+            val key = LocalResumeKey("segment:7", pcm.size, audio.fingerprint(), "cpu:model", "auto",
+                false, -1, "", "", false)
+            val chunks = List(count) { ResumeChunk(it * length, (it + 1) * length, null, 0, 0) }
+            val store = LocalResumeFiles(tmp.newFolder()) {}
+            fun value(i: Int) = ResumeDecoded(i.toString(), emptyList(), emptyList(), "zh", null)
+            store.save(LocalResumeProgress(key, listOf(ResumeTurn(0, pcm.size, null)), "关闭", chunks))
+            store.append(key.segment, 0, value(0))
+            val first = requireNotNull(store.restore(key)).decoded.size
+            decodeCpuChunks(first, count, 4, { false }, { 4 }, decode = { index ->
+                val c = chunks[index]
+                val samples = audio.waveform(c.start, c.end)
+                for (i in samples.indices) check(samples[i] == pcm[c.start + i] / 32768f)
+                value(index)
+            }, commit = { index, decoded -> store.append(key.segment, index, decoded) })
+            assertEquals(List(count, ::value), store.restore(key)?.decoded)
+        }
+    }
+
     @Test fun splitAndModelInputStayIdenticalAcrossPausesHardCutsAndTail() {
         for (length in listOf(1, PauseChunks.LIMIT, PauseChunks.LIMIT + 1, 300 * 16000 + 283)) {
             val pcm = ShortArray(length) { i ->

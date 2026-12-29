@@ -32,7 +32,8 @@ internal class KirinRecognizer(private val context: Context) {
         val candidate by lazy {
             BuildConfig.KIRIN_HIAI && KirinPolicy.candidate(LocalModels.npuSupported(),
                 listOf(Build.MANUFACTURER, Build.BRAND, Build.HARDWARE, Build.BOARD, Build.FINGERPRINT,
-                    LocalModels.soc()).joinToString(" "))
+                    LocalModels.soc()).joinToString(" "),
+                runCatching { android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE) }.getOrDefault(-1L))
         }
     }
 

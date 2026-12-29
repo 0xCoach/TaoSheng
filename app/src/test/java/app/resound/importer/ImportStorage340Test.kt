@@ -96,7 +96,7 @@ class ImportStorage340Test {
     /** 一次写入失败后，下次扫描自动导入，且原来那行变成已导入，不留“未转写” */
     @Test fun failedNewRecordingIsImportedByNextScan() = runBlocking {
         val importer = importer()
-        val folders = AndroidFolderImports(context, db, scope, importer, docs, { now }, { _, _, _ -> }, {})
+        val folders = AndroidFolderImports(context, db, scope, importer, docs, { now }, { _, _, _ -> }, {}, deferScan = { false })
         folders.addHistory(tree, ImportKind.Call, FolderHistory.OnlyNew)
         add("张三_20261116153012.mp3")
         folders.scan()

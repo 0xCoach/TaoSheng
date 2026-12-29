@@ -6,11 +6,12 @@ import org.junit.Test
 class KirinPolicyTest {
     @Test fun excludesQnnAndUnrelatedDevices() {
         for (name in listOf("HUAWEI LIO-AL00","Kirin 9010","HiSilicon","HONOR","卓易通","HarmonyOS")) {
-            assertTrue(KirinPolicy.candidate(false,name))
-            assertFalse(KirinPolicy.candidate(true,name))
+            assertTrue(KirinPolicy.candidate(false,name,4096))
+            assertFalse(KirinPolicy.candidate(true,name,4096))
         }
+        for (size in listOf(16384L, -1L)) assertFalse(KirinPolicy.candidate(false,"Kirin",size))
         for (name in listOf("generic Android","MT6989","Pixel 9","Samsung",""))
-            assertFalse(KirinPolicy.candidate(false,name))
+            assertFalse(KirinPolicy.candidate(false,name,4096))
     }
 
     @Test fun neverShortensOrChangesLanguage() {

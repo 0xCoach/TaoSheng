@@ -50,7 +50,7 @@ class FolderProblem210Test {
 
     private suspend fun attempt(inspect: (File)->AudioMetadata): FolderRecording {
         val importer=AndroidAudioImporter(context,scope,inspect=inspect,enqueue={},fingerprints=db.folderImports())
-        val folders=AndroidFolderImports(context,db,scope,importer,docs,{now},{_,_,_->},{})
+        val folders=AndroidFolderImports(context,db,scope,importer,docs,{now},{_,_,_->},{}, deferScan = { false })
         folders.addHistory(tree,ImportKind.Call,FolderHistory.ListAll)
         val records=AndroidFolderRecordings(context,db,scope,importer,docs,{now},folders.state,{})
         val id=db.folderRecordings().all().single().id
@@ -72,7 +72,7 @@ class FolderProblem210Test {
             override fun visit(tree: Uri, emit: (FolderDocument) -> Unit) { failure?.let { throw it } }
         }
         val importer=AndroidAudioImporter(context,scope,inspect={ AudioMetadata(60_000,null) },enqueue={},fingerprints=db.folderImports())
-        val folders=AndroidFolderImports(context,db,scope,importer,source,{now},{_,_,_->},{})
+        val folders=AndroidFolderImports(context,db,scope,importer,source,{now},{_,_,_->},{}, deferScan = { false })
         val error=runCatching { folders.preview(picked) }.exceptionOrNull()!!
         assertEquals("读不了这个文件夹，换一个试试",FolderImportProblems.folderReason(error))
         failure=null

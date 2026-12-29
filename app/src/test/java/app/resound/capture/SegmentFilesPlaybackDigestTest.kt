@@ -237,6 +237,47 @@ class SegmentFilesPlaybackDigestTest {
         }
     }
 
+    @Config(sdk = [33])
+    @Test fun failedFinalPlaybackWritePreservesSkipAndNextRecording() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, CaptureDatabase::class.java)
+            .setDriver(AndroidSQLiteDriver()).allowMainThreadQueries().build()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val settings = playbackSettings(context.getSharedPreferences("transcribe", 0), 0L)
+        val files = SegmentFiles(context, db.capture(), scope, settings)
+        val start = 1_700_000_000_000L
+        try {
+            files.awaitReady()
+            settings.setDefault(PlaybackMode.Skip)
+            val sink = files.sink(start)
+            sink.begin(0)
+            sink.write(samples)
+            sink.playback(0)
+            sink.confirmed()
+            val spool = File(context.filesDir, "segment-spool")
+            val first = spool.listFiles()!!.single { it.extension == "recording" }
+            plantOgg(first)
+            val blocked = File(spool, first.nameWithoutExtension + ".playback.new")
+            assertTrue(blocked.mkdir())
+            sink.speakerRange(0, samples.size.toLong())
+            sink.end(samples.size.toLong(), true)
+            record(files, settings, start + 10_000, 0, true)
+            withTimeout(5_000) {
+                while (db.transcribe().allAudio().isEmpty()) delay(20)
+            }
+            assertEquals(start + 10_000, db.transcribe().allAudio().single().startAt)
+            assertTrue(blocked.delete())
+            withTimeout(8_000) {
+                while (db.transcribe().allAudio().size < 2) delay(20)
+            }
+            val rows = db.transcribe().allAudio().sortedBy { it.startAt }
+            assertEquals(listOf("SkippedPlayback", "Pending"), rows.map { it.status })
+            assertEquals(1000L, rows.first().playbackMillis)
+        } finally {
+            scope.coroutineContext[Job]!!.cancelAndJoin()
+            db.close()
+        }
+    }
+
     private fun record(
         files: SegmentFiles,
         settings: PlaybackSettings,

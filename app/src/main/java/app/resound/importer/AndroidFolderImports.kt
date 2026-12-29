@@ -25,6 +25,7 @@ internal class AndroidFolderImports(
     private val clock: () -> Long = System::currentTimeMillis,
     private val notify: (String, String, Int) -> Unit = { id, name, n -> FolderImportWork.notify(context, id, name, n) },
     private val schedule: (Boolean) -> Unit = { enabled -> FolderImportWork.schedule(context, enabled) },
+    private val deferScan: () -> Boolean = { MediaWorkBudget.deferScan(context) },
 ) : FolderImports {
     internal val recordings by lazy { AndroidFolderRecordings(context,db,scope,importer,documents,clock,state,::requestScan,newFilesPending={ pendingNewFiles },
         resumeQueue=::resumeQueue) }
@@ -281,7 +282,7 @@ internal class AndroidFolderImports(
     internal suspend fun scan() = withContext(Dispatchers.IO) { mutex.withLock { scanLocked() } }
     private suspend fun scanLocked(mode: Scan = Scan.Automatic) {
         val manual = mode == Scan.Manual
-        if (!manual && MediaWorkBudget.deferScan(context)) {
+        if (!manual && deferScan()) {
             previews.evictAll()
             return
         }
@@ -406,7 +407,7 @@ internal class AndroidFolderImports(
         var error: String? = null
 
         fun checkBudget() {
-            if (automatic && MediaWorkBudget.deferScan(context)) {
+            if (automatic && deferScan()) {
                 previews.evictAll()
                 throw java.io.IOException("内存紧张，稍后自动重试")
             }

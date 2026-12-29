@@ -35,19 +35,19 @@ android {
         sourceSets.getByName("debug").assets.srcDir(qnn8Assets)
     }
     val dualRoot = providers.gradleProperty("dualNative").orNull
-    val dualProfile = dualRoot != null && project.hasProperty("profileable") && !project.hasProperty("localAsrValidation")
+    val dualRelease = dualRoot != null && !project.hasProperty("localAsrValidation")
     if (dualRoot != null) {
-        require(qnn8Assets == null && (dualProfile || (bundledDebug && project.hasProperty("localAsrValidation"))))
+        require(qnn8Assets == null && (dualRelease || (bundledDebug && project.hasProperty("localAsrValidation"))))
         val root = rootProject.file(dualRoot)
         require(root.resolve("jni/arm64-v8a/libtaosheng_dual.so").isFile && root.resolve("assets/dual-notices.txt").isFile)
-        val target = sourceSets.getByName(if (dualProfile) "release" else "debug")
+        val target = sourceSets.getByName(if (dualRelease) "release" else "debug")
         target.jniLibs.srcDir(root.resolve("jni"))
         target.assets.srcDir(root.resolve("assets"))
     }
     val kirinRoot = providers.gradleProperty("kirinNative").orNull
     val kirinValidation = kirinRoot != null && dualRoot != null && bundledDebug && project.hasProperty("localAsrValidation")
     if (kirinRoot != null) {
-        require(dualProfile || kirinValidation)
+        require(dualRelease || kirinValidation)
         val root = rootProject.file(kirinRoot)
         require(root.resolve("jni/arm64-v8a/libtaosheng_kirin.so").isFile &&
             root.resolve("jni/arm64-v8a/libhiai.so").isFile && root.resolve("assets/HiAI-notices.doc").isFile)
@@ -84,8 +84,8 @@ android {
         minSdk = 29
         targetSdk = 35
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 153
-        versionName = "0.9.7" + (providers.gradleProperty("previewNumber").orNull?.let {
+        versionCode = 154
+        versionName = "0.9.8" + (providers.gradleProperty("previewNumber").orNull?.let {
             require(it.matches(Regex("[1-9][0-9]*"))) { "previewNumber 必须为正整数" }
             "-preview.$it"
         } ?: "")
@@ -121,7 +121,7 @@ android {
     buildTypes {
         debug {
             buildConfigField("boolean", "KIRIN_HIAI", kirinValidation.toString())
-            buildConfigField("boolean", "QNN_DUAL", (dualRoot != null && !dualProfile).toString())
+            buildConfigField("boolean", "QNN_DUAL", (dualRoot != null && !dualRelease).toString())
             buildConfigField("boolean", "BUNDLED_ASR", bundledDebug.toString())
             buildConfigField("boolean", "QNN_SHORT", (bundledDebug || qnn8Assets != null).toString())
             buildConfigField("String", "STRATEGY_PUBLIC_KEY", strategyKey("strategyDebugPublicKey"))
@@ -134,8 +134,8 @@ android {
             }
         }
         release {
-            buildConfigField("boolean", "KIRIN_HIAI", (kirinRoot != null && dualProfile).toString())
-            buildConfigField("boolean", "QNN_DUAL", dualProfile.toString())
+            buildConfigField("boolean", "KIRIN_HIAI", (kirinRoot != null && dualRelease).toString())
+            buildConfigField("boolean", "QNN_DUAL", dualRelease.toString())
             buildConfigField("boolean", "BUNDLED_ASR", "true")
             buildConfigField("boolean", "QNN_SHORT", "true")
             buildConfigField("String", "STRATEGY_PUBLIC_KEY", strategyKey("strategyReleasePublicKey"))

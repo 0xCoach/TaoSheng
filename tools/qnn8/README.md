@@ -62,7 +62,7 @@ python3 tools/qnn8/pack.py "$BASE/model.bin" "$SHORT/model.bin" "$WORK/assets/sm
 
 ## SM8650 共享上下文验证包
 
-独立离线 Debug 包或显式启用采样的 Release 包可以传入 `-PdualNative`。用 macOS 的 NDK 28.2.13676358 和 QAIRT 2.40.0.251030 的头文件。运行时加载 APK 已有的 libQnnHtp 和 libQnnSystem。将以下两个压缩包核对 SHA-256 后解压到同一个外部依赖目录，不将 SDK、依赖或编译产物放进源码仓库。
+独立离线 Debug 包和 Release 包可以传入 `-PdualNative`。用 macOS 的 NDK 28.2.13676358 和 QAIRT 2.40.0.251030 的头文件。运行时加载 APK 已有的 libQnnHtp 和 libQnnSystem。将以下两个压缩包核对 SHA-256 后解压到同一个外部依赖目录，不将 SDK、依赖或编译产物放进源码仓库。
 
 - [kaldi-native-fbank v1.22.4](https://codeload.github.com/csukuangfj/kaldi-native-fbank/tar.gz/refs/tags/v1.22.4) `257fea639585ca6ee00860493bb9d7ab32488b8a5407ffe434c1f361ea545fae`
 - [Kiss FFT](https://codeload.github.com/mborgerding/kissfft/zip/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec) `497103e664168ebe39580b757adbe616f6cf85a16572af581ca7bc42d0ab13fd`
@@ -74,18 +74,20 @@ bash tools/qnn8/dual/build.sh "$DEPS" "$QAIRT/include/QNN" "$DUAL"
 ./gradlew --offline -PofflineModels="$MODELS" -PlocalAsrValidation -PdualNative="$DUAL" :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
-采样版使用 `./gradlew -Pprofileable -PdualNative="$DUAL" :app:assembleRelease`，与已安装版本核对签名后才可覆盖。普通 Release 仍使用原有加载器。
+采样版使用 `./gradlew -Pprofileable -PdualNative="$DUAL" :app:assembleRelease`，与已安装版本核对签名后才可覆盖。Release 不传原生库目录时使用原有加载器。
 
 独立 Debug 验证包沿用上面的 BundledDeviceTest。SM8650 上先验证短句，再用 10 秒 PCM 核对服务 PID、模型累计加载数保持不变。查看 TaoDual 日志，确认同一进程只打印一次加载、先后完成 graph=133 和 graph=500。仅出现安装成功或有转写文本不足以证明两张图均已执行。其余五种骁龙只在内置离线模型的独立验证包中尝试对应的短图。
 
-## 麒麟 HiAI 自动试用（可采样版或独立验证包）
+## 麒麟 HiAI 自动试用
 
 需要外部华为 HiAI DDK 6.0.1.0、K8S1 解码与 SenseVoice 前端头文件（文件名和摘要见 kirin/headers.sha256）。KIRIN 为单独的外部输出目录。原生构建使用 macOS 和 Android NDK 28.2.13676358，SDK 与模型数据不提交。
 
 ```sh
 bash tools/qnn8/kirin/build.sh "$HIAI_ROOT" "$K8S1_HEADERS" "$KIRIN"
-./gradlew -Pprofileable -PdualNative="$DUAL" -PkirinNative="$KIRIN" :app:assembleRelease
+./gradlew --offline -PofflineModels="$MODELS" -PdualNative="$DUAL" -PkirinNative="$KIRIN" :app:assembleRelease
 ```
+
+正式包不传 `-Pprofileable`。构建后核对签名、两份原生库及声明，确认清单未开启采样。当前 HiAI 库仅按 4 KiB 页对齐，仅在 4 KiB 页设备尝试加载。其他页大小或页大小未知时跳过 HiAI。
 
 首次使用本机自动语言转写时，如果设备标识命中华为、荣耀、麒麟或相关容器且没有匹配的 QNN，独立转写服务按需测试 HiAI。自检使用包内 3 秒语音，不访问个人录音作为测试样本。选择 CPU 可关闭尝试。如果容器完全隐藏机型和运行环境，可能无法命中。DDK 以 NPU 设备类型逐片校验和加载 OM，执行七片推理。只对通过文本检查的图尝试转写。每张图按系统指纹、安装包更新时间和模型摘要缓存检查结果。自检日志使用 TaoKirin，驱动层是否真正调度 NPU 需另行核实。
 

@@ -80,7 +80,7 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
         return complete
     }
     private val spoolSuffixes = listOf(".recording", ".recording.confirmed", ".pcm", ".source",
-        ".playback", ".playback.bak", ".playback.new")
+        ".playback", ".playback.bak", ".playback.new", ".playback.retry")
 
     private fun requestRecovery() {
         recoveryPending.set(true)
@@ -210,6 +210,15 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
             check(Files.size(confirmed.toPath()) <= 64) // 标记只存一个样本数，损坏的大文件不能整份读入
             val minimum = confirmed.readText().toIntOrNull()?.takeIf { it > 0 } ?: CaptureTuning.MIN_SPEECH_SAMPLES
             if (Files.size(partial.toPath()) >= minimum.toLong() * 2) {
+                // 收尾时外放清单写失败，旧快照可能尚未包含最后的跳过区间。
+                // 先补写同一份决策，再允许编码，不能按后来的设置重新计算。
+                val retry = File(spool, "$base.playback.retry")
+                if (!Files.notExists(retry.toPath())) {
+                    val bytes = retry.readBytes()
+                    Json.decodeFromString<PlaybackSnapshot>(bytes.decodeToString())
+                    writePlayback(base, bytes)
+                    Files.delete(retry.toPath())
+                }
                 Files.move(partial.toPath(), File(spool, "$base.pcm").toPath())
                 confirmed.delete()
                 return
@@ -217,6 +226,7 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
         }
         Files.deleteIfExists(partial.toPath())
         confirmed.delete()
+        File(spool, "$base.playback.retry").delete()
         File(spool, "$base.source").delete()
     }
 
@@ -234,6 +244,20 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
             android.util.Log.e("SegmentFiles", detail)
             true
         }
+    }
+
+    private fun writePlayback(base: String, bytes: ByteArray) {
+        val target = AtomicFile(File(spool, "$base.playback"))
+        val stream = target.startWrite()
+        try {
+            stream.write(bytes)
+            target.finishWrite(stream)
+        } catch (e: Exception) {
+            target.failWrite(stream)
+            throw e
+        }
+        // AtomicFile 在部分系统上只记录改名失败，不向调用者抛异常。
+        check(target.baseFile.isFile && !File(spool, "$base.playback.new").exists()) { "外放信息未提交" }
     }
 
     private fun readPlayback(metadata: AtomicFile): String {
@@ -324,15 +348,23 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
         private val pcmShorts = pcmBytes.asShortBuffer()
         private var playbackSamples = 0L
         private var savedMillis = -1000L
-        private fun savePlayback() {
-            val current = file ?: return
-            val ms = playbackSamples * 1000 / CaptureTuning.SAMPLE_RATE
+        private fun savePlayback(final: Boolean = false): Boolean {
+            val base = file?.nameWithoutExtension ?: return true
             val snapshot = PlaybackSnapshot(spans, settings.preferences.value)
-            val target = AtomicFile(File(spool, current.nameWithoutExtension + ".playback"))
-            val stream = target.startWrite()
-            try { stream.write(Json.encodeToString(snapshot).toByteArray()); target.finishWrite(stream) }
-            catch (e: Exception) { target.failWrite(stream); throw e }
-            savedMillis = ms
+            val bytes = Json.encodeToString(snapshot).toByteArray()
+            // 不因临时故障改成逐帧重试。正常收尾仍会无条件写最终快照。
+            savedMillis = playbackSamples * 1000 / CaptureTuning.SAMPLE_RATE
+            try {
+                writePlayback(base, bytes)
+                return true
+            } catch (e: Exception) {
+                FailureNotes.record("capture/playback-write", e)
+                if (final) {
+                    // 仅异常路径写备用快照。写了一半也必须阻止旧决策被采用。
+                    File(spool, "$base.playback.retry").outputStream().use { it.write(bytes); it.fd.sync() }
+                }
+                return false
+            }
         }
         private val spans = mutableListOf<SpeakerInterval>()
         override fun speakerRange(fromSample: Long, untilSample: Long) = addSpeakerRange(fromSample, untilSample, null)
@@ -391,14 +423,23 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
             val base = current.nameWithoutExtension
             val complete = File(spool, "$base.pcm")
             var discarded = !keep
-            var retryMove = false
+            var retry = false
             try {
-                output.use { if (!keep) markDiscarded(setOf(base)) }
-                if (keep) {
-                    savePlayback()
-                    retryMove = !current.renameTo(complete)
-                    if (!retryMove) File(current.path + ".confirmed").delete()
+                if (!keep) {
+                    output.use { markDiscarded(setOf(base)) }
+                } else {
+                    try { output?.close() } catch (e: java.io.IOException) {
+                        FailureNotes.record("capture/close", e)
+                        retry = true
+                    }
+                    if (!savePlayback(final = true)) retry = true
+                    if (!retry) retry = !current.renameTo(complete)
+                    if (!retry) File(current.path + ".confirmed").delete()
                 }
+            } catch (e: java.io.IOException) {
+                if (!keep) throw e
+                FailureNotes.record("capture/finish", e)
+                retry = true
             } finally {
                 output = null
                 file = null
@@ -407,8 +448,7 @@ class SegmentFiles(private val context: Context, private val dao: CaptureDao, sc
                 if (discarded && !removeDiscarded(setOf(base), neverEncoded = !keep)) requestRecovery()
             }
             if (discarded) return
-            if (retryMove) {
-                // 已关流并保存外放选择。退出 writing 后才能补扫，保留确认标记供恢复校验。
+            if (retry) {
                 requestRecovery()
                 return
             }

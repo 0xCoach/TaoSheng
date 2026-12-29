@@ -77,7 +77,23 @@ class FolderImports117Test {
             describe = { SharedAudio("share.wav", 500_000) }, enqueue = { wakeups++ }, fingerprints = db.folderImports())
         folders = repository()
     }
-    private fun repository() = AndroidFolderImports(context, db, scope, importer, source, { now }, { _, _, count -> notifications += count }, {})
+    // 让扫描时机由用例控制，避免测试进程的堆占用改变自动扫描结果。
+    private var underPressure = false
+
+    @Test fun pressureDefersAutomaticScanUntilMemoryRecovers() = runBlocking {
+        source.file()
+        folders.addFolder(tree, ImportKind.Normal, true)
+        val visits = source.visits
+        underPressure = true
+        folders.scan()
+        assertEquals(visits, source.visits)
+        assertNull(importer.next())
+        underPressure = false
+        folders.scan()
+        assertEquals("new.wav", requireNotNull(importer.next()).pending.info.displayName)
+    }
+
+    private fun repository() = AndroidFolderImports(context, db, scope, importer, source, { now }, { _, _, count -> notifications += count }, {}, deferScan = { underPressure })
     @After fun close() = runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin(); db.close(); AndroidAudioImporter.directory(context).deleteRecursively(); Unit }
 
     @Test fun largeDirectoryDeduplicatesAcrossPagesAndClosesOnFailure() = runBlocking {

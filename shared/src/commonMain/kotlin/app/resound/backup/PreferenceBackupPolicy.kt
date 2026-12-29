@@ -76,6 +76,7 @@ object PreferenceBackupPolicy {
         "export-speeds" to "本机导出测速缓存",
         "home-notices" to "本机后台受限提示的关闭时间，与当前手机诊断绑定",
         "imports" to "导入任务及本机路径队列",
+        "hiai-graphs" to "仅当前设备与系统版本有效的麒麟推理自检结果",
         "local-asr-process" to "本机识别进程连接和诊断",
         "llm-diagnostics" to "模型调用诊断和最近异常",
         "service-diagnostics" to "服务商近期失败结论与本机官方设备身份状态统计，不备份",

@@ -55,7 +55,7 @@ class CallRecording199AndroidTest {
         scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
         docs=Documents()
         importer=AndroidAudioImporter(context,scope,inspect={ AudioMetadata(60_000,null) },enqueue={},fingerprints=db.folderImports())
-        folders=AndroidFolderImports(context,db,scope,importer,docs,{now},{_,_,_->},{})
+        folders=AndroidFolderImports(context,db,scope,importer,docs,{now},{_,_,_->},{}, deferScan = { false })
     }
     @After fun close()=runBlocking { scope.coroutineContext[Job]!!.cancelAndJoin();db.close();AndroidAudioImporter.directory(context).deleteRecursively();Unit }
     @Test fun sameInstantForFilesCallsAndFolderPreview() = runBlocking {

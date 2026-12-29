@@ -27,12 +27,22 @@ internal object CaptureHealth {
     /** 最近一次收到非零声音的时间（elapsedRealtime）；采集服务据此判断重开有没有用 */
     @Volatile var lastSoundAt = 0L
 
+    // Available 代表占用解除。只有路由已经核对的帧才能确认恢复，微弱底噪也有效。
+    fun recovered(event: AudioEvent, live: Boolean): Boolean =
+        event is AudioEvent.Frame && event.samples.isNotEmpty() && (!live || event.samples.any { it.toInt() != 0 })
+
     class ZeroWatch(private val limitMs: Long = ZERO_LIMIT_MS) {
         private var since: Long? = null
-        fun reset() { since = null }
+        /** 最近一批是否有非零样本。 */
+        var hasSound = false
+            private set
+        fun reset() { since = null; hasSound = false }
         /** 返回 true：已连续全零超过上限 */
         fun accept(buffer: ShortArray, n: Int, now: Long): Boolean {
-            for (i in 0 until minOf(n, buffer.size)) if (buffer[i].toInt() != 0) { since = null; lastSoundAt = now; return false }
+            hasSound = false
+            for (i in 0 until minOf(n, buffer.size)) if (buffer[i].toInt() != 0) {
+                hasSound = true; since = null; lastSoundAt = now; return false
+            }
             if (n <= 0) return false
             val start = since ?: now.also { since = it }
             return now - start >= limitMs
@@ -42,6 +52,16 @@ internal object CaptureHealth {
     /** 别的应用在录音：不是本应用的录音，也不是系统唤醒词（小爱同学等常驻监听，不能因它让麦） */
     fun others(configs: List<AudioRecordingConfiguration>): Boolean = configs.any {
         !OwnRecordingSessions.contains(it.clientAudioSessionId) && it.clientAudioSource != HOTWORD
+    }
+
+    /** 网络通话已经让出后，静音的其他录音客户端不代表仍在收音。查询异常与空列表分开处理。 */
+    fun networkRecording(manager: AudioManager): Boolean? = try {
+        manager.activeRecordingConfigurations.any {
+            !it.isClientSilenced && !OwnRecordingSessions.contains(it.clientAudioSessionId) && it.clientAudioSource != HOTWORD
+        }
+    } catch (e: RuntimeException) {
+        FailureNotes.record("audio/network-recording", e)
+        null
     }
 
     fun othersRecording(manager: AudioManager): Boolean = runCatching { others(manager.activeRecordingConfigurations) }.onFailure {

@@ -14,11 +14,20 @@ class CaptureHealth112Test {
     private val zeros = ShortArray(960)
     private val quiet = ShortArray(960).also { it[500] = 1 }  // 安静房间的底噪：哪怕只有一个采样不是零
 
+    @Test fun releaseRequiresRealSamplesButNotSpeechAndLeavesArchiveAudioAlone() {
+        assertFalse(CaptureHealth.recovered(AudioEvent.Available, live = true))
+        assertFalse(CaptureHealth.recovered(AudioEvent.Frame(ShortArray(480)), live = true))
+        assertTrue(CaptureHealth.recovered(AudioEvent.Frame(shortArrayOf(0, -1)), live = true))
+        assertTrue(CaptureHealth.recovered(AudioEvent.Frame(ShortArray(480)), live = false))
+    }
+
     @Test fun continuousZeroTripsOnlyAfterLimitAndAnySampleResets() {
         val watch = CaptureHealth.ZeroWatch(limitMs = 20_000)
         assertFalse(watch.accept(zeros, zeros.size, 0))
         assertFalse(watch.accept(zeros, zeros.size, 19_999))
+        assertFalse(watch.hasSound)
         assertFalse("有一点底噪就不算全零", watch.accept(quiet, quiet.size, 20_500))
+        assertTrue(watch.hasSound)
         assertFalse(watch.accept(zeros, zeros.size, 21_000))
         assertTrue(watch.accept(zeros, zeros.size, 41_000))
         assertEquals(20_500, CaptureHealth.lastSoundAt)

@@ -80,6 +80,9 @@ class FolderLoad209Test {
             val first = requireNotNull(db.imports().get(1))
             db.imports().update(first.copy(status = "Done"))
             runCurrent()
+            val after = stats.current().queries
+            assertEquals(null, after["FolderRecordingDao.all"])
+            assertEquals(1L, after["ImportRecordDao.get"])
             assertEquals(BackfillState(0, 0, false), recordings.backfill.value)
             assertEquals(initialScans + 1, scans)
             folders.value = FolderImportState(emptyList(), false)

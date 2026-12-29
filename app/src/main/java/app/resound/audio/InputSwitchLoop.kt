@@ -19,7 +19,7 @@ internal class InputSwitchLoop(
         onUnchanged: suspend (InputRoute, String?) -> Unit = { _, _ -> },
         record: suspend (InputRoute, String?) -> Unit,
     ): Unit = coroutineScope {
-        val changes = Channel<Change>(Channel.UNLIMITED)
+        val changes = Channel<Change>(32)
         val observer = launch { snapshots.collect { changes.send(Change.Devices(it)) } }
         val until = mutableMapOf<String, Long>()
         var selected = InputRoute(InputDevices.PHONE)

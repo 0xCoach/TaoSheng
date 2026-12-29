@@ -14,18 +14,22 @@ object DigestBatches {
         const val LINE_OVERHEAD_CHARS = 30
 
         fun <T> batches(lines: List<T>, maxChars: Int = MAX_BATCH_CHARS, maxLines: Int = MAX_LINES,
-                        start: ((T) -> Long)? = null, text: (T) -> String): List<List<T>> {
+                        start: ((T) -> Long)? = null, text: (T) -> String): List<List<T>> =
+            batchesByLength(lines, maxChars, maxLines, start) { text(it).length }
+
+        fun <T> batchesByLength(lines: List<T>, maxChars: Int, maxLines: Int,
+                                start: ((T) -> Long)?, length: (T) -> Int): List<List<T>> {
             require(maxChars > 0)
             val chunks = mutableListOf<MutableList<T>>()
             var chars = 0
             for (line in lines) {
-                val size = text(line).length + LINE_OVERHEAD_CHARS
+                val size = length(line) + LINE_OVERHEAD_CHARS
                 if (size > MAX_BATCH_CHARS) throw DigestBatchLimitException()
                 if (chunks.isEmpty() || chunks.last().size >= maxLines || chars + size > maxChars) {
                     // 满了：有时间就在这批最后三成里停顿最长处切，少把一场对话从中间切开（切开的两段整理后合不回来）
                     val carry = if (start != null && chunks.isNotEmpty()) tailAfterLongestPause(chunks.last(), start) else emptyList()
                     repeat(carry.size) { chunks.last().removeAt(chunks.last().lastIndex) }
-                    chunks += carry.toMutableList(); chars = carry.sumOf { text(it).length + LINE_OVERHEAD_CHARS }
+                    chunks += carry.toMutableList(); chars = carry.sumOf { length(it) + LINE_OVERHEAD_CHARS }
                     if (chunks.last().isNotEmpty() && (chunks.last().size >= maxLines || chars + size > maxChars)) {
                         chunks += mutableListOf<T>(); chars = 0
                     }
@@ -53,16 +57,23 @@ object DigestBatches {
 
         /** 攒多些再整理：字数少、最早一句说完还不到一小时。只看原话本身，重启、删改都不会让它一直等下去。 */
         fun <T> tooFew(lines: List<T>, now: Long, end: (T) -> Long, text: (T) -> String): Boolean =
-            lines.isNotEmpty() && size(lines, text) < HOLD_MIN_CHARS && now - lines.minOf(end) < HOLD_MAX_MS
+            tooFewByLength(lines, now, end) { text(it).length }
+
+        fun <T> tooFewByLength(lines: List<T>, now: Long, end: (T) -> Long, length: (T) -> Int): Boolean =
+            lines.isNotEmpty() && lines.sumOf { length(it) + LINE_OVERHEAD_CHARS } < HOLD_MIN_CHARS && now - lines.minOf(end) < HOLD_MAX_MS
 
         /** 同一天里相邻的小段合成一批；一段对话不会因此被拆开。[day] 不同不合，原话时间只显示时分秒。 */
-        fun <T, D> mergeSmall(sessions: List<List<T>>, maxLines: Int, maxChars: Int, day: (T) -> D, text: (T) -> String): List<List<T>> {
+        fun <T, D> mergeSmall(sessions: List<List<T>>, maxLines: Int, maxChars: Int, day: (T) -> D, text: (T) -> String): List<List<T>> =
+            mergeSmallByLength(sessions, maxLines, maxChars, day) { text(it).length }
+
+        fun <T, D> mergeSmallByLength(sessions: List<List<T>>, maxLines: Int, maxChars: Int, day: (T) -> D, length: (T) -> Int): List<List<T>> {
+            fun chars(lines: List<T>) = lines.sumOf { length(it) + LINE_OVERHEAD_CHARS }
             val out = mutableListOf<List<T>>()
             for (session in sessions) {
                 if (session.isEmpty()) continue
                 val last = out.lastOrNull()
                 if (last != null && day(last.first()) == day(session.last()) && last.size + session.size <= maxLines &&
-                    size(last, text) + size(session, text) <= minOf(maxChars, MERGE_MAX_CHARS)) out[out.lastIndex] = last + session
+                    chars(last) + chars(session) <= minOf(maxChars, MERGE_MAX_CHARS)) out[out.lastIndex] = last + session
                 else out += session
             }
             return out
@@ -71,10 +82,16 @@ object DigestBatches {
         /** 按时间间隔分段 */
         fun <T> sessions(lines: List<T>, gapMillis: Long, start: (T) -> Long, end: (T) -> Long): List<List<T>> {
             val out = mutableListOf<MutableList<T>>()
+            var latestEnd = Long.MIN_VALUE
             for (line in lines) {
                 val current = out.lastOrNull()
-                if (current != null && start(line) - current.maxOf { end(it) } <= gapMillis) current += line
-                else out += mutableListOf(line)
+                if (current != null && start(line) - latestEnd <= gapMillis) {
+                    current += line
+                    latestEnd = maxOf(latestEnd, end(line))
+                } else {
+                    out += mutableListOf(line)
+                    latestEnd = end(line)
+                }
             }
             return out
         }

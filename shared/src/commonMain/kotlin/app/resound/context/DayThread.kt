@@ -19,6 +19,8 @@ data class ThreadInput(val date: LocalDate, val start: Long, val end: Long, val 
 
 object DayThreads {
     private const val MIN = 60_000L
+    // 已封存的缺口只保存文字。沿用原前缀，保证新旧存档和推送格式一致。
+    private const val SCREEN_GAP_PREFIX = "屏幕时间："
     fun build(input: ThreadInput, zones: ZoneHistory): DayThread = with(input) {
         val rows = mutableListOf<ThreadEntry>()
         fun add(kind: ThreadKind, a: Long, b: Long, text: String, ids: List<Long> = emptyList(), hourly: Boolean = false) {
@@ -74,7 +76,10 @@ object DayThreads {
             }
             merged.forEach { add(ThreadKind.Playback, it.from, it.until, "🎧 ${it.name}${it.title?.let { t -> "《$t》" }.orEmpty()}") }
         }
-        gaps.filter { if (it.screen) screen else it.qualified || minOf(end, it.end) - maxOf(start, it.start) >= 30 * MIN }.forEach { add(ThreadKind.Gap, it.start, it.end, it.reason) }
+        gaps.filter { if (it.screen) screen else it.qualified || minOf(end, it.end) - maxOf(start, it.start) >= 30 * MIN }.forEach {
+            val text = if (it.screen) SCREEN_GAP_PREFIX + it.reason.removePrefix(SCREEN_GAP_PREFIX) else it.reason
+            add(ThreadKind.Gap, it.start, it.end, text)
+        }
         zones.zonesOn(date).drop(1).forEach { add(ThreadKind.Zone, it.from, it.from, "${zones.clock(it.from)} 起为 ${zones.label(it.from)}") }
         val ordered = rows.sortedWith(compareBy({ it.start }, { it.kind.ordinal }))
         // 仅与实际上一行比较，不能跨其他线索省略地点。
@@ -100,7 +105,14 @@ object DayThreads {
     fun restrict(thread: DayThread, location: Boolean, screen: Boolean): DayThread = thread.copy(
         overview = thread.overview.copy(phoneMillis = thread.overview.phoneMillis.takeIf { screen },
             outsideMillis = thread.overview.outsideMillis.takeIf { location }, places = thread.overview.places.takeIf { location }),
-        entries = thread.entries.filter { (screen || it.kind !in setOf(ThreadKind.App, ThreadKind.Playback)) && (location || it.kind != ThreadKind.Place) }.map { e ->
+        entries = thread.entries.filter {
+            when (it.kind) {
+                ThreadKind.App, ThreadKind.Playback -> screen
+                ThreadKind.Place -> location
+                ThreadKind.Gap -> screen || !it.text.startsWith(SCREEN_GAP_PREFIX)
+                ThreadKind.Event, ThreadKind.Zone -> true
+            }
+        }.map { e ->
             if (e.kind != ThreadKind.Event || e.eventTitle == null) e else {
                 val place = e.place.takeIf { location }; val app = e.inUse.takeIf { screen }
                 e.copy(text = listOfNotNull(e.eventTitle, place, app).joinToString(" · "), place = place, inUse = app)

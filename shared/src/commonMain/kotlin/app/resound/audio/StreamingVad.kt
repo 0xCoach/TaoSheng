@@ -18,6 +18,7 @@ class StreamingVad(
     }
 
     private val state = FloatArray(256)
+    private var stateUsed = false
     private val history = FloatArray(64)
     private val pending = ShortArray(512)
     private var size = 0
@@ -26,6 +27,7 @@ class StreamingVad(
     /** 离线批处理复用模型，但不同录音不能共享循环状态、上下文或待处理尾帧。 */
     fun reset() {
         state.fill(0f)
+        stateUsed = false
         history.fill(0f)
         pending.fill(0)
         size = 0
@@ -47,15 +49,30 @@ class StreamingVad(
                 var energy = 0L
                 for (sample in pcm) energy += sample.toInt() * sample
                 val rms = (sqrt(energy.toDouble() / pcm.size) / 32768.0).toFloat()
-                history.copyInto(input)
                 val gain = sensitivity.detectionGain(rms)
-                pcm.forEachIndexed { i, value -> input[64 + i] = (value / 32768f * gain).coerceIn(-1f, 1f) }
                 val probability = if (rms < sensitivity.rmsGate) {
-                    // 被固定门限跳过的时间不能留下陈旧的循环网络状态。
-                    state.fill(0f)
+                    // 跳过模型时只有末尾 64 个采样会被下一帧读取，仍按本帧增益保留。
+                    for (i in history.indices) {
+                        history[i] = (pcm[pcm.size - history.size + i] / 32768f * gain).coerceIn(-1f, 1f)
+                    }
+                    if (stateUsed) {
+                        state.fill(0f)
+                        stateUsed = false
+                    }
                     0f
-                } else inference.run(input, state)
-                input.copyInto(history, 0, 512, 576)
+                } else {
+                    history.copyInto(input)
+                    if (gain == 1f) {
+                        // 有符号 16 位输入除以 32768 后天然在 [-1, 1) 内。
+                        for (i in pcm.indices) input[64 + i] = pcm[i] / 32768f
+                    } else {
+                        for (i in pcm.indices) input[64 + i] = (pcm[i] / 32768f * gain).coerceIn(-1f, 1f)
+                    }
+                    stateUsed = true
+                    val score = inference.run(input, state)
+                    input.copyInto(history, 0, 512, 576)
+                    score
+                }
                 consume.accept(pcm, probability >= sensitivity.speechThreshold, rms)
                 size = 0
             }

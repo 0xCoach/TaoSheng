@@ -144,7 +144,7 @@ internal fun ResoundApp.installOfficialModule() {
             val start = from.atStartOfDay(zone).toInstant().toEpochMilli()
             val end = to.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             Triple(database.transcribe().recordedSpeechMillis(start, end), database.memory().eventCount(start, end), database.memory().todoCount(start, end))
-        }, waiting = { database.memory().undigestedLines() })
+        }, waiting = { database.memory().waitingTimes() })
     AppGraph.officialLlm = OfficialLlm(service, requests, settings, Dispatchers.IO, System::currentTimeMillis,
         experienceChannel = true, socketTimedOut = {
             it is SocketTimeoutException || (it is InterruptedIOException && it.message == "timeout")

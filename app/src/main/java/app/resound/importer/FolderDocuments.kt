@@ -11,13 +11,14 @@ internal data class FolderDocument(val uri: Uri, val name: String, val size: Lon
     val mime: String = "audio/*") {
     val directory get() = mime == DocumentsContract.Document.MIME_TYPE_DIR
     val hidden get() = name.startsWith(".")
+    val importable get() = !hidden && !directory && ImportMedia.accepts(name, mime)
 }
 
 internal interface FolderDocuments {
     fun acquire(tree: Uri)
     fun granted(tree: Uri): Boolean
     fun root(tree: Uri): FolderDocument
-    fun files(tree: Uri): List<FolderDocument>
+    fun visit(tree: Uri, emit: (FolderDocument) -> Unit)
     fun stat(uri: Uri): FolderDocument
     fun metadata(document: FolderDocument): AudioMetadata = AudioMetadata(0, null)
     fun fingerprint(document: FolderDocument): String
@@ -29,25 +30,33 @@ internal class AndroidFolderDocuments(private val context: Context) : FolderDocu
     override fun granted(tree: Uri) = resolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission }
     override fun root(tree: Uri): FolderDocument = stat(DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)))
         .also { if (!it.directory) throw java.io.FileNotFoundException("文件夹已不存在，请重新选择") }
-    private fun query(uri: Uri, tree: Uri): List<FolderDocument> {
+    private fun query(uri: Uri, tree: Uri, emit: (FolderDocument) -> Unit) {
         val columns = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME,
             DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED, DocumentsContract.Document.COLUMN_MIME_TYPE)
         val cursor = resolver.query(uri, columns, null, null, null) ?: throw java.io.IOException("无法读取文件夹")
-        return cursor.use { c ->
+        cursor.use { c ->
             if (c.extras.getBoolean(DocumentsContract.EXTRA_LOADING, false)) throw java.io.IOException("文件夹尚未加载完成，请稍后重试")
-            buildList {
-                while (c.moveToNext()) add(FolderDocument(DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)),
-                    c.getString(1).orEmpty(), if (c.isNull(2)) -1 else c.getLong(2), if (c.isNull(3)) 0 else c.getLong(3), c.getString(4).orEmpty()))
-            }
+            while (c.moveToNext()) emit(FolderDocument(DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)),
+                c.getString(1).orEmpty(), if (c.isNull(2)) -1 else c.getLong(2), if (c.isNull(3)) 0 else c.getLong(3), c.getString(4).orEmpty()))
         }
     }
-    override fun stat(uri: Uri) = query(uri, uri).singleOrNull() ?: throw java.io.FileNotFoundException("文件已不存在")
-    override fun files(tree: Uri): List<FolderDocument> {
-        fun children(directory: Uri) = query(DocumentsContract.buildChildDocumentsUriUsingTree(tree,
-            DocumentsContract.getDocumentId(directory)), tree)
-        val top = children(root(tree).uri).filterNot { it.hidden }
-        return (top.filterNot { it.directory } + top.filter { it.directory }.flatMap { children(it.uri) })
-            .filter { !it.directory && !it.hidden && ImportMedia.accepts(it.name, it.mime) }.distinctBy { it.uri }
+    override fun stat(uri: Uri): FolderDocument {
+        var result: FolderDocument? = null
+        query(uri, uri) {
+            if (result != null) throw java.io.IOException("文件信息重复")
+            result = it
+        }
+        return result ?: throw java.io.FileNotFoundException("文件已不存在")
+    }
+    override fun visit(tree: Uri, emit: (FolderDocument) -> Unit) {
+        fun children(directory: Uri, action: (FolderDocument) -> Unit) =
+            query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(directory)), tree, action)
+        fun accept(file: FolderDocument) {
+            if (file.importable) emit(file)
+        }
+        children(root(tree).uri) { entry ->
+            if (entry.directory && !entry.hidden) children(entry.uri, ::accept) else accept(entry)
+        }
     }
     override fun metadata(document: FolderDocument): AudioMetadata {
         val retriever = android.media.MediaMetadataRetriever()

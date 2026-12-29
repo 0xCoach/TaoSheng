@@ -16,9 +16,12 @@ internal object SpeakerPrecheck {
         return starts.map { it until it + WINDOW }
     }
 
-    fun single(pcm: ShortArray, speech: List<IntRange>, embedding: SpeakerEmbedding): Boolean {
+    fun single(pcm: ShortArray, speech: List<IntRange>, embedding: SpeakerEmbedding): Boolean =
+        single(pcm.size, speech, embedding) { pcm.copyOfRange(it.first, it.last + 1) }
+
+    fun single(samples: Int, speech: List<IntRange>, embedding: SpeakerEmbedding, read: (IntRange) -> ShortArray): Boolean {
         // speech 为 VAD 顺序输出的互不重叠区间；不拿静音窗参与相似度比较。
-        val candidates = windows(pcm.size).filter { window ->
+        val candidates = windows(samples).filter { window ->
             speech.sumOf { (minOf(it.last, window.last) - maxOf(it.first, window.first) + 1).coerceAtLeast(0) } >= WINDOW * 0.80
         }
         if (candidates.size < 3) return false
@@ -26,7 +29,7 @@ internal object SpeakerPrecheck {
             (0 until 8).map { candidates[it * (candidates.size - 1) / 7] }
         val vectors = mutableListOf<FloatArray>()
         for (window in windows) {
-            val vector = VoiceprintMath.unit(embedding.compute(pcm.copyOfRange(window.first, window.last + 1)))
+            val vector = VoiceprintMath.unit(embedding.compute(read(window)))
             if (vector.size != 192 || vectors.any { VoiceprintMath.cosine(it, vector) < SIMILARITY }) return false
             vectors += vector
         }

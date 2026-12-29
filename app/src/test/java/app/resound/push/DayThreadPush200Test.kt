@@ -74,6 +74,26 @@ class DayThreadPush200Test {
         assertTrue(DayThreadPolicy.mutable(today.minusDays(3).toKotlinLocalDate(),today.toKotlinLocalDate()))
         assertTrue(prepared.last().thread.entries.isEmpty()) // screen subscription off clears archived app data
     }
+    @Test fun archivedScreenGapFollowsSubscriptionInMarkdownAndWebhook() = runBlocking {
+        val state = state()
+        val date = today.minusDays(8)
+        val thread = DayThread(date.toString(), DayOverview(0, 0, null, null, 0), listOf(
+            ThreadEntry(ThreadKind.Gap, 1, 2, "屏幕时间：采集中断"),
+            ThreadEntry(ThreadKind.Gap, 2, 3, "已暂停录音")))
+        val archive = JSONObject().put("thread", Json.encodeToString(thread))
+        state.json.put("dayThreads", JSONObject().put(date.toString(), archive))
+        for (enabled in listOf(true, false)) {
+            val target = channel.copy(subscription = sub.copy(screenTime = enabled))
+            val result = prepareDayThreads(state, target, today, 4, zones, only = setOf(date)) { d, s, h, frozen ->
+                assertTrue(frozen)
+                source(d, emptyList(), s, h, frozen)
+            }.single()
+            for (body in listOf(result.section, dayThreadPayload(result.thread, zones).toString())) {
+                assertEquals(enabled, body.contains("采集中断"))
+                assertTrue(body.contains("已暂停录音"))
+            }
+        }
+    }
     @Test fun privacyRemovalRetainsArchivedAppAndPlayback() {
         val old=DayThread("2025-01-01",DayOverview(0,1,null,null,2),listOf(ThreadEntry(ThreadKind.Event,0,1,"删除",listOf(1)),ThreadEntry(ThreadKind.Event,1,2,"保留",listOf(2)),ThreadEntry(ThreadKind.App,1,2,"App"),ThreadEntry(ThreadKind.Playback,1,2,"播放"),ThreadEntry(ThreadKind.Gap,0,1,"缺口"),ThreadEntry(ThreadKind.Gap,5,6,"无关缺口")))
         val result=DayThreads.redact(old,setOf(2))

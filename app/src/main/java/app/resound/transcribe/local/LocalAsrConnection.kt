@@ -1,6 +1,7 @@
 package app.resound.transcribe.local
 
 import app.resound.diagnostics.FailureNotes
+import app.resound.MediaWorkBudget
 
 import app.resound.capture.CaptureTuning
 
@@ -30,6 +31,7 @@ internal class LocalAsrConnection(private val context:Context) {
         val data=message.data
         observeProcess(data)
         val request=pending[data.getString("id")] ?: return@Handler true
+        if (data.containsKey("heap")) MediaWorkBudget.asrSample(data.getLong("heap"), data.getLong("limit"), data.getLong("native"))
         if(message.what in setOf(3,4)) request.timings?.speakerDecision = data.getString("speakerDecision") ?: "未提供"
         if(message.what in setOf(3,4)) for(part in listOf(AsrPart.Prepare,AsrPart.Diarize,AsrPart.ModelLoad,AsrPart.Recognize)) {
             if(data.containsKey(part.name)) request.timings?.add(part,data.getLong(part.name))
@@ -89,6 +91,7 @@ internal class LocalAsrConnection(private val context:Context) {
         disconnect()
     }
     private fun disconnect() {
+        MediaWorkBudget.disconnected()
         idle?.cancel();idle=null
         if(bound){closing=death;runCatching{
             // 仅释放/清除临时资源；失败不改变已确定的业务结果，可忽略。
@@ -135,7 +138,9 @@ internal class LocalAsrConnection(private val context:Context) {
         try {
             messenger=connect()
             messenger.send(Message.obtain(null,1).apply{replyTo=receiver;data=Bundle().apply{putString("id",id);putString("segment", request.timings?.segmentId?.let { "segment:$it" } ?: "audio:${LocalResumeFiles.hash(audio.file.path.toByteArray())}");putString("hotwords", currentCoroutineContext()[LocalResumeRequest]?.hotwords ?: "");putString("path",audio.file.path);putString("pcmPath",
-                audio.pcmFile?.path);putString("backend",backend.name);putString("language",language.code);putBoolean("separateSpeakers",audio.separateSpeakers);putInt(
+                audio.pcmFile?.path)
+                audio.sharedSpeech?.let { putString("vadPcm", it.fingerprint); putByteArray("vadFrames", it.frames) }
+                putString("backend",backend.name);putString("language",language.code);putBoolean("separateSpeakers",audio.separateSpeakers);putInt(
                 "speakerCount", audio.speakerCount ?: -1);putLong("timeoutMillis",InferenceWakeLock.timeoutMillis(audio.durationMillis))}})
             // 排队期间不消耗模型执行超时，调用方取消仍会立即生效。
             request.started.await()
@@ -146,7 +151,11 @@ internal class LocalAsrConnection(private val context:Context) {
                 // 仅释放/清除临时资源；失败不改变已确定的业务结果，可忽略。
                 messenger?.send(Message.obtain(null,7).apply{data=Bundle().apply{putString("id",id)}})}
             pending.remove(id)
-            if(pending.isEmpty())idle=scope.launch{localAsrIdle(::batching);if(pending.isEmpty())disconnect()}
+            if (pending.isEmpty()) idle = scope.launch {
+                // 真正空闲后再缩短驻留。新请求会取消计时，绝不解绑在途推理。
+                localAsrIdle({ batching() || MediaWorkBudget.releaseIdleModel(context) })
+                if (pending.isEmpty()) disconnect()
+            }
         }
     }
     private fun batching()=EarlyTranscribe.shouldBatch(context.getSystemService(PowerManager::class.java).isInteractive,

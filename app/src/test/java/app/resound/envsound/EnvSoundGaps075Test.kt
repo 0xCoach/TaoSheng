@@ -131,7 +131,16 @@ class EnvSoundGaps075Test {
             val unchangedSounds = setOf("Knock", "Siren")
             assertEquals(names("new_tags") intersect unchangedTags, decision.tags.map { it.name }.toSet() intersect unchangedTags)
             assertEquals(names("new_sounds") intersect unchangedSounds, decision.sounds.map { it.name }.toSet() intersect unchangedSounds)
-            assertEquals(want.getString("verdict"), decision.verdict.name)
+            // 075 的快照启用了旧版“跳过环境音”。319 起纯背景保留原话、暂不整理。
+            // 只转换旧枚举，原始分数、标签与影视判定仍逐条核对。
+            val historical = SegmentVerdict.valueOf(want.getString("verdict"))
+            val expectedVerdict = if (historical == SegmentVerdict.Skipped) SegmentVerdict.Skippable else historical
+            assertEquals(expectedVerdict, decision.verdict)
+            assertEquals(expectedVerdict == SegmentVerdict.Media, decision.skip)
+            assertEquals(expectedVerdict == SegmentVerdict.Skippable, decision.hold)
+            val protected = EnvSoundRules.decide(evidence, enabled, true)
+            assertEquals(SegmentVerdict.Keep, protected.verdict)
+            assertFalse(protected.skip || protected.hold)
         }
     }
 }

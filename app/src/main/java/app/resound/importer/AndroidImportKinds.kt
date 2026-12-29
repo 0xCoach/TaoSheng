@@ -78,11 +78,20 @@ class AndroidImportKinds internal constructor(
         check(prefs.edit().putString("last", kind.name).commit()); last.value = kind
         importer.startBatch(ImportKindPolicy.batch(files, merge), asr, kind, confirmed)
     }
-    private fun presented(source: Flow<List<ImportRecordWithSegments>>) = combine(source, db.folderRecordings().observe()) { records, files ->
-        records.map { record ->
-            val file = files.firstOrNull { it.importRecordId == record.row.id }
-            val display = file?.let { it.partyName ?: it.number }
-            record.record().copy(defaultTitle=if (record.row.kind == "Call" && display != null) "和 $display 通话" else null)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun presented(source: Flow<List<ImportRecordWithSegments>>) = source.flatMapLatest { records ->
+        if (records.isEmpty()) return@flatMapLatest flowOf(emptyList())
+        val pages = records.map { it.row.id }.chunked(400).map { db.folderRecordings().linked(it) }
+        combine(pages) { groups ->
+            val names = mutableMapOf<Long, String?>()
+            for (files in groups) for (file in files) {
+                val id = file.importRecordId ?: continue
+                if (id !in names) names[id] = file.partyName ?: file.number
+            }
+            records.map { record ->
+                val display = names[record.row.id]
+                record.record().copy(defaultTitle=if (record.row.kind == "Call" && display != null) "和 $display 通话" else null)
+            }
         }
     }
     override fun records(date: kotlinx.datetime.LocalDate): Flow<List<ImportRecord>> = presented(db.imports().day(

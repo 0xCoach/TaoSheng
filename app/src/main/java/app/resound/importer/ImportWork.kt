@@ -78,24 +78,33 @@ class ImportWork(context: Context, params: WorkerParameters) : CoroutineWorker(c
                     val channels = if (record!!.byChannel) listOf(0, 1) else listOf(null)
                     for ((channelIndex, channel) in channels.withIndex()) {
                         val pieceId = if (channel == null) id else "$id-ch$channel"
+                        val destination = File(applicationContext.filesDir, "import-segments")
                         ImportSegments(temporary, pieceId, requireNotNull(entry.startAt), record, channel).use { sink ->
                             val segmenter = SpeechSegmenter(sink)
                             var samples = 0L
-                            SileroVad(applicationContext).use { vad ->
-                                ImportDecoder().decode(importer.file(id), channel = channel) { pcm ->
-                                    currentCoroutineContext().ensureActive()
-                                    if (importer.isCancelled(id)) throw ImportFailure("已取消导入")
-                                    if (pcm.isNotEmpty()) {
-                                        vad.accept(pcm) { frame, speech, _ -> segmenter.accept(frame, speech) }
-                                        samples += pcm.size
-                                        segments += sink.save(app.database, File(applicationContext.filesDir, "import-segments"), entry.asr)
-                                        importer.update(id, ((channelIndex * 100 + samples * 100 / 16 / entry.pending.info.durationMillis) / channels.size).toInt().coerceIn(0, 99), segments)
+                            try {
+                                SileroVad(applicationContext).use { vad ->
+                                    ImportDecoder().decode(importer.file(id), channel = channel) { pcm ->
+                                        currentCoroutineContext().ensureActive()
+                                        if (importer.isCancelled(id)) throw ImportFailure("已取消导入")
+                                        if (pcm.isNotEmpty()) {
+                                            vad.accept(pcm) { frame, speech, _ -> segmenter.accept(frame, speech) }
+                                            samples += pcm.size
+                                            segments += sink.save(app.database, destination, entry.asr, samples)
+                                            importer.update(id, ((channelIndex * 100 + samples * 100 / 16 / entry.pending.info.durationMillis) / channels.size).toInt().coerceIn(0, 99), segments)
+                                        }
                                     }
+                                    vad.finish { frame, speech, _ -> segmenter.accept(frame, speech) }
                                 }
-                                vad.finish { frame, speech, _ -> segmenter.accept(frame, speech) }
+                            } catch (e: Exception) {
+                                // 解码在最后一帧前失败，仍提交已完整切出的前段。用户取消时不再入库。
+                                if (e !is CancellationException && sink.waitingForTail && !importer.isCancelled(id)) {
+                                    segments += sink.save(app.database, destination, entry.asr, Long.MAX_VALUE)
+                                }
+                                throw e
                             }
                             segmenter.finish()
-                            segments += sink.save(app.database, File(applicationContext.filesDir, "import-segments"), entry.asr)
+                            segments += sink.save(app.database, destination, entry.asr)
                         }
                     }
                     importer.update(id, 100, segments)

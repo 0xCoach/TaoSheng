@@ -66,6 +66,15 @@ interface TopicDao {
     suspend fun firstHistoryPage():List<TopicGroup>
     @Transaction @Query("SELECT * FROM topics WHERE (createdAt,id)>(:at,:id) ORDER BY createdAt,id LIMIT 256")
     suspend fun nextHistoryPage(at:Long,id:Long):List<TopicGroup>
+    @Transaction @Query("SELECT * FROM topics WHERE id=:id")
+    fun observeById(id: Long): Flow<TopicGroup?>
+    @Transaction @Query("SELECT * FROM topics WHERE status='Scheduled' ORDER BY plannedStartAt,createdAt,id")
+    fun observePlanned(): Flow<List<TopicGroup>>
+    // 开放片段的截止时间仍由 TopicGroup.deadline 决定。
+    @Transaction @Query("""SELECT * FROM topics WHERE (createdAt>=:start AND createdAt<:end) OR id IN
+        (SELECT topicId FROM topic_spans WHERE startAt<:end AND (endAt IS NULL OR endAt>:start))
+        ORDER BY createdAt,id""")
+    fun observeDayCandidates(start: Long, end: Long): Flow<List<TopicGroup>>
     @Transaction @Query("SELECT * FROM topics ORDER BY createdAt, id") fun observeAll(): Flow<List<TopicGroup>>
     @Transaction @Query("SELECT * FROM topics WHERE status IN (:states) ORDER BY createdAt,id")
     suspend fun byStates(states:List<String>):List<TopicGroup>

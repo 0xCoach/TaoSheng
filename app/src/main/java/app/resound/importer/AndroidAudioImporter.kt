@@ -223,7 +223,7 @@ class AndroidAudioImporter internal constructor(
                 copy(document.uri, target)
                 if (target.length() != document.size || audioFingerprint(target) != expected || !unchanged())
                     throw ImportFailure("文件仍在写入，稍后重试")
-                val metadata = inspect(target)
+                val metadata = app.resound.MediaWorkBudget.heavy.withLock { inspect(target) }
                 // 有些提供方只在读取原件时能取到录制时间。无修改时间时，调用方只传原件时间。
                 val recorded = suggestedStart(metadata.date, null, metadata.duration)
                     ?: startOverride.takeIf { document.modified <= 0 }

@@ -22,7 +22,7 @@ internal suspend fun loadDayThread(database: CaptureDatabase, date: LocalDate, t
             RecordingState(it.at, it.type == "Paused", if (it.detail?.startsWith("停录时段") == true) it.detail!!.substringBefore('，') else "已暂停录音")
         }).toMutableList()
     val screen = if (!frozen && subscription.screenTime) AppGraph.screenTimeReader?.sessions(start, end) ?: ScreenTimeResult.DISABLED else ScreenTimeResult.DISABLED
-    gaps += screen.gaps.map { ThreadGap(it.from, it.until, "屏幕时间：${it.fix}", screen = true) }
+    gaps += screen.gaps.map { ThreadGap(it.from, it.until, it.fix, screen = true) }
     val calls = if (frozen) emptyList() else database.imports().day(start, end).first().filter { it.row.kind == "Call" }
     val callEvents = calls.flatMap { database.imports().lines(it.row.id).mapNotNull { line -> line.eventId } }.toSet()
     val events = timeline.map { ThreadEvent(it.id, it.startAt, it.endAt, it.title, it.place, org.json.JSONArray(it.peopleJson).strings(), it.scene, it.id in callEvents) }

@@ -32,23 +32,37 @@ class AndroidCaptureController(private val context: Context, private val store: 
     }
     /** 没有界面订阅时只是改一个值，不会叫醒任何人。 */
     internal fun level(level: Float) { currentLevel.value = level }
+    /** 只从已获得焦点的主界面调用。恢复沿用 START，不清除手动暂停或跳过停录时段。 */
+    internal fun recoverInForeground(quiet: AndroidQuietSchedule, fromNotice: Boolean) {
+        val prefs = store.prefs
+        if (!prefs.getBoolean("enabled", false) || CaptureService.alive) return
+        if (current.value.state !in setOf(CaptureState.Stopped, CaptureState.NoPermission)) return
+        if (quiet.capturePlan() != null) return
+        dispatch(CaptureService.START, route = if (fromNotice) "recovery-notice" else "foreground-recovery")
+    }
+
     override fun start() = dispatch(CaptureService.START)
     override fun resume() = dispatch(CaptureService.RESUME)
     override fun pause(minutes: Int) { require(minutes > 0); dispatch(CaptureService.PAUSE, minutes) }
     override fun pauseUntil(at: Long) { require(at > System.currentTimeMillis()); dispatch(CaptureService.PAUSE, until = at) }
     override fun stop() {
-        store.prefs.edit().putBoolean("enabled", false).putLong("pausedUntil", 0).putLong("manualPausedUntil", 0).remove("quietName").commit()
+        store.prefs.edit().putBoolean("enabled", false).putLong("pausedUntil", 0).putLong("manualPausedUntil", 0)
+            .remove("quietName").apply { if (!CaptureService.alive) putBoolean("unclean", false) }.commit()
+        CaptureNotifications.clearInterruption(context)
         // 服务在运行时由它负责收尾，未运行时绝不为 stop 新建麦克风服务。
         if (CaptureService.alive) context.startService(Intent(context, CaptureService::class.java).setAction(CaptureService.STOP))
-        else update(CaptureState.Stopped)
+        else {
+            CaptureResumeReceiver.cancel(context)
+            update(CaptureState.Stopped)
+        }
     }
-    private fun dispatch(action: String, minutes: Int = 60, until: Long = 0) {
+    private fun dispatch(action: String, minutes: Int = 60, until: Long = 0, route: String = "controller") {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED || !CaptureNotifications.permitted(context)) {
             update(CaptureState.NoPermission); return
         }
         try {
             ContextCompat.startForegroundService(context, Intent(context, CaptureService::class.java).setAction(action)
-                .putExtra("minutes", minutes).putExtra("until", until).putExtra("route", "controller"))
+                .putExtra("minutes", minutes).putExtra("until", until).putExtra("route", route))
         } catch (caught: RuntimeException) {
             FailureNotes.record("capture/AndroidCaptureController.kt:46", caught)
 

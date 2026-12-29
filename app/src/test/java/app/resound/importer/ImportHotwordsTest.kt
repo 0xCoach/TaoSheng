@@ -99,6 +99,47 @@ class ImportHotwordsTest {
         } finally { folder.deleteRecursively() }
     }
 
+    @Test fun finalPartialFrameIsAppendedOnceWithoutLosingSamples() = runBlocking {
+        val folder = File(context.cacheDir, "tail-test").apply { deleteRecursively() }
+        try {
+            ImportSegments(folder, "brief", 100_000).use { sink ->
+                val cutter = SpeechSegmenter(sink)
+                repeat(300) { cutter.accept(ShortArray(16_000) { 2000 }, true) }
+                assertEquals(0, sink.save(db, folder, decodedSamples = 4_800_000))
+                assertTrue(sink.waitingForTail)
+                cutter.accept(ShortArray(285) { 1234 }, true)
+                cutter.finish()
+                sink.joinFinalTail(db, folder)
+                val kept = sink.ready.single()
+                assertEquals(400_017L, kept.end)
+                assertEquals(4_800_285L * 2, kept.pcm.length())
+                java.io.RandomAccessFile(kept.pcm, "r").use { input ->
+                    input.seek(4_800_000L * 2)
+                    repeat(285) { assertEquals(1234, input.read() or (input.read() shl 8)) }
+                }
+            }
+        } finally { folder.deleteRecursively() }
+    }
+
+    @Test fun retryAfterOldImportKeepsOnlyTheUnsavedTail() = runBlocking {
+        val folder = File(context.cacheDir, "tail-retry").apply { deleteRecursively() }
+        try {
+            ImportSegments(folder, "old", 0).use { sink ->
+                val cutter = SpeechSegmenter(sink)
+                repeat(300) { cutter.accept(ShortArray(16_000) { 2000 }, true) }
+                cutter.accept(ShortArray(285) { 1000 }, true)
+                cutter.finish()
+                db.capture().segment(SegmentEntity(1, 0, 300_000, "import", File(folder,"old-0.ogg").path, 0, "Done"))
+                sink.joinFinalTail(db, folder)
+                assertEquals(2, sink.ready.size)
+                db.writeSql("UPDATE segments SET endAt=300017 WHERE id=1")
+                sink.joinFinalTail(db, folder)
+                assertEquals(1, sink.ready.size)
+                assertEquals(1, sink.save(db, folder))
+            }
+        } finally { folder.deleteRecursively() }
+    }
+
     @Test fun queueUsesConfirmationOrderAndCancellationDoesNotDropFollowingFiles() = runBlocking {
         val importer = importer()
         val items = importer.receive(listOf(uri("a"), uri("b"))).map { it.getOrThrow() }

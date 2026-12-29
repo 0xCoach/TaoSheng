@@ -7,6 +7,9 @@ import androidx.room.Room
 import app.resound.data.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.json.JSONObject
 import org.junit.*
 import org.junit.Assert.*
@@ -38,6 +41,26 @@ class TranscribePersistenceTest {
     private fun provider(action: suspend (AsrAudio, suspend () -> Unit) -> AsrResult) = object : AsrProvider {
         override suspend fun recognize(audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit) = action(audio, beforeAudio)
     }
+    @Test fun orderedSnapshotDoesNotSkipOrRepeatAfterFirstPageRemoved() = runBlocking {
+        val count = CandidateWindow.PAGE * 2 + 3
+        repeat(count) { i ->
+            db.capture().segment(SegmentEntity(startAt=(count-i).toLong(),endAt=1000,sourceId="mic",path="sample-$i",sizeBytes=1))
+        }
+        val expected = dao.candidates(10_000).map { it.id }
+        val actual = mutableListOf<Long>()
+        CandidateWindow(context.cacheDir).use { window ->
+            dao.visitCandidates(10_000) { id, _, _ -> window.add(id) }
+            assertEquals(count, window.size)
+            while (window.remaining > 0) {
+                val page = window.next()
+                assertTrue(page.size in 1..CandidateWindow.PAGE)
+                actual.addAll(page)
+                dao.update(dao.segment(page.first()).copy(status="Done"))
+            }
+        }
+        assertEquals(expected, actual)
+    }
+
     @Test fun offlineOfficialSegmentCompletesBehindWaitingDoubaoSegment() = runBlocking {
         val doubao = insert(1000)
         val official = insert(2000)
@@ -175,6 +198,37 @@ class TranscribePersistenceTest {
             assertEquals(3000, migrated.transcribe().observeUsage().first().single().sentMillis)
         } finally { migrated.close(); context.deleteDatabase(name) }
     }
+    private suspend fun formatRetry(row: SegmentEntity, deleteAfterFirst: Boolean): Int = MockWebServer().use { server ->
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.body.readUtf8().contains("verbose_json")) {
+                    if (deleteAfterFirst) runBlocking { db.privacy().deleteSegment(row.id) }
+                    return MockResponse().setResponseCode(400).setBody("unsupported")
+                }
+                return MockResponse().setBody("""{"text":"已识别"}""")
+            }
+        }
+        val settings = AndroidTranscribeSettings(context)
+        settings.saveCustomAll(server.url("/asr").toString(), "test", "", CustomEndpointMode.Full)
+        TranscribeRunner(dao, CustomAsrProvider(settings), { "" }, { _, _ -> }).run()
+        server.requestCount
+    }
+
+    @Test fun formatRetryFinishesWithOneDurationAcrossAllRecords() = runBlocking {
+        val row = insert(1000)
+        assertEquals(2, formatRetry(row, deleteAfterFirst = false))
+        assertEquals("Done", dao.segment(row.id).status)
+        assertEquals(3000L, dao.segment(row.id).sentMillis)
+        assertEquals(3000L, dao.recentAttempts().single().sentMillis)
+        assertEquals(3000L, dao.observeUsage().first().single().sentMillis)
+    }
+
+    @Test fun deletionBetweenFormatsPreventsResendingTheFile() = runBlocking {
+        val row = insert(1000)
+        assertEquals(1, formatRetry(row, deleteAfterFirst = true))
+        assertNull(dao.findSegment(row.id))
+    }
+
     @Test fun finalResultsReplaceLinesAndPreserveLedgerAcrossManualRetry() = runBlocking {
         val segment = insert(1000)
         var n = 0

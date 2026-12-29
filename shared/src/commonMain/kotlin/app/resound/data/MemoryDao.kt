@@ -1,6 +1,9 @@
 package app.resound.data
 
 import androidx.room.*
+import app.resound.digest.LineTiming
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import app.resound.topic.OUTSIDE_TOPICS
 import app.resound.importer.BOUND_IMPORT
 import app.resound.usage.UsagePurpose
@@ -87,8 +90,14 @@ data class LlmUsageEntity(val day: String, val promptTokens: Long, val completio
 data class LlmUsageV2Entity(val day: String, val purpose: String, val promptTokens: Long, val completionTokens: Long, val calls: Int,
     @ColumnInfo(defaultValue = "0") val cachedTokens: Long = 0)
 
+/** 分组时只保留行号、时间、来源和准确的 UTF-16 字符数。 */
+class DigestCandidate(
+    override val id: Long, override val startAt: Long, override val endAt: Long,
+    val originId: Long?, val dateReview: Boolean, val textLength: Int,
+) : LineTiming
+
 @Dao
-abstract class MemoryDao {
+abstract class MemoryDao(private val store: RoomDatabase) {
     @Transaction open suspend fun <T> transaction(block: suspend () -> T): T = block()
     @Query("SELECT * FROM memory_events WHERE startAt >= :start AND startAt < :end AND deleted = 0")
     abstract suspend fun dayEvents(start: Long, end: Long): List<MemoryEventEntity>
@@ -144,16 +153,42 @@ abstract class MemoryDao {
     // ---------- 整理 ----------
     // 认人就绪按实际入库任务检查，包括归入日常来源的设备切片。
     /** 已转写、还没整理过的句子（按时间）。稀疏筛选先扫原话，避免时间排序索引全量回表。 */
-    @Query(
-        """SELECT l.* FROM transcript_lines l CROSS JOIN segments s ON s.id = l.segmentId
-           WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $DAILY_OR_DATE_CHECK AND $OUTSIDE_TOPICS AND l.voiceInputPendingUntil IS NULL AND (s.importRecordId IS NULL OR EXISTS (SELECT 1 FROM import_records r WHERE r.id = s.importRecordId AND r.ingestComplete = 1 AND r.speakersReady = 1)) ORDER BY l.startAt, l.id""",
-    )
+    @Query("SELECT l.* $UNDIGESTED ORDER BY l.startAt, l.id")
     abstract suspend fun undigestedLines(): List<TranscriptLineEntity>
 
-    @Query(
-        """SELECT COUNT(*) FROM transcript_lines l CROSS JOIN segments s ON s.id = l.segmentId
-           WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $DAILY_OR_DATE_CHECK AND $OUTSIDE_TOPICS AND l.voiceInputPendingUntil IS NULL AND (s.importRecordId IS NULL OR EXISTS (SELECT 1 FROM import_records r WHERE r.id = s.importRecordId AND r.ingestComplete = 1 AND r.speakersReady = 1)) ORDER BY l.startAt, l.id""",
-    )
+    /** 小队列一次取完。大队列按时间、行号翻页，用同一个只读快照，避免并发改时间导致重复或漏行。
+     * 只在读取时短暂取得正文。SQLite length 遇到表情或内嵌零与 Kotlin 的字符数不同。 */
+    suspend fun digestCandidates(): List<DigestCandidate> = store.useReaderConnection { reader ->
+        reader.deferredTransaction {
+            val result = ArrayList<DigestCandidate>()
+            do {
+                currentCoroutineContext().ensureActive()
+                val cursor = result.lastOrNull()
+                val before = result.size
+                val after = if (cursor == null) "" else " AND l.startAt >= ? AND (l.startAt > ? OR l.id > ?)"
+                usePrepared("SELECT l.id,l.startAt,l.endAt,${RecordingOrigin.ID},l.eventId,l.text " +
+                    "$UNDIGESTED$after ORDER BY l.startAt,l.id LIMIT $DIGEST_PAGE") { row ->
+                    if (cursor != null) {
+                        row.bindLong(1, cursor.startAt)
+                        row.bindLong(2, cursor.startAt)
+                        row.bindLong(3, cursor.id)
+                    }
+                    while (row.step()) {
+                        val origin = if (row.isNull(3)) null else row.getLong(3)
+                        result.add(DigestCandidate(row.getLong(0), row.getLong(1), row.getLong(2),
+                            origin, origin != null && !row.isNull(4), row.getText(5).length))
+                    }
+                }
+            } while (result.size - before == DIGEST_PAGE)
+            result
+        }
+    }
+
+    /** 手动补做和积压判断不用读取正文。 */
+    @Query("SELECT l.id,l.startAt,l.endAt $UNDIGESTED ORDER BY l.startAt,l.id")
+    abstract suspend fun waitingTimes(): List<WaitingTime>
+
+    @Query("SELECT COUNT(*) $UNDIGESTED")
     abstract suspend fun undigestedCount(): Int
 
     @Query("SELECT COUNT(*) FROM segments WHERE id IN (:ids) AND (separateSpeakers IS NULL OR separateSpeakers = 1 OR (importChannel IS NOT NULL AND (speakerCount IS NULL OR speakerCount != 0))) AND voiceprintProcessedAt IS NULL")
@@ -520,3 +555,10 @@ abstract class MemoryDao {
 private const val DAILY_OR_DATE_CHECK = """(${RecordingOrigin.ID} IS NULL OR (l.eventId IS NOT NULL AND EXISTS
     (SELECT 1 FROM import_records r WHERE r.id=s.importRecordId AND r.summaryRequested=0 AND r.status='Done'
         AND NOT EXISTS (SELECT 1 FROM skill_cards c WHERE c.id=r.cardId AND c.entity GLOB '$BOUND_IMPORT'))))"""
+
+
+data class WaitingTime(override val id: Long, override val startAt: Long, override val endAt: Long) : LineTiming
+
+private const val DIGEST_PAGE = 1024
+private const val UNDIGESTED = """FROM transcript_lines l CROSS JOIN segments s ON s.id = l.segmentId
+           WHERE l.digestedAt IS NULL AND s.status = 'Done' AND s.playbackDigest != 1 AND $DAILY_OR_DATE_CHECK AND $OUTSIDE_TOPICS AND l.voiceInputPendingUntil IS NULL AND (s.importRecordId IS NULL OR EXISTS (SELECT 1 FROM import_records r WHERE r.id = s.importRecordId AND r.ingestComplete = 1 AND r.speakersReady = 1))"""

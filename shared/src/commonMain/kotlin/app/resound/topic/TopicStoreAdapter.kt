@@ -25,6 +25,9 @@ fun app.resound.topic.core.TopicMarkRow.android() = TopicMarkRow(id = id, topicI
 fun TopicGroup.snapshot() = app.resound.topic.core.TopicGroup(row.snapshot(),spans.map { it.snapshot() },marks.map { it.snapshot() })
 class RoomTopicStore(private val db: CaptureDatabase, private val markRange: () -> app.resound.marks.MarkRange = { app.resound.marks.MarkRange() }) : TopicStore {
  private val dao = db.topics()
+ override fun observeById(id: Long) = dao.observeById(id).map { it?.snapshot() }
+ override fun observePlanned() = dao.observePlanned().map { rows -> rows.map { it.snapshot() } }
+ override fun observeDayCandidates(start: Long, end: Long) = dao.observeDayCandidates(start,end).map { rows -> rows.map { it.snapshot() } }
  override fun observeCurrent() = dao.observeCurrent().map { it?.snapshot() }
  override fun observeAll() = db.invalidationTracker.createFlow("topics","topic_spans","topic_marks").map {
      db.useReaderConnection { connection -> connection.deferredTransaction {

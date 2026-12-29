@@ -20,8 +20,66 @@ data class FolderRoundCounts(val total: Int, val remaining: Int)
 private const val IN_RANGE = "SELECT * FROM folder_recordings WHERE startAt >= :start AND startAt < :end ORDER BY startAt DESC, id DESC"
 private const val FIRST_IMPORT = "SELECT * FROM folder_recordings WHERE importRecordId = :id ORDER BY startAt DESC, id DESC LIMIT 1"
 
+data class FolderCount(val folderId: String, val total: Int)
+data class FolderPending(val id: Long, val pendingId: String)
+data class FolderPresence(val id: Long, val documentUri: String, val state: String)
+
 @Dao
 interface FolderRecordingDao {
+    @Query("SELECT folderId, COUNT(*) AS total FROM folder_recordings WHERE state != 'Imported' GROUP BY folderId")
+    suspend fun listedCounts(): List<FolderCount>
+
+    @Query("""SELECT id, documentUri, state FROM folder_recordings WHERE folderId=:folder AND id>:after
+        AND state IN ('Listed','Queued','Missing') AND pendingId IS NULL ORDER BY id LIMIT 128""")
+    suspend fun presence(folder: String, after: Long): List<FolderPresence>
+    @Query("UPDATE folder_recordings SET state=:next WHERE id=:id AND state=:previous AND pendingId IS NULL")
+    suspend fun markPresence(id: Long, previous: String, next: String)
+    @Query("""SELECT id,pendingId FROM folder_recordings WHERE pendingId IS NOT NULL AND importRecordId IS NULL
+        AND id>:after ORDER BY id LIMIT 128""")
+    suspend fun unattached(after: Long): List<FolderPending>
+    @Query("UPDATE folder_recordings SET pendingId=NULL,state='Queued' WHERE id=:id AND pendingId=:pending AND importRecordId IS NULL")
+    suspend fun retryLost(id: Long, pending: String)
+    @Query("SELECT pendingId FROM folder_recordings WHERE folderId=:folder AND state!='Imported' AND pendingId IS NOT NULL")
+    suspend fun pendingIn(folder: String): List<String>
+    @Query("""UPDATE folder_recordings SET pendingId=NULL,state='Listed',backfill=0,notified=1
+        WHERE pendingId IN (:ids) AND importRecordId IS NULL""")
+    suspend fun stopPending(ids: List<String>)
+
+    @Query("""UPDATE folder_recordings SET backfill=0, notified=1
+        WHERE backfill=1 AND notified=0 AND EXISTS (
+          SELECT 1 FROM import_records r WHERE r.id=folder_recordings.importRecordId AND r.status!='Done'
+          AND (r.error=:reason OR EXISTS (SELECT 1 FROM segments s WHERE s.importRecordId=r.id AND s.error=:reason)))""")
+    suspend fun leaveStopped(reason: String)
+    @Query("""SELECT f.folderId, COUNT(*) AS total FROM folder_recordings f
+        LEFT JOIN import_records r ON r.id=f.importRecordId
+        WHERE f.backfill=1 AND f.notified=0 GROUP BY f.folderId
+        HAVING COUNT(*)=COUNT(CASE WHEN r.status='Done' THEN 1 END)""")
+    suspend fun completedFolders(): List<FolderCount>
+    @Query("""SELECT EXISTS(SELECT 1 FROM folder_recordings f LEFT JOIN import_records r ON r.id=f.importRecordId
+        WHERE f.backfill=1 AND f.notified=0 AND f.importRecordId IS NOT NULL AND (r.status IS NULL OR r.status!='Done'))""")
+    suspend fun hasUnfinished(): Boolean
+    @Query("SELECT EXISTS(SELECT 1 FROM folder_recordings WHERE state='Queued' AND backfill=0 AND pendingId IS NULL)")
+    suspend fun hasManual(): Boolean
+    @Query("""SELECT * FROM folder_recordings WHERE state='Queued' AND pendingId IS NULL
+        AND folderId IN (:folders) AND (:paused=0 OR backfill=0)
+        ORDER BY backfill, startAt DESC, id DESC LIMIT 1""")
+    suspend fun nextQueued(folders: List<String>, paused: Boolean): FolderRecordingRow?
+    @Query("""SELECT * FROM folder_recordings WHERE id!=:id AND fingerprint=:key AND
+        (importRecordId IS NOT NULL OR pendingId IS NOT NULL) ORDER BY startAt DESC,id DESC LIMIT 1""")
+    suspend fun duplicate(id: Long, key: String): FolderRecordingRow?
+
+    @Query("""SELECT f.* FROM folder_recordings f WHERE f.importRecordId IN (:ids)
+        AND f.id=(SELECT r.id FROM folder_recordings r WHERE r.importRecordId=f.importRecordId
+                  ORDER BY r.startAt DESC,r.id DESC LIMIT 1)""")
+    fun linked(ids: List<Long>): Flow<List<FolderRecordingRow>>
+    @Query("""SELECT * FROM folder_recordings WHERE (instr(lower(partyName), lower(:name))>0
+        OR (:digits!='' AND substr(number,-length(:digits))=:digits)) ORDER BY startAt DESC,id DESC LIMIT 200""")
+    suspend fun search(name: String, digits: String): List<FolderRecordingRow>
+    @Query("SELECT * FROM folder_recordings WHERE id IN (:ids) ORDER BY startAt DESC,id DESC")
+    suspend fun matching(ids: List<Long>): List<FolderRecordingRow>
+    @Query("SELECT * FROM folder_recordings WHERE id>:after AND state!='Imported' ORDER BY id LIMIT 128")
+    suspend fun unimported(after: Long): List<FolderRecordingRow>
+
     @Query("SELECT * FROM folder_recordings ORDER BY startAt DESC, id DESC") fun observe(): Flow<List<FolderRecordingRow>>
     @Query("SELECT * FROM folder_recordings ORDER BY startAt DESC, id DESC") suspend fun all(): List<FolderRecordingRow>
     @Query("SELECT * FROM folder_recordings WHERE id = :id") suspend fun get(id: Long): FolderRecordingRow?

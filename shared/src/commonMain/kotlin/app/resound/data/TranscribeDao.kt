@@ -1,14 +1,15 @@
 package app.resound.data
 
 import androidx.room.*
+import app.resound.digest.LineTiming
 import kotlinx.coroutines.flow.Flow
 
 const val WAITING_FOR_ASR_SERVICE = "暂时无法连接转写服务，恢复后自动补转"
 
 @Entity(tableName = "transcript_lines", indices = [Index(value = ["digestedAt", "startAt"]), Index(value = ["speakerPersonId", "startAt"]), Index("voiceInputPendingUntil"), Index("segmentId"), Index("eventId"), Index("startAt")], foreignKeys = [ForeignKey(
     entity = SegmentEntity::class, parentColumns = ["id"], childColumns = ["segmentId"], onDelete = ForeignKey.CASCADE)])
-data class TranscriptLineEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, val segmentId: Long,
-    val startAt: Long, val endAt: Long, val text: String, val speakerTag: String?, val speakerName: String? = null,
+data class TranscriptLineEntity(@PrimaryKey(autoGenerate = true) override val id: Long = 0, val segmentId: Long,
+    override val startAt: Long, override val endAt: Long, val text: String, val speakerTag: String?, val speakerName: String? = null,
     /** 整理进了哪件事；没整理或没归进事件为 null */
     val eventId: Long? = null,
     /** 整理过的时间；null 表示还没整理 */
@@ -19,7 +20,7 @@ data class TranscriptLineEntity(@PrimaryKey(autoGenerate = true) val id: Long = 
     /** 本地同音纠正前的整句；未纠正为 null。 */
     val originalText: String? = null,
     /** 卡 211：人工修改文字的时间；没改过为 null。重新转写会生成新行，自然回到机器结果 */
-    val textEditedAt: Long? = null)
+    val textEditedAt: Long? = null) : LineTiming
 @Entity(tableName = "asr_usage")
 data class AsrUsageEntity(@PrimaryKey val day: String, val sentMillis: Long,
     @ColumnInfo(defaultValue = "0") val inputTokens: Long = 0,
@@ -44,8 +45,10 @@ data class AsrUsageTotals(val todayMillis: Long, val totalMillis: Long)
 /** 手机麦克风片段的外放毫秒数快照，供整理提示标注外放。 */
 data class SegmentPlayback(val id: Long, val playbackMillis: Long, val speakerIntervals: String? = null, val duration: Long = 0)
 
+private const val CANDIDATE_ORDER = " FROM segments s WHERE status = 'Pending' OR (status = 'Failed' AND attempts < 5 AND nextRetryAt <= :now) ORDER BY CASE WHEN EXISTS (SELECT 1 FROM topic_spans ts CROSS JOIN topics t ON t.id = ts.topicId WHERE ts.id IN (SELECT id FROM topic_spans WHERE startAt>=s.startAt-COALESCE((SELECT duration FROM history_bounds WHERE source='topic_spans'),1e25) AND startAt<=s.endAt             UNION ALL SELECT duration FROM history_bounds WHERE source GLOB 'topic_open:*') AND ${app.resound.topic.TopicSources.MATCH} AND t.status IN ('Running', 'Paused', 'Ended', 'Summarizing', 'Failed') AND s.startAt < COALESCE(ts.endAt, :now) AND s.endAt > ts.startAt) THEN 0 ELSE 1 END, CASE WHEN error = '转写超时，等待重试' THEN 1 ELSE 0 END, startAt, id"
+
 @Dao
-abstract class TranscribeDao {
+abstract class TranscribeDao(private val store: RoomDatabase) {
     @Query("""SELECT COALESCE(SUM(MAX(0, MIN(endAt, :until) - MAX(startAt, :since))), 0)
         FROM segments WHERE startAt >= :since - COALESCE((SELECT duration FROM history_bounds WHERE source='segments'), 1e25) AND endAt > :since AND startAt < :until AND sourceId NOT IN ('import', 'voice-input') AND importRecordId IS NULL AND importChannel IS NULL""")
     abstract suspend fun recordedSpeechMillis(since: Long, until: Long): Long
@@ -122,6 +125,8 @@ abstract class TranscribeDao {
 
     @Query("SELECT EXISTS(SELECT 1 FROM segments WHERE path IN (:ogg, :m4a))")
     abstract suspend fun hasImportPath(ogg: String, m4a: String): Boolean
+    @Query("SELECT MAX(endAt) FROM segments WHERE path IN (:ogg, :m4a)")
+    abstract suspend fun importEndAt(ogg: String, m4a: String): Long?
     @Query("SELECT * FROM segments WHERE sourceId = 'import' AND localAudio >= 0 AND status NOT IN ('Running','Done','Empty','SkippedPlayback','SkippedEnv')")
     abstract suspend fun importedAudio(): List<SegmentEntity>
 
@@ -168,13 +173,23 @@ abstract class TranscribeDao {
     abstract suspend fun importKey(id: Long): String?
 
     // 超时只影响本段：到期后排在其他候选后面，避免长段反复占住队首。
-    @Query("SELECT s.* FROM segments s WHERE status = 'Pending' OR (status = 'Failed' AND attempts < 5 AND nextRetryAt <= :now) ORDER BY CASE WHEN EXISTS (SELECT 1 FROM topic_spans ts CROSS JOIN topics t ON t.id = ts.topicId WHERE ts.id IN (SELECT id FROM topic_spans WHERE startAt>=s.startAt-COALESCE((SELECT duration FROM history_bounds WHERE source='topic_spans'),1e25) AND startAt<=s.endAt             UNION ALL SELECT duration FROM history_bounds WHERE source GLOB 'topic_open:*') AND ${app.resound.topic.TopicSources.MATCH} AND t.status IN ('Running', 'Paused', 'Ended', 'Summarizing', 'Failed') AND s.startAt < COALESCE(ts.endAt, :now) AND s.endAt > ts.startAt) THEN 0 ELSE 1 END, CASE WHEN error = '转写超时，等待重试' THEN 1 ELSE 0 END, startAt, id")
+    @Query("SELECT s.*" + CANDIDATE_ORDER)
     protected abstract suspend fun candidateRows(now: Long): List<SegmentEntity>
     @Transaction
     open suspend fun candidates(now: Long): List<SegmentEntity> {
         refreshFailures(now)
         return candidateRows(now)
     }
+    /** 排序与原队列一致。同步交给调用方，读连接在任何转写工作开始前释放。 */
+    suspend fun visitCandidates(now: Long, visit: (Long, String?, String?) -> Unit) {
+        refreshFailures(now)
+        val sql = "SELECT s.id,s.asrSource,CASE WHEN s.status='Pending' THEN s.error END" + CANDIDATE_ORDER.replace(":now","?")
+        store.readSql(sql, arrayOf(now, now)) { stmt ->
+            while (stmt.step()) visit(stmt.getLong(0), if (stmt.isNull(1)) null else stmt.getText(1),
+                if (stmt.isNull(2)) null else stmt.getText(2))
+        }
+    }
+
     /** 还没转写的录音总时长（毫秒），决定是否提前转写 */
     @Query("SELECT COALESCE(SUM(endAt - startAt), 0) FROM segments WHERE status = 'Pending'")
     abstract suspend fun pendingMillis(): Long

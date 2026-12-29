@@ -33,6 +33,11 @@ class BackgroundTraceTest {
         repeat(12) { BackgroundTrace.started(app, 100L + it, 90, "controller") }
         assertEquals(8, BackgroundTrace.dump(app).lines().count { it.startsWith("服务重启=") })
         ShadowBuild.setManufacturer("Xiaomi")
+        app.getSharedPreferences("setup", 0).edit().putBoolean("powerkeeper", true).putBoolean("lock", true).apply()
+        BackgroundTrace.started(app, 300, 200, "foreground-recovery")
+        val latest = BackgroundTrace.dump(app).trim().lines().last()
+        assertTrue(latest.contains("途径=foreground-recovery") && latest.contains("确认无限制=true") && latest.contains("锁定=true"))
+        ShadowBuild.setManufacturer("Google")
         assertEquals("", BackgroundTrace.dump(app))
     }
 }

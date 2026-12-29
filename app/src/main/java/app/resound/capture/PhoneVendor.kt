@@ -40,8 +40,9 @@ internal fun keepAliveText(system: BackgroundSystem.Type?, vendor: PhoneVendor):
     BackgroundSystem.Type.Huawei, BackgroundSystem.Type.Honor, BackgroundSystem.Type.Harmony ->
         "华为、荣耀手机要把涛声的“应用启动管理”改成手动、三项全开，才能全天收音、按时整理。"
     BackgroundSystem.Type.Android, null -> when (vendor) {
-        PhoneVendor.Oppo -> "OPPO、一加、真我手机要给涛声打开“允许完全后台行为”和“自启动”，才能全天收音不断。"
-        PhoneVendor.Vivo -> "vivo、iQOO 手机要允许涛声“后台高耗电”，再打开“自启动”，才能全天收音不断。"
-        PhoneVendor.Xiaomi, PhoneVendor.Other -> "小米等手机还要打开“自启动”、把电池设为“无限制”，才能全天收音不断。"
+        PhoneVendor.Oppo -> "OPPO、一加、真我手机要给涛声打开“允许完全后台行为”和“自启动”，减少后台中断。"
+        PhoneVendor.Vivo -> "vivo、iQOO 手机要允许涛声“后台高耗电”，再打开“自启动”，减少后台中断。"
+        PhoneVendor.Xiaomi -> "请打开“自启动”、把省电策略设为“无限制”，并在最近任务里锁定涛声。清理后台时请保留涛声。"
+        PhoneVendor.Other -> "请检查自启动和后台运行权限，减少后台中断。"
     }
 }

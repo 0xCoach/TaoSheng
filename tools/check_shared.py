@@ -5,7 +5,7 @@
 检查 shared/src/commonMain 下 Kotlin 的 import 和正文，包括字符串模板表达式；
 忽略注释和普通字符串。禁止平台包、系统时钟、锁和线程；目前无 JVM 注解豁免。
 commonMain 依赖仅允许下面列出的库，使用可审计的直接坐标，变量/别名拒绝。
-文本门禁不能替代编译，提交前还须运行 ./gradlew :shared:check（含 metadata）。
+文本门禁不能替代编译，提交前还须运行 ./gradlew :shared:check。
 词法屏蔽和依赖块检查参照 check_devices.py；不修改设备门禁及其白名单。
 """
 import re
@@ -17,7 +17,6 @@ ALLOWED_LIBRARIES = {
     "io.ktor:ktor-client-core",
     "io.ktor:ktor-client-websockets",
     "io.ktor:ktor-client-okhttp",
-    "io.ktor:ktor-client-darwin",
     "io.ktor:ktor-client-mock",
     "org.jetbrains.kotlin:kotlin-stdlib",
     "org.jetbrains.kotlinx:kotlinx-coroutines-core",
@@ -109,12 +108,10 @@ def dependency_errors(text):
         if source != "commonMain":
             # 根依赖块仅供逐目标 KSP 处理器使用，不能往 commonMain 偷加依赖。
             if source is None and re.fullmatch(
-                r'\s*(?:add\("ksp(?:Android|Jvm|IosArm64|IosSimulatorArm64)",\s*"androidx\.room:room-compiler:2\.8\.4"\)\s*'
-                r'|if\s*\(providers\.gradleProperty\("taosheng\.ios"\)\.orNull\s*==\s*"true"\)\s*\{\s*'
-                r'|\}\s*)*', literal_code[match.end():end - 1],
+                r'\s*(?:add\("ksp(?:Android|Jvm)",\s*"androidx\.room:room-compiler:2\.8\.4"\)\s*)*', literal_code[match.end():end - 1],
             ):
                 continue
-            if source not in {"iosMain", "iosArm64Main", "iosSimulatorArm64Main", "commonTest", "jvmMain", "jvmTest", "androidMain", "androidUnitTest", "androidInstrumentedTest"}:
+            if source not in {"commonTest", "jvmMain", "jvmTest", "androidMain", "androidUnitTest", "androidInstrumentedTest"}:
                 yield line_at(text, match.start()), "依赖块无法归属；请使用显式 sourceSet.dependencies"
             continue
         common_count += 1

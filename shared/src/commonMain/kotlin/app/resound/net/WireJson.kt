@@ -34,9 +34,6 @@ class Obj private constructor(private val fields: MutableMap<String, Any?>) {
     fun element(): JsonObject = JsonObject(fields.mapValues { wrap(it.value) })
     override fun toString() = wire(element())
     companion object {
-        // ObjC 里 NULL 是宏，导出给 Swift 时改名
-        @OptIn(kotlin.experimental.ExperimentalObjCName::class)
-        @kotlin.native.ObjCName("nullValue")
         val NULL = JsonNull
     }
 }

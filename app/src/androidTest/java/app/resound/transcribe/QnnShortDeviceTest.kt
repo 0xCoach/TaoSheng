@@ -14,7 +14,7 @@ class QnnShortDeviceTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         check(context.packageName == "app.resound.validation" && app.resound.BuildConfig.QNN_SHORT)
         val base = LocalModels.npu
-        val short = requireNotNull(ShortSpeech.forDevice(LocalModels.soc(), base))
+        val short = requireNotNull(ShortSpeech.forTrial(context, LocalModels.soc(), base))
         val dir = LocalModels.directory(context, base)
         val mode = InstrumentationRegistry.getArguments().getString("mode") ?: "auto"
         if (mode == "install") {
@@ -24,7 +24,7 @@ class QnnShortDeviceTest {
             short.install(context, base)
             val ms = SystemClock.elapsedRealtime() - at
             check(short.ready(dir, base))
-            check(LocalModels.hash(File(dir,short.spec(base).modelName)) == short.delta.hash)
+            check(LocalModels.hash(File(dir,short.spec(base).modelName)) == short.spec(base).modelHash)
             File(context.filesDir,"installed").writeText(ms.toString())
             return@runBlocking
         }

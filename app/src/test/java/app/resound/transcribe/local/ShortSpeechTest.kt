@@ -71,7 +71,7 @@ class ShortSpeechTest {
         return header.put(digest(source)).put(digest(expected)).array() + ops + raw
     }
     private fun install(dir:File, patch:ByteArray, pin:String=hash(patch)) {
-        short.delta.copy(baseBytes=256,baseHash=hash(source),bytes=256,hash=hash(expected),
+        requireNotNull(short.delta).copy(baseBytes=256,baseHash=hash(source),bytes=256,hash=hash(expected),
             patchBytes=patch.size,patchHash=pin).install(File(dir,"in"),File(dir,"out"),patch.inputStream())
     }
     private fun fixture(block:(File)->Unit) {

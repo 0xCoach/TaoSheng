@@ -7,7 +7,9 @@ internal object ShortPause {
     private const val MIN_SIDE = 16000 * 3 / 2
     const val MAX_FRAMES = 116
 
-    fun cut(pcm: FloatArray): Int? {
+    fun cut(pcm: FloatArray, chunkCount: Int = 1): Int? {
+        // 连续会议保留已有上下文和重叠边界，尾块不单独拆短。
+        if (chunkCount != 1) return null
         if (senseVoiceFrames(pcm.size) <= MAX_FRAMES ||
             senseVoiceFrames((pcm.size + 1) / 2) > MAX_FRAMES) return null
         val power = FloatArray(pcm.size / WINDOW) { i ->

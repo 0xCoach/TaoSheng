@@ -13,7 +13,7 @@ class BundledDeviceTest {
         check(ctx.packageName == "app.resound.validation" && BuildConfig.BUNDLED_ASR)
         val base = LocalModels.npu
         val dual = base.modelHash == QnnPool.DUAL_HASH
-        check(dual == BuildConfig.QNN_DUAL)
+        check(dual == (BuildConfig.QNN_DUAL && NpuModels.normalize(LocalModels.soc()) == "SM8650"))
         for (spec in listOf(LocalModels.cpu, LocalModels.speakers, base)) {
             BundledAsr.install(ctx, spec)
             check(LocalModels.ready(ctx, spec))
@@ -24,7 +24,7 @@ class BundledDeviceTest {
             check(model.lastModified() == modified)
         }
         if (!dual) {
-            val short = requireNotNull(ShortSpeech.forDevice(LocalModels.soc(), base))
+            val short = requireNotNull(ShortSpeech.forTrial(ctx, LocalModels.soc(), base))
             short.install(ctx, base)
             check(short.ready(LocalModels.directory(ctx,base),base))
         }

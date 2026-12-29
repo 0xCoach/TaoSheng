@@ -1,6 +1,9 @@
 #include "HiAiModelManagerService.h"
 #include "kirin_q8.h"
-#include "sv_frontend.h"
+#include "fft.h"
+#include "android_frontend.h"
+static_assert(svfe::kFftSize == 512);
+#include "token.h"
 #include <algorithm>
 #include <android/log.h>
 #include <array>
@@ -257,13 +260,9 @@ Java_app_resound_transcribe_local_KirinNative_decode(JNIEnv *e, jobject,
     int prev = -1;
     for (int i = 0; i < frames + 4; i++) {
       auto row = logits + i * svfe::kVocab;
-      int best = 0;
-      for (int j = 0; j < svfe::kVocab; j++) {
-        if (!isfinite(row[j]))
-          throw runtime_error("invalid logits");
-        if (row[j] > row[best])
-          best = j;
-      }
+      int best = kirin::bestToken(row, svfe::kVocab);
+      if (best < 0 || best >= svfe::kVocab)
+        throw runtime_error("invalid logits");
       if (best && best != prev) {
         result.push_back(best);
         result.push_back(i);

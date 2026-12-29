@@ -4,7 +4,7 @@ Release 默认内置。普通 Debug 保留下载流程，指定 `-PofflineModels
 
 - 在线构建按固定提交取 [涛声 SenseVoice 手机端离线加速包](https://modelscope.cn/models/OpenRecode/TaoSheng-SenseVoice-Edge) 和原版说话人分段压缩包，校验 SHA-256 后缓存到模块构建目录下的 asr-cache。Gradle --offline 只使用缓存，不发起下载。
 - 本地资源目录放 `TaoSheng-SenseVoiceSmall-INT8-CPU-QNN6-Kirin-v1.0.0.zip` 和 `sherpa-onnx-pyannote-segmentation-3-0.tar.bz2`，后者也可以用对应的 model.onnx。无需把整个目录拷进 assets。只生成经过校验的模型、词表、补充数据、许可和清单。
-- 初次准备在本地从 APK 安装，已验证的文件优先复用。QNN 按 SoC 只展开本机长图。SM8650 第一次遇到符合条件的短句时后台准备短图，本条仍可走长图。K8S1 麒麟资源和 SM8650 双图资源已包含，默认构建仍使用 sherpa 单图接口。共享双图验证包另见下方，未启用 HiAI。
+- 初次准备在本地从 APK 安装，已验证的文件优先复用。QNN 按 SoC 只展开本机长图。SM8650 第一次遇到符合条件的短句时后台准备短图，本条仍可走长图。K8S1 麒麟资源和 SM8650 双图资源已包含，默认构建仍使用 sherpa 单图接口。共享双图和 HiAI 仅随对应的原生构建参数启用。
 - 说话人分段与转写共用现有开关和任务状态，环境声音识别属于其他功能。原有调试用差量入口仅供复测，不要同时指定两种资产。
 
 ```sh
@@ -76,9 +76,9 @@ bash tools/qnn8/dual/build.sh "$DEPS" "$QAIRT/include/QNN" "$DUAL"
 
 采样版使用 `./gradlew -Pprofileable -PdualNative="$DUAL" :app:assembleRelease`，与已安装版本核对签名后才可覆盖。普通 Release 仍使用原有加载器。
 
-独立 Debug 验证包沿用上面的 BundledDeviceTest。SM8650 上先验证短句，再用 10 秒 PCM 核对服务 PID、模型累计加载数保持不变。查看 TaoDual 日志，确认同一进程只打印一次加载、先后完成 graph=133 和 graph=500。仅出现安装成功或有转写文本不足以证明两张图均已执行。非 SM8650 设备仍走原有选择逻辑。
+独立 Debug 验证包沿用上面的 BundledDeviceTest。SM8650 上先验证短句，再用 10 秒 PCM 核对服务 PID、模型累计加载数保持不变。查看 TaoDual 日志，确认同一进程只打印一次加载、先后完成 graph=133 和 graph=500。仅出现安装成功或有转写文本不足以证明两张图均已执行。其余五种骁龙只在内置离线模型的独立验证包中尝试对应的短图。
 
-## 麒麟 HiAI 自动试用（可采样版）
+## 麒麟 HiAI 自动试用（可采样版或独立验证包）
 
 需要外部华为 HiAI DDK 6.0.1.0、K8S1 解码与 SenseVoice 前端头文件（文件名和摘要见 kirin/headers.sha256）。KIRIN 为单独的外部输出目录。原生构建使用 macOS 和 Android NDK 28.2.13676358，SDK 与模型数据不提交。
 
@@ -90,3 +90,34 @@ bash tools/qnn8/kirin/build.sh "$HIAI_ROOT" "$K8S1_HEADERS" "$KIRIN"
 首次使用本机自动语言转写时，如果设备标识命中华为、荣耀、麒麟或相关容器且没有匹配的 QNN，独立转写服务按需测试 HiAI。自检使用包内 3 秒语音，不访问个人录音作为测试样本。选择 CPU 可关闭尝试。如果容器完全隐藏机型和运行环境，可能无法命中。DDK 以 NPU 设备类型逐片校验和加载 OM，执行七片推理。只对通过文本检查的图尝试转写。每张图按系统指纹、安装包更新时间和模型摘要缓存检查结果。自检日志使用 TaoKirin，驱动层是否真正调度 NPU 需另行核实。
 
 在目标设备上分别测试短句与 10 秒以上的音频，确认 128 和 404 两组的执行记录，区分自检、实际执行、降级和超时。检查 107/108 与 400/401 帧边界、手动 CPU、重新安装后复测、无驱动回退。不要把 CPU 识别成功视为 NPU 验证通过。
+
+## 跨机型验证
+
+仅 Android 10 及以上的 ARM64 设备。安卓 12 起才能按系统提供的 SoC 标识匹配 QNN。先核对真实芯片和驱动，不能按品牌推断。验证包的包名是 `app.resound.validation`，与日常版隔离。以下命令中的原生库按上文构建。
+
+```sh
+./gradlew --offline -PofflineModels="$MODELS" -PlocalAsrValidation -PdeviceProbe \
+    -PdualNative="$DUAL" -PkirinNative="$KIRIN" :app:assembleDebug :app:assembleDebugAndroidTest
+mkdir -p "$DIR"
+cp app/build/outputs/apk/debug/app-debug.apk "$DIR/TaoSheng-Validation.apk"
+cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk "$DIR/TaoSheng-Validation-test.apk"
+```
+
+- 只支持装 APK 的云真机，安装第一个包，打开「涛声转写自测」并点「开始离线自测」。只申请唤醒锁。分别运行两次 3 秒和两次 12 秒语音，截取含型号、芯片、用时、实际选路与关键词命中数的结果。12 秒由内置 3 秒样本重复组成，只验证选路。关键词命中不能替代字错率。
+- 有 ADB 时使用下面的对照命令。先用内置样本确认设备可用，再用同一批有标注的短句和连续录音比较。只安装独立验证包和对应测试 APK。省略 `--apks` 可以复用已安装的版本。运行期间不要手动启动自测。
+- 不传 `-PdeviceProbe` 可保留完整应用的调试入口和后台任务。要验证应用内自动准备模型或说话人功能，用这个构建。默认采样版和普通发布版都不包含自测界面。
+
+```sh
+python3 tools/qnn8/device_matrix.py --serial "$SERIAL" --apks "$DIR" \
+    --aapt "$ANDROID_HOME/build-tools/36.0.0/aapt" --out "$DIR/smoke.json"
+python3 tools/qnn8/device_matrix.py --serial "$SERIAL" --cases "$CASES" --out "$DIR/clips.json"
+python3 tools/qnn8/device_matrix.py --serial "$SERIAL" --cases "$CASES" --power --out "$DIR/power.json"
+```
+
+使用新输出文件。每组至少两段 16 kHz 单声道有符号小端 PCM16，无文件头，每段最长 5 分钟，每组最多 128 MiB。文件名使用字母、数字、下划线和连字符，配对 `name.pcm` 与 UTF-8 `name.ref`。按文件名排序，使用无个人信息的公开语料。只传 PCM 到指定设备，脚本结束时清除本次私有样本目录和逐条转写文件。报告保留样本名、输入摘要、识别结果摘要及汇总，不保存原文。设备断连时需检查验证包内是否残留本次文件。
+
+基准组使用独立 QNN 长图或串行 CPU，自动组使用实际选路。每轮重启验证包。模型准备耗时单列，首请求含冷服务加载。除首次加载外，切换后端、恢复和重试不计入热推理。`pairedWarm` 按两边都符合条件的同一批样本汇总，给出中位数和 P95。`installedModelsKiB` 是测试时整个模型目录的分配量，可能含基准组或旧文件。`pssKiB` 是服务进程快照，不包含全部加速器内存。`cpuMs` 为相同进程的累计 CPU 时间。
+
+- SM8650 上核对同一进程的 `driverSignals`、两张图执行次数和加载次数。其他五种骁龙核对各自的 Stub、CDSP FastRPC 打开同代 Skel 的日志、sherpa QNN 记录及短图命中。系统过滤日志时标记待核实。单独看到库名不足以证明执行成功。
+- HiAI 接口返回、CPU 回退和驱动是否真正调度 NPU 分开判断。无适配驱动的设备检查是否稳定选择 CPU。自动分块沿用原有停顿边界，额外切分只在 `ShortPauseDeviceTest` 显式开启。
+- `--power` 仅用于拔电、无线调试的真机。按基准、自动、自动、基准的顺序跑四轮，保持亮度、温度和后台负载相近。从模型安装后到整批识别完成读取整机电量计，单位为微安时。充电、电量计不可用、数值反升或没有可辨变化时返回空值。不同机型分别比较，不用模拟器或 CPU 毫秒推算续航。

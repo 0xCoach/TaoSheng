@@ -45,13 +45,23 @@ android {
         target.assets.srcDir(root.resolve("assets"))
     }
     val kirinRoot = providers.gradleProperty("kirinNative").orNull
+    val kirinValidation = kirinRoot != null && dualRoot != null && bundledDebug && project.hasProperty("localAsrValidation")
     if (kirinRoot != null) {
-        require(dualProfile)
+        require(dualProfile || kirinValidation)
         val root = rootProject.file(kirinRoot)
         require(root.resolve("jni/arm64-v8a/libtaosheng_kirin.so").isFile &&
             root.resolve("jni/arm64-v8a/libhiai.so").isFile && root.resolve("assets/HiAI-notices.doc").isFile)
-        sourceSets.getByName("release").jniLibs.srcDir(root.resolve("jni"))
-        sourceSets.getByName("release").assets.srcDir(root.resolve("assets"))
+        val target = sourceSets.getByName(if (kirinValidation) "debug" else "release")
+        target.jniLibs.srcDir(root.resolve("jni"))
+        target.assets.srcDir(root.resolve("assets"))
+    }
+    // 仅无 ADB 云真机使用这个入口。普通构建不编译自测页。
+    if (project.hasProperty("deviceProbe")) {
+        require(dualRoot != null && bundledDebug && project.hasProperty("localAsrValidation"))
+        sourceSets.getByName("debug").apply {
+            manifest.srcFile("src/deviceProbe/AndroidManifest.xml")
+            java.srcDir("src/deviceProbe/java")
+        }
     }
     compileSdk = 36
 
@@ -110,7 +120,7 @@ android {
 
     buildTypes {
         debug {
-            buildConfigField("boolean", "KIRIN_HIAI", "false")
+            buildConfigField("boolean", "KIRIN_HIAI", kirinValidation.toString())
             buildConfigField("boolean", "QNN_DUAL", (dualRoot != null && !dualProfile).toString())
             buildConfigField("boolean", "BUNDLED_ASR", bundledDebug.toString())
             buildConfigField("boolean", "QNN_SHORT", (bundledDebug || qnn8Assets != null).toString())
@@ -124,7 +134,7 @@ android {
             }
         }
         release {
-            buildConfigField("boolean", "KIRIN_HIAI", (kirinRoot != null).toString())
+            buildConfigField("boolean", "KIRIN_HIAI", (kirinRoot != null && dualProfile).toString())
             buildConfigField("boolean", "QNN_DUAL", dualProfile.toString())
             buildConfigField("boolean", "BUNDLED_ASR", "true")
             buildConfigField("boolean", "QNN_SHORT", "true")

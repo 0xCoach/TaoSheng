@@ -17,6 +17,12 @@ class ShortPauseTest {
         assertNull(ShortPause.cut(clip(7200,400,7200)))
     }
 
+    @Test fun leavesTheSameSpeechAloneWhenItIsAMeetingTail() {
+        val pcm = clip(4600, 600, 4700)
+        assertNotNull(ShortPause.cut(pcm, 1))
+        assertNull(ShortPause.cut(pcm, 2))
+    }
+
     @Test fun noForcedCutAtBriefBreakOrInContinuousSpeech() {
         assertNull(ShortPause.cut(clip(5500,180,5500)))
         assertNull(ShortPause.cut(clip(5500,0,5500)))

@@ -29,11 +29,12 @@ class LocalAsrService : Service() {
     private val cancelled=ConcurrentHashMap.newKeySet<String>()
     private val queued=AtomicInteger()
     private val accepted=ConcurrentHashMap.newKeySet<String>()
-    // 同一语言和基础模型最多保留长短各一个。仅串行消费者操作原生对象。
+    // 仅串行消费者装卸模型。CPU 并行期间只读同一个识别器，各流独立。
     private val recognizers = mutableMapOf<Boolean, OfflineRecognizer>()
     private val kirin by lazy { KirinRecognizer(this) }
     private var dual: DualRecognizer? = null
     private var dualFailed = false
+    private var cpuParallelFailed = false
     private var family = ""
     private var shortKey = ""
     private var dropShort = false
@@ -106,7 +107,7 @@ class LocalAsrService : Service() {
         }
     }
 
-    private fun model(backend:LocalBackend,language:LocalAsrLanguage,spec:ModelSpec):OfflineRecognizer {
+    private fun model(backend:LocalBackend,language:LocalAsrLanguage,spec:ModelSpec, singleThread: Boolean = false):OfflineRecognizer {
         require(backend!=LocalBackend.Npu || LocalModels.npuSupported())
         check(spec.modelHash != QnnPool.DUAL_HASH)
         val base=if (backend == LocalBackend.Npu) LocalModels.singleNpu else LocalModels.cpu
@@ -128,10 +129,39 @@ class LocalAsrService : Service() {
         if (!short && true in recognizers && memoryTight()) release(true)
         val libs=applicationInfo.nativeLibraryDir
         OfflineRecognizer.prependAdspLibraryPath(libs)
-        return OfflineRecognizer(config=localRecognizerConfig(backend,language,spec,dir,libs)).also {
+        val config = localRecognizerConfig(backend,language,spec,dir,libs)
+        if (backend == LocalBackend.Cpu && singleThread) config.modelConfig.numThreads = 1
+        return OfflineRecognizer(config=config).also {
             recognizers[short]=it
             loads++
         }
+    }
+
+    private val cpuTuning = CpuTuning()
+    private fun cpuCeiling(): Int {
+        val manager = getSystemService(ActivityManager::class.java)
+        val info = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(info)
+        val power = getSystemService(PowerManager::class.java)
+        val battery = getSystemService(BatteryManager::class.java)
+        val thermal = power.currentThermalStatus
+        return cpuCeiling(
+            Runtime.getRuntime().availableProcessors(),
+            ((info.availMem - info.threshold) / LocalModels.npu.modelBytes).toInt(),
+            manager.isLowRamDevice || info.lowMemory || power.isPowerSaveMode ||
+                thermal >= PowerManager.THERMAL_STATUS_MODERATE,
+            thermal >= PowerManager.THERMAL_STATUS_LIGHT, battery.isCharging,
+            battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        )
+    }
+
+    private fun runStream(rec: OfflineRecognizer, input: FloatArray): OfflineRecognizerResult {
+        val stream = rec.createStream()
+        try {
+            stream.acceptWaveform(input, 16000)
+            rec.decode(stream)
+            return rec.getResult(stream)
+        } finally { stream.release() }
     }
 
     private suspend fun process(request:Request) {
@@ -165,10 +195,17 @@ class LocalAsrService : Service() {
             val speakers=separateSpeakers && (request.data.getInt("speakerCount", -1) == 2 || LocalModels.speakersEnabled(this))
             var shortChunks = 0
             var retries = 0
+            var qnnSingle = 0
+            var kirinChunks = 0
+            var htpShort = 0
+            var htpLong = 0
+            // 同一段录音切换对照组时，不能复用另一组的断点。
+            val balance = spec.modelHash == QnnPool.DUAL_HASH && request.data.getBoolean("allowPause")
             val progressKey=LocalResumeKey(segment,pcm.size,LocalResumeFiles.pcmHash(pcm),
                 backend.name + ":" + localRecognizerKey(spec,LocalModels.directory(this,spec),language),language.code,
                 separateSpeakers,request.data.getInt("speakerCount",-1),request.data.getString("hotwords") ?: "",
-                "${packageManager.getPackageInfo(packageName,0).longVersionCode}:${speakerFile.length()}:${speakerFile.lastModified()}",speakers)
+                "${packageManager.getPackageInfo(packageName,0).longVersionCode}:${speakerFile.length()}:${speakerFile.lastModified()}",speakers,
+                format = if (balance) 2 else 1)
             val saved=files.prepare(progressKey) {
                 phase="speakers"
                 val turns=if (!separateSpeakers) listOf(SpeakerTurns.Turn(0,pcm.size,null)) else timed("Diarize") {
@@ -197,6 +234,71 @@ class LocalAsrService : Service() {
             }
             progress.decoded.forEachIndexed { index,value -> replay(value,chunks[index]) }
             send(request,8){putString("reason","resume-start");putString("segment",segment);putInt("total",chunks.size);putInt("done",progress.decoded.size)}
+            fun commit(index: Int, decoded: OfflineRecognizerResult, usedKirin: Boolean) {
+                check(index == progress.decoded.size)
+                val chunk = chunks[index]
+                val value=ResumeDecoded(decoded.text,decoded.tokens.toList(),decoded.timestamps.map { it.toBits() },
+                    decoded.lang,tags.dominant(chunk.start,chunk.end))
+                progress=progress.append(value)
+                files.save(progress)
+                replay(value,chunk)
+                send(request,2){putInt("done",index+1);putInt("total",chunks.size);putBoolean("kirin",usedKirin)}
+            }
+            var lanes = 1
+            var finalLanes = 1
+            val resumedChunks = progress.decoded.size
+            val remaining = chunks.size - resumedChunks
+            val limit = request.data.getInt("cpuLimit", 1)
+            val ecoThread = backend == LocalBackend.Cpu && limit > 1 && app.resound.BuildConfig.QNN_DUAL &&
+                (Runtime.getRuntime().availableProcessors() <= 2 || getSystemService(ActivityManager::class.java).isLowRamDevice ||
+                    getSystemService(PowerManager::class.java).isPowerSaveMode)
+            if (backend == LocalBackend.Cpu && limit > 1 && !cpuParallelFailed && remaining >= 4 &&
+                !request.data.getBoolean("allowShort") && app.resound.BuildConfig.QNN_DUAL) {
+                val frames = IntArray(remaining) { i ->
+                    val c = chunks[i + progress.decoded.size]
+                    senseVoiceFrames(c.end - c.start)
+                }
+                val width = cpuTuning.choose(frames, minOf(limit, cpuCeiling()))
+                if (width > 1 && request.id !in cancelled) {
+                    val rec = timed("ModelLoad") { model(backend, language, spec, singleThread = true) }
+                    val threads = rec.config.modelConfig.numThreads
+                    lanes = minOf(width, cpuStreams(cpuCeiling(), threads))
+                    if (lanes > 1) {
+                        val at = SystemClock.elapsedRealtime()
+                        val startedCpu = Process.getElapsedCpuTime()
+                        var checked = at
+                        finalLanes = lanes
+                        if (app.resound.BuildConfig.DEBUG) android.util.Log.i("TaoRoute", "CPU lanes=$lanes")
+                        fun ceiling(): Int {
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - checked >= 500) {
+                                checked = now
+                                finalLanes = minOf(finalLanes, cpuStreams(cpuCeiling(), threads))
+                            }
+                            return finalLanes
+                        }
+                        send(request,9) { putBoolean("active", true); putBoolean("cpu",true) }
+                        try {
+                            timed("Recognize") {
+                                decodeCpuChunks(progress.decoded.size, chunks.size, lanes, { request.id in cancelled }, ::ceiling,
+                                    decode = { i ->
+                                        val c = chunks[i]
+                                        runStream(rec, FloatArray(c.end - c.start) { pcm[c.start + it] / 32768f })
+                                    }, commit = { i, result -> commit(i, result, false) })
+                            }
+                            if (threads == 1 && finalLanes == lanes && progress.decoded.size == chunks.size) {
+                                cpuTuning.observe(lanes, frames.sum(), SystemClock.elapsedRealtime() - at,
+                                    Process.getElapsedCpuTime() - startedCpu)
+                            }
+                        } catch (e: CpuStreamFailure) {
+                            // 所有并发流已退出。仅对尚未持久化的后缀走下面的串行路径。
+                            cpuParallelFailed = true
+                            finalLanes = 1
+                            android.util.Log.w("TaoRoute", "CPU serial fallback", e)
+                        } finally { send(request,9) { putBoolean("active", false) } }
+                    }
+                }
+            }
             for(index in progress.decoded.size until chunks.size){
                 val chunk=chunks[index]
                 currentCoroutineContext().ensureActive()
@@ -204,15 +306,10 @@ class LocalAsrService : Service() {
                 val samples = chunk.end - chunk.start
                 val pcmBlock = FloatArray(samples) { pcm[chunk.start + it] / 32768f }
                 suspend fun decode(selected: ModelSpec): OfflineRecognizerResult {
-                    val rec = timed("ModelLoad") { model(backend,language,selected) }
-                    return timed("Recognize") {
-                        val stream = rec.createStream()
-                        try {
-                            stream.acceptWaveform(pcmBlock, 16000)
-                            rec.decode(stream)
-                            rec.getResult(stream)
-                        } finally { stream.release() }
-                    }
+                    val rec = timed("ModelLoad") { model(backend,language,selected, singleThread = ecoThread) }
+                    val value = timed("Recognize") { runStream(rec, pcmBlock) }
+                    if (backend == LocalBackend.Npu) qnnSingle++
+                    return value
                 }
                 suspend fun sharedDecode(): OfflineRecognizerResult {
                     val frames = senseVoiceFrames(samples)
@@ -232,29 +329,32 @@ class LocalAsrService : Service() {
                                     }
                                 }
                                 timed("Recognize") {
+                                    fun runGraph(input: FloatArray, short: Boolean): OfflineRecognizerResult =
+                                        engine.decode(input, language, short).also {
+                                            if (short) htpShort++ else htpLong++
+                                        }
                                     val canShort = !dropShort && !shortSpeech.failed
-                                    val cut = if (canShort && request.data.getBoolean("allowPause") &&
-                                        chunk.overlapSamples == 0 && (chunks.getOrNull(index+1)?.overlapSamples ?: 0) == 0)
-                                        ShortPause.cut(pcmBlock) else null
+                                    val cut = if (balance && canShort)
+                                        ShortPause.cut(pcmBlock, chunks.size) else null
                                     if (cut != null) {
                                         val pair = tryShortOrBase(short = {
-                                            decodeShortPair(pcmBlock, cut) { engine.decode(it, language, true) }
+                                            decodeShortPair(pcmBlock, cut) { runGraph(it, true) }
                                         }, disable = { shortSpeech.failed = true }, base = { null })
                                         if (pair == null) {
                                             retries++
-                                            engine.decode(pcmBlock, language, false)
+                                            runGraph(pcmBlock, false)
                                         } else {
                                             shortChunks += 2
                                             pair
                                         }
                                     } else if (canShort && frames in 1..ShortPause.MAX_FRAMES) {
                                         tryShortOrBase(short = {
-                                            engine.decode(pcmBlock, language, true).also { shortChunks++ }
+                                            runGraph(pcmBlock, true).also { shortChunks++ }
                                         }, disable = {
                                             shortSpeech.failed = true
                                             retries++
-                                        }, base = { engine.decode(pcmBlock, language, false) })
-                                    } else engine.decode(pcmBlock, language, false)
+                                        }, base = { runGraph(pcmBlock, false) })
+                                    } else runGraph(pcmBlock, false)
                                 }
                             }, disable = {
                                 dualFailed = true
@@ -283,6 +383,7 @@ class LocalAsrService : Service() {
                         } finally { send(request,9) { putBoolean("active",false) } }
                         if (value != null) {
                             if (graph == 128) shortChunks++
+                            kirinChunks++
                             usedKirin = true
                             return value
                         }
@@ -309,12 +410,7 @@ class LocalAsrService : Service() {
                         android.util.Log.w("ShortSpeech","fallback: ${it.javaClass.simpleName}")
                     }, base = { null }) ?: decode(spec)
                 } else decode(spec)
-                val value=ResumeDecoded(decoded.text,decoded.tokens.toList(),decoded.timestamps.map { it.toBits() },
-                    decoded.lang,tags.dominant(chunk.start,chunk.end))
-                progress=progress.append(value)
-                files.save(progress)
-                replay(value,chunk)
-                send(request,2){putInt("done",index+1);putInt("total",chunks.size);putBoolean("kirin",usedKirin)}
+                commit(index, decoded, usedKirin)
             }
             if(request.id in cancelled)return
             val result=sentences.result()
@@ -325,8 +421,15 @@ class LocalAsrService : Service() {
                 if (app.resound.BuildConfig.QNN_SHORT) {
                     putLong("cpuMs", android.os.Process.getElapsedCpuTime())
                     putLong("samples", pcm.size.toLong())
+                    putInt("resumedChunks", resumedChunks)
+                    putInt("qnnSingle", qnnSingle)
+                    putInt("kirinChunks", kirinChunks)
+                    putInt("cpuLanes", lanes)
+                    putInt("finalLanes", finalLanes)
+                    if (backend == LocalBackend.Cpu) putInt("cpuThreads", recognizers[false]?.config?.modelConfig?.numThreads ?: 0)
                 }
                 putInt("shortChunks", shortChunks);putInt("shortRetries", retries)
+                putInt("htpShort", htpShort);putInt("htpLong", htpLong)
                 putInt("pid",Process.myPid());putInt("loads",loads);putInt("timedChunks",sentences.timedChunks);putInt("chunks",chunks.size)
                 putString("language",language.code);putStringArrayList("detectedLanguages",ArrayList(detectedLanguages))
             }

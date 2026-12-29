@@ -1,6 +1,8 @@
 package app.resound.transcribe.local
 
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.io.File
@@ -85,11 +87,21 @@ internal class LocalResumeFiles(private val directory: File, private val note: (
         } finally { temporary.delete() }
     }
     companion object {
-        fun hash(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        fun hash(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
         fun pcmHash(pcm: ShortArray): String {
             val digest = MessageDigest.getInstance("SHA-256")
-            pcm.forEach { digest.update(it.toByte()); digest.update((it.toInt() shr 8).toByte()) }
-            return digest.digest().joinToString("") { "%02x".format(it) }
+            // 保持旧版 PCM16 小端字节序，按块提交，避免每个采样点跨两次 JNI。
+            val bytes = ByteArray(minOf(pcm.size, 8192) * 2)
+            val samples = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            var offset = 0
+            while (offset < pcm.size) {
+                val count = minOf(samples.capacity(), pcm.size - offset)
+                samples.clear()
+                samples.put(pcm, offset, count)
+                digest.update(bytes, 0, count * 2)
+                offset += count
+            }
+            return digest.digest().toHexString()
         }
     }
 }

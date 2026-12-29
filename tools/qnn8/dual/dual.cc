@@ -15,6 +15,7 @@
 #include <vector>
 using namespace std;
 #include "features.h"
+#include "token.h"
 #include <android/log.h>
 #include <jni.h>
 #include <memory>
@@ -82,7 +83,7 @@ struct Engine {
     REQUIRE(v.rank <= 4);
     unsigned m = 1;
     for (unsigned i = 0; i < v.rank; i++) {
-      REQUIRE(v.dimensions[i] > 0 && v.dimensions[i] <= 25055 &&
+      REQUIRE(v.dimensions[i] > 0 && v.dimensions[i] <= sensevoice::kVocab &&
               m <= 13000000 / v.dimensions[i]);
       m *= v.dimensions[i];
     }
@@ -103,7 +104,7 @@ struct Engine {
     REQUIRE(string(g.in[1].v1.name) == "prompt" && elems(g.in[1]) == 4 &&
             g.in[1].v1.dataType == QNN_DATATYPE_INT_32);
     REQUIRE(string(g.out.v1.name) == "logits" &&
-            elems(g.out) == (len + 4) * 25055);
+            elems(g.out) == (len + 4) * sensevoice::kVocab);
     OK(api.graphRetrieve(ctx, x.graphName, &g.handle));
   }
   template <class Info> void parse(Info b, Qnn_ContextHandle_t c) {
@@ -168,20 +169,20 @@ struct Engine {
   vector<jint> run(vector<float> x, int lang, bool useShort) {
     auto &g = useShort ? shortG : longG;
     unsigned frames = x.size() / 560;
-    REQUIRE(frames > 0 && frames <= g.len && (!useShort || frames <= 116));
+    REQUIRE(x.size() == frames * 560 && frames > 0 && frames <= g.len &&
+            (!useShort || frames <= 116));
     unsigned total = g.len * 560;
-    x.resize(total);
-    vector<uint16_t> xq(total), out((g.len + 4) * 25055);
+    vector<uint16_t> xq, out((g.len + 4) * sensevoice::kVocab);
     int32_t prompt[] = {lang, 1, 2, 14};
-    if (g.in[0].v1.dataType == QNN_DATATYPE_FLOAT_32)
+    if (g.in[0].v1.dataType == QNN_DATATYPE_FLOAT_32) {
+      x.resize(total);
       attachBuffer(g.in[0], x.data(), total * 4);
-    else {
+    } else {
       REQUIRE(g.in[0].v1.dataType == QNN_DATATYPE_UFIXED_POINT_16);
       auto q = g.in[0].v1.quantizeParams.scaleOffsetEncoding;
       REQUIRE(q.scale > 0);
-      for (unsigned j = 0; j < total; j++)
-        xq[j] =
-            (uint16_t)clamp(roundf(x[j] / q.scale) - q.offset, 0.f, 65535.f);
+      xq.resize(total);
+      sensevoice::quantize(x, xq, q.scale, q.offset);
       attachBuffer(g.in[0], xq.data(), total * 2);
     }
     attachBuffer(g.in[1], prompt, 16);
@@ -190,7 +191,7 @@ struct Engine {
             g.out.v1.quantizeParams.quantizationEncoding ==
                 QNN_QUANTIZATION_ENCODING_SCALE_OFFSET &&
             g.out.v1.quantizeParams.scaleOffsetEncoding.scale > 0);
-    attachBuffer(g.out, out.data(), 2 * (g.len + 4) * 25055);
+    attachBuffer(g.out, out.data(), 2 * (g.len + 4) * sensevoice::kVocab);
 
     OK(api.graphExecute(g.handle, g.in.data(), 2, &g.out, 1, nullptr, nullptr));
     __android_log_print(ANDROID_LOG_INFO, "TaoDual",
@@ -198,8 +199,8 @@ struct Engine {
     vector<jint> ids;
     int old = -1;
     for (unsigned j = 0; j < g.len + 4; j++) {
-      auto a = out.data() + 25055 * j;
-      int best = max_element(a, a + 25055) - a;
+      auto a = out.data() + sensevoice::kVocab * j;
+      int best = sensevoice::bestToken(a);
       if (best && old != best) {
         ids.push_back(best);
         ids.push_back(j);

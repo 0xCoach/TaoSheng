@@ -24,13 +24,16 @@ internal class LocalAudioExporter(
     private val now: () -> Long = System::currentTimeMillis,
     private val speeds: ExportSpeeds = ExportSpeeds(),
     private val record: (String) -> Unit = {},
+    private val marks: suspend (Long, Long) -> List<app.resound.marks.LineMark> = { _, _ -> emptyList() },
 ) : AudioExporter {
-    constructor(cacheDir: File, dao: TranscribeDao, speeds: ExportSpeeds = ExportSpeeds(), record: (String) -> Unit = {}) : this(File(cacheDir, "exports"), { ids ->
+    constructor(cacheDir: File, dao: TranscribeDao, speeds: ExportSpeeds = ExportSpeeds(),
+        marks: suspend (Long, Long) -> List<app.resound.marks.LineMark> = { _, _ -> emptyList() },
+        record: (String) -> Unit = {}) : this(File(cacheDir, "exports"), { ids ->
         ids.distinct().chunked(500).flatMap { dao.exportSegments(it) }.map { row ->
             val events = dao.exportEvents(row.segment.id, row.segment.startAt, row.segment.endAt)
             ExportSource(row, events, events.map { it.id }.chunked(500).flatMap { dao.exportItems(it) })
         }
-    }, ExportPcmDecoder::decode, speeds = speeds, record = record)
+    }, ExportPcmDecoder::decode, speeds = speeds, record = record, marks = marks)
 
     private val active = mutableSetOf<File>()
     private suspend fun sources(request: ExportRequest) = load(request.segmentIds.distinct())
@@ -163,7 +166,12 @@ internal class LocalAudioExporter(
             encodeNanos += System.nanoTime() - finishing
             val files = mutableListOf<File>()
             if (positions.isNotEmpty()) files += audio
-            val rendered = ExportText.render(base, selected, positions, duration, failed, request)
+            val annotations = if (ExportTextPart.Lines in request.textParts && selected.isNotEmpty()) {
+                val from = selected.first().row.segment.startAt
+                val until = selected.maxOf { it.row.segment.endAt } + app.resound.marks.MARK_GRACE_MS + 1
+                marks(from, until).groupBy { it.lineId }
+            } else emptyMap()
+            val rendered = ExportText.render(base, selected, positions, duration, failed, request, annotations)
             if (request.textParts.isNotEmpty()) {
                 val markdown = request.textFormat == ExportTextFormat.Markdown
                 files += File(folder, "$base.${if (markdown) "md" else "txt"}").apply {

@@ -99,7 +99,7 @@ internal fun AndroidPushChannels.attachSubscriptions(context: Context, database:
 
 @OptIn(FlowPreview::class)
 internal suspend fun AndroidPushChannels.observeRecordPush(database: CaptureDatabase) {
-    val records = database.invalidationTracker.createFlow("memory_events", "memory_items", "transcript_lines",
+    val records = database.invalidationTracker.createFlow("memory_events", "memory_items", "transcript_lines", "marks",
         "skill_cards", "reviews", "nights", "night_weeks", "topics", "topic_spans", "topic_marks",
         "things", "thing_records", emitInitialState = true)
     // 提醒只看事件和待办；每句新转写都会改 transcript_lines，录音时约每分钟一次，
@@ -114,7 +114,7 @@ internal suspend fun AndroidPushChannels.observeRecordPush(database: CaptureData
             val refresh = tables.any { it in setOf("memory_events", "memory_items", "folder_recordings") }
             val contents = buildSet {
                 if (refresh || "skill_cards" in tables || "reviews" in tables) add(PushContent.Records)
-                if ("transcript_lines" in tables || tables.any { it == "memory_events" || it == "folder_recordings" }) add(PushContent.Lines)
+                if ("marks" in tables || "transcript_lines" in tables || tables.any { it == "memory_events" || it == "folder_recordings" }) add(PushContent.Lines)
             }
             recordsChanged(refresh, contents)
             val candidates = buildSet {

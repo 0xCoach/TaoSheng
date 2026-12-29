@@ -26,7 +26,7 @@ object TopicQuickPolicy {
         val minutes = ((now - startAt) / 60_000).coerceAtLeast(0)
         return "${name ?: kind.title}${if (paused) "已暂停" else "中"} · 已 $minutes 分钟" + (endClock?.let { " · $it 结束" } ?: "")
     }
-    fun actions(paused: Boolean) = listOf(TopicButton("mark", "记一下"),
+    fun actions(paused: Boolean) = listOf(TopicButton("mark", "标记"),
         if (paused) TopicButton("resume", "继续") else TopicButton("pause", "暂停"), TopicButton("end", "结束"))
     fun startFeedback(error: String?, recordingDisabled: Boolean, quietOverride: Boolean): String? = when {
         error != null -> error

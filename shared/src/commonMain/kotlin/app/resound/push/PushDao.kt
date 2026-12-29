@@ -11,6 +11,8 @@ data class PushLineOrigin(val id: Long, val eventId: Long?)
 @Dao
 abstract class PushDao : ImportNoteReader {
     @Transaction open suspend fun <T> transaction(block: suspend () -> T): T = block()
+    @Query(app.resound.marks.LINE_MARKS)
+    abstract suspend fun lineMarks(from: Long, until: Long): List<app.resound.marks.LineMark>
     @Query("SELECT id, eventId FROM transcript_lines WHERE id IN (:ids)") abstract suspend fun lineOrigins(ids: List<Long>): List<PushLineOrigin>
     @Query("SELECT * FROM memory_events WHERE startAt >= :start ORDER BY startAt,id")
     abstract suspend fun events(start: Long): List<MemoryEventEntity>

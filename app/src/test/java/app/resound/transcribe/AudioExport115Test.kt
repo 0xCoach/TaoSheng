@@ -47,6 +47,18 @@ class AudioExport115Test {
     private suspend fun files(exporter: AudioExporter, request: ExportRequest) =
         (exporter.export(request).toList().last() as ExportProgress.Done).files
 
+    @Test fun marksFollowOnlySelectedLinesAndNeverChangeSubtitles() {
+        val data = listOf(source(1), source(2))
+        val flags = listOf(app.resound.marks.LineMark(9, 10550, 1), app.resound.marks.LineMark(10, 30800, 3)).groupBy { it.lineId }
+        val options = request().copy(includeAudio = true, includeSrt = true)
+        val positions = mapOf(1L to (0L to 2000L), 2L to (2000L to 2000L))
+        val (text, srt) = ExportText.render("合成", data, positions, 4000, 0, options, flags)
+        assertTrue(text.lineSequence().single { "📍标记 M9" in it }.contains("原话1"))
+        assertFalse(text.contains("M10"))
+        assertTrue(srt.contains("原话1"))
+        assertFalse(srt.contains("📍标记"))
+    }
+
     @Test fun textOnlyWritesOneBomTxtWithoutAudioPositionsOrSubtitleAndZeroEstimate() = runBlocking {
         val exporter = textExporter(listOf(source(2), source(1)))
         assertEquals(ExportEstimate(2, 0, 0, 0, 0, 0, 0), exporter.estimate(request()))

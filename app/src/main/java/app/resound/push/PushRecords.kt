@@ -17,7 +17,10 @@ internal data class PushSnapshot(
     val lines: List<TranscriptLineEntity> = emptyList(), val repeats: Map<Long, Int> = emptyMap(),
     val startDate: LocalDate? = null,
     val lineOrigins: Map<Long, Long?> = emptyMap(),
+    val lineMarks: List<app.resound.marks.LineMark> = emptyList(),
 ) {
+    fun forChannel(kind: PushKind) = if (kind in folderKinds || lineMarks.isEmpty()) this else copy(lineMarks = emptyList())
+
     fun documentEvents(s: PushSubscription) = events.filter { RecordKind.Timeline in s.records || (RecordKind.Starred in s.records && it.starred) }
 
     suspend fun select(s: PushSubscription, since: LocalDate?, today: LocalDate, zone: ZoneId): PushSnapshot {
@@ -34,6 +37,11 @@ internal data class PushSnapshot(
             PushRecordRules.item(s, it.category, it.eventId in starredIds)
         }
         // 保留可见事件作来源/场景元数据，渲染与 delta 时再按 Timeline/Starred 选择。
+        val visibleLines = if (s.lines == LinesMode.Off) emptyList() else lines.filter {
+            included(it.startAt) && (it.eventId == null || it.eventId in ids) &&
+                PushRecordRules.line(s.lines, it.speakerName, it.text)
+        }
+        val visibleIds = if (lineMarks.isEmpty()) emptySet() else visibleLines.mapTo(hashSetOf()) { it.id }
         return PushSnapshot(visible, selectedItems,
             if (if (s.legacyTiming) s.summaries else s.skillCards) cards.filter { c ->
                 c.deletedAt == null && included(c.at) && localRecord("card", c.id) {
@@ -45,10 +53,7 @@ internal data class PushSnapshot(
                 localRecord("review", r.id) {
                 (lower == null || LocalDate.parse(r.endDate) >= lower).also { if (it) { LocalDate.parse(r.startDate); org.json.JSONArray(r.sectionsJson).objects() } }
             } == true },
-            if (s.lines == LinesMode.Off) emptyList() else lines.filter {
-                included(it.startAt) && (it.eventId == null || it.eventId in ids) &&
-                    PushRecordRules.line(s.lines, it.speakerName, it.text)
-            }, repeats, lower, origins)
+            visibleLines, repeats, lower, origins, lineMarks.filter { it.lineId in visibleIds })
     }
 }
 /** 文件夹完整核对的目录只问哪天有原话。同一天、同一件事留一句作代表，正文等生成那天的文件时再读。 */
@@ -63,6 +68,7 @@ internal fun mergePublicationDays(parts: List<PushSnapshot>) = PushSnapshot(
     cards=parts.flatMap { it.cards }.distinctBy { it.id }.sortedWith(compareBy({it.at},{it.id})),
     reviews=parts.flatMap { it.reviews }.distinctBy { it.id }.sortedWith(compareBy({it.startDate},{it.id})),
     lines=parts.flatMap { it.lines }.distinctBy { it.id }.sortedWith(compareBy({it.startAt},{it.id})),
+    lineMarks=parts.flatMap { it.lineMarks }.distinctBy { it.id }.sortedWith(compareBy({ it.at }, { it.id })),
     repeats=parts.flatMap { it.repeats.entries }.associate { it.key to it.value },
     lineOrigins=parts.flatMap { it.lineOrigins.entries }.associate { it.key to it.value },
 )
@@ -105,7 +111,11 @@ internal suspend fun PushDao.snapshot(start: Long, withLines: Boolean, extraOrig
             notes[event.id]?.let { event.copy(summary = event.summary.withNotes(it)) } ?: event
         }
         PushSnapshot(enriched, rows, cards, reviews,
-            lines, repeats, lineOrigins = origins)
+            lines, repeats, lineOrigins = origins,
+            lineMarks = if (lines.isEmpty()) emptyList() else {
+                val last = lines.maxOf { it.endAt }.coerceAtMost(Long.MAX_VALUE - app.resound.marks.MARK_GRACE_MS - 1)
+                lineMarks(lines.first().startAt, last + app.resound.marks.MARK_GRACE_MS + 1)
+            })
     }
 
 /** 非订阅调用也逐条验证；重复生成文档时由 trace 的记录键去重计数。 */

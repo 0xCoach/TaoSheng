@@ -13,8 +13,32 @@ data class MarkRow(@PrimaryKey(autoGenerate = true) val id: Long = 0, val at: Lo
     @get:Ignore val startAt: Long get() = at - beforeMillis
     @get:Ignore val endAt: Long get() = at + afterMillis
 }
+/** 先对全量原话定位，再按订阅或页面筛选。没有匹配的原话时仍在手机上保留时间点。 */
+data class LineMark(val id: Long, val at: Long, val lineId: Long?)
+
+// 原话重转后编号可能改变。回放和长按带上录音段编号，避免导入录音与现场同一时刻串台。
+// 现场在一句话刚说完才按键时，最多向前找 10 秒；不把整个整理窗口内的每句话都标成重点。
+const val MARK_GRACE_MS = 10_000L
+private const val MATCH_SOURCE = """
+    FROM transcript_lines l CROSS JOIN segments s ON s.id=l.segmentId
+    WHERE l.startAt<=m.at AND l.startAt>=m.at-$MARK_GRACE_MS-COALESCE(
+        (SELECT duration FROM history_bounds WHERE source='transcript_lines'),1e25)
+    AND (m.source='Playback' OR (m.source IN ('Recording','Topic') AND s.importRecordId IS NULL)
+        OR m.source='Playback#'||l.segmentId OR m.source LIKE 'Line#'||l.segmentId||'#%')
+"""
+internal const val LINE_MARKS = """
+    SELECT m.id, m.at, COALESCE(
+        (SELECT l.id FROM transcript_lines l WHERE l.startAt=m.at
+            AND m.source='Line#'||l.segmentId||'#'||l.id LIMIT 1),
+        (SELECT l.id $MATCH_SOURCE AND l.endAt>m.at ORDER BY l.startAt DESC,l.id DESC LIMIT 1),
+        (SELECT l.id $MATCH_SOURCE AND l.endAt BETWEEN m.at-$MARK_GRACE_MS AND m.at
+            AND m.source NOT LIKE 'Line#%' ORDER BY l.endAt DESC,l.id DESC LIMIT 1)
+    ) AS lineId FROM marks m WHERE m.at>=:from AND m.at<:until ORDER BY m.at,m.id
+"""
+
 @Dao
 interface MarkDao {
+    @Query(LINE_MARKS) fun observeLines(from: Long, until: Long): Flow<List<LineMark>>
     @Insert suspend fun insert(row: MarkRow): Long
     @Query("SELECT * FROM marks WHERE id = :id") suspend fun get(id: Long): MarkRow?
     @Query("SELECT * FROM marks WHERE at - beforeMillis < :until AND at + afterMillis > :from ORDER BY at, id")
@@ -44,8 +68,13 @@ class MarkRepository(private val db: CaptureDatabase, private val now: () -> Lon
     suspend fun recording(label: String? = null): MarkRow = add(now(), "Recording", label)
     suspend fun playback(sourceStartAt: Long, positionMillis: Long, durationMillis: Long, label: String? = null): MarkRow =
         add(MarkRules.playbackAt(sourceStartAt, positionMillis, durationMillis), "Playback", label)
-    private suspend fun add(at: Long, source: String, label: String?): MarkRow {
-        val row = MarkRules.create(at, range(), label, source, now())
+    suspend fun atAudio(at: Long, segmentId: Long, lineId: Long? = null): MarkRow {
+        require(segmentId > 0 && (lineId == null || lineId > 0))
+        return add(at, "Playback", null, if (lineId == null) "Playback#$segmentId" else "Line#$segmentId#$lineId")
+    }
+    fun lineMarks(from: Long, until: Long) = db.marks().observeLines(from, until)
+    private suspend fun add(at: Long, source: String, label: String?, anchor: String = source): MarkRow {
+        val row = MarkRules.create(at, range(), label, source, now()).copy(source = anchor)
         return row.copy(id = db.marks().insert(row))
     }
     suspend fun undo(id: Long) {

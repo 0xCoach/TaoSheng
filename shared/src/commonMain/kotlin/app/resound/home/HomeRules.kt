@@ -23,7 +23,7 @@ enum class HomeControls {
     GrantPermission,
     /** 不放按钮（通话中，系统占着麦克风） */
     None,
-    /** 专题进行中：★ 记一下 + 暂停/继续 + 结束 */
+    /** 专题进行中：标记 + 暂停/继续 + 结束 */
     TopicRunning,
 }
 

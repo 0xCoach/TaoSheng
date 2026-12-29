@@ -80,7 +80,7 @@ object CaptureNotifications {
             else notice.text)
         .setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
         // 正在听时点通知打开涛声；暂停时照旧点一下就恢复（文案就是这么写的）
-        // 专题进行中点通知直接打开这场专题（大按钮记一下/暂停/结束）：系统常把常驻通知收起，按钮要长按才看得到
+        // 专题进行中点通知直接打开这场专题（大按钮标记/暂停/结束）：系统常把常驻通知收起，按钮要长按才看得到
         .setPriority(NotificationCompat.PRIORITY_MIN).setContentIntent(when (if (speakerPause) CaptureNoticeTarget.App else notice.target) {
             CaptureNoticeTarget.Resume -> action(context, CaptureService.RESUME)
             CaptureNoticeTarget.Topic -> openTopic(context, requireNotNull(topic).id)
@@ -93,7 +93,7 @@ object CaptureNotifications {
             else {
                 // 顺序：加待办、开专题、暂停（暂停中为“恢复”）
                 if (!remember) addAction(0, CaptureNotificationPolicy.ADD_TODO, addTodo(context))
-                if (!paused) addAction(0, "记一下", TopicActionReceiver.intent(context, "mark"))
+                if (!paused) addAction(0, "标记", TopicActionReceiver.intent(context, "mark"))
                 else addAction(0, CaptureNotificationPolicy.START_TOPIC, TopicActionReceiver.intent(context, "start"))
                 if (!speakerPause) addAction(0, notice.toggle, action(context, if (paused) CaptureService.RESUME else CaptureService.PAUSE))
             }

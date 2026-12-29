@@ -262,7 +262,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
         AppGraph.privacy = privacyActions
         AppGraph.segmentDeleter = privacyActions
         AppGraph.audioExporter = LocalAudioExporter(cacheDir, database.transcribe(),
-            ExportSpeeds(getSharedPreferences("export-speeds", MODE_PRIVATE))) { PipelineTimes.record(this, it) }
+            ExportSpeeds(getSharedPreferences("export-speeds", MODE_PRIVATE)), marks = database.push()::lineMarks) { PipelineTimes.record(this, it) }
         AppGraph.audioExporter.cleanup()
         AppGraph.exportJobs = AndroidExportJobs(this, AppGraph.audioExporter, scope)
         val transcripts = RoomTranscriptRepository(this, database.transcribe(), settings, scheduler, scope, AppGraph.platform.zone, AppGraph.platform.now, AppGraph.platform.dispatchers.io)

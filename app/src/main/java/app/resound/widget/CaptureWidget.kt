@@ -37,7 +37,7 @@ import java.time.Instant
 import java.time.ZoneId
 
 /**
- * 桌面小组件（卡 167）：左边聆听 / 专题状态，右边加待办、开专题（进行中为记一下）、暂停 / 恢复。
+ * 桌面小组件（卡 167）：左边聆听 / 专题状态，右边加待办、开专题（进行中为标记）、暂停 / 恢复。
  * 省电：不定时刷新，只在状态真正变化时更新；桌面上没有小组件时什么都不做。
  */
 class CaptureWidget : AppWidgetProvider() {
@@ -89,7 +89,7 @@ class CaptureWidget : AppWidgetProvider() {
             rv.setOnClickPendingIntent(R.id.widget_todo, PendingIntent.getActivity(context, 1670,
                 Intent(context, QuickTodoActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-            // 卡 195：聆听中（不在专题里）多一个“记一下”，开专题照旧在旁边；专题里“记一下”就在专题按钮位上
+            // 卡 195：聆听中（不在专题里）多一个“标记”，开专题照旧在旁边；专题里“标记”就在专题按钮位上
             val showMark = capture == HomeCapture.Active && view.topicButton == WidgetTopicButton.StartTopic
             rv.setViewVisibility(R.id.widget_mark, if (showMark) android.view.View.VISIBLE else android.view.View.GONE)
             if (showMark) rv.setOnClickPendingIntent(R.id.widget_mark, TopicActionReceiver.intent(context, "mark", 0))
@@ -101,7 +101,7 @@ class CaptureWidget : AppWidgetProvider() {
                 }
                 WidgetTopicButton.MarkTopic -> {
                     rv.setImageViewResource(R.id.widget_topic, R.drawable.ic_qa_mark)
-                    rv.setContentDescription(R.id.widget_topic, "记一下")
+                    rv.setContentDescription(R.id.widget_topic, "标记")
                     rv.setOnClickPendingIntent(R.id.widget_topic, TopicActionReceiver.intent(context, "mark", topic?.id ?: 0))
                 }
             }

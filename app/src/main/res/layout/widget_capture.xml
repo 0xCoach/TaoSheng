@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 桌面小组件：左边状态，右边三个圆形按钮（加待办 / 开专题或记一下 / 暂停或恢复） -->
+<!-- 桌面小组件：左边状态，右边三个圆形按钮（加待办 / 开专题或标记 / 暂停或恢复） -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
@@ -57,7 +57,7 @@
         android:layout_width="40dp"
         android:layout_height="40dp"
         android:layout_marginStart="6dp"
-        android:contentDescription="记一下"
+        android:contentDescription="标记"
         android:src="@drawable/ic_qa_mark"
         android:visibility="gone" />
 

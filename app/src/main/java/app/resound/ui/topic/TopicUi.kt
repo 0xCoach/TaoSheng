@@ -262,7 +262,7 @@ internal fun TopicStartPanel(initialKind: TopicKind = TopicKind.Meeting, onStart
 
 }
 
-/** 进行中：记一下 / 暂停·继续 / 结束；有预设结束时可延长；可随时改类型 */
+/** 进行中：标记 / 暂停·继续 / 结束；有预设结束时可延长；可随时改类型 */
 @Composable
 internal fun TopicRunningPanel(t: Topic) {
     val c = Rs.colors
@@ -276,10 +276,10 @@ internal fun TopicRunningPanel(t: Topic) {
     val paused = t.status == TopicStatus.Paused
     RsCard(color = c.accentSoft, padding = PaddingValues(16.dp)) {
         Text(topicLine(t, now), style = RsType.headline, color = c.accent, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        if (t.marks.isNotEmpty()) Text("已记下 ${t.marks.size} 处重点", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
+        if (t.marks.isNotEmpty()) Text("已标记 ${t.marks.size} 处", style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 2.dp))
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Pill("★ 记一下", filled = true, Modifier.weight(1f)) {
+            Pill("标记", filled = true, Modifier.weight(1f)) {
                 scope.launch { var got: Triple<Long, Long, Long>? = null; if (guarded(context) { got = TopicMarks.markAndGet() }) justMarked = got }
             }
             Pill(if (paused) "继续" else "暂停", filled = false, Modifier.weight(1f)) {
@@ -450,7 +450,7 @@ fun TopicSheet(id: Long, onDismiss: () -> Unit) {
         // ③ 时间轴
         if (tl != null) {
             Row(Modifier.fillMaxWidth().springClick { timelineOpen = !timelineOpen }.padding(vertical = 10.dp)) {
-                Text("录制时间轴 · ${t.marks.size} 处重点", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.weight(1f))
+                Text("录制时间轴 · ${t.marks.size} 处", style = RsType.subhead, color = c.textSecondary, modifier = Modifier.weight(1f))
                 Text(if (timelineOpen) "收起 ⌃" else "展开 ⌄", style = RsType.caption, color = c.textTertiary)
             }
             if (timelineOpen) TimelineCard(tl, live, t.marks, onRemove = { m ->
@@ -541,7 +541,7 @@ fun TopicSheet(id: Long, onDismiss: () -> Unit) {
                     CutPanel(t, day) { cutting = false }
                 }
             }
-            if (marksChanged) Text("重点改了，可点上面“重新生成”更新纪要", style = RsType.caption, color = c.textSecondary)
+            if (marksChanged) Text("标记有变动，可点上面“重新生成”更新纪要", style = RsType.caption, color = c.textSecondary)
             if (confirmCancel) Text((if (live) "取消后" else "删除后") + "合成的事和纪要删除，这段原话按平常方式重新整理；录音和原话不删。", style = RsType.caption, color = c.textTertiary)
         }
 }
@@ -558,7 +558,7 @@ private fun ActionPill(text: String, modifier: Modifier, danger: Boolean = false
     }
 }
 
-/** 进行中：大字计时 + ★ 记一下 / 暂停·继续 / 结束（结束点两次） */
+/** 进行中：大字计时 + 标记 / 暂停·继续 / 结束（结束点两次） */
 @Composable
 private fun LiveHero(t: Topic, includedMs: Long) {
     val c = Rs.colors
@@ -578,14 +578,14 @@ private fun LiveHero(t: Topic, includedMs: Long) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).clip(CircleShape).background(c.accent).then(if (paused) Modifier.background(Color.Transparent) else Modifier))
             Spacer(Modifier.width(8.dp))
-            Text(listOfNotNull(if (paused) "已暂停 · 暂停期间不算进专题" else "正在录", t.marks.takeIf { it.isNotEmpty() }?.let { "已记下 ${it.size} 处重点" }).joinToString(" · "),
+            Text(listOfNotNull(if (paused) "已暂停 · 暂停期间不算进专题" else "正在录", t.marks.takeIf { it.isNotEmpty() }?.let { "已标记 ${it.size} 处" }).joinToString(" · "),
                 style = RsType.subhead, color = soft, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(app.resound.topic.TopicTimeline.clock(includedMs), style = RsType.largeTitle.copy(fontSize = 40.sp, lineHeight = 46.sp,
             fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum", letterSpacing = (-0.5).sp), color = fg, modifier = Modifier.padding(top = 4.dp))
         Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            HeroButton("★ 记一下", primary = true, Modifier.weight(1f)) {
+            HeroButton("标记", primary = true, Modifier.weight(1f)) {
                 haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                 scope.launch { var got: Triple<Long, Long, Long>? = null; if (guarded(context) { got = TopicMarks.markAndGet() }) justMarked = got }
             }
@@ -602,7 +602,7 @@ private fun LiveHero(t: Topic, includedMs: Long) {
     }
 }
 
-/** 刚记下一个重点：按钮下方出现“已记下 10:05 · 撤销”，5 秒后消失（误触当场就能撤） */
+/** 刚记下一个重点：按钮下方出现“已标记 10:05 · 撤销”，5 秒后消失（误触当场就能撤） */
 @Composable
 private fun MarkUndoLine(mark: Triple<Long, Long, Long>?, soft: Color, strong: Color, onDone: () -> Unit) {
     val context = LocalContext.current
@@ -611,7 +611,7 @@ private fun MarkUndoLine(mark: Triple<Long, Long, Long>?, soft: Color, strong: C
     androidx.compose.animation.AnimatedVisibility(mark != null) {
         val m = mark ?: return@AnimatedVisibility
         Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("已记下 ${formatClock(m.third)}", style = RsType.subhead, color = soft, modifier = Modifier.weight(1f))
+            Text("已标记 ${formatClock(m.third)}", style = RsType.subhead, color = soft, modifier = Modifier.weight(1f))
             Text("撤销", style = RsType.subhead.copy(fontWeight = FontWeight.SemiBold), color = strong,
                 modifier = Modifier.clip(CircleShape).springClick {
                     onDone(); scope.launch { guarded(context) { TopicMarks.unmark(m.first, m.second) } }
@@ -689,7 +689,7 @@ private fun TimelineCard(tl: app.resound.topic.TopicTimelineLayout, live: Boolea
         if (tl.bars.any { !it.included } || tl.marks.isNotEmpty()) Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             LegendDot(c.accent, "算进专题")
             if (tl.bars.any { !it.included }) LegendDot(gray, "暂停或剪掉")
-            if (tl.marks.isNotEmpty()) Text("★ 重点", style = RsType.caption, color = c.textTertiary)
+            if (tl.marks.isNotEmpty()) Text("标记", style = RsType.caption, color = c.textTertiary)
         }
     }
 }

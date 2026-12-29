@@ -106,8 +106,9 @@ private fun Bar(inline: Boolean = false) {
     fun markHere() {
         if (!app.resound.AppGraph.isMarksReady) return
         val at = LinePlayer.positionAt.takeIf { it > 0 } ?: return
+        val segment = LinePlayer.segmentOrder.getOrNull(LinePlayer.segmentIndex) ?: return
         markScope.launch {
-            lastMark = runCatching { app.resound.AppGraph.marks.playback(at, 0, 0) }
+            lastMark = runCatching { app.resound.AppGraph.marks.atAudio(at, segment) }
                 .onFailure { app.resound.diagnostics.FailureNotes.record("ui/transcript/PlayerBar.kt:mark", it) }.getOrNull()
         }
     }
@@ -166,7 +167,7 @@ private fun Bar(inline: Boolean = false) {
                         }
                     }
                     if (app.resound.AppGraph.isMarksReady) {
-                        Text("📍记一下", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.accent,
+                        Text("标记", style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = c.accent,
                             modifier = Modifier.clip(CircleShape).background(c.accentSoft).springClick { markHere() }.padding(horizontal = 10.dp, vertical = 5.dp))
                         Spacer(Modifier.width(6.dp))
                     }

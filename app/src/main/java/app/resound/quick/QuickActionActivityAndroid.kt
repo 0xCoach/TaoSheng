@@ -27,7 +27,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class QuickActionActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // 被系统重建时不重放一次“记一下”等有副作用的操作。
+        // 被系统重建时不重放一次“标记”等有副作用的操作。
         if (savedInstanceState != null) { finish(); return }
         lifecycleScope.launch {
             try {

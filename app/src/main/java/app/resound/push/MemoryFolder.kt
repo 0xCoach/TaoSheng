@@ -101,7 +101,7 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
             | --- | --- | --- |
             | daily/ | 每日回顾、时间线、条目、卡片 | 按订阅触发 |
             | weekly/ | 每周回顾 | 回顾生成后 |
-            | transcripts/ | 原话（仅开启时） | 按订阅触发 |
+            | transcripts/ | 原话和对应的手动标记（仅开启原话时） | 按订阅触发 |
             ${if (!s.legacyTiming && s.records.isNotEmpty() && s.recordsTiming is PushTiming.Yesterday)
                 "| summaries/ | 每日回顾、技能卡片 | 生成后独立写入 |" else ""}
             ${if (s.layout == FolderLayout.ByCategory) (
@@ -123,6 +123,7 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
             ## 智能体读取须知
             - 本文件夹由用户手机上的「涛声」App 自动写入：全天录音 → 转写 → 整理成事件、待办和回顾。用户问“我之前……”“我答应过谁……”“某天做了什么”时来这里查。
             - 按日期找：每日记录在 daily/年-月/年-月-日-星期_daily-record.md（如 daily/2026-11/2026-11-16-Mon_daily-record.md），当天原话在 transcripts/ 下同名的 _transcript.md，每周回顾在 weekly/。路径都能按日期直接拼出，一般不用列目录。
+            - 找用户亲手标记的原话，在 _transcript.md 里搜索“📍标记”。M 是标记编号，时间为标记在原录音中的位置，L 是原话编号。同一处标记只算一次。
             - 时间以每天文档开头写的 UTC 偏移为准。内容由录音自动整理，可能有错字或认错人；拿不准时以原话为准，并告诉用户“记录里是这么写的”，不要补写记录里没有的内容。
             - 通过 WebDAV 只读访问：只用 GET（和列目录用的 PROPFIND），不要 PUT、DELETE、MOVE、MKCOL。内容只用来回答用户本人，不要转发或上传到别处。
             - 本说明随涛声更新，以这里写的为准。
@@ -190,8 +191,14 @@ internal class MemoryFolder(private val today: LocalDate, private val zone: Zone
             appendLine("<!-- resound:cards:end -->")
             if (lines.isNotEmpty()) appendLine("\n原话：[[${transcriptPath(d)}]]")
         }
+        // 仅注解已通过筛选的原话，不复制备注或前后窗口内的其他内容。
+        val marks = data.lineMarks.groupBy { it.lineId }
+        fun annotations(id: Long) = marks[id].orEmpty().joinToString("") { mark ->
+            val stamp = Instant.ofEpochMilli(mark.at).atZone(ZoneId.of(historical.zoneAt(mark.at).id))
+            " · 📍标记 M${mark.id} ${stamp.format(DateTimeFormatter.ISO_OFFSET_DATE_TIME)}"
+        }
         val transcript = if (lines.isEmpty()) null else card("原话", "$d", "按时间排列的原话", "${cn(d)} · 原话", lines.size,
-            lines.joinToString("\n\n") { "### L${it.id} · ${time(it.startAt)} · ${it.speakerName ?: it.speakerTag ?: "某人"}\n${it.text}${VoiceInputMetadata.markdown(it
+            lines.joinToString("\n\n") { "### L${it.id} · ${time(it.startAt)} · ${it.speakerName ?: it.speakerTag ?: "某人"}${annotations(it.id)}\n${it.text}${VoiceInputMetadata.markdown(it
                 .voiceInputJson, s.lineContext)}" })
         return Sections(title, es.size + items.size + cs.size + rs.size, body, transcript)
     }

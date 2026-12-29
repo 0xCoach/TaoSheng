@@ -16,5 +16,5 @@ class AndroidMarkSettings(private val prefs: SharedPreferences) {
     }
 }
 object MarkFeedback {
-    fun text(at: Long): String = "已记下 ${app.resound.quick.QuickText.clock(at, java.time.ZoneId.systemDefault().rules.getOffset(java.time.Instant.ofEpochMilli(at)).totalSeconds)} 的重点"
+    fun text(at: Long): String = "已标记 ${app.resound.quick.QuickText.clock(at, java.time.ZoneId.systemDefault().rules.getOffset(java.time.Instant.ofEpochMilli(at)).totalSeconds)}"
 }

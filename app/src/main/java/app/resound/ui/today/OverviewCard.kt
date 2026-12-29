@@ -310,6 +310,20 @@ private fun ColumnScope.LiveCard(
             fun buzz() = haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             when (controls) {
                 HomeControls.Pause, HomeControls.Resume -> {
+                    if (controls == HomeControls.Pause && active && AppGraph.isMarksReady) {
+                        CardPill("标记", ink) {
+                            buzz()
+                            scope.launch {
+                                runCatching { AppGraph.marks.recording() }
+                                    .onSuccess { mark ->
+                                        HomeSnacks.current = HomeSnack(app.resound.marks.MarkFeedback.text(mark.at), "撤销") {
+                                            runCatching { AppGraph.marks.undo(mark.id) }
+                                        }
+                                    }
+                                    .onFailure { Toast.makeText(context, "标记失败，请重试", Toast.LENGTH_SHORT).show() }
+                            }
+                        }
+                    }
                     if (controls == HomeControls.Pause) RoundKey(ink, filled = false, glyph = Glyph.Pause, label = "暂停") {
                         buzz(); capture.pause(lastPause); onPaused(lastPause)
                     } else RoundKey(ink, filled = true, glyph = Glyph.Play, label = "现在恢复") { buzz(); capture.resume() }
@@ -323,14 +337,14 @@ private fun ColumnScope.LiveCard(
                     val paused = t.status == app.resound.topic.TopicStatus.Paused
                     var confirmEnd by remember(t.id) { mutableStateOf(false) }
                     LaunchedEffect(confirmEnd) { if (confirmEnd) { delay(4000); confirmEnd = false } }
-                    RoundKey(ink, filled = false, glyph = Glyph.Star, label = "记一下", accent = true, badge = t.marks.size) {
+                    RoundKey(ink, filled = false, glyph = Glyph.Star, label = "标记", accent = true, badge = t.marks.size) {
                         buzz(); scope.launch {
                             // 记下后底部给“撤销”，误触当场就能撤
                             val r = runCatching { app.resound.ui.topic.TopicMarks.markAndGet() }
                             val got = r.getOrNull()
-                            if (got != null) HomeSnacks.current = HomeSnack("已记下 ${formatClock(got.third)}", "撤销") {
+                            if (got != null) HomeSnacks.current = HomeSnack("已标记 ${formatClock(got.third)}", "撤销") {
                                 runCatching { app.resound.ui.topic.TopicMarks.unmark(got.first, got.second) }
-                            } else if (r.isSuccess) Toast.makeText(context, "已记下这个时刻", Toast.LENGTH_SHORT).show()
+                            } else if (r.isSuccess) Toast.makeText(context, "已标记这个时刻", Toast.LENGTH_SHORT).show()
                         }
                     }
                     RoundKey(ink, filled = false, glyph = if (paused) Glyph.Play else Glyph.Pause, label = if (paused) "继续专题" else "暂停专题") {
@@ -630,7 +644,7 @@ private fun RoundKey(ink: CardInk, filled: Boolean, glyph: Glyph, label: String,
                 }
             }
         }
-        // 记下了几处重点：右上角小数字，不另占一行
+        // 记下了几处：右上角小数字，不另占一行
         if (badge > 0) Text(if (badge > 9) "9+" else "$badge", style = RsType.caption.copy(fontSize = 10.sp, lineHeight = 12.sp, fontWeight = FontWeight.SemiBold),
             color = Color.White, modifier = Modifier.align(Alignment.TopEnd).padding(top = 3.dp, end = 3.dp)
                 .clip(CircleShape).background(if (Rs.colors.isDark) BrandOrange else Rs.colors.accent).padding(horizontal = 4.dp, vertical = 1.dp))

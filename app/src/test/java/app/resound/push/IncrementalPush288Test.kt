@@ -161,6 +161,28 @@ class IncrementalPush288Test {
         assertEquals(20, receiver.files.size)
     }
 
+    @Test fun markingAnOlderRecordingUpdatesOnlyItsTranscriptAndUndoRestoresIt() =
+        scenario(PushKind.MarkdownFolder, linesOnChange) {
+            firstLinesPush(19)
+            val old = today.minusDays(12)
+            val path = MemoryFolder.transcriptPath(old)
+            val original = receiver.files.getValue(path)
+            val repo = app.resound.marks.MarkRepository(db, { clock }, { app.resound.marks.MarkRange() }) { _, _ -> error("unexpected topic") }
+            suspend fun sync() {
+                receiver.uploads.clear()
+                runtime.changed(channel, contents = setOf(PushContent.Lines))
+                clock += 5 * 60_000
+                assertFalse(runtime.scheduled(channel.id))
+                assertEquals(listOf(path), receiver.uploads.filter { it.endsWith("_transcript.md") })
+            }
+            val mark = repo.atAudio(at(old, 10) + 200, 13)
+            sync()
+            assertTrue("📍标记 M${mark.id} " in receiver.files.getValue(path))
+            repo.undo(mark.id)
+            sync()
+            assertEquals(normalized(mapOf(path to original)), normalized(mapOf(path to receiver.files.getValue(path))))
+        }
+
     @Test fun folderResumesSplitPacketFromBeforePaging() = scenario(PushKind.MarkdownFolder, linesOnChange) {
         val path = MemoryFolder.transcriptPath(today)
         val packet = TimedPacket()

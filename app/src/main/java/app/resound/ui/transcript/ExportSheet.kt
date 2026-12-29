@@ -126,7 +126,7 @@ fun ExportSheet(segmentIds: List<Long>, suggestedTitle: String, onDismiss: () ->
             verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
             Choice("音频", withAudio) { withAudio = !withAudio; p.edit().putBoolean("exportAudio", withAudio).apply() }
             // 顺序与文件里一致：摘要 → 待办 → 原话
-            listOf(ExportTextPart.Summary to "摘要", ExportTextPart.Todos to "待办", ExportTextPart.Lines to "原话").forEach { (part, name) ->
+            listOf(ExportTextPart.Summary to "摘要", ExportTextPart.Todos to "待办", ExportTextPart.Lines to "原话（含标记）").forEach { (part, name) ->
                 Choice(name, part in parts) {
                     parts = if (part in parts) parts - part else parts + part
                     p.edit().putStringSet("exportParts", parts.map { it.name }.toSet()).apply()

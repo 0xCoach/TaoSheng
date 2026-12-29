@@ -217,6 +217,16 @@ fun TranscriptScreen(
     var deleting by remember { mutableStateOf<List<Long>?>(null) }
     var retranscribing by remember { mutableStateOf<List<Long>?>(null) }
     retranscribing?.let { ids -> app.resound.ui.redo.RedoSheet(segmentIds = ids) { retranscribing = null } }
+    val dayMarks = if (AppGraph.isMarksReady) {
+        val zone = java.time.ZoneId.systemDefault()
+        val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val until = remember(end, segments) {
+            maxOf(end, segments.orEmpty().maxOfOrNull { it.endAt } ?: end) + app.resound.marks.MARK_GRACE_MS + 1
+        }
+        key(start) { observeLineMarks(start, until) }
+    } else emptyList()
+    val marksByLine = remember(dayMarks) { dayMarks.filter { it.lineId != null }.groupBy { it.lineId } }
     val chosen = segments.orEmpty().filter { it.segmentId in selection.ids }.sortedBy { it.startAt }
     Box(Modifier.fillMaxSize().background(c.background).onGloballyPositioned { boxTop = it.boundsInRoot().top }) {
     LazyColumn(
@@ -247,6 +257,9 @@ fun TranscriptScreen(
                     Text("${list.size} 段 · 已转 $done", style = RsType.caption, color = c.textTertiary)
                 }
             }) { DaySwitcher(dayOffset) { dayOffset = it } }
+            if (!selection.active) DayMarkList(date, dayMarks, list) { index ->
+                navigation.launch { listState.scrollToItem(segmentItemIndex(index)) }
+            }
             // 卡 219：最近一次重新转写，关掉任务后也能撤销
             app.resound.ui.redo.RedoUndoCard(transcribe = true, topGap = 12.dp)
             }
@@ -268,7 +281,7 @@ fun TranscriptScreen(
             }
         }
         items(list.orEmpty(), key = { it.segmentId }) { seg ->
-          androidx.compose.runtime.CompositionLocalProvider(LocalPlaySource provides PlaySource.Transcript(date)) {
+          androidx.compose.runtime.CompositionLocalProvider(LocalPlaySource provides PlaySource.Transcript(date), LocalLineMarks provides marksByLine) {
             val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
             val id = seg.segmentId
             SegmentCard(seg, Modifier.animateItem().then(if (selection.active) Modifier.trackRow(selection, id) else Modifier),
@@ -1101,6 +1114,10 @@ fun SpeakerLines(lines: List<TranscriptLine>, playlist: List<TranscriptLine> = l
     }
     val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val multi = lines.mapNotNull { it.speakerKey() }.distinct().size > 1
+    val marks = LocalLineMarks.current ?: if (AppGraph.isMarksReady && lines.isNotEmpty()) {
+        val observed = observeLineMarks(lines.minOf { it.startAt }, lines.maxOf { it.endAt } + app.resound.marks.MARK_GRACE_MS + 1)
+        remember(observed) { observed.groupBy { it.lineId } }
+    } else emptyMap()
     var menuFor by remember { mutableStateOf<Long?>(null) }
     var assignFor by remember { mutableStateOf<Long?>(null) }
     var hotwordFrom by remember { mutableStateOf<String?>(null) }
@@ -1205,6 +1222,11 @@ fun SpeakerLines(lines: List<TranscriptLine>, playlist: List<TranscriptLine> = l
                                         }
                                         append("  ")
                                     }
+                                    if (!marks[line.id].isNullOrEmpty()) {
+                                        withStyle(androidx.compose.ui.text.SpanStyle(color = c.accent, fontWeight = FontWeight.Medium)) {
+                                            append("📍标记  ")
+                                        }
+                                    }
                                     append(line.text)
                                     // 卡 211：人工改过的句子末尾标一下
                                     if (line.edited) withStyle(androidx.compose.ui.text.SpanStyle(color = c.textTertiary, fontSize = RsType.caption.fontSize)) { append("  已修正") }
@@ -1222,6 +1244,25 @@ fun SpeakerLines(lines: List<TranscriptLine>, playlist: List<TranscriptLine> = l
                 run {
                     val selected = group.find { it.id == menuFor } ?: first
                     DropdownMenu(expanded = group.any { it.id == menuFor }, onDismissRequest = { menuFor = null }, containerColor = c.card) {
+                        if (AppGraph.isMarksReady && selected.segmentId > 0 && selected.id > 0) {
+                            val marked = marks[selected.id].orEmpty()
+                            if (marked.isEmpty()) DropdownMenuItem(text = { Text("标记", style = RsType.body, color = c.text) }, onClick = {
+                                menuFor = null
+                                editScope.launch {
+                                    val message = runCatching {
+                                        val mark = AppGraph.marks.atAudio(selected.startAt, selected.segmentId, selected.id)
+                                        app.resound.marks.MarkFeedback.text(mark.at)
+                                    }.getOrDefault("标记失败，请重试")
+                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                                }
+                            })
+                            marked.forEach { mark ->
+                                DropdownMenuItem(text = { Text("取消标记 · ${markClock(mark.at)}", style = RsType.body, color = c.text) }, onClick = {
+                                    menuFor = null
+                                    editScope.launch { removeMark(context, mark.id) }
+                                })
+                            }
+                        }
                         DropdownMenuItem(text = { Text("复制这段", style = RsType.body, color = c.text) }, onClick = {
                             clipboard.setText(androidx.compose.ui.text.AnnotatedString(selected.text))
                             menuFor = null

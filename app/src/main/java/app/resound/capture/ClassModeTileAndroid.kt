@@ -57,7 +57,7 @@ class ClassModeTileService : TileService() {
         if (!AppGraph.isTopicsReady) return
         val topic = AppGraph.topics.current.value
         if (topic == null) { TopicActionReceiver.intent(this, "start", 0).send(); return }
-        // 进行中点一下打开专题面板（记一下/暂停/结束），不直接结束，免得误触
+        // 进行中点一下打开专题面板（标记/暂停/结束），不直接结束，免得误触
         val open = android.content.Intent(this, MainActivity::class.java)
             .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP or android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
             .putExtra("open", "topic").putExtra("topicId", topic.id)

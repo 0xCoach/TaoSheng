@@ -754,6 +754,7 @@ internal fun SubscriptionDetail(d: PushDetail, sub: PushSubscription, kind: Push
                     RowDivider(16.dp)
                     SwitchRow2("带上语音输入的上下文", "语音输入时屏幕上的对话（别人的消息、AI 回复等）", sub.lineContext) { edit(sub.copy(lineContext = it)) }
                 }
+                if (kind in app.resound.push.folderKinds) Note("对应的标记时间会写在原话旁边。同步后在逐字稿中搜索“📍标记”即可找到，无需开启每日回顾。")
                 Note("原话会以明文推出去，注意保管。", Rs.colors.warning)
             }
             QuestionCard("什么时候推") { TimingChoices(sub.linesTiming, kind) { edit(sub.copy(linesTiming = it)) } }

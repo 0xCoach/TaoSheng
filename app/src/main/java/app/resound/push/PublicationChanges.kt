@@ -16,6 +16,7 @@ internal class PublicationChanges(private val database: CaptureDatabase) {
     data class Window(val token: String, val days: Set<LocalDate>?)
     private val day = 86_400_000L
     private val sources = mapOf(
+        "marks" to ("at" to "at"),
         "segments" to ("startAt" to "endAt"), "transcript_lines" to ("startAt" to "endAt"),
         "memory_events" to ("startAt" to "endAt"), "memory_items" to ("createdAt" to "createdAt"),
         "env_sounds" to ("startAt" to "endAt"), "import_records" to ("startAt" to "endAt"),
@@ -80,6 +81,11 @@ internal class PublicationChanges(private val database: CaptureDatabase) {
             if(table=="night_weeks") {
                 val at="strftime('%s',$p.weekStart)*1000"
                 range(at,at)
+                return
+            }
+            if (table == "marks") {
+                // 标记落在跨日原话末尾或说完之后，原话文件属于开始日。
+                range("$p.at-${app.resound.marks.MARK_GRACE_MS}-COALESCE((SELECT duration FROM history_bounds WHERE source='transcript_lines'),0)", "$p.at")
                 return
             }
             range("$p.`$start`","$p.`$end`")

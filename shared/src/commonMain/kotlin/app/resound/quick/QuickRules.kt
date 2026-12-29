@@ -33,7 +33,7 @@ object QuickText {
         QuickAction.Resume -> if (topic == TopicState.Paused) "专题已继续" else "已恢复聆听"
         QuickAction.StartListening -> "已开始聆听"
         QuickAction.StartTopic -> "${topic(kind)}专题已开始"
-        QuickAction.MarkTopic -> "已记下这一刻"
+        QuickAction.MarkTopic -> "已标记这一刻"
         QuickAction.EndTopic -> "专题已结束"
         QuickAction.AddTodo -> "添加待办"
     }
@@ -43,9 +43,9 @@ class DefaultQuickActionsPolicy : QuickActionsPolicy {
     /** “加待办”任何状态都排第一；其余按聆听 / 专题状态排 */
     override fun entries(listen: ListenState, topic: TopicState, lastPauseMinutes: Int, lastTopicKind: TopicKind): List<QuickEntry> =
         listOf(QuickEntry(QuickAction.AddTodo, "加待办")) + when (topic) {
-            TopicState.Running -> listOf(QuickEntry(QuickAction.MarkTopic, "记一下"), QuickEntry(QuickAction.Pause, "暂停专题"), QuickEntry(QuickAction.EndTopic, "结束专题"))
+            TopicState.Running -> listOf(QuickEntry(QuickAction.MarkTopic, "标记"), QuickEntry(QuickAction.Pause, "暂停专题"), QuickEntry(QuickAction.EndTopic, "结束专题"))
             TopicState.Paused -> listOf(QuickEntry(QuickAction.Resume, "继续专题"), QuickEntry(QuickAction.EndTopic, "结束专题"))
-            TopicState.None -> (if (listen == ListenState.Listening) listOf(QuickEntry(QuickAction.MarkTopic, "记一下")) else emptyList()) + listOf(when (listen) {
+            TopicState.None -> (if (listen == ListenState.Listening) listOf(QuickEntry(QuickAction.MarkTopic, "标记")) else emptyList()) + listOf(when (listen) {
                 ListenState.Listening -> QuickEntry(QuickAction.Pause, QuickText.pause(lastPauseMinutes))
                 ListenState.Paused -> QuickEntry(QuickAction.Resume, "现在恢复")
                 ListenState.Stopped, ListenState.Unavailable -> QuickEntry(QuickAction.StartListening, "开始聆听")

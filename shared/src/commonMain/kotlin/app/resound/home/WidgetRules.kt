@@ -4,7 +4,7 @@ package app.resound.home
  * 卡 167：桌面小组件显示什么、按钮做什么（纯规则，iOS 小组件可复用）。不引用 android.* / java.*。
  */
 
-/** 中间按钮：没有专题时开专题，专题进行中改成“记一下” */
+/** 中间按钮：没有专题时开专题，专题进行中改成“标记” */
 enum class WidgetTopicButton { StartTopic, MarkTopic }
 
 /** 右边按钮 */

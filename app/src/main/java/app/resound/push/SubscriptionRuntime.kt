@@ -87,7 +87,7 @@ internal class SubscriptionRuntime(
             val at = now()
             val today = day(at, zone())
             if (channel.kind.sendsDocumentMessages && s.rangeDays == 1 && date != today.minusDays(1)) return@withLock false
-            val days = PublishedDays(s, today, zones, zone()) { d -> archiveSource(d, s.lines != LinesMode.Off, false, zones) }
+            val days = PublishedDays(s, today, zones, zone()) { d -> archiveSource(d, s.lines != LinesMode.Off, false, zones).forChannel(channel.kind) }
             val state = openState(channel, values)
             state.loadDays(setOf(date))
             val thread = prepareThreads(days, state, channel, today, at, zones, setOf(date), setOf(date)).singleOrNull()
@@ -170,7 +170,7 @@ internal class SubscriptionRuntime(
             val historical = app.resound.platform.HistoricalZones.history()
             val dates = publicationDates(lower, through, s)
             state.loadDays(dates)
-            val days = PublishedDays(s, today, historical, localZone) { archiveSource(it, s.lines != LinesMode.Off, false, historical) }
+            val days = PublishedDays(s, today, historical, localZone) { archiveSource(it, s.lines != LinesMode.Off, false, historical).forChannel(channel.kind) }
             for (date in dates) {
                 val path = MemoryFolder.dailyPath(date)
                 val receipt = state.files.optJSONObject(path) ?: JSONObject()
@@ -576,7 +576,7 @@ internal class SubscriptionRuntime(
                 val archivedData = mutableMapOf<LocalDate,PushSnapshot>()
                 suspend fun forDay(date: LocalDate): PushSnapshot {
                     return archivedData.getOrPut(date) {
-                        archiveSource(date, s.lines != LinesMode.Off, manual, historical)
+                        archiveSource(date, s.lines != LinesMode.Off, manual, historical).forChannel(channel.kind)
                     }
                 }
                 val workDates = changed.orEmpty().toMutableSet()
@@ -1012,7 +1012,7 @@ internal class SubscriptionRuntime(
         localZone: ZoneId, manual: Boolean, rebuild: Boolean, resume: Boolean): TimedPacket {
         val history = app.resound.platform.HistoricalZones.history()
         return TimedPush(channel, state, at, localZone, history, publicationDates, { date, lines ->
-            archiveSource(date, lines, manual, history)
+            archiveSource(date, lines, manual, history).forChannel(channel.kind)
         }, publicationChanges, resume) { date, timeline ->
             val loader = dayThreadSource
             if (loader == null || channel.kind !in folderKinds + PushKind.Notion || date >= day(at, localZone)) null

@@ -20,7 +20,8 @@ internal object ExportText {
         else line.speakerTag?.let { if (it.startsWith("uncertain:")) "待确认" else "说话人 ${it.toIntOrNull()?.plus(1) ?: it}" } ?: "未知"
 
     fun render(title: String, sources: List<ExportSource>, positions: Map<Long, Pair<Long, Long>>,
-        duration: Long, failed: Int, request: ExportRequest): Pair<String, String> {
+        duration: Long, failed: Int, request: ExportRequest,
+        marks: Map<Long?, List<app.resound.marks.LineMark>> = emptyMap()): Pair<String, String> {
         val markdown = request.textFormat == ExportTextFormat.Markdown
         fun plain(value: String) = value.replace(Regex("[\\r\\n]+"), " ")
         // 内容按普通文字转义，防止原话中的标题、HTML 或复选框改变文档结构。
@@ -95,7 +96,8 @@ internal object ExportText {
             val voice = if (!transcript.voiceInputJson.isNullOrBlank()) "⌨ 语音输入 · ${VoiceInputMetadata.read(transcript.voiceInputJson)?.app ?: "未知应用"}（无录音） " else ""
             if (ExportTextPart.Lines in request.textParts) {
                 val location = if (request.includeAudio) "[${start?.let(::position) ?: "—"}] " else ""
-                line("${text(location)}${clock(transcript.startAt, "HH:mm:ss")} ${text(voice + speaker(transcript) + "：" + transcript.text)}")
+                val flags = marks[transcript.id].orEmpty().joinToString("") { "📍标记 M${it.id} ${clock(it.at, "HH:mm:ss")} · " }
+                line("$flags${text(location)}${clock(transcript.startAt, "HH:mm:ss")} ${text(voice + speaker(transcript) + "：" + transcript.text)}")
             }
             if (request.includeAudio && request.includeSrt && start != null && end != null && end > start) {
                 srt.append("${++number}\n${subtitle(start)} --> ${subtitle(end)}\n${speaker(transcript)}：${plain(transcript.text)}\n\n")

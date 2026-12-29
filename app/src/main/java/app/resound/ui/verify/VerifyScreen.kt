@@ -697,16 +697,16 @@ private fun MarkRangeSection() {
             }
         }
     }
-    Section("打点“记一下”") {
+    Section("标记范围") {
         RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
-            Text("录音时在通知栏、长按图标或桌面小组件点“记一下”，回放时点“📍记一下”。打点前后这段会整理得更细、附上关键原话，原声也按重点保留。",
+            Text("聆听、专题和回放时都能点“标记”，也可以长按一句原话来标记。整理时会重点关注标记前后的内容。",
                 style = RsType.caption, color = c.textSecondary)
             Spacer(Modifier.height(14.dp))
             Choices("往前包含", range.beforeMillis) { settings.setRange(it, range.afterMillis) }
             Spacer(Modifier.height(14.dp))
             Choices("往后包含", range.afterMillis) { settings.setRange(range.beforeMillis, it) }
             Spacer(Modifier.height(10.dp))
-            Text("只影响之后新打的点。", style = RsType.caption, color = c.textTertiary)
+            Text("只影响新标记，已有标记的范围不变。", style = RsType.caption, color = c.textTertiary)
         }
     }
 }

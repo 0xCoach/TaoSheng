@@ -9,6 +9,15 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 
 class VoiceprintMathTest {
+    @Test fun silentFramesAfterSignalContainNoPreviousFftValues() {
+        val bank = KaldiFbank()
+        val pcm = ShortArray(1600) { if (it == 100) Short.MAX_VALUE else 0 }
+        val result = bank.compute(pcm, normalize = false)
+        val silence = bank.compute(ShortArray(1600), normalize = false).last()
+        assertFalse(result.first().contentEquals(silence))
+        assertArrayEquals(silence, result.last(), 0f)
+    }
+
     @Test fun kaldiFbankMatchesPythonEveryValueAndNormalizesEachBin() {
         val fixtures = File("../tools/voiceprint-probe/fixtures")
         for (name in listOf("silence", "noise", "speech")) {

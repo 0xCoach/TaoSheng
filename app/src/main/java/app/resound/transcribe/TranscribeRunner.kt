@@ -3,6 +3,7 @@ package app.resound.transcribe
 import app.resound.data.*
 import app.resound.official.LedgerRun
 import app.resound.official.RunAction
+import app.resound.voiceprint.SpeakerPrecheck
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -213,7 +214,8 @@ class TranscribeRunner(
             val markDuringCloud = !candidate.redoPending && deferred == null &&
                 selected != null && selected != TranscribeSource.Local && marksOnly(candidate)
             state.markDuringCloud = markDuringCloud
-            if (!candidate.redoPending && (state.usedLocal || deferred != null) && candidate.separateSpeakers != false)
+            if (SpeakerPrecheck.ENABLED && !candidate.redoPending &&
+                (state.usedLocal || deferred != null) && candidate.separateSpeakers != false)
                 sharedPcm?.requestSpeech(File(candidate.path))
             if (!candidate.redoPending && !markDuringCloud && round.heavy.withLock { beforeTranscribe(candidate) } && dao.finishEnvSkip(candidate.id, now()) > 0) {
                 state.outcome = "SkippedEnv"
@@ -227,7 +229,7 @@ class TranscribeRunner(
             val file = File(candidate.path)
             state.audio = AsrAudio(file, file.extension, (candidate.endAt - candidate.startAt).coerceAtLeast(0),
                 separateSpeakers = distinguish, pcmFile = sharedPcm?.find(file), speakerCount = candidate.speakerCount,
-                sharedSpeech = if (distinguish) sharedPcm?.speech(file) else null)
+                sharedSpeech = if (SpeakerPrecheck.ENABLED && distinguish) sharedPcm?.speech(file) else null)
             state.origin = origin
             state.distinguish = distinguish
             if (state.usedLocal) localResume?.begin(candidate.id)

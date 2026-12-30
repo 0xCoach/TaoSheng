@@ -24,6 +24,9 @@ internal object LeftoverFiles {
             workPrefixes.any(name::startsWith) ||
                 name.startsWith("asr-") && file.extension in setOf("pcm", "ogg") ||
                 name.startsWith("todo-voice-") && file.extension == "wav" ||
+                // 另一进程可能正在校验和发布模型，只清理一天前遗留的临时副本。
+                name.startsWith("speaker-campplus-") && file.extension == "part" && file.isFile &&
+                    file.modified() < processStartedAt - SHARED_KEEP_MILLIS ||
                 // 导出的运行记录可能还在被分享目标读取，留一天。
                 name.startsWith("resound-diagnostics-") && file.modified() < processStartedAt - SHARED_KEEP_MILLIS
         } + private.sweep { it.name.startsWith("resound-restore-") } +

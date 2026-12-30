@@ -36,7 +36,7 @@ internal class LocalAsrConnection(private val context:Context) {
         val request=pending[data.getString("id")] ?: return@Handler true
         if (data.containsKey("heap")) MediaWorkBudget.asrSample(data.getLong("heap"), data.getLong("limit"), data.getLong("native"))
         if(message.what in setOf(3,4)) request.timings?.speakerDecision = data.getString("speakerDecision") ?: "未提供"
-        if(message.what in setOf(3,4)) for(part in listOf(AsrPart.Prepare,AsrPart.Diarize,AsrPart.ModelLoad,AsrPart.Recognize)) {
+        if(message.what in setOf(3,4)) for(part in listOf(AsrPart.Prepare,AsrPart.Diarize,AsrPart.DiarizeCpu,AsrPart.ModelLoad,AsrPart.Recognize)) {
             if(data.containsKey(part.name)) request.timings?.add(part,data.getLong(part.name))
         }
         when(message.what){

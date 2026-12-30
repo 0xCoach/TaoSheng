@@ -2,7 +2,8 @@ package app.resound.voiceprint
 
 /** 073 负责人定案：五分钟内最多均匀抽八个人声窗；不确定时完整分人。 */
 internal object SpeakerPrecheck {
-    const val ENABLED = true
+    // 抽窗一致仍可能漏掉窗外插话。自动分人直接处理整段，保留原预判用于对照。
+    const val ENABLED = false
     private const val RATE = 16000
     private const val WINDOW = 3 * RATE
     private const val STEP = WINDOW

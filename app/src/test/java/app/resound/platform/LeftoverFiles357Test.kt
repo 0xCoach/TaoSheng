@@ -22,7 +22,8 @@ class LeftoverFiles357Test {
             "downloads-copy-1.tmp", "device-import-k.ogg", "asr-1.pcm", "asr-test-1.ogg", "todo-voice-1.wav").map { file(cache, it, old) } +
             folder(private, "resound-restore-a", old)
         val before = File(private, "before-restore").apply { mkdirs() }
-        val half = listOf(folder(before, ".a-content", old), file(before, ".a.part", old))
+        val half = listOf(folder(before, ".a-content", old), file(before, ".a.part", old),
+            file(cache, "speaker-campplus-123.part", started - day - 1))
 
         // 本次进程已经在用的，名字一样也不能碰。
         val current = names.map { folder(cache, it.dropLast(1) + "now", started + 1) } + folder(private, "resound-restore-now", started + 1) +
@@ -31,7 +32,7 @@ class LeftoverFiles357Test {
         val kept = listOf("exports", "night-share", "official-assets", "asr-time-maps", "import", "agent-link").map { folder(cache, it, old - 9 * day) } +
             listOf("webdav-upload", "backup-restore", "backup-restore-failed", "restore-journal", "import", "asr-models").map { folder(private, it, old - 9 * day) } +
             file(cache, "speaker-campplus.onnx", old - 9 * day) + file(before, "a.zip", old - 9 * day) +
-            file(cache, "resound-diagnostics-new.txt", old)
+            file(cache, "resound-diagnostics-new.txt", old) + file(cache, "speaker-campplus-456.part", old)
         val shared = file(cache, "resound-diagnostics-old.txt", started - day - 1)
 
         LeftoverFiles.clean(cache, private, started)

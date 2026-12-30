@@ -11,6 +11,7 @@ import android.app.Service
 import android.content.Intent
 import android.os.*
 import app.resound.transcribe.AsrAudioReader
+import app.resound.transcribe.AsrPart
 import app.resound.voiceprint.LocalSpeakerDiarizer
 import com.k2fsa.sherpa.onnx.*
 import kotlinx.coroutines.*
@@ -18,6 +19,21 @@ import kotlinx.coroutines.channels.Channel
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+
+/** 一个分人请求对应一次进度，保留首帧和完成帧，合并密集的跨进程通知。 */
+internal class DiarizationProgress {
+    private var lastPercent = -1
+    private var lastAt = 0L
+
+    fun shouldSend(done: Int, total: Int, now: Long): Boolean {
+        val percent = (done * 100L / total.coerceAtLeast(1)).toInt()
+        if (percent == lastPercent) return false
+        if (lastPercent >= 0 && done < total && now - lastAt < 200L) return false
+        lastPercent = percent
+        lastAt = now
+        return true
+    }
+}
 
 /** 单消费者队列 + 会话模型；忙时排队，空闲解绑由客户端控制。 */
 class LocalAsrService : Service() {
@@ -227,8 +243,17 @@ class LocalAsrService : Service() {
                     val speech = request.data.getByteArray("vadFrames")?.let {
                         SharedSpeech(request.data.getString("vadPcm").orEmpty(), it).ranges(pcm.size, progressKey.fingerprint)
                     }
-                    diarizer.turns(pcm, request.data.getInt("speakerCount",-1), speech) { done,total ->
-                        send(request,2){putInt("done",done);putInt("total",total);putString("phase","区分说话人")}
+                    // 原生引擎会启动多个工作线程，在本地识别进程内读取累计 CPU 增量。
+                    val progress = DiarizationProgress()
+                    val cpuStart = Process.getElapsedCpuTime()
+                    try {
+                        diarizer.turns(pcm, request.data.getInt("speakerCount",-1), speech) { done,total ->
+                            if (progress.shouldSend(done,total,SystemClock.elapsedRealtime()) && request.id !in cancelled) {
+                                send(request,2){putInt("done",done);putInt("total",total);putString("phase","区分说话人")}
+                            }
+                        }
+                    } finally {
+                        if (speakers) times[AsrPart.DiarizeCpu.name] = Process.getElapsedCpuTime() - cpuStart
                     }
                 }
                 speakerDecision=if(separateSpeakers)diarizer.lastDecision else "关闭"

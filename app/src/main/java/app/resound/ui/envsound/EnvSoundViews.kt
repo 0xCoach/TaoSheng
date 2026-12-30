@@ -271,7 +271,11 @@ fun EnvSoundPage(repo: EnvSoundRepository, bottomPadding: Dp) {
                 Text(when (s.media) {
                     MediaMode.SkipTranscribe -> "录音保留，可以回听，不转成文字；原话页里可以单段找回"
                     MediaMode.NoDigest -> "标成“$MEDIA_LABEL”并保留原话。默认不进事件和回顾，单段可以手动参与整理"
-                    MediaMode.Keep -> "和其他声音一样处理，原话页里会标出“$MEDIA_LABEL”"
+                    MediaMode.Keep -> if (s.showInSummaries) {
+                        "照常转写和整理，原话和对应事件里都会标出“$MEDIA_LABEL”"
+                    } else {
+                        "照常转写和整理，原话里会标出“$MEDIA_LABEL”。事件里的标记已隐藏"
+                    }
                 }, style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 10.dp))
                 Text("有配乐、音效的节目更容易识别。听到有人插话或拿不准时，只标记“$MEDIA_LABEL”，照常转写和整理。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 6.dp))
                 stats?.takeIf { it.marked > 0 }?.let { st ->

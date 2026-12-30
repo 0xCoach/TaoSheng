@@ -79,6 +79,6 @@ internal class EnvSoundAnalysis(
     }
 
     private companion object {
-        val protectionSettings = EnvSoundSettings(enabled = true)
+        val protectionSettings = EnvSoundSettings(enabled = true, media = MediaMode.SkipTranscribe)
     }
 }

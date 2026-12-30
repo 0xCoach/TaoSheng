@@ -34,6 +34,7 @@ class EnvSound070Test {
     private var calls = 0
     private var asr = 0
     private var queued = 0
+    private var tinyScene: TinyScene? = null
     private var scores = score("Music" to .95f)
     private val state = MutableStateFlow<EnvModelState>(EnvModelState.Ready)
     private lateinit var repo: LocalEnvSoundRepository
@@ -44,7 +45,7 @@ class EnvSound070Test {
         scope=CoroutineScope(SupervisorJob()+Dispatchers.Unconfined)
         dir=File(context.cacheDir,"env070").apply { mkdirs() }
         val prefs=context.getSharedPreferences("env070",0);prefs.edit().clear().commit()
-        repo=LocalEnvSoundRepository(db,prefs,scope,state,{}, { calls++;EnvSoundEvidence(scores, scores, 32000, 32000) to false }, { queued++ },now={clock},zoneProvider=app.resound.platform.SystemZone, io = kotlinx.coroutines.Dispatchers.IO)
+        repo=LocalEnvSoundRepository(db,prefs,scope,state,{}, { calls++;EnvSoundEvidence(scores, scores, 32000, 32000, tiny = tinyScene) to false }, { queued++ },now={clock},zoneProvider=app.resound.platform.SystemZone, io = kotlinx.coroutines.Dispatchers.IO)
     }
     @After fun close() { scope.cancelAndWait();db.close();dir.deleteRecursively() }
     private suspend fun segment(id: Long, start: Long=clock, duration: Long=60000): SegmentEntity {
@@ -148,6 +149,30 @@ class EnvSound070Test {
         val failure=LocalEnvSoundRepository(db,context.getSharedPreferences("env070",0),scope,state,{}, { error("decode") },{},zoneProvider=app.resound.platform.SystemZone, now = app.resound.platform.SystemNow::now, io = kotlinx.coroutines.Dispatchers.IO)
         segment(4);assertFalse(failure.beforeTranscribe(db.transcribe().segment(4)))
     }
+    @Test fun tinyKeepTranscribesAndMarksTheOverlappingEventWithoutExcludingTheRecording(): Unit = runBlocking {
+        val date = LocalDate.of(2026, 10, 29)
+        clock = date.atTime(11, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        repo.update(enabled.copy(media = MediaMode.Keep))
+        tinyScene = TinyScene(media = true, confirmed = true, musicOnly = false)
+        scores = emptyMap()
+        segment(1)
+        runner().run()
+        assertEquals(1, asr)
+        assertEquals(0, db.transcribe().segment(1).playbackDigest)
+        val row = checkNotNull(db.envSound().get(1))
+        assertEquals("Keep", row.verdict)
+        assertEquals(MEDIA_BACKGROUND, row.reason)
+        assertTrue(db.envSound().excludedRecordingIds(listOf(1L)).isEmpty())
+        val id = db.memory().insertEvent(MemoryEventEntity(startAt = clock, endAt = clock + 60000, scene = "其他",
+            title = "测试", summary = "", pointsJson = "[]", peopleJson = "[]", place = null, emotion = null,
+            intensity = null, important = false, createdAt = clock, model = "test"))
+        val events = repo.eventSounds(date.toKotlinLocalDate())
+        assertTrue(withTimeout(5000) { events.first { id in it } }.getValue(id).media)
+        repo.reportWrong(1)
+        withTimeout(5000) { events.first { it[id]?.media == false } }
+        assertEquals(1, calls)
+    }
+
     @Test fun aggregationSplitsHoursAndMergesEvents(): Unit = runBlocking {
         val date=LocalDate.of(2026,10,29);val zone=ZoneId.systemDefault();val start=date.atTime(10,59).atZone(zone).toInstant().toEpochMilli()
         clock=start;repo.update(enabled);scores=score("Speech" to .9f,"Rain" to .4f,"Knock" to .4f)

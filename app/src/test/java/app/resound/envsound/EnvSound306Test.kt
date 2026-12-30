@@ -107,15 +107,17 @@ class EnvSound306Test {
     }
 
     @Test fun mixedMediaRetainsSpeechAndOnlyShowsAHint() = runBlocking {
-        for (guard in listOf(0,1,2,3,4)) {
+        for (guard in 0..6) {
             onBlock = { _, a ->
                 media(a)
                 when (guard) {
-                    0 -> a[17] = 16f
+                    0 -> a[17] = 0f
                     1 -> a[4] = 1f
                     2 -> { a[7] = 1f; a[8] = 0f; a[15] = 200f }
                     3 -> a[16] = 0f
-                    4 -> a[9] = 1024f
+                    4 -> { a[9] = 1024f; a[18 + 11] = .91f; a[18 + 13] = 0f } // 配乐中间有一段独立人声
+                    5 -> for (i in 3..5) a[18 + i * 63 + 13] = 0f // 只在开头有背景
+                    6 -> a[9] = 4096f // 咳嗽
                 }
             }
             val evidence = classify(288000)
@@ -126,6 +128,40 @@ class EnvSound306Test {
                 assertFalse(d.skip || d.hold)
             }
         }
+    }
+
+    @Test fun dialogueAndLaughterFollowMediaSettingWhenSourceIsSupported() = runBlocking {
+        onBlock = { _, a ->
+            media(a)
+            for (i in 0..5) {
+                a[9 + i] = if (i == 2) 1152f else 1024f
+                a[18 + i * 63 + 11] = .94f
+                a[18 + i * 63 + 13] = 0f
+                a[18 + i * 63 + 14] = .58f
+            }
+        }
+        val t = classify(TinyClassifier.BLOCK)
+        val skip = decision(t)
+        assertTrue(skip.skip && !skip.hold)
+        val hold = decision(t, conf = settings.copy(media = MediaMode.NoDigest))
+        assertTrue(!hold.skip && hold.hold)
+        val keep = decision(t, conf = settings.copy(media = MediaMode.Keep))
+        assertEquals(SegmentVerdict.Keep, keep.verdict)
+        assertTrue(!keep.skip && !keep.hold && keep.reason == MEDIA_BACKGROUND)
+        assertFalse(decision(t, me = true).skip)
+    }
+
+    @Test fun anInterruptionAtTheEndOfALongProgrammeProtectsTheWholeRecording() = runBlocking {
+        onBlock = { offset, a ->
+            media(a)
+            a[9] = 1024f
+            if (offset > 0) a[17] = (TinyClassifier.BLOCK - 1).toFloat()
+        }
+        val t = classify(TinyClassifier.BLOCK + 117)
+        assertEquals(listOf(0, 117), requests.map { it.first })
+        assertFalse(decision(t).skip)
+        assertFalse(decision(t, conf = settings.copy(media = MediaMode.NoDigest)).hold)
+        assertEquals(MEDIA_BACKGROUND, decision(t).reason)
     }
 
     @Test fun onlyCompleteAndConsistentEvidenceObeysFilteringSwitches() = runBlocking {

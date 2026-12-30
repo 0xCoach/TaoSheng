@@ -40,7 +40,8 @@ object EnvSoundRules {
             return if (mayFilter) previous else previous.copy(skip = false, hold = false)
         }
         val enabled = settings.enabled && mayFilter && !me
-        val media = enabled && scene.media && scene.confirmed
+        // 照常记录只落背景提示。Media 会被后续查询排除，不能用于这一档。
+        val media = enabled && scene.media && scene.confirmed && settings.media != MediaMode.Keep
         val music = enabled && !scene.media && scene.musicOnly
         val label = tinyLabels(gaps, settings, media)
         val verdict = when {

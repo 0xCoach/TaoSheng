@@ -21,7 +21,9 @@ internal object TinyClassifier {
     private const val WIDTH = 63
     private const val BABY = 1
     private const val SPEECH = 1 shl 10
-    private const val HUMAN = BABY or SPEECH or (1 shl 7) or (1 shl 9) or (1 shl 11) or (1 shl 12)
+    private const val LAUGHTER = 1 shl 7
+    private const val PROTECTED = BABY or (1 shl 9) or (1 shl 11) or (1 shl 12) // 人群、鼾声、咳嗽
+    private const val HUMAN = PROTECTED or SPEECH or LAUGHTER
 
     fun analyze(engine: TinySession, pcm: ShortArray, purpose: TinyPurpose, checkActive: () -> Unit): TinyResult {
         require(pcm.isNotEmpty())
@@ -43,10 +45,11 @@ internal object TinyClassifier {
             checkActive()
             val rows = (count + WINDOW - 1) / WINDOW
             validate(v, count, rows, whole)
-            var human = v[4] == 1f || v[7] == 1f || v[17] >= 0f
-            var speech = false
-            var strongMusic = count >= 2 * WINDOW
-            var backing = 0
+            // 只在完整块上信任原生插话检测和轻声复核。位置 0 也是有效提示。
+            var protect = v[4] == 1f || v[7] == 1f || v[17] >= 0f
+            var strongMusic = !protect && count >= 2 * WINDOW
+            var firstHalf = false
+            var secondHalf = false
             for (i in 0 until rows) {
                 val mask = v[9 + i].toInt()
                 val k = HEADER + i * WIDTH
@@ -68,13 +71,22 @@ internal object TinyClassifier {
                         if (v[k + 13] >= .8f) add("Music", v[k + 13])
                     }
                     TinyPurpose.Whole -> {
-                        if (v[k + 13] >= .55f) backing++
+                        val music = v[k + 13]
                         add("Speech", v[k + 11])
-                        add("Music", v[k + 13])
+                        add("Music", music)
                         add("Baby cry, infant cry", v[k + 36])
-                        human = human || mask and (HUMAN xor SPEECH) != 0
-                        speech = speech || mask and SPEECH != 0
-                        strongMusic = strongMusic && v[k + 13] >= .90f && v[k + 11] < .05f
+                        // 复用原生 Context 的配乐、节目和音效线索。对白和笑声可来自节目本身。
+                        if (v[6] == 1f && v[16] == 1f && !protect) {
+                            val fx = maxOf(maxOf(v[k + 1], v[k + 2]), maxOf(v[k + 7], v[k + 9]))
+                            val programme = v[k + 14]
+                            val bareSpeech = mask and SPEECH != 0 && music < .08f && programme < .25f && fx < .25f
+                            protect = mask and PROTECTED != 0 || bareSpeech
+                            if (music >= .15f || programme >= .38f || fx >= .38f) {
+                                if (i < 3) firstHalf = true else secondHalf = true
+                            }
+                        }
+                        // 纯音乐仍采用原有严格条件，不能把带对白的片段当作无人说话。
+                        strongMusic = strongMusic && mask and HUMAN == 0 && music >= .90f && v[k + 11] < .05f
                     }
                 }
             }
@@ -82,8 +94,8 @@ internal object TinyClassifier {
                 val hint = v[6] == 1f
                 media = media || hint
                 confirmed = confirmed && count == BLOCK && hint && v[16] == 1f && v[7] == 0f &&
-                    !human && !speech && backing >= 4
-                musicOnly = musicOnly && !hint && !human && !speech && strongMusic
+                    !protect && firstHalf && secondHalf
+                musicOnly = musicOnly && !hint && strongMusic
             }
             offset += count
         }

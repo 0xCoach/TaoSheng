@@ -12,6 +12,16 @@ import kotlinx.coroutines.*
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+// 候选文件按采集顺序紧密写入，时间戳之间可能有掉帧或模式切换造成的空档。
+internal fun candidatePcm(pcm: ShortArray, index: Int): ShortArray {
+    val offset = index * NightTuning.WINDOW
+    check(offset in pcm.indices) { "夜间候选录音不完整" }
+    // 某些编码器会略微缩短最后一窗。保留剩余采样，补齐夜间响度检测所需长度。
+    return ShortArray(NightTuning.WINDOW).also {
+        pcm.copyInto(it, 0, offset, minOf(pcm.size, offset + it.size))
+    }
+}
+
 class AndroidNight(val context: Context,val store: NightStore,val files: NightFiles,val model: LocalEnvSoundRepository) : NightRepository by store {
     val insights by lazy { NightInsightsAndroid(context,this) }
     fun capture(scope: CoroutineScope)=NightCapture(this,scope)
@@ -32,7 +42,7 @@ class AndroidNight(val context: Context,val store: NightStore,val files: NightFi
         val now=System.currentTimeMillis()
         for(row in store.dao.inStates(listOf(NightState.Processing.name,NightState.Interrupted.name)).filter { NightRules.readyToProcess(NightState.valueOf(it.state),store.session(it).deadline,now) }) {
             val candidates=store.dao.clips(row.id).filter { it.candidate && it.path!=null }
-            // 模型还没下好：候选片段留着，等模型好了再补做，不在这里报错丢掉
+            // 内置模型还没准备好时保留候选片段，恢复后再补做。
             if(candidates.isNotEmpty() && model.model.value!=app.resound.envsound.EnvModelState.Ready) { model.downloadForNight();continue }
             if(candidates.isNotEmpty() && !(battery.isCharging || !power.isInteractive && battery.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)>=40))continue
             // 卡 213：事后补做时“现在亮不亮屏”与当晚无关，不按亮屏剔除，靠显示时按醒来时段筛
@@ -43,10 +53,9 @@ class AndroidNight(val context: Context,val store: NightStore,val files: NightFi
                 for(c in candidates) {
                     val pcm=files.read(c.path!!)
                     val meta=store.json.decodeFromString<CandidateFeatures>(c.features)
-                    for(w in meta.windows) {
-                        val offset=((w.at-c.start)*16).toInt()
-                        if(offset<0 || offset+NightTuning.WINDOW>pcm.size || !seen.add(w.at))continue
-                        val samples=pcm.copyOfRange(offset,offset+NightTuning.WINDOW)
+                    for ((index, w) in meta.windows.withIndex()) {
+                        if (!seen.add(w.at)) continue
+                        val samples = candidatePcm(pcm, index)
                         val rms=kotlin.math.sqrt(samples.sumOf { val x=it/32768.0;x*x }/samples.size)
                         processor.accept(NightWindow(w.at,samples,false,rms,NightFrames.db(rms)-w.features.aboveBackground,w.features))
                     }

@@ -2,6 +2,11 @@ package app.resound.night
 
 import kotlinx.serialization.encodeToString
 
+internal fun Map<String, Float>.isTinyNight() = size == 2 && "Snoring" in this && "Cough" in this
+
+// Tiny v1 的咳嗽事件校准值。只调整判定边界，原始概率保留给个人判断。
+internal fun Map<String, Float>.nightCoughThreshold() = if (isTinyNight()) .34348452f else NightTuning.COUGH
+
 /** 同一串行消费者调用，模型和编码不在麦克风读取协程里运行。 */
 class NightSoundProcessor(private val owner: AndroidNight,private val id: Long,
     private val screenOn: () -> Boolean = { owner.context.getSystemService(android.os.PowerManager::class.java)?.isInteractive == true },
@@ -41,14 +46,15 @@ class NightSoundProcessor(private val owner: AndroidNight,private val id: Long,
         breakClips.filter { w.start>=it.end+NightTuning.BREAK_AFTER }.forEach { saveBreakClip(it);breakClips.remove(it) }
         recent.addLast(w to scores);while(recent.size>60)recent.removeFirst()  // 卡 210：中断整段最长约 76 秒，留 2 分钟
         keepLoudest(w,fine.toList().takeLast(4).maxOf { it.aboveBackground })
-        val finished=detector.accept(w.start,scores,w.features)
+        val coughThreshold = scores.nightCoughThreshold()
+        val finished=detector.accept(w.start,scores,w.features,coughThreshold)
         for((kind,span) in finished)save(kind,span)
         if(detector.currentSnore!=null) {
             val range=recent.filter { it.first.start>=detector.currentSnore!!.start }.takeLast(15)
             val energy=range.sumOf { it.first.pcm.sumOf { v->v.toDouble()*v } }/range.sumOf { it.first.pcm.size }.coerceAtLeast(1)
             if(energy>bestEnergy) {bestEnergy=energy;best=range}
         }
-        return detector.detecting || (scores["Snoring"] ?: 0f) >= NightTuning.SNORE || (scores["Cough"] ?: 0f) >= NightTuning.COUGH
+        return detector.detecting || (scores["Snoring"] ?: 0f) >= NightTuning.SNORE || (scores["Cough"] ?: 0f) >= coughThreshold
     }
     /** 安静前 [NightTuning.BREAK_BEFORE] 到那一声后 [NightTuning.BREAK_AFTER]：存成片段挂到这次中断上 */
     private suspend fun saveBreakClip(span: NightSpan) {
@@ -113,7 +119,7 @@ class NightSoundProcessor(private val owner: AndroidNight,private val id: Long,
         val feature=representative.first.features
         val clip=dao.insertClip(NightClipRow(nightId=id,start=data.first().first.start,end=data.first().first.start+pcm.size/16,path=path,scores=NightFiles.scores(representative.second),features=owner.store.json.encodeToString(feature),confirmed=false,expiresAt=span.end+7*86_400_000L,candidate=false))
         val score=representative.second[if(kind==NightEventKind.Snore)"Snoring" else "Cough"] ?: 0f
-        val threshold=if(kind==NightEventKind.Snore)NightTuning.SNORE else NightTuning.COUGH
+        val threshold=if(kind==NightEventKind.Snore)NightTuning.SNORE else representative.second.nightCoughThreshold()
         owner.store.addEvent(id,NightEvent(0,kind,span.start,span.end,feature.aboveBackground,clipId=clip,audioAvailable=true),((score-threshold)/(1-threshold)*.7+feature.rhythm*.3).coerceIn(0.0,1.0))
         if(kind==NightEventKind.Snore) {best=emptyList();bestEnergy=-1.0}
     }

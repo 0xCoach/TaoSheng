@@ -7,10 +7,24 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
 
+/** 旧分数是无标头的 zlib 数组。Tiny v1 固定为 Cough、Snoring，首字节 0 不会与 zlib 混淆。 */
+object TinyNightScores {
+    private val header = byteArrayOf(0, 'T'.code.toByte(), 'S'.code.toByte(), 1)
+    private fun marked(bytes: ByteArray) = bytes.size >= header.size && header.indices.all { bytes[it] == header[it] }
+    fun wrap(bytes: ByteArray) = header + bytes
+    fun payload(bytes: ByteArray) = if (marked(bytes)) bytes.copyOfRange(header.size, bytes.size) else bytes
+
+    // 只分开反馈、权重和训练进度，事件本身的 kind 保持不变。
+    internal fun key(kind: String) = "$kind:tiny1"
+    internal fun key(kind: String, scores: ByteArray) =
+        if (marked(scores) && (kind == "Snore" || kind == "Cough")) key(kind) else kind
+}
+
 class PersonalNightTraining(private val store: NightStore, private val decodeScores: (ByteArray) -> List<Float>,
                             private val digest: (String) -> String) {
     private val dao get() = store.dao
     private val json get() = store.json
+    private val modelKeys = PersonalKind.entries.flatMap { listOf(it.name, TinyNightScores.key(it.name)) }
 
     suspend fun train(at: Long, charging: Boolean) = store.personalGate.withLock { trainLocked(at, charging) }
 
@@ -20,14 +34,15 @@ class PersonalNightTraining(private val store: NightStore, private val decodeSco
         val saved = if (enabled) dao.personal().first().associateBy { it.kind } else emptyMap()
         val models = mutableMapOf<String,PersonalWeights>()
         val revisions = mutableListOf<String>()
-        for (kind in PersonalKind.entries) {
-            val selected = feedback.filter { it.kind == kind.name }
+        val byKind = feedback.groupBy { it.kind }
+        for (key in modelKeys) {
+            val selected = byKind[key] ?: continue
             if (selected.count { it.yes } < 20 || selected.count { !it.yes } < 10) continue
-            val row = trainKind(kind.name, selected, saved[kind.name], at, charging) ?: continue
+            val row = trainKind(key, selected, saved[key], at, charging) ?: continue
             val model = json.decodeFromString<PersonalWeights>(row.payload)
             if (model.active) {
-                models[kind.name] = model
-                revisions += "${kind.name}=${row.trainedAt}"
+                models[key] = model
+                revisions += "$key=${row.trainedAt}"
             }
         }
         if (models.isEmpty()) {
@@ -52,6 +67,8 @@ class PersonalNightTraining(private val store: NightStore, private val decodeSco
         if (!PersonalNightModel.due(selected.size, old?.feedbackCount ?: 0, at, old?.trainedAt, charging, edited)) return old
         val samples = selected.mapNotNull { row -> features(row.scores,row.features)?.let { PersonalExample(it,row.yes) } }
         currentCoroutineContext().ensureActive()
+        val width = samples.firstOrNull()?.features?.size ?: return old
+        if (samples.any { it.features.size != width }) return old
         val trained = PersonalNightModel.train(samples)?.copy(answers=answers) ?: return old
         val row = NightPersonalRow(kind,json.encodeToString(trained),at,selected.size)
         return store.db.writeTransaction {
@@ -82,11 +99,14 @@ class PersonalNightTraining(private val store: NightStore, private val decodeSco
             var changed = false
             for (row in dao.events(id).filter { it.kind == "Snore" || it.kind == "Cough" }) {
                 val event = json.decodeFromString<NightEvent>(row.payload)
-                val model = models[row.kind]
-                val veto = if (model == null || event.feedback == Feedback.Yes) false else {
+                val hasModel = row.kind in models || TinyNightScores.key(row.kind) in models
+                val veto = if (!hasModel || event.feedback == Feedback.Yes) false else {
                     val clip = event.clipId?.let { dao.clip(it) } ?: continue
-                    val x = features(clip.scores,clip.features) ?: continue
-                    !PersonalNightModel.permits(model,x)
+                    val model = models[TinyNightScores.key(row.kind,clip.scores)]
+                    if (model == null) false else {
+                        val x = features(clip.scores,clip.features) ?: continue
+                        x.size == model.weights.size && !PersonalNightModel.permits(model,x)
+                    }
                 }
                 if (veto != row.vetoed) { dao.updateEvent(row.copy(vetoed=veto)); changed=true }
             }

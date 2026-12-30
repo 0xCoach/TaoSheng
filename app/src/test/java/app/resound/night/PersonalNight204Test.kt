@@ -21,6 +21,63 @@ import org.robolectric.annotation.SQLiteMode
 @Config(sdk=[29],manifest=Config.NONE,application=Application::class)
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class PersonalNight204Test {
+    @Test fun tinyFeedbackAndWeightsStaySeparateFromEarlierNights() = runBlocking(Dispatchers.IO) {
+        val context = RuntimeEnvironment.getApplication()
+        val db = CaptureDatabase.open(context, "personal-tiny.db")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val store = NightStore(db,scope,NightSettings(),{}, {},{100L},{ZoneHistory(emptyList(),"UTC")},
+            {true},{FileRef(it)},{error("unused")},{},{},MutableStateFlow(emptyList()))
+        val dao = store.dao
+        try {
+            val id = store.create(NightSession(0,0,0,3600000), LocalDate(2026,11,18))
+            val feature = store.json.encodeToString(NightFeatures(.5,.5,2))
+            val training = PersonalNightTraining(store, NightFiles::scores) { it }
+            val insights = NightInsightsStore(store,{100L},{ZoneHistory(emptyList(),"UTC")},{null})
+                .apply { useTinyScores() }
+            val legacy = NightFiles.scores((0..526).associate { it.toString() to 0f })
+            fun tiny(hit: Boolean) = NightFiles.scores(mapOf("Snoring" to if (hit) .9f else .1f, "Cough" to .05f))
+            assertEquals(listOf(.05f,.9f), NightFiles.scores(tiny(true)))
+            suspend fun event(at: Long, scores: ByteArray): Long {
+                val clip = dao.insertClip(NightClipRow(nightId=id,start=at,end=at+2000,path=null,scores=scores,
+                    features=feature,confirmed=false,expiresAt=0,candidate=false))
+                return store.addEvent(id, NightEvent(0,NightEventKind.Snore,at,at+2000,clipId=clip))
+            }
+            val oldEvent = event(0, legacy)
+            val currentEvent = event(2000, tiny(false))
+            val answer = event(4000, tiny(true))
+            store.feedback(answer,Feedback.Yes)
+            val tinyKind = dao.feedback().single().kind
+            assertEquals("Snore",dao.event(answer)!!.kind)
+            assertNotEquals("Snore",tinyKind)
+            val old = PersonalWeights(List(530){0.0}, List(530){1.0}, List(530){0.0}, -1.0,
+                true,1f,.7f,1f,20,10)
+            dao.personal(NightPersonalRow("Snore",store.json.encodeToString(old),100,30))
+            repeat(30) { i ->
+                dao.feedback(NightFeedbackRow(nightId=id,eventId=100L+i,kind="Snore",yes=i<20,
+                    scores=legacy,features=feature,at=1))
+            }
+            training.train(101,false)
+            assertTrue(dao.event(oldEvent)!!.vetoed)
+            assertFalse(dao.event(currentEvent)!!.vetoed)
+            val progress = insights.personal.first().first { it.kind == PersonalKind.Snore }
+            assertEquals(1,progress.yes)
+            assertFalse(progress.active)
+            repeat(29) { i ->
+                dao.feedback(NightFeedbackRow(nightId=id,eventId=200L+i,kind=tinyKind,yes=i<19,
+                    scores=tiny(i<19),features=feature,at=102))
+            }
+            training.train(103,true)
+            assertTrue(dao.event(oldEvent)!!.vetoed)
+            assertTrue(dao.event(currentEvent)!!.vetoed)
+            assertTrue(insights.personal.first().first { it.kind == PersonalKind.Snore }.active)
+            assertEquals(setOf("Snore",tinyKind), dao.personal().first().map { it.kind }.toSet())
+        } finally {
+            scope.cancelAndWait()
+            db.close()
+            context.deleteDatabase("personal-tiny.db")
+        }
+    }
+
     @Test fun resetKeepsAnswersRestoresExcludedEventsAndStartsNewSamples() = runBlocking(Dispatchers.IO) {
         val context = RuntimeEnvironment.getApplication()
         val db = CaptureDatabase.open(context,"personal205.db")

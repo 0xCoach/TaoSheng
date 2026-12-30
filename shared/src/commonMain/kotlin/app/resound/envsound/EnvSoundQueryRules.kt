@@ -8,6 +8,11 @@ import app.resound.data.SegmentEntity
 import kotlinx.datetime.*
 import kotlin.time.Duration.Companion.hours
 
+// 背景中虽有媒体，但仍有现场说话的可能。保留 Keep，搜索与整理不能因此排除原话。
+const val MEDIA_BACKGROUND = "疑似媒体背景"
+internal fun EnvSoundRow.mediaHint() = verdict == "Media" || (verdict == "Keep" && reason == MEDIA_BACKGROUND)
+internal fun EnvSoundRow.flagged() = verdict != "Keep" || mediaHint()
+
 fun EnvSoundRow.view(isFile: (FileRef) -> Boolean) = SegmentSound(segmentId, startAt, endAt, SegmentVerdict.valueOf(verdict), reason,
     names(tags), names(sounds), restored, reportedWrong, isFile(FileRef(path)), untranscribed = skipped && !restored && !reportedWrong)
 fun mergeSounds(events: List<MemoryEventEntity>, rows: List<EnvSoundRow>): Map<Long, EventSounds> {
@@ -27,7 +32,7 @@ fun mergeSounds(events: List<MemoryEventEntity>, rows: List<EnvSoundRow>): Map<L
                     .filterValues { it >= minTags }.keys,
                 matches.flatMap { names<SpecialSound>(it.sounds) }.groupingBy { it }.eachCount()
                     .filterValues { it >= minSounds }.keys,
-                matches.any { it.verdict == "Media" && !it.reportedWrong }))
+                matches.any { it.mediaHint() && !it.reportedWrong }))
         }
     }
 }

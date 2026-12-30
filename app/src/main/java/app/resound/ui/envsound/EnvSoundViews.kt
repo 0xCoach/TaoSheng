@@ -48,6 +48,7 @@ import app.resound.envsound.EnvSoundRepository
 import app.resound.envsound.EnvSoundSettings
 import app.resound.envsound.EnvTag
 import app.resound.envsound.EventSounds
+import app.resound.envsound.MEDIA_BACKGROUND
 import app.resound.envsound.MediaMode
 import app.resound.envsound.SegmentSound
 import app.resound.envsound.SegmentVerdict
@@ -116,7 +117,7 @@ fun EventEnvDetail(event: MemoryEvent, modifier: Modifier = Modifier) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             es.tags.forEach { Tag(it.title, c.fill, c.textSecondary) }
             es.sounds.forEach { Tag("有${it.title}", c.accentSoft, c.accent) }
-            if (es.media) Tag("含疑似影视外放", c.fill, c.textTertiary)
+            if (es.media) Tag("疑似媒体外放", c.fill, c.textTertiary)
         }
     }
 }
@@ -140,10 +141,12 @@ fun EnvFlaggedRow(date: LocalDate) {
     val skipped = list.count { it.verdict == SegmentVerdict.Skipped && !it.restored }
     val skippable = list.count { it.verdict == SegmentVerdict.Skippable }
     val media = list.count { it.verdict == SegmentVerdict.Media }
+    val hints = list.count { it.verdict == SegmentVerdict.Keep && it.reason == MEDIA_BACKGROUND }
     val text = listOfNotNull(
         skipped.takeIf { it > 0 }?.let { "已跳过 $it 段" },
         skippable.takeIf { it > 0 }?.let { "音乐或环境音 $it 段" },
         media.takeIf { it > 0 }?.let { "疑似影视 $it 段" },
+        hints.takeIf { it > 0 }?.let { "$MEDIA_BACKGROUND $it 段" },
     ).ifEmpty { listOf("环境音 ${list.size} 段") }.joinToString(" · ")
     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.card).springClick { open = true }
         .padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -198,6 +201,7 @@ private fun FlaggedSheet(repo: EnvSoundRepository, list: List<SegmentSound>, onD
                         seg.reportedWrong -> "已标记判断错了"
                         seg.verdict == SegmentVerdict.Skipped -> "已跳过"
                         seg.verdict == SegmentVerdict.Skippable -> "音乐或环境音"
+                        seg.verdict == SegmentVerdict.Keep -> "照常记录"
                         else -> "疑似影视"
                     }, style = RsType.caption.copy(fontWeight = FontWeight.Medium), color = if (seg.restored || seg.reportedWrong) c.good else c.textSecondary)
                 }
@@ -216,7 +220,8 @@ private fun FlaggedSheet(repo: EnvSoundRepository, list: List<SegmentSound>, onD
                     }
                     if (!seg.reportedWrong && !seg.restored) Pill("判断错了", false) {
                         repo.reportWrong(seg.segmentId)
-                        android.widget.Toast.makeText(context, "已记下，这段按正常对话处理", android.widget.Toast.LENGTH_SHORT).show()
+                        val message = if (seg.verdict == SegmentVerdict.Keep) "已记下你的纠正" else "已记下，这段按正常对话处理"
+                        android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -241,8 +246,8 @@ fun envSoundSummary(): String? {
     val m by AppGraph.envSound.model.collectAsStateWithLifecycle()
     return when {
         !s.enabled -> "未开启"
-        m is EnvModelState.Downloading -> "下载模型中"
-        m is EnvModelState.Failed -> "模型下载失败"
+        m is EnvModelState.Failed -> "模型暂不可用"
+        m != EnvModelState.Ready -> "准备中"
         else -> "已开启"
     }
 }
@@ -257,24 +262,17 @@ fun EnvSoundPage(repo: EnvSoundRepository, bottomPadding: Dp) {
     fun set(v: EnvSoundSettings) = repo.update(v)
     Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding + 24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text("没人说话时本来就不录。这里识别录音里的背景声；偶尔录到的歌声、音乐会标出来，不整理成事件。全部在手机上完成，不上传。",
+        Text("涛声会在手机上识别录音里的背景声，帮你区分周围的谈话和电视、短视频等媒体声。识别过程不上传录音。",
             style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(horizontal = 4.dp))
         RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
-            SwitchRow("识别环境声音", when (val m = model) {
-                EnvModelState.NotDownloaded -> if (s.enabled) "准备下载模型（约 27 MB）" else "打开后下载约 27 MB 的识别模型"
-                is EnvModelState.Downloading -> "正在下载模型 ${(m.progress * 100).toInt()}%"
-                EnvModelState.Ready -> if (s.enabled) "已开启" else "模型已下载"
-                is EnvModelState.Failed -> m.message
+            SwitchRow("识别环境声音", when {
+                !s.enabled || model == EnvModelState.Ready -> "已内置涛声 Audio Tiny，无需下载"
+                model is EnvModelState.Failed -> "内置模型暂不可用，录音照常转写"
+                else -> "正在准备内置模型"
             }, s.enabled) { on -> set(s.copy(enabled = on)); if (on) repo.downloadModel() }
-            (model as? EnvModelState.Downloading)?.let { d ->
-                Spacer(Modifier.height(10.dp))
-                Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(c.accentSoft)) {
-                    Box(Modifier.fillMaxWidth(d.progress.coerceIn(0f, 1f)).height(4.dp).clip(CircleShape).background(c.accent))
-                }
-            }
             if (model is EnvModelState.Failed && s.enabled) {
                 Spacer(Modifier.height(10.dp))
-                Pill("重新下载", true) { repo.downloadModel() }
+                Pill("重试", true) { repo.downloadModel() }
             }
         }
         if (s.enabled) {
@@ -288,7 +286,7 @@ fun EnvSoundPage(repo: EnvSoundRepository, bottomPadding: Dp) {
                     MediaMode.NoDigest -> "转成原话，标成“疑似影视”；不进事件和回顾，单段可以手动参与整理"
                     MediaMode.Keep -> "和其他声音一样处理，原话页里会标出“疑似影视”"
                 }, style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 10.dp))
-                Text("靠听声音判断，可能认错；没有配乐的新闻、口播认不出来", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 6.dp))
+                Text("有配乐、音效的节目更容易识别。听到有人插话或拿不准时，只标记“疑似媒体背景”，照常转写和整理。", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 6.dp))
                 stats?.takeIf { it.marked > 0 }?.let { st ->
                     Text("过去 ${st.days} 天标出 ${st.marked} 段影视声和音乐" + if (st.reportedWrong > 0) "，你纠正了 ${st.reportedWrong} 段" else "",
                         style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 2.dp))
@@ -301,9 +299,9 @@ fun EnvSoundPage(repo: EnvSoundRepository, bottomPadding: Dp) {
         }
         if (s.enabled) {
             RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
-                SwitchRow("记下环境", "雨、键盘声、宠物、流水、家电、脚步、闹钟、音乐、附近有车流", s.tags) { set(s.copy(tags = it)) }
+                SwitchRow("记下环境", "交通、流水、键盘、宠物、音乐等背景声", s.tags) { set(s.copy(tags = it)) }
                 Spacer(Modifier.height(16.dp))
-                SwitchRow("记下对话中的特别声音", "婴儿哭声、敲门、狗叫、警笛；只记录，不提醒", s.specialSounds) { set(s.copy(specialSounds = it)) }
+                SwitchRow("记下对话中的特别声音", "婴儿哭声、狗叫等，只记录，不提醒", s.specialSounds) { set(s.copy(specialSounds = it)) }
                 Spacer(Modifier.height(16.dp))
                 SwitchRow("在卡片和回顾里显示", "关掉后照常记录，只是不显示", s.showInSummaries) { set(s.copy(showInSummaries = it)) }
             }

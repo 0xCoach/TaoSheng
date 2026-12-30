@@ -81,11 +81,12 @@ class LocalEnvSoundRepository(
             // 用户推理中关闭总开关或重新启用，丢弃这次结果；子开关以落库时的值为准。
             val latest = settings.value
             if(!latest.enabled || segment.startAt < prefs.getLong("enabledAt",Long.MAX_VALUE)) return false
-            val decision = EnvSoundRules.decide(scores, latest, me)
-            // 以手机自己外放为主的片段归“外放声音”管，用户点过“仍然转写”的也在内，这里只标不拦
-            val skip = mayStop && decision.skip && segment.playbackDigest == 0
-            // 导入的录音是用户主动交来整理的，只标不拦
-            val hold = decision.hold && segment.sourceId != "import"
+            // 用户主动导入、重做或已选过外放处理方式时，这里只提供标记。
+            val mayFilter = segment.sourceId != "import" && segment.importRecordId == null &&
+                !segment.redoPending && segment.playbackDigest == 0
+            val decision = EnvSoundRules.decide(scores, latest, me, mayFilter)
+            val skip = mayStop && decision.skip
+            val hold = decision.hold
             val elapsed = (now()-start).coerceAtLeast(0)
             val row = EnvSoundRow(segment.id,segment.startAt,segment.endAt,segment.path,decision.verdict.name,decision.reason,
                 decision.tags.encoded(),decision.sounds.encoded(),scores.json(),skip,markMedia=false,elapsedMs=elapsed)
@@ -112,27 +113,36 @@ class LocalEnvSoundRepository(
             val record: (String) -> Unit = { PipelineTimes.record(context, "${System.currentTimeMillis()} $it") }
             fun analysis(source: File): EnvSoundAnalysis {
                 var remember: ((ByteArray) -> Unit)? = null
+                suspend fun classify(pcm: ShortArray, purpose: TinyPurpose): TinyResult {
+                    val timing = currentCoroutineContext()[SegmentTimings]
+                    return model.classify(pcm, purpose, record) { load, prepare, infer ->
+                        timing?.add(AsrPart.EnvLoad, load)
+                        timing?.add(AsrPart.EnvPrepare, prepare)
+                        timing?.add(AsrPart.EnvInfer, infer)
+                    }
+                }
                 return EnvSoundAnalysis({ file ->
                     sharedPcm?.prepare(file) { decoded, fingerprint ->
                         remember = { frames -> sharedPcm.remember(source, decoded, SharedSpeech(fingerprint, frames)) }
                     } ?: reader.readPcm(file)
-                }, { pcm ->
-                    val timing = currentCoroutineContext()[SegmentTimings]
-                    model.infer(pcm, record) { load, prepare, infer ->
-                        timing?.add(AsrPart.EnvLoad, load); timing?.add(AsrPart.EnvPrepare, prepare); timing?.add(AsrPart.EnvInfer, infer)
-                    }
-                }, me, phase = { PipelineProgress.detail(it) }, log = record,
-                    extractGaps = { pcm -> gaps.extract(pcm, remember) })
+                }, { pcm -> classify(pcm, TinyPurpose.Gap).scores }, me,
+                    phase = { PipelineProgress.detail(it) }, log = record,
+                    extractGaps = { pcm -> gaps.extract(pcm, remember) },
+                    classify = { pcm ->
+                        val result = classify(pcm, TinyPurpose.Whole)
+                        EnvSoundEvidence(result.scores, tiny = checkNotNull(result.scene))
+                    })
             }
             return LocalEnvSoundRepository(db,context.getSharedPreferences("env-sound",0),scope,model.state,model::download,
                 { file -> withContext(dispatcher) { analysis(file).analyze(file) } },schedule,record,zoneProvider = zoneProvider, now = now, io = io).also { repo ->
-                repo.nightScores = { pcm -> withContext(dispatcher) { check(model.checkReady()); model.infer(pcm) } }
-                model.threads = { if (repo.settings.value.media == MediaMode.SkipTranscribe) 2 else 1 }
+                repo.nightScores = { pcm -> withContext(dispatcher) {
+                    model.classify(pcm, TinyPurpose.Night).scores
+                } }
                 repo.beginNight = model::beginBatch
                 repo.endNight = model::endBatch
                 repo.beginBatch = { model.beginBatch(); gaps.beginBatch() }
                 repo.endBatch = { try { gaps.endBatch() } finally { model.endBatch() } }
-                scope.launch { model.checkReady(); if(repo.settings.value.enabled) repo.downloadModel() }
+                scope.launch { model.checkReady() }
             }
         }
     }

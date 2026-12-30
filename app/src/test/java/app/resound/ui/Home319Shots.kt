@@ -14,6 +14,9 @@ import app.resound.ui.preview.*
 import app.resound.ui.theme.*
 import app.resound.ui.today.*
 import app.resound.ui.envsound.*
+import app.resound.digest.MemoryEvent
+import app.resound.envsound.EnvSoundRepository
+import app.resound.envsound.EnvSoundSettings
 import app.resound.envsound.EnvTag
 import app.resound.envsound.EventSoundDetails
 import app.resound.envsound.EventSounds
@@ -64,8 +67,8 @@ class Home319Shots {
         TopicUi.historyRequested = false; TopicUi.starting = null
     }
 
-    // 同一进程的其他测试会看 AppGraph 里有没有这两项，用完清掉
-    @After fun clear() = listOf("topics", "llmProviders").forEach { AppGraph::class.java.getDeclaredField(it).apply { isAccessible = true }.set(AppGraph, null) }
+    // 同一进程的其他测试会看 AppGraph 里有没有这些项，用完清掉
+    @After fun clear() = listOf("topics", "llmProviders", "envSound").forEach { AppGraph::class.java.getDeclaredField(it).apply { isAccessible = true }.set(AppGraph, null) }
 
     private fun topics(current: Topic?) {
         AppGraph.topics = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(TopicRepository::class.java)) { _, m, _ ->
@@ -83,6 +86,33 @@ class Home319Shots {
 
     @Test @Config(qualifiers = "w320dp-h480dp-night-xxhdpi", fontScale = 1.15f)
     fun soundIconsNarrow() = soundSample("sound-icons-narrow", ThemeMode.Dark)
+
+    @Test @Config(qualifiers = "w320dp-h640dp-xxhdpi", fontScale = 1.3f)
+    fun tapSoundIconsOpensAllSoundNames() {
+        val event = MemoryEvent(1, 0, 60000, "对话", "讨论周末行程", "周六坐车出发。",
+            emptyList(), emptyList(), null, null, null, false, emptyList(), false)
+        val sounds = EventSounds(event.id, setOf(EnvTag.Music, EnvTag.Footsteps), emptySet(), true)
+        val settings = MutableStateFlow(EnvSoundSettings(enabled = true))
+        AppGraph.envSound = java.lang.reflect.Proxy.newProxyInstance(javaClass.classLoader, arrayOf(EnvSoundRepository::class.java)) { _, m, _ ->
+            when (m.name) {
+                "getSettings" -> settings
+                "eventSounds" -> flowOf(mapOf(event.id to sounds))
+                else -> error(m.name)
+            }
+        } as EnvSoundRepository
+        val opened = androidx.compose.runtime.mutableStateOf(false)
+        show(ThemeMode.Light) {
+            if (opened.value) EventEnvDetail(event)
+            else TimelineLine(event, onLongPress = {}) { opened.value = true }
+        }
+        val titles = listOf("疑似媒体", "音乐", "脚步")
+        for (title in titles) compose.onNodeWithText(title, substring = true).assertDoesNotExist()
+        compose.onNodeWithText("+1", substring = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("环境音，疑似媒体、音乐、脚步", useUnmergedTree = true)
+            .assertIsDisplayed().performTouchInput { click() }
+        compose.mainClock.advanceTimeBy(500)
+        for (title in titles) compose.onNodeWithText(title).assertIsDisplayed()
+    }
 
     private fun soundSample(name: String, mode: ThemeMode) {
         val badges = sampleSounds()
@@ -103,6 +133,7 @@ class Home319Shots {
                 EventSoundTags(badges + generic)
             }
         }
+        compose.onNodeWithContentDescription("环境音，狗叫、小猫").assertIsDisplayed()
         compose.onNodeWithText("小猫").assertIsDisplayed()
         compose.onNodeWithText(" 125 分").assertIsDisplayed()
         shoot(name)
@@ -116,7 +147,7 @@ class Home319Shots {
             Card()
             // 真实列表里左右留白加时间那一列共占约 94dp
             Column(Modifier.padding(start = 76.dp, end = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                EventContextLine("在家", listOf(SoundBadge("脚步")), "Alma" to 5)
+                EventContextLine("在家", listOf(SoundBadge("脚步", app.resound.R.drawable.env_mini_steps)), "Alma" to 5)
                 EventContextLine(null, listOf(SoundBadge("键盘声", app.resound.R.drawable.env_mini_keyboard)), "微信" to 12)
                 EventContextLine("在家", emptyList(), null)
                 EventContextLine("在一个名字特别长的科技园区办公楼三层", sampleSounds(), "一个名字很长很长的应用" to 125)

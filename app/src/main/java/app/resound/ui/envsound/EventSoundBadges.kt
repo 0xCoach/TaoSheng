@@ -5,21 +5,15 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.InlineTextContent
-import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.Placeholder
-import androidx.compose.ui.text.PlaceholderVerticalAlign
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
 import app.resound.R
 import app.resound.envsound.EnvTag
 import app.resound.envsound.EventSoundDetails
@@ -29,7 +23,7 @@ import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
 
 internal const val MEDIA_LABEL = "疑似媒体"
-internal data class SoundBadge(val title: String, @DrawableRes val icon: Int? = null, val special: Boolean = false)
+internal data class SoundBadge(val title: String, @DrawableRes val icon: Int, val special: Boolean = false)
 
 /** 详情与首页用同一组标签。狗叫与宠物共用一次提示，猫和狗同时出现时保留两者。 */
 internal fun EventSoundDetails.badges(): List<SoundBadge> = buildList {
@@ -38,7 +32,8 @@ internal fun EventSoundDetails.badges(): List<SoundBadge> = buildList {
         val icon = when (kind) {
             SpecialSound.BabyCry -> R.drawable.env_mini_baby_cry
             SpecialSound.DogBark -> R.drawable.env_mini_dog
-            else -> null
+            SpecialSound.Knock -> R.drawable.env_mini_knock
+            SpecialSound.Siren -> R.drawable.env_mini_siren
         }
         add(SoundBadge(kind.title, icon, special = true))
     }
@@ -61,51 +56,22 @@ internal fun EventSoundDetails.badges(): List<SoundBadge> = buildList {
         EnvTag.Water -> add(SoundBadge(tag.title, R.drawable.env_mini_water))
         EnvTag.Keyboard -> add(SoundBadge(tag.title, R.drawable.env_mini_keyboard))
         EnvTag.Music -> add(SoundBadge(tag.title, R.drawable.env_mini_music))
-        else -> add(SoundBadge(tag.title))
+        EnvTag.Rain -> add(SoundBadge(tag.title, R.drawable.env_mini_rain))
+        EnvTag.Appliance -> add(SoundBadge(tag.title, R.drawable.env_mini_fan))
+        EnvTag.Footsteps -> add(SoundBadge(tag.title, R.drawable.env_mini_steps))
+        EnvTag.AlarmClock -> add(SoundBadge(tag.title, R.drawable.env_mini_alarm))
     }
 }
 
+/** 图标随整行点击打开事件详情，长按、多选和左滑也由事件行统一处理。 */
 @Composable
-internal fun EventSoundLine(badges: List<SoundBadge>, modifier: Modifier, crowded: Boolean) {
-    val first = badges.first()
-    val icon = first.icon
-    // 只有地点、环境、应用同排时才按剩余空间收起文字，避免小屏只剩一个省略号。
-    if (!crowded || icon == null) {
-        SoundText(badges, modifier)
-        return
-    }
-    val unit = with(LocalDensity.current) { RsType.caption.fontSize.toDp() }
-    BoxWithConstraints(modifier) {
-        if (maxWidth < unit * (first.title.length + 1.6f)) {
-            Image(painterResource(icon), contentDescription = badges.joinToString("、") { it.title },
-                modifier = Modifier.size(unit * 1.24f))
-        } else {
-            SoundText(badges)
+internal fun EventSoundIcons(badges: List<SoundBadge>) {
+    val description = remember(badges) { badges.joinToString("、", prefix = "环境音，") { it.title } }
+    Row(Modifier.semantics { contentDescription = description }, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        for (badge in badges.take(2)) {
+            Image(painterResource(badge.icon), contentDescription = null, modifier = Modifier.size(16.dp))
         }
     }
-}
-
-@Composable
-private fun SoundText(badges: List<SoundBadge>, modifier: Modifier = Modifier) {
-    val line = remember(badges) {
-        buildAnnotatedString {
-            badges.take(2).forEachIndexed { index, badge ->
-                if (index > 0) append(" · ")
-                badge.icon?.let { appendInlineContent(it.toString()); append(" ") }
-                append(badge.title)
-            }
-            if (badges.size > 2) append(" +" + (badges.size - 2))
-        }
-    }
-    val icons = remember(badges) {
-        badges.take(2).mapNotNull { it.icon }.associate { id ->
-            id.toString() to InlineTextContent(Placeholder(1.24.em, 1.24.em, PlaceholderVerticalAlign.TextCenter)) {
-                Image(painterResource(id), contentDescription = null, modifier = Modifier.fillMaxSize())
-            }
-        }
-    }
-    Text(line, modifier = modifier, inlineContent = icons, style = RsType.caption, color = Rs.colors.textTertiary,
-        maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -117,7 +83,7 @@ internal fun EventSoundTags(badges: List<SoundBadge>, modifier: Modifier = Modif
             Row(Modifier.background(if (badge.special) c.accentSoft else c.fill, CircleShape)
                 .padding(horizontal = 9.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                badge.icon?.let { Image(painterResource(it), contentDescription = null, modifier = Modifier.size(18.dp)) }
+                Image(painterResource(badge.icon), contentDescription = null, modifier = Modifier.size(18.dp))
                 Text(badge.title, style = RsType.caption, color = if (badge.special) c.accent else c.textSecondary)
             }
         }

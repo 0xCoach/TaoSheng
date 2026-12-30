@@ -15,6 +15,7 @@
 #include <vector>
 using namespace std;
 #include "features.h"
+#include "nominal.h"
 #include "token.h"
 #include <android/log.h>
 #include <jni.h>
@@ -42,7 +43,9 @@ struct Engine {
   G shortG, longG;
   Qnn_ContextHandle_t c{};
   QnnSystemContext_Handle_t sc{};
+  sensevoice::NominalPower power;
   ~Engine() {
+    power.end();
     if (c)
       api.contextFree(c, nullptr);
     if (sc)
@@ -158,6 +161,7 @@ struct Engine {
       throw __LINE__;
     }
     REQUIRE(shortG.handle && longG.handle);
+    power.init(api);
     __android_log_print(ANDROID_LOG_INFO, "TaoDual", "loaded contexts=1 graphs=133,500");
   }
   void attachBuffer(Qnn_Tensor_t &t, void *p, unsigned size) {
@@ -193,9 +197,14 @@ struct Engine {
             g.out.v1.quantizeParams.scaleOffsetEncoding.scale > 0);
     attachBuffer(g.out, out.data(), 2 * (g.len + 4) * sensevoice::kVocab);
 
-    OK(api.graphExecute(g.handle, g.in.data(), 2, &g.out, 1, nullptr, nullptr));
+    sensevoice::NominalPower::Scope vote(power);
+    auto rc = api.graphExecute(g.handle, g.in.data(), 2, &g.out, 1, nullptr, nullptr);
+    // 释放失败时关闭整个双图引擎，避免继续叠加电源请求。
+    REQUIRE(power.end());
+    OK(rc);
     __android_log_print(ANDROID_LOG_INFO, "TaoDual",
-                        "HTP frames=%u graph=%u", frames, g.len);
+                        "HTP frames=%u graph=%u power=%s", frames, g.len,
+                        vote.applied ? "NOM" : "default");
     vector<jint> ids;
     int old = -1;
     for (unsigned j = 0; j < g.len + 4; j++) {

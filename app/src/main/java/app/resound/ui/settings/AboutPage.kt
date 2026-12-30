@@ -95,6 +95,10 @@ fun AboutPage(version: String?, bottom: Dp) {
             Text("涛声", style = RsType.title, color = c.text)
             Spacer(Modifier.height(4.dp))
             Text("替你听，替你记，替你想。", style = RsType.subhead, color = c.textSecondary)
+            if (BuildConfig.VOX_CPU) {
+                Spacer(Modifier.height(4.dp))
+                Text("Powered by VoxNexus", style = RsType.subhead, color = c.text)
+            }
             if (version != null) {
                 Spacer(Modifier.height(4.dp))
                 Text("版本 ${displayVersion(version)}", style = RsType.caption, color = c.textTertiary)

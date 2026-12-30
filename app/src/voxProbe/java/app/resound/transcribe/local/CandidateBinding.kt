@@ -1,6 +1,7 @@
 package app.resound.transcribe.local
 
 import android.content.Context
+import app.resound.BuildConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerResult
 import java.io.File
@@ -9,6 +10,7 @@ internal val candidateFactory: CandidateFactory = VoxFactory
 
 internal object VoxFactory : CandidateFactory {
     const val CPU = "zh28-w8-cpu-v1"
+    const val FAST_CPU = "zh28-w8-dot-v1"
     const val HTP = "zh28-fp16-v75-v3"
     private const val GRAPH = "encoder-v75.bin"
     private const val GRAPH_HASH = "f98210d44822a60c177c3b4fd96c2fba3a48221eb557606066c4530d496284fc"
@@ -19,14 +21,21 @@ internal object VoxFactory : CandidateFactory {
         "tokens.txt" to "f1bb5cff96ac160fbe823b2d55875d8c4f412103a5213ea8731546a2e95724a3"
     )
 
+    // 已支持 NPU 的机型即使本次临时退回 CPU，也保留原识别器。
+    fun automatic(language: LocalAsrLanguage, npuSupported: Boolean, kirin: Boolean): String? =
+        FAST_CPU.takeIf { language == LocalAsrLanguage.Chinese && !npuSupported && !kirin }
+
     override fun select(language: LocalAsrLanguage, requested: String?): String? = when {
+        BuildConfig.VOX_CPU -> automatic(language, LocalModels.npuSupported(), KirinRecognizer.candidate)
+        !BuildConfig.DEBUG -> null
         language != LocalAsrLanguage.Chinese && language != LocalAsrLanguage.Auto -> null
         requested == CPU || requested == HTP -> requested
         else -> null
     }
 
     fun install(context: Context, useHtp: Boolean = false): File {
-        check(context.packageName == "app.resound.validation.vox")
+        check(BuildConfig.VOX_CPU || (BuildConfig.DEBUG && context.packageName == "app.resound.validation.vox"))
+        check(!useHtp || !BuildConfig.VOX_CPU)
         if (useHtp) check(NpuModels.normalize(LocalModels.soc()) == "SM8650")
         val dir = File(context.noBackupFilesDir,"vox-w8-v1")
         check(dir.isDirectory || dir.mkdirs())
@@ -46,7 +55,11 @@ internal object VoxFactory : CandidateFactory {
     }
 
     override fun open(context: Context, key: String): AsrCandidate {
-        require(key == CPU || key == HTP)
+        if (BuildConfig.VOX_CPU) {
+            require(key == FAST_CPU)
+            // 在独立识别进程中判断 CPU 能力。旧芯片不解包、不运行点积指令。
+            check(VoxNative.supportsFastCpu())
+        } else require(BuildConfig.DEBUG && (key == CPU || key == HTP))
         val useHtp = key == HTP
         val dir = install(context, useHtp)
         if (useHtp) OfflineRecognizer.prependAdspLibraryPath(context.applicationInfo.nativeLibraryDir)
@@ -56,6 +69,7 @@ internal object VoxFactory : CandidateFactory {
 
 internal object VoxNative {
     init { System.loadLibrary("taosheng_vox") }
+    external fun supportsFastCpu(): Boolean
     external fun open(path: String, useHtp: Boolean): Long
     external fun decode(handle: Long, samples: FloatArray): ByteArray
     external fun close(handle: Long)

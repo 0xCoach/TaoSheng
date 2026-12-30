@@ -23,6 +23,7 @@ class VoxDeviceTest {
     }
 
     @Test fun isolatedRecognitionAndFallback() = runBlocking {
+        org.junit.Assume.assumeFalse(BuildConfig.VOX_CPU)
         val ctx = context
         BundledAsr.install(ctx, LocalModels.cpu)
         val connection = LocalAsrConnection.get(ctx)

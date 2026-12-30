@@ -1,4 +1,9 @@
-// 此库只链接到独立验证包，识别器由 :local_asr 串行调用。
+// 识别器由 :local_asr 串行调用。
+#ifdef VOX_FAST
+#include <sys/auxv.h>
+#include <asm/hwcap.h>
+#include "cpu/decoder.h"
+#endif
 #include <jni.h>
 #include <sherpa-mnn/c-api/c-api.h>
 #include <cstdint>
@@ -23,6 +28,9 @@ void fail(JNIEnv* env) {
 }
 
 struct Engine {
+#ifdef VOX_FAST
+    std::unique_ptr<vxfast::Decoder> decoder;
+#endif
     const SherpaMnnOnlineRecognizer* rec = nullptr;
 #ifdef VOX_HTP
     std::unique_ptr<VoxHtp> htp;
@@ -59,12 +67,22 @@ jbyteArray decode(JNIEnv* env, Engine& engine, jfloatArray audio) {
     SherpaMnnOnlineStreamAcceptWaveform(s.get(), kRate, input.data(), n);
     // 流式模型需要右侧上下文，补零仅供解码，原始时长不变。
     static const float tail[24000] = {};
-    SherpaMnnOnlineStreamAcceptWaveform(s.get(), kRate, tail, 24000);
+    int pad = 24000;
+#ifdef VOX_FAST
+    // 96 帧一窗，保留 16 帧下文。最后一窗刚好可解码即可。
+    constexpr int stride = 96 * 160;
+    const int windows = (n + 16 * 320 + stride - 1) / stride;
+    pad = std::clamp((windows - 1) * stride + 110 * 160 + 400 - n, 0, pad);
+#endif
+    SherpaMnnOnlineStreamAcceptWaveform(s.get(), kRate, tail, pad);
     SherpaMnnOnlineStreamInputFinished(s.get());
     int steps = 0, runs = 0;
     {
 #ifdef VOX_HTP
         VoxHtp::Scope scope(engine.htp.get());
+#endif
+#ifdef VOX_FAST
+        vxfast::Scope scope(engine.decoder.get());
 #endif
         while (SherpaMnnIsOnlineStreamReady(engine.rec, s.get())) {
             ensure(++steps <= 40);
@@ -98,6 +116,15 @@ jbyteArray decode(JNIEnv* env, Engine& engine, jfloatArray audio) {
 }
 }  // namespace
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_app_resound_transcribe_local_VoxNative_supportsFastCpu(JNIEnv*, jobject) {
+#ifdef VOX_FAST
+    return (getauxval(AT_HWCAP) & HWCAP_ASIMDDP) != 0;
+#else
+    return false;
+#endif
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_app_resound_transcribe_local_VoxNative_open(JNIEnv* env, jobject, jstring path, jboolean useHtp) {
     try {
@@ -125,6 +152,11 @@ Java_app_resound_transcribe_local_VoxNative_open(JNIEnv* env, jobject, jstring p
         if (useHtp) e->htp = std::make_unique<VoxHtp>((dir + "/encoder-v75.bin").c_str());
 #else
         ensure(!useHtp);
+#endif
+#ifdef VOX_FAST
+        ensure(getauxval(AT_HWCAP) & HWCAP_ASIMDDP);
+        e->decoder = std::make_unique<vxfast::Decoder>();
+        vxfast::Scope scope(e->decoder.get());
 #endif
         e->rec = SherpaMnnCreateOnlineRecognizer(&c);
         ensure(e->rec);

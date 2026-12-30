@@ -74,6 +74,14 @@ bash tools/qnn8/dual/build.sh "$DEPS" "$QAIRT/include/QNN" "$DUAL"
 ./gradlew --offline -PofflineModels="$MODELS" -PlocalAsrValidation -PdualNative="$DUAL" :app:assembleDebug :app:assembleDebugAndroidTest
 ```
 
+SM8650 双图在执行每张图时申请 NOM，图执行结束即释放。查看 TaoDual 日志中的 `power=NOM` 或 `power=default`。前者代表驱动接受请求，实际频率仍受系统调度和温控影响。设备不提供接口或拒绝配置时，保留系统默认调度。可用下列命令在主机检查请求、失败和释放过程。
+
+```sh
+c++ -std=c++17 -I"$QAIRT/include/QNN" -I"$QAIRT/include/QNN/System" \
+  tools/qnn8/dual/nominal_test.cc -o "$DUAL/nominal_test"
+"$DUAL/nominal_test"
+```
+
 采样版使用 `./gradlew -Pprofileable -PdualNative="$DUAL" :app:assembleRelease`，与已安装版本核对签名后才可覆盖。Release 不传原生库目录时使用原有加载器。
 
 独立 Debug 验证包沿用上面的 BundledDeviceTest。SM8650 上先验证短句，再用 10 秒 PCM 核对服务 PID、模型累计加载数保持不变。查看 TaoDual 日志，确认同一进程只打印一次加载、先后完成 graph=133 和 graph=500。仅出现安装成功或有转写文本不足以证明两张图均已执行。其余五种骁龙只在内置离线模型的独立验证包中尝试对应的短图。

@@ -226,6 +226,7 @@ class LocalAsrService : Service() {
             val spec=LocalModels.spec(backend)
             val trial = request.data.getString("candidate")
                 ?.takeIf { candidateFactory != null && backend == LocalBackend.Cpu }
+                ?.takeUnless { it in failedCandidates }
             if (candidateKey != trial) {
                 candidate?.close()
                 candidate = null

@@ -163,7 +163,7 @@ internal class LocalAsrConnection(private val context:Context) {
         val allow = ((app.resound.BuildConfig.QNN_SHORT && backend == LocalBackend.Npu) || kirin) &&
             !baselineOnly && !shortCrashed
         val limit = if (backend == LocalBackend.Cpu && !kirin && !cpuCrashed && !baselineOnly) cpuLimit else 1
-        val candidate = if (backend == LocalBackend.Cpu && !candidateCrashed)
+        val candidate = if (backend == LocalBackend.Cpu && !baselineOnly && !candidateCrashed)
             candidateFactory?.select(language, currentCoroutineContext()[CandidateRequest]?.mode) else null
         try { runRequest(audio,backend,language,allow,limit,progress,candidate) }
         catch (e: AsrException) {

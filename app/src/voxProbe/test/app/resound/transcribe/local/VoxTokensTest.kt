@@ -50,7 +50,16 @@ class VoxTokensTest {
         }
     }
 
+    @Test fun automaticCpuRequiresExplicitMandarinAndUnsupportedHardware() {
+        assertEquals(VoxFactory.FAST_CPU, VoxFactory.automatic(LocalAsrLanguage.Chinese,false,false))
+        for (language in LocalAsrLanguage.entries - LocalAsrLanguage.Chinese)
+            assertNull(VoxFactory.automatic(language,false,false))
+        assertNull(VoxFactory.automatic(LocalAsrLanguage.Chinese,true,false))
+        assertNull(VoxFactory.automatic(LocalAsrLanguage.Chinese,false,true))
+    }
+
     @Test fun onlyOptedInMandarinRequestsCanSelectCandidate() {
+        org.junit.Assume.assumeFalse(app.resound.BuildConfig.VOX_CPU)
         assertNull(VoxFactory.select(LocalAsrLanguage.Chinese,null))
         assertNull(VoxFactory.select(LocalAsrLanguage.Auto,"other"))
         assertNull(VoxFactory.select(LocalAsrLanguage.Cantonese,VoxFactory.HTP))

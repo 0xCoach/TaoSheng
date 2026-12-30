@@ -23,26 +23,43 @@ fun strategyKey(property: String): String {
 val offlineRoot = providers.gradleProperty("offlineModels")
     .orElse(providers.environmentVariable("TAOSHENG_OFFLINE_MODELS")).orNull
 val bundledDebug = offlineRoot != null
-// 独立评测包只从本机已校验的目录取模型。普通构建和 release 不包含候选引擎。
-val voxRoot = providers.gradleProperty("voxNative").orNull?.let { rootProject.file(it) }
+// 评测包可显式指定测试引擎。完整版只接受独立构建的 CPU 资产。
+val voxProbe = providers.gradleProperty("voxNative").orNull
+val voxCpu = providers.gradleProperty("voxCpuNative")
+    .orElse(providers.environmentVariable("TAOSHENG_VOX_CPU_NATIVE")).orNull
+val validating = project.hasProperty("localAsrValidation")
+val voxDebug = validating && (voxProbe != null || voxCpu != null)
+val voxRelease = !validating && voxCpu != null
+require(voxProbe == null || (voxCpu == null && validating))
+require(!voxDebug || (bundledDebug && !project.hasProperty("deviceProbe") && !storeBuild))
 
 android {
     namespace = "app.resound"
     sourceSets.getByName("test").java.srcDir("../tools/ask-smoke/kotlin")
     sourceSets.getByName("main").java.srcDir("vendor/tinypinyin/java")
-    sourceSets.getByName("release").java.srcDir("src/standardAsr/java")
-    if (voxRoot == null) {
-        sourceSets.getByName("debug").java.srcDir("src/standardAsr/java")
-    } else {
-        require(bundledDebug && project.hasProperty("localAsrValidation") &&
-            !project.hasProperty("deviceProbe") && !storeBuild)
-        require(voxRoot.resolve("jni/arm64-v8a/libtaosheng_vox.so").isFile &&
-            voxRoot.resolve("assets/vox-asr/NOTICE").isFile)
-        sourceSets.getByName("debug").apply {
-            java.srcDir("src/voxProbe/java")
-            jniLibs.srcDir(voxRoot.resolve("jni"))
-            assets.srcDir(voxRoot.resolve("assets"))
+    for ((variant, enabled) in listOf("debug" to voxDebug, "release" to voxRelease)) {
+        val target = sourceSets.getByName(variant)
+        if (!enabled) {
+            target.java.srcDir("src/standardAsr/java")
+            continue
         }
+        val root = rootProject.file(requireNotNull(voxCpu ?: voxProbe))
+        val assets = root.resolve("assets/vox-asr")
+        val required = setOf("encoder.mnn", "decoder.mnn", "joiner.mnn", "tokens.txt",
+            "LICENSE", "NOTICE", "SDK-LICENSE", "SDK-NOTICE", "mnn-sherpa-third-party.txt")
+        require(required.all { assets.resolve(it).isFile })
+        require(root.resolve("jni/arm64-v8a/libtaosheng_vox.so").isFile)
+        if (voxCpu != null) {
+            require(root.resolve("engine.txt").readText().trim() == "cpu-dot-v1")
+            require(assets.list()?.toSet() == required + "FlatBuffers-LICENSE")
+            require(root.resolve("assets").list()?.toSet() == setOf("vox-asr"))
+            require(root.resolve("jni/arm64-v8a").list()?.toSet() == setOf("libtaosheng_vox.so"))
+        }
+        target.java.srcDir("src/voxProbe/java")
+        target.jniLibs.srcDir(root.resolve("jni"))
+        target.assets.srcDir(root.resolve("assets"))
+    }
+    if (voxDebug) {
         sourceSets.getByName("testDebug").java.srcDir("src/voxProbe/test")
         sourceSets.getByName("androidTestDebug").java.srcDir("src/voxProbe/androidTest")
     }
@@ -140,7 +157,8 @@ android {
 
     buildTypes {
         debug {
-            if (voxRoot != null) applicationIdSuffix = ".vox"
+            if (voxDebug) applicationIdSuffix = ".vox"
+            buildConfigField("boolean", "VOX_CPU", (voxDebug && voxCpu != null).toString())
             buildConfigField("boolean", "KIRIN_HIAI", kirinValidation.toString())
             buildConfigField("boolean", "QNN_DUAL", (dualRoot != null && !dualRelease).toString())
             buildConfigField("boolean", "BUNDLED_ASR", bundledDebug.toString())
@@ -155,6 +173,7 @@ android {
             }
         }
         release {
+            buildConfigField("boolean", "VOX_CPU", voxRelease.toString())
             buildConfigField("boolean", "KIRIN_HIAI", (kirinRoot != null && dualRelease).toString())
             buildConfigField("boolean", "QNN_DUAL", dualRelease.toString())
             buildConfigField("boolean", "BUNDLED_ASR", "true")

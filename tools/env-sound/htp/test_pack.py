@@ -18,7 +18,7 @@ class Tests(unittest.TestCase):
         cls.root = Path(cls.tmp.name)
         src = Path(__file__).resolve().parent
         subprocess.run(["javac", "--release", "11", "-d", cls.root,
-                        src.parents[2] / "app/src/main/java/app/resound/envsound/EnvRestore.java", src / "EnvCandidate.java"], check=True)
+                        src / "EnvRestore.java", src / "EnvCandidate.java"], check=True)
         specs = {}
         cls.original = {}
         for chip in SOCS:
@@ -48,7 +48,7 @@ class Tests(unittest.TestCase):
         payload.write_bytes(part)
         out = self.root / "out"
         out.write_bytes(b"previous")
-        r = self.run_java("app.resound.envsound.EnvRestore", str(chip), self.root / "env.pool", payload,
+        r = self.run_java("EnvRestore", str(chip), self.root / "env.pool", payload,
                           self.manifest["base"]["sha256"],
                           pinned or hashlib.sha256(part).hexdigest(), out)
         self.assertEqual(r.returncode == 0, ok, r.stderr)

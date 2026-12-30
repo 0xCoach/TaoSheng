@@ -39,8 +39,7 @@ struct Engine {
   QNN_SYSTEM_INTERFACE_VER_TYPE sys{};
   Qnn_BackendHandle_t backend{};
   Qnn_DeviceHandle_t device{};
-  G shortG, longG, envG;
-  bool environment = false;
+  G shortG, longG;
   Qnn_ContextHandle_t c{};
   QnnSystemContext_Handle_t sc{};
   ~Engine() {
@@ -91,20 +90,6 @@ struct Engine {
     return m;
   }
   template <class Info> void add(Info x, Qnn_ContextHandle_t ctx) {
-    if (environment) {
-      REQUIRE(!envG.handle && x.numGraphInputs == 1 && x.numGraphOutputs == 1);
-      REQUIRE(x.graphName && string(x.graphName) == "zstable");
-      auto &in = envG.in[0] = x.graphInputs[0];
-      auto &out = envG.out = x.graphOutputs[0];
-      REQUIRE(in.v1.dataType == QNN_DATATYPE_FLOAT_16 &&
-              out.v1.dataType == QNN_DATATYPE_FLOAT_16);
-      REQUIRE(in.v1.rank == 3 && in.v1.dimensions[0] == 1 &&
-              in.v1.dimensions[1] == 1000 && in.v1.dimensions[2] == 80 &&
-              out.v1.rank == 2 && out.v1.dimensions[0] == 1 &&
-              out.v1.dimensions[1] == 527);
-      OK(api.graphRetrieve(ctx, x.graphName, &envG.handle));
-      return;
-    }
     REQUIRE(x.numGraphInputs == 2 && x.numGraphOutputs == 1);
     auto ti = x.graphInputs[0];
     REQUIRE(string(ti.v1.name) == "x" && ti.v1.rank == 3 &&
@@ -141,12 +126,11 @@ struct Engine {
       }
     }
   }
-  void load(const char *file, bool envSound = false) {
-    environment = envSound;
+  void load(const char *file) {
     int fd = open(file, O_RDONLY | O_CLOEXEC);
     REQUIRE(fd >= 0);
     off_t n = lseek(fd, 0, SEEK_END);
-    void *ptr = n == (environment ? 67952640 : 280879104) ? mmap(nullptr, n, PROT_READ | PROT_WRITE,
+    void *ptr = n == 280879104 ? mmap(nullptr, n, PROT_READ | PROT_WRITE,
                                       MAP_PRIVATE, fd, 0)
                                : MAP_FAILED;
     close(fd);
@@ -172,10 +156,6 @@ struct Engine {
       break;
     default:
       throw __LINE__;
-    }
-    if (environment) {
-      REQUIRE(envG.handle);
-      return;
     }
     REQUIRE(shortG.handle && longG.handle);
     __android_log_print(ANDROID_LOG_INFO, "TaoDual", "loaded contexts=1 graphs=133,500");
@@ -288,65 +268,4 @@ Java_app_resound_transcribe_local_DualNative_decode(JNIEnv *env, jobject,
     fail(env, -1);
   }
   return nullptr;
-}
-
-
-// Zipformer 的归一化 PCM 和帧参数与转写模型不同，不能复用 SenseVoice 的拼帧。
-JNI(jlong)
-Java_app_resound_envsound_EnvHtpNative_open(JNIEnv *env, jobject, jstring file) {
-  auto path = env->GetStringUTFChars(file, nullptr);
-  if (!path) return 0;
-  unique_ptr<Engine> e;
-  try {
-    e = make_unique<Engine>();
-    e->start();
-    e->load(path, true);
-  } catch (...) {
-    e.reset();
-  }
-  env->ReleaseStringUTFChars(file, path);
-  return reinterpret_cast<jlong>(e.release());
-}
-
-JNI(void)
-Java_app_resound_envsound_EnvHtpNative_close(JNIEnv *, jobject, jlong handle) {
-  delete reinterpret_cast<Engine *>(handle);
-}
-
-JNI(jfloatArray)
-Java_app_resound_envsound_EnvHtpNative_infer(JNIEnv *env, jobject, jlong handle,
-                                           jshortArray pcm) {
-  try {
-    auto *e = reinterpret_cast<Engine *>(handle);
-    REQUIRE(e && e->environment && pcm && env->GetArrayLength(pcm) == 160000);
-    vector<jshort> raw(160000);
-    env->GetShortArrayRegion(pcm, 0, raw.size(), raw.data());
-    if (env->ExceptionCheck()) return nullptr;
-    vector<float> samples(raw.size());
-    transform(raw.begin(), raw.end(), samples.begin(),
-              [](jshort v) { return v / 32768.0f; });
-    knf::FbankOptions options;
-    options.frame_opts.dither = 0;
-    options.frame_opts.snip_edges = false;
-    options.mel_opts.num_bins = 80;
-    options.mel_opts.high_freq = -400;
-    knf::OnlineFbank bank(options);
-    bank.AcceptWaveform(16000, samples.data(), samples.size());
-    bank.InputFinished();
-    REQUIRE(bank.NumFramesReady() == 1000);
-    vector<_Float16> x(80000), y(527);
-    for (int i = 0; i < 1000; ++i)
-      copy_n(bank.GetFrame(i), 80, x.begin() + i * 80);
-    auto in = e->envG.in[0], out = e->envG.out;
-    e->attachBuffer(in, x.data(), x.size() * sizeof(_Float16));
-    e->attachBuffer(out, y.data(), y.size() * sizeof(_Float16));
-    OK(e->api.graphExecute(e->envG.handle, &in, 1, &out, 1, nullptr, nullptr));
-    vector<float> scores(y.begin(), y.end());
-    for (float v : scores) REQUIRE(isfinite(v) && v >= 0 && v <= 1);
-    auto result = env->NewFloatArray(scores.size());
-    if (result) env->SetFloatArrayRegion(result, 0, scores.size(), scores.data());
-    return result;
-  } catch (...) {
-    return nullptr;
-  }
 }

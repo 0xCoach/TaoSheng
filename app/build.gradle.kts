@@ -123,7 +123,6 @@ android {
     buildTypes {
         debug {
             buildConfigField("boolean", "KIRIN_HIAI", kirinValidation.toString())
-            buildConfigField("boolean", "ENV_HTP", "false")
             buildConfigField("boolean", "QNN_DUAL", (dualRoot != null && !dualRelease).toString())
             buildConfigField("boolean", "BUNDLED_ASR", bundledDebug.toString())
             buildConfigField("boolean", "QNN_SHORT", (bundledDebug || qnn8Assets != null).toString())
@@ -138,7 +137,6 @@ android {
         }
         release {
             buildConfigField("boolean", "KIRIN_HIAI", (kirinRoot != null && dualRelease).toString())
-            buildConfigField("boolean", "ENV_HTP", "false")
             buildConfigField("boolean", "QNN_DUAL", dualRelease.toString())
             buildConfigField("boolean", "BUNDLED_ASR", "true")
             buildConfigField("boolean", "QNN_SHORT", "true")

@@ -16,7 +16,8 @@ internal class LocalAsrConnection(private val context:Context) {
     data class Metrics(val pid:Int,val modelLoads:Int,val timedChunks:Int,val chunks:Int,val language:String="auto",val detectedLanguages:List<String> = emptyList(),
         val shortChunks:Int=0, val shortRetries:Int=0, val loadMs:Long=0, val inferMs:Long=0, val cpuMs:Long=0, val samples:Long=0,
         val htpShort:Int=0, val htpLong:Int=0, val cpuLanes:Int=1, val cpuThreads:Int=0, val finalLanes:Int=1,
-        val qnnSingle:Int=0, val kirinChunks:Int=0, val resumedChunks:Int=0)
+        val qnnSingle:Int=0, val kirinChunks:Int=0, val resumedChunks:Int=0,
+        val candidate:String?=null, val candidateChunks:Int=0, val candidateFallbacks:Int=0, val acceleratorRuns:Int=0)
     private data class Pending(val started:CompletableDeferred<Unit>,val result:CompletableDeferred<AsrResult>,val progress:(String)->Unit,val backend:LocalBackend,val timings:SegmentTimings?,var activeTrial:String?=null)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private val pending=linkedMapOf<String,Pending>()
@@ -42,6 +43,7 @@ internal class LocalAsrConnection(private val context:Context) {
         when(message.what){
             9 -> request.activeTrial = when {
                 !data.getBoolean("active") -> null
+                data.getBoolean("candidate") -> "candidate-lost"
                 data.getBoolean("cpu") -> "cpu-streams-lost"
                 else -> "short-engine-lost"
             }
@@ -68,7 +70,8 @@ internal class LocalAsrConnection(private val context:Context) {
                         .getStringArrayList("detectedLanguages").orEmpty(),data.getInt("shortChunks"),
                         data.getInt("shortRetries"),data.getLong("ModelLoad"),data.getLong("Recognize"),data.getLong("cpuMs"),data.getLong("samples"),
                         data.getInt("htpShort"), data.getInt("htpLong"), data.getInt("cpuLanes",1), data.getInt("cpuThreads"), data.getInt("finalLanes", 1),
-                        data.getInt("qnnSingle"), data.getInt("kirinChunks"), data.getInt("resumedChunks"))
+                        data.getInt("qnnSingle"), data.getInt("kirinChunks"), data.getInt("resumedChunks"),
+                        data.getString("candidate"), data.getInt("candidateChunks"), data.getInt("candidateFallbacks"), data.getInt("acceleratorRuns"))
                     request.result.complete(result)
                 }.onFailure {
                     FailureNotes.record("transcribe/local/LocalAsrConnection.kt:45", it)
@@ -153,24 +156,28 @@ internal class LocalAsrConnection(private val context:Context) {
     internal var allowPause = false
     internal var cpuLimit = if (app.resound.BuildConfig.QNN_DUAL) 4 else 1
     private var cpuCrashed = false
+    private var candidateCrashed = false
     suspend fun recognize(audio:AsrAudio,backend:LocalBackend,language:LocalAsrLanguage=LocalAsrLanguage.Auto,progress:(String)->Unit):AsrResult=withContext(Dispatchers.Main.immediate){
         val kirin = backend == LocalBackend.Cpu && language == LocalAsrLanguage.Auto &&
             KirinRecognizer.candidate && context.getSharedPreferences("local-asr", 0).getBoolean("kirinAuto", true)
         val allow = ((app.resound.BuildConfig.QNN_SHORT && backend == LocalBackend.Npu) || kirin) &&
             !baselineOnly && !shortCrashed
         val limit = if (backend == LocalBackend.Cpu && !kirin && !cpuCrashed && !baselineOnly) cpuLimit else 1
-        try { runRequest(audio,backend,language,allow,limit,progress) }
+        val candidate = if (backend == LocalBackend.Cpu && !candidateCrashed)
+            candidateFactory?.select(language, currentCoroutineContext()[CandidateRequest]?.mode) else null
+        try { runRequest(audio,backend,language,allow,limit,progress,candidate) }
         catch (e: AsrException) {
             // 加速 JNI 导致服务退出时只重新绑定一次，从已保存的完整块继续。
             when {
+                e.detail == "candidate-lost" && candidate != null -> candidateCrashed = true
                 e.detail == "cpu-streams-lost" && limit > 1 -> cpuCrashed = true
                 e.detail == "short-engine-lost" && allow -> shortCrashed = true
                 else -> throw e
             }
-            runRequest(audio,backend,language,false,1,progress)
+            runRequest(audio,backend,language,false,1,progress,null)
         }
     }
-    private suspend fun runRequest(audio:AsrAudio,backend:LocalBackend,language:LocalAsrLanguage,allowShort:Boolean,cpuLimit:Int,progress:(String)->Unit):AsrResult {
+    private suspend fun runRequest(audio:AsrAudio,backend:LocalBackend,language:LocalAsrLanguage,allowShort:Boolean,cpuLimit:Int,progress:(String)->Unit,candidate:String?):AsrResult {
         idle?.cancel();idle=null
         val id=UUID.randomUUID().toString()
         val request=Pending(CompletableDeferred(),CompletableDeferred(),progress,backend,currentCoroutineContext()[SegmentTimings])
@@ -180,6 +187,7 @@ internal class LocalAsrConnection(private val context:Context) {
             messenger=connect()
             messenger.send(Message.obtain(null,1).apply{replyTo=receiver;data=Bundle().apply{putBoolean("allowShort",allowShort);putBoolean("allowPause",allowPause);putInt("cpuLimit",cpuLimit);putString("id",id);putString("segment", request.timings?.segmentId?.let { "segment:$it" } ?: "audio:${LocalResumeFiles.hash(audio.file.path.toByteArray())}");putString("hotwords", currentCoroutineContext()[LocalResumeRequest]?.hotwords ?: "");putString("path",audio.file.path);putString("pcmPath",
                 audio.pcmFile?.path)
+                if (candidate != null) putString("candidate",candidate)
                 audio.sharedSpeech?.let { putString("vadPcm", it.fingerprint); putByteArray("vadFrames", it.frames) }
                 putString("backend",backend.name);putString("language",language.code);putBoolean("separateSpeakers",audio.separateSpeakers);putInt(
                 "speakerCount", audio.speakerCount ?: -1);putLong("timeoutMillis",InferenceWakeLock.timeoutMillis(audio.durationMillis))}})

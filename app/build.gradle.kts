@@ -23,11 +23,29 @@ fun strategyKey(property: String): String {
 val offlineRoot = providers.gradleProperty("offlineModels")
     .orElse(providers.environmentVariable("TAOSHENG_OFFLINE_MODELS")).orNull
 val bundledDebug = offlineRoot != null
+// 独立评测包只从本机已校验的目录取模型。普通构建和 release 不包含候选引擎。
+val voxRoot = providers.gradleProperty("voxNative").orNull?.let { rootProject.file(it) }
 
 android {
     namespace = "app.resound"
     sourceSets.getByName("test").java.srcDir("../tools/ask-smoke/kotlin")
     sourceSets.getByName("main").java.srcDir("vendor/tinypinyin/java")
+    sourceSets.getByName("release").java.srcDir("src/standardAsr/java")
+    if (voxRoot == null) {
+        sourceSets.getByName("debug").java.srcDir("src/standardAsr/java")
+    } else {
+        require(bundledDebug && project.hasProperty("localAsrValidation") &&
+            !project.hasProperty("deviceProbe") && !storeBuild)
+        require(voxRoot.resolve("jni/arm64-v8a/libtaosheng_vox.so").isFile &&
+            voxRoot.resolve("assets/vox-asr/NOTICE").isFile)
+        sourceSets.getByName("debug").apply {
+            java.srcDir("src/voxProbe/java")
+            jniLibs.srcDir(voxRoot.resolve("jni"))
+            assets.srcDir(voxRoot.resolve("assets"))
+        }
+        sourceSets.getByName("testDebug").java.srcDir("src/voxProbe/test")
+        sourceSets.getByName("androidTestDebug").java.srcDir("src/voxProbe/androidTest")
+    }
     // 仅独立验证包包含本地生成的公开模型差量。
     val qnn8Assets = providers.gradleProperty("qnn8Assets").orNull
     if (qnn8Assets != null) {
@@ -122,6 +140,7 @@ android {
 
     buildTypes {
         debug {
+            if (voxRoot != null) applicationIdSuffix = ".vox"
             buildConfigField("boolean", "KIRIN_HIAI", kirinValidation.toString())
             buildConfigField("boolean", "QNN_DUAL", (dualRoot != null && !dualRelease).toString())
             buildConfigField("boolean", "BUNDLED_ASR", bundledDebug.toString())

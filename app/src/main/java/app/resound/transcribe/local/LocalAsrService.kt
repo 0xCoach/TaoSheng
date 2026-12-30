@@ -51,6 +51,9 @@ class LocalAsrService : Service() {
     private var dual: DualRecognizer? = null
     private var dualFailed = false
     private var cpuParallelFailed = false
+    private var candidate: AsrCandidate? = null
+    private var candidateKey: String? = null
+    private val failedCandidates = mutableSetOf<String>()
     private var family = ""
     private var shortKey = ""
     private var dropShort = false
@@ -221,6 +224,16 @@ class LocalAsrService : Service() {
             val backend=LocalBackend.valueOf(request.data.getString("backend")!!)
             val language=LocalAsrLanguage.fromCode(request.data.getString("language"))
             val spec=LocalModels.spec(backend)
+            val trial = request.data.getString("candidate")
+                ?.takeIf { candidateFactory != null && backend == LocalBackend.Cpu }
+            if (candidateKey != trial) {
+                candidate?.close()
+                candidate = null
+                candidateKey = trial
+            }
+            var candidateChunks = 0
+            var candidateFallbacks = 0
+            var acceleratorRuns = 0
             val speakerSpec=LocalModels.speakers
             val speakerFile=File(LocalModels.directory(this,speakerSpec),speakerSpec.modelName)
             val speakers=separateSpeakers && (request.data.getInt("speakerCount", -1) == 2 || LocalModels.speakersEnabled(this))
@@ -233,7 +246,8 @@ class LocalAsrService : Service() {
             // 同一段录音切换对照组时，不能复用另一组的断点。
             val balance = spec.modelHash == QnnPool.DUAL_HASH && request.data.getBoolean("allowPause")
             val progressKey=LocalResumeKey(segment,pcm.size,pcm.fingerprint(),
-                backend.name + ":" + localRecognizerKey(spec,LocalModels.directory(this,spec),language),language.code,
+                (trial?.let { "$it:" } ?: "") + backend.name + ":" +
+                    localRecognizerKey(spec,LocalModels.directory(this,spec),language),language.code,
                 separateSpeakers,request.data.getInt("speakerCount",-1),request.data.getString("hotwords") ?: "",
                 "${packageManager.getPackageInfo(packageName,0).longVersionCode}:${speakerFile.length()}:${speakerFile.lastModified()}",speakers,
                 format = if (balance) 2 else 1)
@@ -296,7 +310,7 @@ class LocalAsrService : Service() {
             val ecoThread = backend == LocalBackend.Cpu && limit > 1 && app.resound.BuildConfig.QNN_DUAL &&
                 (Runtime.getRuntime().availableProcessors() <= 2 || getSystemService(ActivityManager::class.java).isLowRamDevice ||
                     getSystemService(PowerManager::class.java).isPowerSaveMode)
-            if (backend == LocalBackend.Cpu && limit > 1 && !cpuParallelFailed && remaining >= 4 &&
+            if (trial == null && backend == LocalBackend.Cpu && limit > 1 && !cpuParallelFailed && remaining >= 4 &&
                 !request.data.getBoolean("allowShort") && app.resound.BuildConfig.QNN_DUAL) {
                 val frames = IntArray(remaining) { i ->
                     val c = chunks[i + resumedChunks]
@@ -435,7 +449,38 @@ class LocalAsrService : Service() {
                     android.util.Log.i("TaoKirin", "backend=CPU frames=${senseVoiceFrames(samples)}")
                     return decode(spec)
                 }
-                val decoded = if (backend == LocalBackend.Cpu && request.data.getBoolean("allowShort") &&
+                suspend fun trialOrCpu(key: String): OfflineRecognizerResult {
+                    if (key !in failedCandidates) {
+                        send(request,9) { putBoolean("active",true); putBoolean("candidate",true) }
+                        try {
+                            val engine = candidate ?: timed("ModelLoad") {
+                                release(true)
+                                release(false)
+                                requireNotNull(candidateFactory).open(this@LocalAsrService,key)
+                                    .also { candidate=it; loads++ }
+                            }
+                            val value = timed("Recognize") { engine.decode(pcmBlock) }
+                            acceleratorRuns += engine.acceleratorRuns
+                            candidateChunks++
+                            return value
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Throwable) {
+                            if (e !is Exception && e !is LinkageError) throw e
+                            failedCandidates.add(key)
+                            candidate?.close()
+                            candidate = null
+                            android.util.Log.w("LocalTrial","fallback: ${e.javaClass.simpleName}")
+                        } finally {
+                            send(request,9) { putBoolean("active",false) }
+                        }
+                    }
+                    // 失败的块未写入进度，复用同一份完整 PCM，后续块不反复试错。
+                    candidateFallbacks++
+                    return decode(spec)
+                }
+                val decoded = if (trial != null) trialOrCpu(trial)
+                else if (backend == LocalBackend.Cpu && request.data.getBoolean("allowShort") &&
                     KirinRecognizer.candidate) kirinOrCpu()
                 else if (spec.modelHash == QnnPool.DUAL_HASH) sharedDecode()
                 else if (backend == LocalBackend.Npu && request.data.getBoolean("allowShort")) {
@@ -471,6 +516,13 @@ class LocalAsrService : Service() {
                     putInt("cpuLanes", lanes)
                     putInt("finalLanes", finalLanes)
                     if (backend == LocalBackend.Cpu) putInt("cpuThreads", recognizers[false]?.config?.modelConfig?.numThreads ?: 0)
+                }
+                if (trial != null) {
+                    putString("candidate", trial)
+                    putInt("candidateChunks", candidateChunks)
+                    putInt("candidateFallbacks", candidateFallbacks)
+                    putInt("acceleratorRuns", acceleratorRuns)
+                    if (candidateChunks > 0 && candidateFallbacks == 0) putInt("cpuThreads",1)
                 }
                 putInt("shortChunks", shortChunks);putInt("shortRetries", retries)
                 putInt("htpShort", htpShort);putInt("htpLong", htpLong)

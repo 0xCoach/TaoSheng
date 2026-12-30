@@ -13,6 +13,12 @@ import app.resound.topic.*
 import app.resound.ui.preview.*
 import app.resound.ui.theme.*
 import app.resound.ui.today.*
+import app.resound.ui.envsound.*
+import app.resound.envsound.EnvTag
+import app.resound.envsound.EventSoundDetails
+import app.resound.envsound.EventSounds
+import app.resound.envsound.SoundSource
+import app.resound.envsound.SpecialSound
 import app.resound.ui.topic.*
 import kotlinx.coroutines.flow.*
 import org.junit.*
@@ -66,6 +72,41 @@ class Home319Shots {
             when (m.name) { "getCurrent" -> MutableStateFlow(current); "observeHistory" -> flowOf(emptyList<Topic>()); else -> error(m.name) }
         } as TopicRepository
     }
+    private fun sampleSounds() = EventSoundDetails(
+        EventSounds(1, setOf(EnvTag.Pet, EnvTag.Music, EnvTag.Keyboard, EnvTag.Water, EnvTag.Traffic),
+            setOf(SpecialSound.DogBark, SpecialSound.BabyCry), true),
+        setOf(SoundSource.Dog, SoundSource.Cat, SoundSource.Train, SoundSource.Vehicle),
+    ).badges()
+
+    @Test @Config(qualifiers = "w393dp-h480dp-xxhdpi")
+    fun soundIcons() = soundSample("sound-icons", ThemeMode.Light)
+
+    @Test @Config(qualifiers = "w320dp-h480dp-night-xxhdpi", fontScale = 1.15f)
+    fun soundIconsNarrow() = soundSample("sound-icons-narrow", ThemeMode.Dark)
+
+    private fun soundSample(name: String, mode: ThemeMode) {
+        val badges = sampleSounds()
+        val pets = badges.filter { it.title == "小猫" || it.title == "狗叫" }
+        val generic = EventSoundDetails(EventSounds(2, setOf(EnvTag.Pet, EnvTag.Traffic), emptySet(), false)).badges()
+        show(mode) {
+            Column(Modifier.fillMaxWidth().background(Rs.colors.card, androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+                .padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                androidx.compose.material3.Text("事件卡片", style = RsType.body, color = Rs.colors.text)
+                EventContextLine("在家", pets, null)
+                EventContextLine(null, badges.filter { it.title == "疑似媒体" || it.title == "音乐" }, null)
+                EventContextLine("在公司", badges.filter { it.title == "键盘声" }, "文档" to 12)
+                EventContextLine("一个名字特别长的科技园区办公楼三层", badges, "一个名字很长的应用" to 125)
+            }
+            Column(Modifier.fillMaxWidth().background(Rs.colors.card, androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+                .padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                androidx.compose.material3.Text("环境", style = RsType.body, color = Rs.colors.text)
+                EventSoundTags(badges + generic)
+            }
+        }
+        compose.onNodeWithText("小猫").assertIsDisplayed()
+        compose.onNodeWithText(" 125 分").assertIsDisplayed()
+        shoot(name)
+    }
     private fun home(name: String, mode: ThemeMode) {
         topics(Topic(1, TopicKind.Meeting, null, TopicStatus.Running, now, null, null, emptySet(),
             listOf(TopicSpan(1, now - 23 * 60_000 - 5000, null)), emptyList(), null, null, null, 0, false))
@@ -75,10 +116,10 @@ class Home319Shots {
             Card()
             // 真实列表里左右留白加时间那一列共占约 94dp
             Column(Modifier.padding(start = 76.dp, end = 18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            EventContextLine("在家", "脚步", "Alma" to 5)
-            EventContextLine(null, "键盘声", "微信" to 12)
-            EventContextLine("在家", null, null)
-            EventContextLine("在一个名字特别长的科技园区办公楼三层", "雨、键盘声、车流 · 有敲门、狗叫", "一个名字很长很长的应用" to 125)
+                EventContextLine("在家", listOf(SoundBadge("脚步")), "Alma" to 5)
+                EventContextLine(null, listOf(SoundBadge("键盘声", app.resound.R.drawable.env_mini_keyboard)), "微信" to 12)
+                EventContextLine("在家", emptyList(), null)
+                EventContextLine("在一个名字特别长的科技园区办公楼三层", sampleSounds(), "一个名字很长很长的应用" to 125)
             }
             PointsNoteCard {}
             AppGraph.topics = running

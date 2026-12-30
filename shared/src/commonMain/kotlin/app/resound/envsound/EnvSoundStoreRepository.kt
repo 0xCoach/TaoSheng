@@ -61,12 +61,17 @@ class EnvSoundStoreRepository(
         val (from,to) = bounds(date, TimeZone.of(zoneProvider.zoneId()))
         return combine(dao.observeBetween(from, to).distinctUntilChanged(), tick()) { rows, _ -> rows.filter { it.flagged() }.map { it.view(isFile) } }.flowOn(io)
     }
-    override fun eventSounds(date: kotlinx.datetime.LocalDate): Flow<Map<Long, EventSounds>> {
+    override fun eventSounds(date: kotlinx.datetime.LocalDate): Flow<Map<Long, EventSounds>> =
+        eventSoundDetails(date) { sound, _, _ -> sound }
+
+    fun <T> eventSoundDetails(
+        date: LocalDate, present: (EventSounds, List<EnvSoundRow>, Int) -> T,
+    ): Flow<Map<Long, T>> {
         val (from,to) = bounds(date, TimeZone.of(zoneProvider.zoneId()))
         return dao.eventsBetween(from, to).distinctUntilChanged().flatMapLatest { events ->
             if (events.isEmpty()) flowOf(emptyMap())
             else dao.observeBetween(events.minOf { it.startAt }, events.maxOf { it.endAt })
-                .distinctUntilChanged().map { rows -> mergeSounds(events, rows) }
+                .distinctUntilChanged().map { rows -> mergeSoundDetails(events, rows, present) }
         }.distinctUntilChanged().flowOn(io)
     }
     override fun hourly(date: kotlinx.datetime.LocalDate): Flow<List<HourSound>> {

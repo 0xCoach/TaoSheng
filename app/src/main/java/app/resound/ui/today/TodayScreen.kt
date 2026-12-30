@@ -2,6 +2,8 @@ package app.resound.ui.today
 
 import kotlinx.coroutines.flow.map
 import app.resound.digest.RoomMemoryRepository
+import app.resound.ui.envsound.EventSoundLine
+import app.resound.ui.envsound.SoundBadge
 import app.resound.ui.items.RenamePersonSheet
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.datetime.toKotlinLocalDate
@@ -1034,20 +1036,29 @@ private fun Modifier.atMost(fraction: Float) = layout { measurable, constraints 
 
 /** 在哪、听到什么、在用什么，合成一行小字：“📍 在家 · 脚步 · 微信 6 分”。有什么写什么。 */
 @Composable
-internal fun EventContextLine(place: String?, env: String?, app: Pair<String, Int>?, modifier: Modifier = Modifier) {
-    if (place == null && env == null && app == null) return
+internal fun EventContextLine(place: String?, env: List<SoundBadge>, app: Pair<String, Int>?, modifier: Modifier = Modifier) {
+    if (place == null && env.isEmpty() && app == null) return
     @Composable fun androidx.compose.foundation.layout.RowScope.part(text: String, width: Modifier = Modifier) =
         Text(text, style = RsType.caption, color = Rs.colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = width.then(Modifier.alignByBaseline()))
     Row(modifier) {
         // 放不下时先缩短环境声，其次应用名；地点和时长尽量留全
-        if (place != null) part("📍 $place", Modifier.atMost(if (env == null && app == null) 1f else 0.42f))
-        if (env != null) {
+        val crowded = place != null && env.isNotEmpty() && app != null
+        if (place != null) part("📍 $place", Modifier.atMost(when {
+            crowded -> 0.34f
+            env.isEmpty() && app == null -> 1f
+            else -> 0.42f
+        }))
+        if (env.isNotEmpty()) {
             if (place != null) part(" · ")
-            part(env, Modifier.weight(1f, fill = false))
+            EventSoundLine(env, Modifier.weight(1f, fill = false).alignByBaseline(), crowded)
         }
         if (app != null) {
-            if (place != null || env != null) part(" · ")
-            part(app.first, Modifier.atMost(if (env == null) 0.75f else 0.5f))
+            if (place != null || env.isNotEmpty()) part(" · ")
+            part(app.first, Modifier.atMost(when {
+                crowded -> 0.4f
+                env.isEmpty() -> 0.75f
+                else -> 0.5f
+            }))
             part(" ${app.second} 分")
         }
     }

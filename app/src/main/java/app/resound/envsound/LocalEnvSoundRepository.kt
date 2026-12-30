@@ -56,6 +56,7 @@ class LocalEnvSoundRepository(
     @Synchronized fun downloadForNight() = store.downloadForNight()
     override fun flagged(date: kotlinx.datetime.LocalDate) = store.flagged(date)
     override fun eventSounds(date: kotlinx.datetime.LocalDate) = store.eventSounds(date)
+    internal fun eventSoundDetails(date: kotlinx.datetime.LocalDate) = store.eventSoundDetails(date, ::describeEventSounds)
     override fun hourly(date: kotlinx.datetime.LocalDate) = store.hourly(date)
     override fun stats(days: Int) = store.stats(days)
     override suspend fun restore(segmentId: Long) = store.restore(segmentId)

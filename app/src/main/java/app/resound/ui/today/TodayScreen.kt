@@ -2,7 +2,7 @@ package app.resound.ui.today
 
 import kotlinx.coroutines.flow.map
 import app.resound.digest.RoomMemoryRepository
-import app.resound.ui.envsound.EventSoundLine
+import app.resound.ui.envsound.EventSoundIcons
 import app.resound.ui.envsound.SoundBadge
 import app.resound.ui.items.RenamePersonSheet
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -1034,14 +1034,14 @@ private fun Modifier.atMost(fraction: Float) = layout { measurable, constraints 
     layout(p.width, p.height) { p.place(0, 0) }
 }
 
-/** 在哪、听到什么、在用什么，合成一行小字：“📍 在家 · 脚步 · 微信 6 分”。有什么写什么。 */
+/** 事件底部只用小图标提示环境音，点开事件后显示全部名称。 */
 @Composable
 internal fun EventContextLine(place: String?, env: List<SoundBadge>, app: Pair<String, Int>?, modifier: Modifier = Modifier) {
     if (place == null && env.isEmpty() && app == null) return
-    @Composable fun androidx.compose.foundation.layout.RowScope.part(text: String, width: Modifier = Modifier) =
-        Text(text, style = RsType.caption, color = Rs.colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = width.then(Modifier.alignByBaseline()))
-    Row(modifier) {
-        // 放不下时先缩短环境声，其次应用名；地点和时长尽量留全
+    @Composable fun part(text: String, width: Modifier = Modifier) =
+        Text(text, style = RsType.caption, color = Rs.colors.textTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = width)
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        // 给图标和时长留出位置，应用名只占剩余空间
         val crowded = place != null && env.isNotEmpty() && app != null
         if (place != null) part("📍 $place", Modifier.atMost(when {
             crowded -> 0.34f
@@ -1050,15 +1050,11 @@ internal fun EventContextLine(place: String?, env: List<SoundBadge>, app: Pair<S
         }))
         if (env.isNotEmpty()) {
             if (place != null) part(" · ")
-            EventSoundLine(env, Modifier.weight(1f, fill = false).alignByBaseline(), crowded)
+            EventSoundIcons(env)
         }
         if (app != null) {
             if (place != null || env.isNotEmpty()) part(" · ")
-            part(app.first, Modifier.atMost(when {
-                crowded -> 0.4f
-                env.isEmpty() -> 0.75f
-                else -> 0.5f
-            }))
+            part(app.first, if (env.isEmpty()) Modifier.atMost(0.75f) else Modifier.weight(1f, fill = false))
             part(" ${app.second} 分")
         }
     }

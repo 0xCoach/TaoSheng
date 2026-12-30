@@ -1,4 +1,4 @@
-# 涛声 Audio Tiny 的 Android 本地构建
+# TaoSheng Audio Tiny 的 Android 本地构建
 
 这里使用 Scene Lab 0.9.14 的原始编码器和对应的校准参数。版本仅指声音模型。构建前请阅读 [资产说明与来源](../../app/src/main/assets/taosheng-tiny/NOTICE.txt) 和 [EfficientAT MIT 许可](../../app/src/main/assets/taosheng-tiny/EfficientAT-LICENSE.txt)。保留原样包的使用范围说明，公开再分发与商业使用许可仍需核实。原始录音和训练集不参与构建。
 

@@ -253,7 +253,7 @@ fun EnvSoundPage(repo: EnvSoundRepository, bottomPadding: Dp) {
             style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(horizontal = 4.dp))
         RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
             SwitchRow("识别环境声音", when {
-                !s.enabled || model == EnvModelState.Ready -> "已内置涛声 Audio Tiny，无需下载"
+                !s.enabled || model == EnvModelState.Ready -> "已内置 TaoSheng Audio Tiny，无需下载"
                 model is EnvModelState.Failed -> "内置模型暂不可用，录音照常转写"
                 else -> "正在准备内置模型"
             }, s.enabled) { on -> set(s.copy(enabled = on)); if (on) repo.downloadModel() }

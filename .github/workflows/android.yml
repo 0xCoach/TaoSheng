@@ -4,8 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
-# 外部贡献者的 PR 也可执行，不读取密钥、不写仓库。
 permissions:
   contents: read
 
@@ -16,33 +16,67 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
+          fetch-depth: 32
           persist-credentials: false
+      - name: 判断改动范围并校验发布脚本
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 -B tools/test_android_ci.py
+          python3 -B scripts/test_publish_update_052.py
+          python3 -B tools/android_ci.py
+      - name: 检查模块边界
+        run: |
+          python3 tools/check_shared.py
+          python3 tools/check_devices.py
       - uses: actions/setup-java@v6.2.0
+        if: steps.scope.outputs.gradle == 'true'
         with:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v6.4.1
-      # 使用 GitHub runner 自带的 Android SDK；本机路径不进仓库。
+        if: steps.scope.outputs.gradle == 'true'
       - name: 配置 Android SDK
+        if: steps.scope.outputs.gradle == 'true'
         run: printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
-      - name: 检查共用边界
-        run: python3 tools/check_shared.py
-      - name: 检查设备边界
-        run: python3 tools/check_devices.py
-      # 在完整编译之前单跑 KSP，持续覆盖卡 166 报告的独立入口。
       - name: 单独检查 KSP
-        run: ./gradlew -Dorg.gradle.daemon.registry.base=/tmp/taosheng-166-gradle -PskipSigningSecrets=true :shared:kspDebugKotlinAndroid
-      # Robolectric 运行时从 Maven 中央仓库下载 Android 组件，常被限流（429）；缓存后只在首次下载。
-      # 外部 PR 只能读取 main 写入的缓存，不能写入。
+        if: steps.scope.outputs.shared == 'true'
+        run: ./gradlew --build-cache -Dorg.gradle.daemon.registry.base=/tmp/taosheng-166-gradle -PskipSigningSecrets=true :shared:kspDebugKotlinAndroid
       - name: 缓存 Robolectric 的 Android 运行时
+        if: steps.scope.outputs.gradle == 'true'
         uses: actions/cache@v6.1.0
         with:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ hashFiles('app/build.gradle.kts') }}
           restore-keys: robolectric-
-      # 不设置 TAOSHENG_LIVE_THINGS 等真实服务开关，相应测试按条件跳过。
       - name: 编译与单测
-        run: ./gradlew -Dorg.gradle.daemon.registry.base=/tmp/taosheng-166-gradle -PskipSigningSecrets=true :shared:check :shared:jvmTest :devices:check :app:compileDebugKotlin :app:testDebugUnitTest
+        if: steps.scope.outputs.gradle == 'true'
+        env:
+          SHARED: ${{ steps.scope.outputs.shared }}
+          DEVICES: ${{ steps.scope.outputs.devices }}
+          UPDATE: ${{ steps.scope.outputs.update }}
+        run: |
+          tasks=()
+          if [[ "$SHARED" == true ]]; then tasks+=(:shared:check :shared:jvmTest); fi
+          if [[ "$DEVICES" == true ]]; then tasks+=(:devices:check); fi
+          tasks+=(:app:compileDebugKotlin :app:testDebugUnitTest)
+          if [[ "$UPDATE" == true ]]; then tasks+=(--tests 'app.resound.update.*'); fi
+          ./gradlew --build-cache -Dorg.gradle.daemon.registry.base=/tmp/taosheng-166-gradle -PskipSigningSecrets=true "${tasks[@]}"
+      - name: 汇总最耗时的测试类
+        if: always() && steps.scope.outputs.gradle == 'true'
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          rows = []
+          for path in Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"):
+              suite = ET.parse(path).getroot()
+              rows.append((float(suite.get("time")), suite.get("name"), int(suite.get("tests"))))
+          print("App 测试数", sum(n for _, _, n in rows))
+          for seconds, name, count in sorted(rows, reverse=True)[:10]:
+              print(f"- {seconds:.1f} 秒 · `{name}` · {count} 项")
+          PY
       - name: 保留失败测试报告
         if: failure()
         uses: actions/upload-artifact@v7.0.2
@@ -51,4 +85,5 @@ jobs:
           path: |
             app/build/reports/tests
             shared/build/reports/tests
+            devices/build/reports/tests
           if-no-files-found: ignore

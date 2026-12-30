@@ -13,8 +13,19 @@ import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
 import app.resound.ui.verify.springClick
 
+internal fun voxModelHint(language: LocalAsrLanguage, eligible: Boolean): String = when {
+    !eligible -> "VoxNexus 仅支持普通话。这台手机的所有语言都使用 SenseVoice。"
+    language == LocalAsrLanguage.Chinese ->
+        "VoxNexus 仅支持普通话。改选「自动识别」或其他语言时，自动改用 SenseVoice。"
+    else -> "${language.title}使用 SenseVoice。只有选择「中文（普通话）」才会尝试 VoxNexus。"
+}
+
 @Composable
-internal fun LocalLanguageChoice(selected: LocalAsrLanguage, onSelect: (LocalAsrLanguage) -> Unit) {
+internal fun LocalLanguageChoice(
+    selected: LocalAsrLanguage,
+    hint: String? = null,
+    onSelect: (LocalAsrLanguage) -> Unit,
+) {
     var expanded by remember { mutableStateOf(false) }
     Column {
         Box {
@@ -31,7 +42,7 @@ internal fun LocalLanguageChoice(selected: LocalAsrLanguage, onSelect: (LocalAsr
                 }
             }
         }
-        Text("带口音的普通话可选中文，减少误判成其他语言；经常切换语言可选自动识别。仅影响后续本地转写或手动重转。",
+        Text(hint ?: "带口音的普通话可选中文，减少误判成其他语言。经常切换语言可选自动识别。仅影响后续本地转写或手动重转。",
             style = RsType.caption, color = Rs.colors.textSecondary)
     }
 }

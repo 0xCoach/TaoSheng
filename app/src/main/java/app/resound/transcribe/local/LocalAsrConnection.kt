@@ -9,6 +9,8 @@ import android.content.*
 import android.os.*
 import app.resound.transcribe.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 
 /** 应用进程持有一个共享连接，最后一个请求结束后按 [localAsrIdle] 释放绑定（转写进程随之退出）。 */
@@ -31,6 +33,9 @@ internal class LocalAsrConnection(private val context:Context) {
     private var processRecreated="unknown"
     private var processPid:Int?=null
     var lastMetrics:Metrics?=null;private set
+    // 只保留最近完成的小段。设备支持、设置偏好和实际执行结果可能不同。
+    private val recent = MutableStateFlow<String?>(null)
+    val lastEngine = recent.asStateFlow()
     private val receiver=Messenger(Handler(Looper.getMainLooper()){message->
         val data=message.data
         observeProcess(data)
@@ -55,8 +60,18 @@ internal class LocalAsrConnection(private val context:Context) {
             // 分人进度的数字是模型内部的分析窗口数，不是人数：显示成百分比，并注明分人始终在 CPU 上跑
             2->{
                 val done=data.getInt("done");val total=data.getInt("total").coerceAtLeast(1)
-                request.progress(if(data.getString("phase")!=null) "区分说话人 · ${done*100/total}%"
-                    else "${if(data.getBoolean("kirin")) "HiAI" else if(request.backend==LocalBackend.Npu) "NPU" else "CPU"} 识别文字 · 第 $done/$total 小段")
+                if (data.getString("phase") != null) {
+                    request.progress("区分说话人 · ${done*100/total}%")
+                } else {
+                    val engine = when {
+                        data.getBoolean("vox") -> "VoxNexus 28M · CPU"
+                        data.getBoolean("kirin") -> "SenseVoice · HiAI"
+                        request.backend == LocalBackend.Npu -> "SenseVoice · NPU"
+                        else -> "SenseVoice · CPU"
+                    }
+                    recent.value = engine
+                    request.progress("$engine · 第 $done/$total 小段")
+                }
             }
             5->if(data.getInt("position")>1)request.progress("等待前面的本地转写 · 队列 ${data.getInt("position")}")
             6->request.started.complete(Unit)

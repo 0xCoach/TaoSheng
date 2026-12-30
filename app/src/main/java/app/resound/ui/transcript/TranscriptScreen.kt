@@ -106,7 +106,11 @@ import app.resound.ui.settings.CustomModelForm
 import app.resound.ui.settings.SettingsInput
 import app.resound.transcribe.AndroidTranscribeSettings
 import app.resound.transcribe.TranscribeSource
+import app.resound.BuildConfig
+import app.resound.transcribe.local.LocalAsrConnection
+import app.resound.transcribe.local.LocalAsrLanguage
 import app.resound.transcribe.local.LocalBackend
+import app.resound.transcribe.local.candidateFactory
 import app.resound.transcribe.local.LocalModels
 import app.resound.transcribe.TranscribeSettings
 import app.resound.transcribe.MIN_INTERVAL
@@ -736,9 +740,19 @@ private fun LocalModelOptions(settings: AndroidTranscribeSettings) {
     val actual by settings.localStatus.collectAsStateWithLifecycle()
     val revision by settings.modelRevision.collectAsStateWithLifecycle()
     val supported=LocalModels.npuSupported()
-    Text("SenseVoice · 离线识别", style=RsType.body,color=c.text)
+    val context = LocalContext.current
+    val connection = remember(context) { LocalAsrConnection.get(context) }
+    val lastEngine by connection.lastEngine.collectAsStateWithLifecycle()
+    Text("本机离线识别", style=RsType.body,color=c.text)
+    lastEngine?.let {
+        Text("最近一段 · $it", style = RsType.subhead, color = c.accent)
+    }
     Text("录音不出手机。按下面“多久转写一次”识别；说话期间模型常驻，安静 6 分钟后释放内存。", style=RsType.caption,color=c.textSecondary)
-    LocalLanguageChoice(language, settings::setLanguage)
+    val languageHint = if (BuildConfig.VOX_CPU) {
+        val eligible = candidateFactory?.select(LocalAsrLanguage.Chinese, null) != null
+        voxModelHint(language, eligible)
+    } else null
+    LocalLanguageChoice(language, languageHint, settings::setLanguage)
     Spacer(Modifier.height(10.dp))
     // 不支持 NPU 的手机不给选项，免得看到了却用不了
     if(supported) Choice(LocalBackend.entries.toList(),backend,{if (it == LocalBackend.Npu) "自动（优先 NPU）" else it.title}){settings.setBackend(it)}
@@ -751,14 +765,17 @@ private fun LocalModelOptions(settings: AndroidTranscribeSettings) {
             style=RsType.caption,color=c.textSecondary)
     } else Text(if(supported) "已识别 ${LocalModels.soc()}。自动模式优先使用匹配的 NPU，准备中或不可用时改用 CPU。" else LocalModels.npuUnsupportedReason(),style=RsType.caption,color=c.textSecondary)
     Text(actual,style=RsType.caption,color=c.accent)
-    val context=androidx.compose.ui.platform.LocalContext.current
+    if (BuildConfig.VOX_CPU) {
+        Spacer(Modifier.height(10.dp))
+        Text("VoxNexus 28M · CPU · 已内置", style = RsType.subhead, color = c.text)
+    }
     LocalBackend.entries.filter { it==LocalBackend.Cpu || supported }.forEach { mode ->
         val downloaded=remember(revision,mode){settings.modelReady(mode)}
         val work by remember(mode){LocalModels.downloadActive(context,LocalModels.workName(mode))}.collectAsStateWithLifecycle(null)
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(if (LocalModels.bundled) "${mode.title}模型 · 已内置" else "${mode.title}模型 · 下载约 ${LocalModels.spec(mode).archiveBytes/1_000_000} MB",style=RsType.subhead,color=c.text)
+                Text(if (LocalModels.bundled) "SenseVoice · ${mode.name.uppercase()} · 已内置" else "SenseVoice · ${mode.name.uppercase()} · 下载约 ${LocalModels.spec(mode).archiveBytes/1_000_000} MB",style=RsType.subhead,color=c.text)
                 Text(if(downloaded) "已就绪" else downloadLine(settings.downloadStatus(mode),work),style=RsType.caption,color=c.textSecondary)
             }
             // 有任务在跑或排队时也给“重试”：换新任务从断点接着下，不会被卡住的旧任务挡住

@@ -294,7 +294,7 @@ class LocalAsrService : Service() {
             send(request,8){putString("reason","resume-start");putString("segment",segment);putInt("total",chunks.size);putInt("done",progress.decoded.size)}
             val resumedChunks = progress.decoded.size
             var completedChunks = resumedChunks
-            fun commit(index: Int, decoded: OfflineRecognizerResult, usedKirin: Boolean) {
+            fun commit(index: Int, decoded: OfflineRecognizerResult, usedKirin: Boolean, usedVox: Boolean = false) {
                 check(index == completedChunks)
                 val chunk = chunks[index]
                 val value=ResumeDecoded(decoded.text,decoded.tokens.toList(),decoded.timestamps.map { it.toBits() },
@@ -302,7 +302,12 @@ class LocalAsrService : Service() {
                 files.append(segment, index, value)
                 completedChunks++
                 replay(value,chunk)
-                send(request,2){putInt("done",index+1);putInt("total",chunks.size);putBoolean("kirin",usedKirin)}
+                send(request, 2) {
+                    putInt("done", index + 1)
+                    putInt("total", chunks.size)
+                    putBoolean("kirin", usedKirin)
+                    putBoolean("vox", usedVox)
+                }
             }
             var lanes = 1
             var finalLanes = 1
@@ -432,6 +437,7 @@ class LocalAsrService : Service() {
                     return decode(single)
                 }
                 var usedKirin = false
+                var usedVox = false
                 suspend fun kirinOrCpu(): OfflineRecognizerResult {
                     for (graph in KirinPolicy.graphs(senseVoiceFrames(samples),language)) {
                         currentCoroutineContext().ensureActive()
@@ -463,6 +469,7 @@ class LocalAsrService : Service() {
                             val value = timed("Recognize") { engine.decode(pcmBlock) }
                             acceleratorRuns += engine.acceleratorRuns
                             candidateChunks++
+                            usedVox = true
                             return value
                         } catch (e: CancellationException) {
                             throw e
@@ -500,7 +507,7 @@ class LocalAsrService : Service() {
                         android.util.Log.w("ShortSpeech","fallback: ${it.javaClass.simpleName}")
                     }, base = { null }) ?: decode(spec)
                 } else decode(spec)
-                commit(index, decoded, usedKirin)
+                commit(index, decoded, usedKirin, usedVox)
             }
             if(request.id in cancelled)return
             val result=sentences.result()

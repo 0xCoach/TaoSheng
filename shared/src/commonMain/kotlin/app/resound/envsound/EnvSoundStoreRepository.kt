@@ -59,14 +59,19 @@ class EnvSoundStoreRepository(
         date.atStartOfDayIn(zone).toEpochMilliseconds() to date.plus(1, DateTimeUnit.DAY).atStartOfDayIn(zone).toEpochMilliseconds()
     override fun flagged(date: kotlinx.datetime.LocalDate): Flow<List<SegmentSound>> {
         val (from,to) = bounds(date, TimeZone.of(zoneProvider.zoneId()))
-        return combine(dao.observeBetween(from, to).distinctUntilChanged(), tick()) { rows, _ -> rows.filter { it.verdict != "Keep" }.map { it.view(isFile) } }.flowOn(io)
+        return combine(dao.observeBetween(from, to).distinctUntilChanged(), tick()) { rows, _ -> rows.filter { it.flagged() }.map { it.view(isFile) } }.flowOn(io)
     }
-    override fun eventSounds(date: kotlinx.datetime.LocalDate): Flow<Map<Long, EventSounds>> {
+    override fun eventSounds(date: kotlinx.datetime.LocalDate): Flow<Map<Long, EventSounds>> =
+        eventSoundDetails(date) { sound, _, _ -> sound }
+
+    fun <T> eventSoundDetails(
+        date: LocalDate, present: (EventSounds, List<EnvSoundRow>, Int) -> T,
+    ): Flow<Map<Long, T>> {
         val (from,to) = bounds(date, TimeZone.of(zoneProvider.zoneId()))
         return dao.eventsBetween(from, to).distinctUntilChanged().flatMapLatest { events ->
             if (events.isEmpty()) flowOf(emptyMap())
             else dao.observeBetween(events.minOf { it.startAt }, events.maxOf { it.endAt })
-                .distinctUntilChanged().map { rows -> mergeSounds(events, rows) }
+                .distinctUntilChanged().map { rows -> mergeSoundDetails(events, rows, present) }
         }.distinctUntilChanged().flowOn(io)
     }
     override fun hourly(date: kotlinx.datetime.LocalDate): Flow<List<HourSound>> {
@@ -84,7 +89,7 @@ class EnvSoundStoreRepository(
         return start.flatMapLatest { from ->
             combine(dao.observeSince(from).distinctUntilChanged(), tick()) { rows, _ ->
                 val selected = rows.filter { it.startAt <= now() }
-                EnvStats(n, selected.count { it.verdict != "Keep" || it.reportedWrong }, selected.count { it.restored }, selected.count { it.reportedWrong },
+                EnvStats(n, selected.count { it.flagged() || it.reportedWrong }, selected.count { it.restored }, selected.count { it.reportedWrong },
                     (selected.filter { it.skipped && !it.restored && !it.reportedWrong }.sumOf { (it.endAt-it.startAt).coerceAtLeast(0) }/60000).toInt())
             }
         }.distinctUntilChanged().flowOn(io)

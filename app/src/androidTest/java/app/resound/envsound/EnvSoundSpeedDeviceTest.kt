@@ -42,19 +42,23 @@ class EnvSoundSpeedDeviceTest {
                 assertTrue(audio.isFile)
                 val timings = mutableListOf<String>()
                 var identityCalls = 0
-                val analysis = EnvSoundAnalysis(reader::readPcm, { model.infer(it, timings::add) }, {
+                val analysis = EnvSoundAnalysis(reader::readPcm, { model.classify(it, TinyPurpose.Gap, timings::add).scores }, {
                     identityCalls++
                     app.voiceprintRepository.recognizesMeBeforeTranscribe(it)
-                }, log = timings::add)
+                }, log = timings::add, classify = { pcm ->
+                    val t = model.classify(pcm, TinyPurpose.Whole, timings::add)
+                    EnvSoundEvidence(t.scores, tiny = checkNotNull(t.scene))
+                })
                 val started = SystemClock.elapsedRealtime()
                 val (scores, me) = analysis.analyze(audio)
                 val envMs = SystemClock.elapsedRealtime() - started
                 val decision = EnvSoundRules.decide(scores, EnvSoundSettings(enabled = true, media = MediaMode.NoDigest), me)
-                if (old != null) assertEquals("segment $id", old.verdict, decision.verdict.name)
+                if (old != null && JSONObject(old.scores).optJSONObject("_tiny")?.optInt("version") == 1)
+                    assertEquals("segment $id", old.verdict, decision.verdict.name)
                 assertFalse(decision.skip)
                 val row = JSONObject().put("segmentId", id).put("audioMs", segment.endAt - segment.startAt)
                     .put("oldEnvironmentMs", old?.elapsedMs ?: JSONObject.NULL).put("environmentMs", envMs)
-                    .put("identityCalls", identityCalls).put("verdict", decision.verdict.name).put("timings", JSONArray(timings))
+                    .put("previousVerdict", old?.verdict ?: JSONObject.NULL).put("identityCalls", identityCalls).put("verdict", decision.verdict.name).put("timings", JSONArray(timings))
                 results.put(row)
                 File(app.cacheDir, "env-speed-device.json").writeText(results.toString(2))
                 val asrAt = SystemClock.elapsedRealtime()

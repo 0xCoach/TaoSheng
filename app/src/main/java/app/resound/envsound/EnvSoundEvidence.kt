@@ -10,9 +10,13 @@ data class EnvSoundEvidence(
     val availableGapSamples: Int = 0,
     val usedGapSamples: Int = 0,
     val gapFailed: Boolean = false,
+    val tiny: TinyScene? = null,
 ) {
     internal fun json(): String =
-        scoreJson(whole).put("_gap075", JSONObject()
+        scoreJson(whole).apply {
+            tiny?.let { put("_tiny", JSONObject().put("version", 1).put("media", it.media)
+                .put("confirmed", it.confirmed).put("musicOnly", it.musicOnly)) }
+        }.put("_gap075", JSONObject()
             .put("availableSamples", availableGapSamples).put("usedSamples", usedGapSamples)
             .put("status", when { gapFailed -> "failed"; usedGapSamples < EnvSoundGaps.MIN_SAMPLES -> "insufficient"; else -> "ready" })
             .put("scores", scoreJson(gaps))).toString()

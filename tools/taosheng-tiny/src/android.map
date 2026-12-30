@@ -1,0 +1,7 @@
+{
+  global: Java_app_resound_envsound_TinyEngine_modelDigest;
+          Java_app_resound_envsound_TinyEngine_openNative;
+          Java_app_resound_envsound_TinyEngine_inferNative;
+          Java_app_resound_envsound_TinyEngine_closeNative;
+  local: *;
+};

@@ -78,17 +78,13 @@ fun NightSettingsPage(bottom: Dp) {
             NightSwitch("夜里记录", "手机放床头，睡着后自动开始：记下几点睡、几点起，有没有打鼾、咳嗽、说梦话", s.enabled) { save(s.copy(enabled = it)) }
             if (s.enabled && AppGraph.isEnvSoundReady) {
                 val model by AppGraph.envSound.model.collectAsStateWithLifecycle()
-                when (val m = model) {
-                    is EnvModelState.Downloading -> Note("正在下载识别模型 ${(m.progress * 100).toInt()}%")
+                when (model) {
+                    EnvModelState.NotDownloaded, is EnvModelState.Downloading -> Note("正在准备内置声音模型")
                     is EnvModelState.Failed -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        Note("识别模型下载失败：下好之前夜里只记声音曲线，鼾声、咳嗽先存下来，下好后再识别", Modifier.weight(1f), c.warning)
+                        Note("内置声音模型暂不可用。先保留可能有鼾声或咳嗽的片段，恢复后再识别。", Modifier.weight(1f), c.warning)
                         Text("重试 ›", style = RsType.subhead, color = c.accent, modifier = Modifier.springClick { (AppGraph.envSound as? app.resound.envsound.LocalEnvSoundRepository)?.downloadForNight() ?: AppGraph.envSound.downloadModel() })
                     }
-                    EnvModelState.NotDownloaded -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        Note("还没下载识别模型（约 27 MB，不用打开环境音识别）。下好之前夜里只记声音曲线", Modifier.weight(1f), c.warning)
-                        Text("下载 ›", style = RsType.subhead, color = c.accent, modifier = Modifier.springClick { (AppGraph.envSound as? app.resound.envsound.LocalEnvSoundRepository)?.downloadForNight() ?: AppGraph.envSound.downloadModel() })
-                    }
-                    EnvModelState.Ready -> Unit
+                    EnvModelState.Ready -> Note("声音识别已内置，不用另外开启白天的环境声音识别。")
                 }
             }
         }
@@ -98,7 +94,7 @@ fun NightSettingsPage(bottom: Dp) {
         }
         Label("怎么记")
         RsCard {
-            NightSwitch("整晚完整识别", "在充电或电量 30% 以上时，整晚每段都认，最准。关掉后夜里先存下声音，充电时再认", s.fullNight) { save(s.copy(fullNight = it)) }
+            NightSwitch("整晚完整识别", "充电或电量至少 30% 时，边听边识别，安静时会减少计算。关掉后先保留可能有声音的片段，稍后再识别。", s.fullNight) { save(s.copy(fullNight = it)) }
             Line()
             SleepWindowsEditor(s.windows, onAsk = { asking = it }) { windows ->
                 val before = currentOverlaps()
@@ -117,13 +113,13 @@ fun NightSettingsPage(bottom: Dp) {
             Line()
             NightSwitch("鼾声中断提醒", "最近几晚鼾声中断比较多时，提示一次可以找医生看看", s.breakReminder) { save(s.copy(breakReminder = it)) }
             Line()
-            NightSwitch("个人判断", "用你点的“是 / 不是”学会分辨你卧室里的声音，攒够了才启用", s.personalModel) { save(s.copy(personalModel = it)) }
+            NightSwitch("个人判断", "根据你点的“是 / 不是”学习卧室里的声音。新模型单独学习，之前的反馈仍用于旧记录。", s.personalModel) { save(s.copy(personalModel = it)) }
             if (s.personalModel) {
                 val status by AppGraph.nightInsights.personal.collectAsStateWithLifecycle(initialValue = emptyList())
                 status.forEach { p ->
                     val name = if (p.kind == PersonalKind.Snore) "鼾声" else "咳嗽"
                     val line = when {
-                        p.active -> "$name：已启用 · 帮你排除 ${p.excludedCount} 段" + (p.accuracy?.let { " · 准确率 ${(it * 100).toInt()}%" } ?: "")
+                        p.active -> "$name：已启用 · 累计排除 ${p.excludedCount} 段" + (p.accuracy?.let { " · 准确率 ${(it * 100).toInt()}%" } ?: "")
                         p.yes < 20 || p.no < 10 -> if (p.no < 3 && p.yes >= 10) "$name：误报很少，暂时用不上" else "$name：还在学 · 是 ${p.yes}/20 · 不是 ${p.no}/10"
                         else -> "$name：学够了，但还没比默认规则准，先不启用"
                     }

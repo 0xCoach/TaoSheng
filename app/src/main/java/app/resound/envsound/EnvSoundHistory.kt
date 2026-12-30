@@ -67,7 +67,9 @@ internal fun compactEnvHistoryRow(row: EnvSoundRow, settings: EnvSoundSettings):
         val scores = gapScores.keys().asSequence().mapNotNull { name ->
             (gapScores.opt(name) as? Number)?.let { name to it.toFloat() }
         }.toMap()
-        EnvSoundRules.labels(scores, settings, row.verdict == SegmentVerdict.Media.name)
+        val media = row.verdict == SegmentVerdict.Media.name
+        if (whole.optJSONObject("_tiny")?.optInt("version") == 1) EnvSoundRules.tinyLabels(scores, settings, media)
+        else EnvSoundRules.labels(scores, settings, media)
     } else null
     compactScores(whole)
     if (gapScores != null) compactScores(gapScores)

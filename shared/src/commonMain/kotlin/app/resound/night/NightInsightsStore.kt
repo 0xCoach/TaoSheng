@@ -67,12 +67,16 @@ class NightInsightsStore(val store: NightStore,private val now: ()->Long,private
             }
         } }
     }.flowOn(Dispatchers.Default)
+    /** Android 在订阅前选择当前模型。旧版反馈仍供对应旧片段使用。 */
+    private var tinyScores = false
+    fun useTinyScores() { tinyScores = true }
     override val personal = combine(dao.personal(), store.db.observeNightFeedbackCounts(), dao.excludedCounts(), store.settings) { rows, feedback, counts, settings ->
         PersonalKind.entries.map { kind ->
-            val row = rows.find { it.kind == kind.name }
+            val key = if (tinyScores) TinyNightScores.key(kind.name) else kind.name
+            val row = rows.find { it.kind == key }
             val model = row?.let { json.decodeFromString<PersonalWeights>(it.payload) }
-            val yes = feedback["${kind.name}:1"] ?: 0
-            val no = feedback["${kind.name}:0"] ?: 0
+            val yes = feedback["$key:1"] ?: 0
+            val no = feedback["$key:0"] ?: 0
             PersonalModelStatus(kind, yes, no, settings.personalModel && model?.active == true && yes >= 20 && no >= 10,
                 model?.accuracy, model?.ruleAccuracy, row?.trainedAt, counts.find { it.kind == kind.name }?.count ?: 0)
         }

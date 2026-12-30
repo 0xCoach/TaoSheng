@@ -1,0 +1,35 @@
+TaoSheng Audio Tiny · Scene Lab
+本机研究样包。这里的版本号只标识实验模型。未做公开分发或商业使用许可审计，请勿作为正式 App 模型分发。包内不含原始录音、音乐片段、训练数据、账户信息或设备记录。
+
+基础与历史训练来源
+EfficientAT MN04, Florian Schmid et al.  https://github.com/fschmid56/EfficientAT
+MIT terms are included in EfficientAT-LICENSE.txt.
+CED Base  https://huggingface.co/mispeech/ced-base
+Synthetic-ReMASC, Michael Neri and Tuomas Virtanen  https://zenodo.org/records/22042926
+FSD50K, Eduardo Fonseca et al.  https://zenodo.org/records/4060432
+FSD50K 文件镜像  https://huggingface.co/datasets/Fhrozen/FSD50k
+ESC-50, Karol J. Piczak  https://github.com/karolpiczak/ESC-50
+MUSAN, David Snyder, Guoguo Chen and Daniel Povey  https://www.openslr.org/17/
+Donate a Cry  https://github.com/gveres/donateacry-corpus
+
+公开数据和测量资料参与训练、校准或比对
+AISHELL-1  https://www.openslr.org/33/
+AISHELL-4  https://www.openslr.org/111/
+AliMeeting  https://www.openslr.org/119/
+LibriCSS  https://github.com/chenzhuo1011/libri_css
+RealMAN  https://github.com/Audio-WestlakeU/RealMAN
+Room Impulse Response and Noise Database  https://www.openslr.org/28/
+BUT ReverbDB  https://speech.fit.vut.cz/software/but-speech-fit-reverb-database
+MeshRIR  https://zenodo.org/records/5500451
+SMARD, J. K. Nielsen, J. R. Jensen, S. H. Jensen and M. G. Christensen, IWAENC 2014  https://www.es.aau.dk/research/audio-analysis-lab/smard/download
+Princeton 3D3A loudspeaker directivity survey, Lukasz Mosakowski, Tim Matchen, Joe Tylka, Rahulram Sridhar, Tony Jin and Gianfranco Colombi, under Edgar Choueiri  https://3d3a.princeton.edu/loudspeaker-directivity-ongoing-experimental-survey
+CAVEMOVE  https://zenodo.org/records/13594243
+ACE, J. Eaton, N. D. Gaubitch, A. H. Moore and P. A. Naylor, Estimation of Room Acoustic Parameters: The ACE Challenge, IEEE/ACM TASLP, 2016  https://zenodo.org/records/6257551
+DEMAND, Joachim Thiemann, Nobutaka Ito and Emmanuel Vincent  https://zenodo.org/records/1227121
+
+REVERB Challenge room responses via OpenSLR 28
+
+仅用于冻结模型后的复测
+THCHS-30, Dong Wang, Xuewei Zhang, Zhiyong Zhang, Tsinghua University  https://www.openslr.org/18/
+
+原始许可分别适用。语料曾做分窗、重采样、特征提取、混响或声源混合等研究处理。模型权重与第三方数据的公开再分发需单独核验。

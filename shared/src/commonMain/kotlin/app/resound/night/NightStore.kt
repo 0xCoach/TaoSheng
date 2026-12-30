@@ -106,7 +106,7 @@ class NightStore(val db: CaptureDatabase,private val scope: CoroutineScope,initi
                 val expires = if (value == Feedback.No) at + 7L * 86_400_000 else clip.expiresAt
                 dao.updateClip(clip.copy(confirmed = value == Feedback.Yes, expiresAt = expires))
                 if (value == Feedback.None) dao.removeFeedback(r.id)
-                else dao.feedback(NightFeedbackRow(nightId=r.nightId,eventId=r.id,kind=r.kind,yes=value==Feedback.Yes,
+                else dao.feedback(NightFeedbackRow(nightId=r.nightId,eventId=r.id,kind=TinyNightScores.key(r.kind,clip.scores),yes=value==Feedback.Yes,
                     scores=clip.scores,features=clip.features,at=at))
             }
             dao.updateEvent(r.copy(payload=json.encodeToString(e.copy(feedback=value)),

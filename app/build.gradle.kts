@@ -35,7 +35,8 @@ android {
         sourceSets.getByName("debug").assets.srcDir(qnn8Assets)
     }
     val dualRoot = providers.gradleProperty("dualNative").orNull
-    val envHtp = dualRoot?.let { rootProject.file(it).resolve("assets/env-htp/env.pool").isFile } == true
+    // 兼容旧版双图制品目录，只打包 SenseVoice 所需资源，排除旧环境音模型。
+    androidResources { ignoreAssetsPatterns.add("env-htp") }
     val dualRelease = dualRoot != null && !project.hasProperty("localAsrValidation")
     if (dualRoot != null) {
         require(qnn8Assets == null && (dualRelease || (bundledDebug && project.hasProperty("localAsrValidation"))))
@@ -122,7 +123,6 @@ android {
     buildTypes {
         debug {
             buildConfigField("boolean", "KIRIN_HIAI", kirinValidation.toString())
-            buildConfigField("boolean", "ENV_HTP", (envHtp && !dualRelease).toString())
             buildConfigField("boolean", "QNN_DUAL", (dualRoot != null && !dualRelease).toString())
             buildConfigField("boolean", "BUNDLED_ASR", bundledDebug.toString())
             buildConfigField("boolean", "QNN_SHORT", (bundledDebug || qnn8Assets != null).toString())
@@ -137,7 +137,6 @@ android {
         }
         release {
             buildConfigField("boolean", "KIRIN_HIAI", (kirinRoot != null && dualRelease).toString())
-            buildConfigField("boolean", "ENV_HTP", (envHtp && dualRelease).toString())
             buildConfigField("boolean", "QNN_DUAL", dualRelease.toString())
             buildConfigField("boolean", "BUNDLED_ASR", "true")
             buildConfigField("boolean", "QNN_SHORT", "true")

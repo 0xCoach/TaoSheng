@@ -25,6 +25,32 @@ import app.resound.platform.*
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class Night202AndroidTest {
     private val context get()=RuntimeEnvironment.getApplication()
+    @Test fun deferredWindowsUseStorageOrderAndKeepTheShortTail() {
+        val pcm = ShortArray(NightTuning.WINDOW + 117)
+        pcm[0] = 1
+        pcm[pcm.lastIndex] = 7
+        assertEquals(1, candidatePcm(pcm, 0).first().toInt())
+        val last = candidatePcm(pcm, 1)
+        assertEquals(7, last[116].toInt())
+        assertEquals(0, last[117].toInt())
+        assertTrue(runCatching { candidatePcm(pcm, 2) }.isFailure)
+    }
+
+    @Test fun calibratedCoughThresholdOnlyAppliesToAndroidTinyScores() {
+        val features = NightFeatures(0.0,0.0,1)
+        val tiny = mapOf("Snoring" to .01f, "Cough" to .34348452f)
+        fun hit(scores: Map<String,Float>): Boolean {
+            val detector = NightDetector()
+            detector.accept(0,scores,features,scores.nightCoughThreshold())
+            return detector.finish().singleOrNull()?.first == NightEventKind.Cough
+        }
+        assertTrue(hit(tiny))
+        assertFalse(hit(tiny + ("Cough" to .343f)))
+        assertFalse(hit(tiny + ("Speech" to .1f)))
+        assertFalse(NightDetector().apply { accept(0,tiny,features) }.detecting)
+        assertEquals(listOf(.34348452f,.01f),NightFiles.scores(NightFiles.scores(tiny)))
+    }
+
     @Test fun correctedTimeRestartsQuietPeriodWithoutInventingSleep() {
         val now = 1_800_000_000_000L
         assertEquals(now, nightSignalTime(now + 86_400_000L, now))

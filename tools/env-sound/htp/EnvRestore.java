@@ -1,5 +1,3 @@
-package app.resound.envsound;
-
 import java.io.*;
 import java.nio.MappedByteBuffer;
 import java.nio.channels.FileChannel;
@@ -11,7 +9,7 @@ import java.util.Arrays;
 import java.util.zip.Inflater;
 import java.util.zip.InflaterInputStream;
 
-/** Android 还原器。输入摘要来自受信任的清单，0 指麒麟 NNAPI 候选图。 */
+/** Android 命令行验证器。输入摘要来自受信任的清单，0 指麒麟 NNAPI 候选图。 */
 public final class EnvRestore {
     private static final int BLOCK = 256;
     private static final int LIMIT = 80 * 1024 * 1024;
@@ -31,7 +29,7 @@ public final class EnvRestore {
         }
     }
 
-    static byte[] hash(String s) throws IOException {
+    private static byte[] hash(String s) throws IOException {
         check(s.matches("[a-f0-9]{64}"));
         byte[] bytes = new byte[32];
         for (int i = 0; i < bytes.length; i++)

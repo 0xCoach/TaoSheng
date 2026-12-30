@@ -56,7 +56,9 @@ class NightDetector {
     val currentSnore get()=snore
     private var cough: NightSpan?=null
     val detecting get() = snore != null || cough != null
-    fun accept(at: Long,scores: Map<String,Float>,features: NightFeatures): List<Pair<NightEventKind,NightSpan>> {
+    fun accept(at: Long,scores: Map<String,Float>,features: NightFeatures): List<Pair<NightEventKind,NightSpan>> =
+        accept(at, scores, features, NightTuning.COUGH)
+    fun accept(at: Long,scores: Map<String,Float>,features: NightFeatures,coughThreshold: Float): List<Pair<NightEventKind,NightSpan>> {
         val result=mutableListOf<Pair<NightEventKind,NightSpan>>()
         while(positive.isNotEmpty() && positive.first()<at-28_000)positive.removeFirst()
         val hit=(scores["Snoring"] ?: 0f)>=NightTuning.SNORE
@@ -66,7 +68,7 @@ class NightDetector {
         if(hit && (snore!=null || NightRhythm.accepts(positive.size,features)))snore=NightSpan(snore?.start ?: positive.first(),at+2_000)
         val c=cough
         if(c!=null && at-c.end>=3_000) {result+=NightEventKind.Cough to c;cough=null}
-        if((scores["Cough"] ?: 0f)>=NightTuning.COUGH)cough=NightSpan(cough?.start ?: at,at+2_000)
+        if((scores["Cough"] ?: 0f)>=coughThreshold)cough=NightSpan(cough?.start ?: at,at+2_000)
         return result
     }
     fun finish(): List<Pair<NightEventKind,NightSpan>> = listOfNotNull(snore?.let { NightEventKind.Snore to it },cough?.let { NightEventKind.Cough to it }).also {snore=null;cough=null;positive.clear()}

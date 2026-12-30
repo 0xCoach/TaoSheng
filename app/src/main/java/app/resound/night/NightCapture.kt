@@ -5,6 +5,7 @@ import android.content.*
 import android.hardware.*
 import android.os.*
 import app.resound.AppGraph
+import app.resound.envsound.TinyUnavailable
 import app.resound.platform.HistoricalZones
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -29,7 +30,19 @@ class NightCapture(private val owner: AndroidNight,parent: CoroutineScope): Auto
     private var inference = newInferenceGate()
     private fun newInferenceGate() = NightInferenceGate { window, infer ->
         val started = SystemClock.elapsedRealtime()
-        val protect = processor?.accept(window, infer) == true
+        // 原生库不匹配或推理异常时，本窗和队列中剩余的窗口一并转为候选。
+        if (mode == NightMode.Deferred) {
+            candidates.accept(window).forEach { saveCandidate(it) }
+            return@NightInferenceGate true
+        }
+        val protect = try {
+            processor?.accept(window, infer) == true
+        } catch (e: TinyUnavailable) {
+            mode = NightMode.Deferred
+            app.resound.diagnostics.FailureNotes.record("night/Tiny", e)
+            candidates.accept(window).forEach { saveCandidate(it) }
+            return@NightInferenceGate true
+        }
         if (infer) session = session?.let { it.copy(calls=it.calls+1, inferenceMillis=it.inferenceMillis+SystemClock.elapsedRealtime()-started) }
         protect
     }
@@ -256,9 +269,10 @@ class NightCapture(private val owner: AndroidNight,parent: CoroutineScope): Auto
         if(at-lastModeAt>=300_000 || mode==NightMode.Off) {
             val modelReady = owner.model.model.value == app.resound.envsound.EnvModelState.Ready
             if (!modelReady && session != null) owner.model.downloadForNight()
-            // 识别模型没下好时整晚识别会每个窗口都失败：改成先存后认，模型好了再补做
+            // 内置模型未就绪时先存候选片段，恢复后再识别，避免每个窗口都失败。
             val next = NightRules.mode(s,input.battery,input.charging,input.hot).let { if (it == NightMode.Full && !modelReady) NightMode.Deferred else it }
             if (mode == NightMode.Full && next != mode && id?.let { owner.store.dao.get(it) } != null) inference.flush()
+            if (mode == NightMode.Deferred && next != mode) saveCandidate(candidates.finish())
             mode=next;lastModeAt=at
         }
         session?.let { current->

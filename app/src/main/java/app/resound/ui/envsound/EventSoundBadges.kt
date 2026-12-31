@@ -49,9 +49,11 @@ internal fun EventSoundDetails.badges(): List<SoundBadge> = buildList {
         EnvTag.Traffic -> {
             val train = SoundSource.Train in sources
             val car = SoundSource.Vehicle in sources
-            if (train) add(SoundBadge("列车声", R.drawable.env_mini_train))
-            if (car) add(SoundBadge("车辆声", R.drawable.env_mini_car))
-            if (!train && !car) add(SoundBadge("交通声", R.drawable.env_mini_traffic))
+            when {
+                train && !car -> add(SoundBadge("列车声", R.drawable.env_mini_train))
+                car && !train -> add(SoundBadge("车辆声", R.drawable.env_mini_car))
+                else -> add(SoundBadge("交通声", R.drawable.env_mini_traffic))
+            }
         }
         EnvTag.Water -> add(SoundBadge(tag.title, R.drawable.env_mini_water))
         EnvTag.Keyboard -> add(SoundBadge(tag.title, R.drawable.env_mini_keyboard))

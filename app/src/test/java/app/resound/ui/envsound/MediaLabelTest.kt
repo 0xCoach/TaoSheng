@@ -38,12 +38,12 @@ class MediaLabelTest {
     @Test fun tinySeparatesPetsAndTrafficWithoutDuplicatingDogBarks() {
         val evidence = EnvSoundEvidence(emptyMap(),
             mapOf("Dog" to .8f, "Cat" to .9f, "Train" to .9f, "Vehicle" to .8f), 32000, 32000,
-            tiny = TinyScene(false, false, false))
+            tiny = TinyScene(false, false, false), audibleMs = 0 until 1)
         val row = hint.copy(reason = null, scores = evidence.json(), tags = "Pet,Traffic", sounds = "DogBark")
         fun labels(r: EnvSoundRow) = describeEventSounds(
             mergeSounds(listOf(event), listOf(r)).getValue(5), listOf(r), 1).badges().map { it.title }
-        assertEquals(listOf("狗叫", "小猫", "列车声", "车辆声"), labels(row))
-        assertEquals(listOf("小狗", "小猫", "列车声", "车辆声"), labels(row.copy(sounds = "")))
+        assertEquals(listOf("狗叫", "小猫", "交通声"), labels(row))
+        assertEquals(listOf("小狗", "小猫", "交通声"), labels(row.copy(sounds = "")))
         assertEquals(listOf("宠物", "交通声"), labels(row.copy(sounds = "", scores = evidence.copy(tiny = null).json())))
         assertEquals(listOf("宠物", "交通声"), labels(row.copy(sounds = "", scores = "{")))
         assertEquals(listOf("狗叫"), labels(row.copy(tags = "")))

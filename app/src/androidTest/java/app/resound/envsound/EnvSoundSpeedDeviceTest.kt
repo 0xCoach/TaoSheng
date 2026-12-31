@@ -42,18 +42,15 @@ class EnvSoundSpeedDeviceTest {
                 assertTrue(audio.isFile)
                 val timings = mutableListOf<String>()
                 var identityCalls = 0
-                val analysis = EnvSoundAnalysis(reader::readPcm, { model.classify(it, TinyPurpose.Gap, timings::add).scores }, {
+                val analysis = EnvSoundAnalysis(reader::readPcm, { pcm, purpose -> model.classify(pcm, purpose, timings::add) }, {
                     identityCalls++
                     app.voiceprintRepository.recognizesMeBeforeTranscribe(it)
-                }, log = timings::add, classify = { pcm ->
-                    val t = model.classify(pcm, TinyPurpose.Whole, timings::add)
-                    EnvSoundEvidence(t.scores, tiny = checkNotNull(t.scene))
-                })
+                }, log = timings::add)
                 val started = SystemClock.elapsedRealtime()
                 val (scores, me) = analysis.analyze(audio)
                 val envMs = SystemClock.elapsedRealtime() - started
                 val decision = EnvSoundRules.decide(scores, EnvSoundSettings(enabled = true, media = MediaMode.NoDigest), me)
-                if (old != null && JSONObject(old.scores).optJSONObject("_tiny")?.optInt("version") == 1)
+                if (old != null && JSONObject(old.scores).optJSONObject("_tiny")?.optInt("version") in 1..2)
                     assertEquals("segment $id", old.verdict, decision.verdict.name)
                 assertFalse(decision.skip)
                 val row = JSONObject().put("segmentId", id).put("audioMs", segment.endAt - segment.startAt)

@@ -11,7 +11,10 @@ class TinyScene internal constructor(
     val musicOnly: Boolean,
 )
 
-internal data class TinyResult(val scores: Map<String, Float>, val scene: TinyScene? = null)
+internal data class TinyHit(val key: String, val score: Float, val start: Int, val end: Int)
+internal data class TinyResult(
+    val scores: Map<String, Float>, val scene: TinyScene? = null, val hits: List<TinyHit> = emptyList(),
+)
 
 /** 对应本包的 ts_report、ts_review 和 36 + 4 + 16 + 7 个声学输出。 */
 internal object TinyClassifier {
@@ -32,6 +35,7 @@ internal object TinyClassifier {
         fun add(key: String, value: Float) {
             scores[key] = maxOf(scores[key] ?: 0f, value)
         }
+        val hits = mutableListOf<TinyHit>()
         var media = false
         var confirmed = true
         var musicOnly = true
@@ -53,23 +57,30 @@ internal object TinyClassifier {
             for (i in 0 until rows) {
                 val mask = v[9 + i].toInt()
                 val k = HEADER + i * WIDTH
+                // 复用两条时间轴上的原生输出。整段的标签候选不参与过滤和人声保护。
+                if (purpose != TinyPurpose.Night) {
+                    val start = offset + i * WINDOW
+                    val end = min(start + WINDOW, offset + count)
+                    fun candidate(key: String, score: Float) {
+                        if (!whole) add(key, score)
+                        if (score >= .80f) hits += TinyHit(key, score, start, end)
+                    }
+                    if (mask and BABY != 0) candidate("Baby cry, infant cry", v[k + 36])
+                    if (mask and 2 != 0 && v[k + 1] >= .70f) candidate("Dog", v[k + 1])
+                    if (mask and 4 != 0) candidate("Cat", v[k + 2])
+                    if (mask and 8 != 0) candidate("Water", v[k + 3])
+                    if (mask and 16 != 0) candidate("Train", v[k + 56])
+                    if (mask and 32 != 0) candidate("Vehicle", maxOf(v[k + 57], v[k + 61]))
+                    if (mask and 64 != 0) candidate("Typing", v[k + 58])
+                    if (mask and (1 shl 13) != 0) candidate("Traffic noise, roadway noise", maxOf(v[k + 56], v[k + 57], v[k + 60]))
+                    if (v[k + 13] >= .8f) candidate("Music", v[k + 13])
+                }
                 when (purpose) {
                     TinyPurpose.Night -> {
                         add("Snoring", v[k + 20])
                         add("Cough", v[k + 21])
                     }
-                    TinyPurpose.Gap -> {
-                        // 仅保存校准头命中的标签及实分，未识别的类别保持缺失。
-                        if (mask and BABY != 0) add("Baby cry, infant cry", v[k + 36])
-                        if (mask and 2 != 0 && v[k + 1] >= .70f) add("Dog", v[k + 1])
-                        if (mask and 4 != 0) add("Cat", v[k + 2])
-                        if (mask and 8 != 0) add("Water", v[k + 3])
-                        if (mask and 16 != 0) add("Train", v[k + 56])
-                        if (mask and 32 != 0) add("Vehicle", maxOf(v[k + 57], v[k + 61]))
-                        if (mask and 64 != 0) add("Typing", v[k + 58])
-                        if (mask and (1 shl 13) != 0) add("Traffic noise, roadway noise", maxOf(v[k + 56], v[k + 57], v[k + 60]))
-                        if (v[k + 13] >= .8f) add("Music", v[k + 13])
-                    }
+                    TinyPurpose.Gap -> Unit
                     TinyPurpose.Whole -> {
                         val music = v[k + 13]
                         add("Speech", v[k + 11])
@@ -99,7 +110,7 @@ internal object TinyClassifier {
             }
             offset += count
         }
-        return TinyResult(scores, if (whole) TinyScene(media, confirmed, musicOnly) else null)
+        return TinyResult(scores, if (whole) TinyScene(media, confirmed, musicOnly) else null, hits)
     }
 
     private fun validate(v: FloatArray, n: Int, rows: Int, full: Boolean) {

@@ -24,7 +24,7 @@ class EnvSoundSpeedTest {
 
     @Test fun ordinarySpeechAndInvalidOutputAvoidIdentityWithoutChangingDecisions() = runBlocking {
         for (score in listOf(scores("Speech" to .9f, "Rain" to .4f), scores("Cough" to .1f), mapOf("Music" to 1f))) {
-            val result = EnvSoundAnalysis({ shortArrayOf(1) }, { score }, { error("unnecessary identity check") }).analyze(File("unused"))
+            val result = EnvSoundAnalysis({ shortArrayOf(1) }, { _, _ -> TinyResult(score) }, { error("unnecessary identity check") }).analyze(File("unused"))
             assertFalse(result.second)
             for (media in MediaMode.entries) {
                 val settings = EnvSoundSettings(enabled = true, media = media)
@@ -37,7 +37,7 @@ class EnvSoundSpeedTest {
         for (score in listOf(scores("Music" to .95f), scores("Music" to .95f, "Speech" to .8f))) {
             for (me in listOf(false, true)) {
                 var calls = 0
-                val result = EnvSoundAnalysis({ shortArrayOf(1) }, { score }, { calls++; me }).analyze(File("unused"))
+                val result = EnvSoundAnalysis({ shortArrayOf(1) }, { _, _ -> TinyResult(score) }, { calls++; me }).analyze(File("unused"))
                 assertEquals(1, calls)
                 for (media in MediaMode.entries) {
                     val settings = EnvSoundSettings(enabled = true, media = media)
@@ -51,7 +51,7 @@ class EnvSoundSpeedTest {
     @Test fun identityFailurePropagatesForPassThroughAndClearsStaleProgress() = runBlocking {
         val phases = mutableListOf<String?>()
         val logs = mutableListOf<String>()
-        val analysis = EnvSoundAnalysis({ shortArrayOf(1) }, { scores("Music" to .95f) },
+        val analysis = EnvSoundAnalysis({ shortArrayOf(1) }, { _, _ -> TinyResult(scores("Music" to .95f)) },
             { error("identity failed") }, phases::add, logs::add)
         try { analysis.analyze(File("unused")); fail("failure must reach repository pass-through") }
         catch (e: IllegalStateException) { assertEquals("identity failed", e.message) }

@@ -3,7 +3,7 @@ package app.resound.envsound
 import org.json.JSONObject
 import java.math.RoundingMode
 
-/** 整段证据只决定过滤；间隙证据只决定标签。不是界面 Contract。 */
+/** 过滤保留整段证据。Tiny 只保存通过原声与间隙核对的标签和时间。 */
 data class EnvSoundEvidence(
     val whole: Map<String, Float>,
     val gaps: Map<String, Float> = emptyMap(),
@@ -11,11 +11,14 @@ data class EnvSoundEvidence(
     val usedGapSamples: Int = 0,
     val gapFailed: Boolean = false,
     val tiny: TinyScene? = null,
+    val audibleMs: IntRange? = null,
 ) {
     internal fun json(): String =
         scoreJson(whole).apply {
-            tiny?.let { put("_tiny", JSONObject().put("version", 1).put("media", it.media)
-                .put("confirmed", it.confirmed).put("musicOnly", it.musicOnly)) }
+            tiny?.let { put("_tiny", JSONObject().put("version", 2).put("media", it.media)
+                .put("confirmed", it.confirmed).put("musicOnly", it.musicOnly).apply {
+                    audibleMs?.let { span -> put("fromMs", span.first).put("toMs", span.last + 1) }
+                }) }
         }.put("_gap075", JSONObject()
             .put("availableSamples", availableGapSamples).put("usedSamples", usedGapSamples)
             .put("status", when { gapFailed -> "failed"; usedGapSamples < EnvSoundGaps.MIN_SAMPLES -> "insufficient"; else -> "ready" })

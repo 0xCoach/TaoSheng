@@ -96,9 +96,9 @@ class SituationStore(
         for (day in days(start, end)) {
             val rows = environments.get(day, soundRevision()) { sounds(day.start, day.end) }
             for (row in rows) {
-                if (row.reportedWrong) continue
+                val span = row.labelInterval() ?: continue
                 // 跨午夜的录音每天只累计本日的交集，不重复计时。
-                val duration = overlap(row.startAt, row.endAt, maxOf(start, day.start), minOf(end, day.end))
+                val duration = overlap(span.first, span.last + 1, maxOf(start, day.start), minOf(end, day.end))
                 if (duration <= 0) continue
                 val labels = names<EnvTag>(row.tags).map { it.title } + names<SpecialSound>(row.sounds).map { it.title }
                 for (label in labels.distinct()) durations[label] = (durations[label] ?: 0L) + duration

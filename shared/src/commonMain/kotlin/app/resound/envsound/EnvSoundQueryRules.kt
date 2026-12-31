@@ -13,8 +13,11 @@ const val MEDIA_BACKGROUND = "疑似媒体背景"
 internal fun EnvSoundRow.mediaHint() = verdict == "Media" || (verdict == "Keep" && reason == MEDIA_BACKGROUND)
 internal fun EnvSoundRow.flagged() = verdict != "Keep" || mediaHint()
 
-fun EnvSoundRow.view(isFile: (FileRef) -> Boolean) = SegmentSound(segmentId, startAt, endAt, SegmentVerdict.valueOf(verdict), reason,
-    names(tags), names(sounds), restored, reportedWrong, isFile(FileRef(path)), untranscribed = skipped && !restored && !reportedWrong)
+fun EnvSoundRow.view(isFile: (FileRef) -> Boolean): SegmentSound {
+    val visible = labelInterval() != null
+    return SegmentSound(segmentId, startAt, endAt, SegmentVerdict.valueOf(verdict), reason,
+        if (visible) names(tags) else emptySet(), if (visible) names(sounds) else emptySet(), restored, reportedWrong, isFile(FileRef(path)), untranscribed = skipped && !restored && !reportedWrong)
+}
 fun mergeSounds(events: List<MemoryEventEntity>, rows: List<EnvSoundRow>): Map<Long, EventSounds> =
     mergeSoundDetails(events, rows) { sound, _, _ -> sound }
 
@@ -24,6 +27,7 @@ internal fun <T> mergeSoundDetails(
     present: (EventSounds, List<EnvSoundRow>, Int) -> T,
 ): Map<Long, T> {
     val ordered = rows.sortedBy { it.startAt }
+    val intervals = rows.associate { it.segmentId to it.labelInterval() }
     val active = mutableListOf<EnvSoundRow>()
     var next = 0
     return buildMap {
@@ -34,13 +38,20 @@ internal fun <T> mergeSoundDetails(
             if (matches.isEmpty()) continue
             val minTags = (matches.size - 1) / 10 + 1
             val minSounds = if (matches.size >= 10) 2 else 1
+            // 未命中声音的录音也计入原来的展示门槛。媒体提示仍按整段匹配。
+            val audible = matches.filter { row ->
+                val span = intervals[row.segmentId] ?: return@filter false
+                // 用声音中心点归属相邻事件，避免跨边界重复。其他分类器仍沿用原交集规则。
+                if (!row.scores.contains("\"_tiny\"")) true
+                else (span.first + (span.last - span.first) / 2) in e.startAt until e.endAt
+            }
             val summary = EventSounds(e.id,
-                matches.flatMap { names<EnvTag>(it.tags) }.groupingBy { it }.eachCount()
+                audible.flatMap { names<EnvTag>(it.tags) }.groupingBy { it }.eachCount()
                     .filterValues { it >= minTags }.keys,
-                matches.flatMap { names<SpecialSound>(it.sounds) }.groupingBy { it }.eachCount()
+                audible.flatMap { names<SpecialSound>(it.sounds) }.groupingBy { it }.eachCount()
                     .filterValues { it >= minSounds }.keys,
                 matches.any { it.mediaHint() && !it.reportedWrong })
-            put(e.id, present(summary, matches, minTags))
+            put(e.id, present(summary, audible, minTags))
         }
     }
 }
@@ -52,8 +63,13 @@ fun hourlySoundRows(date: LocalDate, segments: List<SegmentEntity>, rows: List<E
         val from = at.toEpochMilliseconds(); val to = (at + 1.hours).toEpochMilliseconds()
         val clips = segments.filter { it.sourceId != "voice-input" && it.startAt < to && it.endAt > from }
         if(clips.isNotEmpty()) {
-            val matches = clips.mapNotNull { bySegment[it.id] }
-            // 环境按带这个标签的录音段落在这小时里的时长算，不按段数，也不是“出现过就算一整小时”
+            val matches = clips.mapNotNull { clip ->
+                val row = bySegment[clip.id] ?: return@mapNotNull null
+                val span = row.labelInterval() ?: return@mapNotNull null
+                if (span.first >= to || span.last < from) null
+                else row.copy(startAt = span.first, endAt = span.last + 1)
+            }
+            // 环境按声音落在这小时里的时长算，不按段数，也不是“出现过就算一整小时”
             val tagMs = matches.flatMap { r -> names<EnvTag>(r.tags).map { it to minOf(to,r.endAt)-maxOf(from,r.startAt) } }
                 .groupBy({ it.first }, { it.second }).mapValues { it.value.sum() }
             val millis = clips.filter { s -> bySegment[s.id]?.let { !it.skipped || it.restored } ?: true }.sumOf { minOf(to,it.endAt)-maxOf(from,it.startAt) }

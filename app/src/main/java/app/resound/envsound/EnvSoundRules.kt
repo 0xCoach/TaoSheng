@@ -1,6 +1,6 @@
 package app.resound.envsound
 
-/** 整段证据用于过滤，间隙证据用于环境音标签和特别声音。 */
+/** 过滤只用整段证据。Tiny 标签需要与原声对齐的清晰间隙。 */
 object EnvSoundRules {
     const val speechLimit = .2f
     const val humanLimit = .05f
@@ -43,7 +43,7 @@ object EnvSoundRules {
         // 照常记录只落背景提示。Media 会被后续查询排除，不能用于这一档。
         val media = enabled && scene.media && scene.confirmed && settings.media != MediaMode.Keep
         val music = enabled && !scene.media && scene.musicOnly
-        val label = tinyLabels(gaps, settings, media)
+        val label = tinyLabels(if (evidence.audibleMs?.isEmpty() == false) gaps else emptyMap(), settings, media)
         val verdict = when {
             media -> SegmentVerdict.Media
             music -> SegmentVerdict.Skippable
@@ -60,10 +60,10 @@ object EnvSoundRules {
             music || media && settings.media == MediaMode.NoDigest)
     }
 
-    // Tiny 仅输出校准后命中的间隙类别。旧版的 527 类阈值并不适用于这些分数。
-    internal fun tinyLabels(gaps: Map<String, Float>, settings: EnvSoundSettings, media: Boolean): Labels {
+    // 仅接受经过 TinyAudibility 的候选，旧模型阈值不适用于这些分数。
+    private fun tinyLabels(gaps: Map<String, Float>, settings: EnvSoundSettings, media: Boolean): Labels {
         fun hit(rule: Pair<Float, List<String>>) = rule.second.any { key ->
-            gaps[key]?.let { it > 0f && it <= 1f } == true
+            gaps[key]?.let { it in .90f..1f } == true
         }
         return Labels(
             if (settings.enabled && settings.tags) tags.filterValues(::hit).keys else emptySet(),

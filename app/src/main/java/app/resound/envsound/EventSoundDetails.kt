@@ -27,7 +27,7 @@ internal fun describeEventSounds(
         // 只读 Tiny 已命中的间隙标签。旧模型会保存全部类别分数，不能凭键存在推断物种。
         val scores = try {
             val json = JSONObject(row.scores)
-            if (json.optJSONObject("_tiny")?.optInt("version") != 1) continue
+            if (json.optJSONObject("_tiny")?.optInt("version") != 2) continue
             val gap = json.optJSONObject("_gap075") ?: continue
             if (gap.optString("status") != "ready") continue
             gap.optJSONObject("scores") ?: continue

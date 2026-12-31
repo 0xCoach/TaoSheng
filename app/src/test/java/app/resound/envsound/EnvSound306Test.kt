@@ -179,7 +179,7 @@ class EnvSound306Test {
         assertFalse(decision(classify(287999)).skip)
     }
 
-    @Test fun tinyGapEventsSurviveCompactHistoryAndHonorSettings() = runBlocking {
+    @Test fun isolatedGapPredictionsCannotAddLabelsOrRewriteOldRows() = runBlocking {
         onBlock = { _, a ->
             a[9] = 11f
             a[18+1] = .75f; a[18+3] = .17f; a[18+36] = .86f
@@ -187,23 +187,37 @@ class EnvSound306Test {
         val evidence = EnvSoundEvidence(emptyMap(), classify(32000,TinyPurpose.Gap).scores, 32000, 32000,
             tiny = TinyScene(false, false, false))
         val d = EnvSoundRules.decide(evidence, settings, false)
-        assertEquals(setOf(EnvTag.Pet,EnvTag.Water), d.tags)
-        assertEquals(setOf(SpecialSound.DogBark,SpecialSound.BabyCry), d.sounds)
-        assertTrue(EnvSoundRules.decide(evidence,settings.copy(tags=false),false).tags.isEmpty())
-        val row = EnvSoundRow(1,1,2,"","Keep",null,"","",evidence.json(),false,false)
-        val saved = checkNotNull(compactEnvHistoryRow(row,settings))
-        assertEquals(d.tags.encoded(), saved.tags)
-        assertEquals(d.sounds.encoded(), saved.sounds)
+        assertTrue(d.tags.isEmpty() && d.sounds.isEmpty())
+        val row = EnvSoundRow(1,1,2,"","Keep",null,"Pet","BabyCry",evidence.json(),false,false)
+        assertNull(compactEnvHistoryRow(row, settings))
+        assertTrue(row.view { true }.sounds.isEmpty())
         onBlock = { _, a -> a[9] = 2f; a[18+1] = .69f }
         assertFalse("Dog" in classify(32000, TinyPurpose.Gap).scores)
+    }
+
+    @Test fun clearCryIsTimedAndHonorsSwitchesWithoutAnotherInference() = runBlocking {
+        onBlock = { _, a ->
+            a[9] = 1f
+            a[18+36] = .96f
+        }
+        val pcm = ShortArray(48000) { if (it % 2 == 0) 1600 else -1600 }
+        val analysis = EnvSoundAnalysis({ pcm }, { x, purpose -> classify(x.size, purpose) }, { false },
+            extractGaps = { EnvSoundGaps.extract(it, listOf(it.indices)) })
+        val ev = analysis.analyze(File("unused")).first
+        assertEquals(listOf(true, false), requests.map { it.third })
+        assertEquals(100 until 600, ev.audibleMs)
+        assertEquals(setOf(SpecialSound.BabyCry), EnvSoundRules.decide(ev, settings, false).sounds)
+        assertTrue(EnvSoundRules.decide(ev, settings.copy(specialSounds = false), false).sounds.isEmpty())
+        assertEquals(1100L until 1600L, soundInterval(ev.json(), 1000, 4000))
     }
 
     @Test fun gapFailureDoesNotOverrideVoiceprintOrTriggerSuppression() = runBlocking {
         onBlock = { _, a -> media(a) }
         var calls = 0
-        val a = EnvSoundAnalysis({ ShortArray(288000) }, { error("gap") }, { calls++; true },
-            extractGaps = { EnvSoundGaps.Result(ShortArray(32000),32000) },
-            classify = { classify(it.size).let { r -> EnvSoundEvidence(r.scores,tiny=r.scene) } })
+        val a = EnvSoundAnalysis({ ShortArray(288000) }, { x, purpose ->
+            if (purpose == TinyPurpose.Gap) error("gap")
+            classify(x.size)
+        }, { calls++; true }, extractGaps = { EnvSoundGaps.Result(ShortArray(32000),32000) })
         val (ev,me) = a.analyze(File("unused"))
         assertTrue(me && ev.gapFailed)
         assertEquals(1,calls)

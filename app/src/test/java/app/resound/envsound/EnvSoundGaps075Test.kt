@@ -47,7 +47,7 @@ class EnvSoundGaps075Test {
         var reads = 0
         var inferences = 0
         val pcm = ShortArray(16000)
-        val analysis = EnvSoundAnalysis({ reads++; pcm }, { inferences++; whole }, { false },
+        val analysis = EnvSoundAnalysis({ reads++; pcm }, { _, _ -> inferences++; TinyResult(whole) }, { false },
             extractGaps = { assertSame(pcm, it); EnvSoundGaps.Result(ShortArray(0), 31999) })
         val result = analysis.analyze(File("unused")).first
         assertEquals(1, reads)
@@ -67,9 +67,9 @@ class EnvSoundGaps075Test {
         val gap = ShortArray(32000)
         var reads = 0
         val inputs = mutableListOf<ShortArray>()
-        val result = EnvSoundAnalysis({ reads++; pcm }, {
-            inputs += it
-            if (it === pcm) scores("Speech" to .9f) else scores("Music" to .99f)
+        val result = EnvSoundAnalysis({ reads++; pcm }, { input, _ ->
+            inputs += input
+            TinyResult(if (input === pcm) scores("Speech" to .9f) else scores("Music" to .99f))
         }, { error("gap music must not trigger identity") },
             extractGaps = { assertSame(pcm, it); EnvSoundGaps.Result(gap, gap.size) }).analyze(File("unused"))
         assertEquals(1, reads)
@@ -82,7 +82,7 @@ class EnvSoundGaps075Test {
     @Test fun gapFailureKeepsOriginalVerdictAndCancellationPropagates() = runBlocking {
         val phases = mutableListOf<String?>()
         val whole = scores("Music" to .95f)
-        val analysis = EnvSoundAnalysis({ ShortArray(32000) }, { whole }, { false }, phase = phases::add,
+        val analysis = EnvSoundAnalysis({ ShortArray(32000) }, { _, _ -> TinyResult(whole) }, { false }, phase = phases::add,
             extractGaps = { error("vad unavailable") })
         val result = analysis.analyze(File("unused")).first
         assertTrue(result.gapFailed)
@@ -90,7 +90,7 @@ class EnvSoundGaps075Test {
         assertTrue(EnvSoundRules.decide(result, enabled, false).tags.isEmpty())
         assertNull(phases.last())
         try {
-            EnvSoundAnalysis({ ShortArray(32000) }, { whole }, { false },
+            EnvSoundAnalysis({ ShortArray(32000) }, { _, _ -> TinyResult(whole) }, { false },
                 extractGaps = { throw CancellationException("cancel") }).analyze(File("unused"))
             fail("取消必须向上传播")
         } catch (_: CancellationException) { /* expected */ }

@@ -4,7 +4,9 @@ package app.resound.envsound
 object EnvSoundGaps {
     const val MIN_SAMPLES = 2 * 16000
     private const val LIMIT = 30 * 16000
-    data class Result(val pcm: ShortArray, val availableSamples: Int)
+    /** 拼接后的一段连续原声。只记录区间，不复制音频或逐采样保存索引。 */
+    data class Slice(val offset: Int, val source: Int, val size: Int)
+    data class Result(val pcm: ShortArray, val availableSamples: Int, val slices: List<Slice> = emptyList())
 
     class Collector {
         private var offset = 0
@@ -40,6 +42,7 @@ object EnvSoundGaps {
             val start = (it.toLong() * (total - 16000) / 29).toInt()
             start until start + 16000
         }
+        val slices = mutableListOf<Slice>()
         var target = 0
         var index = 0
         var logicalStart = 0
@@ -55,12 +58,13 @@ object EnvSoundGaps {
                 }
                 val count = minOf(window.last - at + 1, logicalStart + length - at)
                 val source = range.first + at - logicalStart
+                slices += Slice(target, source, count)
                 pcm.copyInto(result, target, source, source + count)
                 target += count
                 at += count
             }
         }
         check(target == result.size)
-        return Result(result, total)
+        return Result(result, total, slices)
     }
 }

@@ -9,13 +9,12 @@ import kotlinx.coroutines.CancellationException
 /** 先分类；只有本人声纹可能改变判定时才检查。采用最严格设置，避免途中改设置漏掉保护。 */
 internal class EnvSoundAnalysis(
     private val read: suspend (File) -> ShortArray,
-    private val infer: suspend (ShortArray) -> Map<String, Float>,
+    private val classify: suspend (ShortArray, TinyPurpose) -> TinyResult,
     private val recognizesMe: suspend (ShortArray) -> Boolean,
     private val phase: (String?) -> Unit = {},
     private val log: (String) -> Unit = {},
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
     private val extractGaps: suspend (ShortArray) -> EnvSoundGaps.Result = { EnvSoundGaps.Result(ShortArray(0), 0) },
-    private val classify: suspend (ShortArray) -> EnvSoundEvidence = { EnvSoundEvidence(infer(it)) },
 ) {
     suspend fun analyze(file: File): Pair<EnvSoundEvidence, Boolean> {
         val start = now()
@@ -35,7 +34,8 @@ internal class EnvSoundAnalysis(
             decodeMs = now() - start
             phase("环境音判断 · 识别声音")
             val modelAt = now()
-            val scores = classify(pcm)
+            val raw = classify(pcm, TinyPurpose.Whole)
+            val scores = EnvSoundEvidence(raw.scores, tiny = raw.scene)
             modelMs = now() - modelAt
             // 即使当前仅标记，也保护疑似环境音/影视中的本人声音；普通人声与非法输出无需额外检查。
             checked = EnvSoundRules.decide(scores, protectionSettings, false).verdict != SegmentVerdict.Keep
@@ -44,6 +44,7 @@ internal class EnvSoundAnalysis(
                 val identityAt = now()
                 try { measureAsr(AsrPart.EnvIdentity) { recognizesMe(pcm) } } finally { identityMs = now() - identityAt }
             } else false
+            var audibleMs: IntRange? = null
             var gapScores = emptyMap<String, Float>()
             try {
                 phase("环境音判断 · 提取说话间隙")
@@ -55,7 +56,17 @@ internal class EnvSoundAnalysis(
                     phase("环境音判断 · 识别间隙声音")
                     val inferAt = now()
                     // 间隙只提取日常声音，不重复计算媒体和插话。
-                    gapScores = try { infer(gaps.pcm) } finally { gapInferMs = now() - inferAt }
+                    try {
+                        val gap = classify(gaps.pcm, TinyPurpose.Gap)
+                        if (raw.scene == null) {
+                            gapScores = gap.scores
+                        } else {
+                            TinyAudibility.select(raw.hits, gap.hits, gaps)?.let { hit ->
+                                gapScores = mapOf(hit.key to hit.score)
+                                audibleMs = hit.start / 16 until hit.end / 16
+                            }
+                        }
+                    } finally { gapInferMs = now() - inferAt }
                 }
             } catch (e: CancellationException) { throw e }
             catch (caught: Exception) {
@@ -67,7 +78,7 @@ internal class EnvSoundAnalysis(
             // 间隙失败不猜标签，也不改变已成功的原过滤判定。
             succeeded = true
             return scores.copy(gaps = gapScores, availableGapSamples = available,
-                usedGapSamples = used, gapFailed = gapFailed) to me
+                usedGapSamples = used, gapFailed = gapFailed, audibleMs = audibleMs) to me
         } finally {
             phase(null)
             log(

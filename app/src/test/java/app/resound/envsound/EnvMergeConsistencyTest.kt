@@ -32,4 +32,18 @@ class EnvMergeConsistencyTest {
         assertFalse(result.getValue(2).media)
         assertTrue(result.getValue(3).media)
     }
+
+    @Test fun timedSoundOnlyBelongsToItsEventAndOldTinyKeepsOnlyMedia() {
+        val row = EnvSoundRow(1, 1000, 9000, "", "Keep", MEDIA_BACKGROUND, "Water", "",
+            """{"_tiny":{"version":2,"fromMs":3600,"toMs":4600}}""", false, false)
+        val events = listOf(event(1, 1000, 5000), event(2, 5000, 9000))
+        val result = mergeSounds(events, listOf(row))
+        assertTrue(result.getValue(1).tags.isEmpty())
+        assertEquals(setOf(EnvTag.Water), result.getValue(2).tags)
+        assertTrue(result.values.all { it.media })
+        for (old in listOf("""{"_tiny":{"version":1}}""", """{"_tiny":{"version":2}}""", """{"_tiny":""")) {
+            val legacy = row.copy(sounds = "BabyCry", scores = old)
+            assertTrue(mergeSounds(events, listOf(legacy)).values.all { it.tags.isEmpty() && it.sounds.isEmpty() && it.media })
+        }
+    }
 }

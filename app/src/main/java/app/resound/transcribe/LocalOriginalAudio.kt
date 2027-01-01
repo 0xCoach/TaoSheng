@@ -11,14 +11,23 @@ import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 
+// 启动、声纹和录音页可能同时要求核验，避免重复读取同一页文件。
+private val fileChecks = Mutex()
+
 /** 新段与旧库恢复的段只核验一次；逐批提交，进程中断后从未核验项继续。 */
-internal suspend fun checkOriginalFiles(dao: TranscribeDao) {
+internal suspend fun checkOriginalFiles(dao: TranscribeDao) = fileChecks.withLock {
     while (true) {
         val batch = dao.uncheckedFiles()
-        if (batch.isEmpty()) return
-        val (present, missing) = batch.partition { File(it.path).isFile }
-        if (present.isNotEmpty()) dao.resolveAudioState(present.map { it.id }, 1)
-        if (missing.isNotEmpty()) dao.resolveAudioState(missing.map { it.id }, -1)
+        if (batch.isEmpty()) return@withLock
+        val (present, missing) = batch.partition { File(it).isFile }
+        when {
+            present.isEmpty() -> dao.resolveFileState(missing, -1)
+            missing.isEmpty() -> dao.resolveFileState(present, 1)
+            else -> dao.transaction {
+                dao.resolveFileState(present, 1)
+                dao.resolveFileState(missing, -1)
+            }
+        }
     }
 }
 

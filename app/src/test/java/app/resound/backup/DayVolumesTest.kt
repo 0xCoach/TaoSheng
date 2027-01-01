@@ -1,7 +1,14 @@
 package app.resound.backup
 
 import app.resound.data.open
-
+import app.resound.data.readSql
+import app.resound.data.writeSql
+import app.resound.search.EmbeddingStore
+import app.resound.search.IdeaMerger
+import app.resound.transcribe.checkOriginalFiles
+import app.resound.transcribe.cleanupImportedAudio
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import app.resound.data.testSql
 import android.app.Application
 import android.content.Context
@@ -379,6 +386,11 @@ class DayVolumesTest {
             assertEquals(now+86400000,room.imports().byPending("volume-import")?.importedAt)
             sql.query("SELECT text FROM transcript_lines").use { assertTrue(it.moveToFirst()); assertEquals("hello world", it.getString(0)) }
             sql.query("SELECT rowid FROM lines_fts WHERE lines_fts MATCH 'hello'").use { assertTrue(it.moveToFirst()) }
+            for ((table, word) in listOf("events_fts" to "事件", "items_fts" to "复盘")) {
+                sql.query("SELECT rowid FROM $table WHERE $table MATCH '$word'").use {
+                    assertTrue(it.moveToFirst()); assertEquals(1L, it.getLong(0)); assertFalse(it.moveToNext())
+                }
+            }
             sql.query("SELECT COUNT(*) FROM embeddings").use { it.moveToFirst(); assertEquals(0, it.getInt(0)) }
             sql.query("PRAGMA integrity_check").use { it.moveToFirst(); assertEquals("ok", it.getString(0)) }
         } finally { room.close() }
@@ -447,6 +459,44 @@ class DayVolumesTest {
         try { restored.testSql.query("SELECT COUNT(*) FROM ask_conversations").use { it.moveToFirst(); assertEquals(1, it.getInt(0)) } }
         finally { restored.close() }
     }
+
+    @Test fun restoredAudioChecksAndSearchCatchUpCanRunTogether() = runBlocking {
+        db.writeSql("""WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<550)
+            INSERT INTO segments(id,startAt,endAt,sourceId,path,sizeBytes,status,attempts,firstFailedAt,localAudio)
+            SELECT i,$now+i*3000,$now+i*3000+2500,'import','/missing/synthetic/'||i||'.ogg',100,'Failed',1,$now,1 FROM seq""")
+        db.writeSql("""INSERT INTO memory_events(id,startAt,endAt,scene,title,summary,pointsJson,peopleJson,important,createdAt,model)
+            SELECT id,startAt,endAt,'独白','事件'||id,'摘要','[]','[]',0,startAt,'test' FROM segments WHERE id<=70""")
+        db.writeSql("""INSERT INTO memory_items(id,eventId,category,content,status,createdAt)
+            SELECT id,id,'灵感','想法'||id,'Pending',createdAt FROM memory_events""")
+        val bundle = File(root, "imported.zip")
+        DayVolumes.export(context, db, work(), bundle, null)
+        db.writeSql("DELETE FROM segments")
+        BackupRestore.restoreFile(context, bundle, db, closeDatabase = db::close, restartProcess = {})
+        BackupRestore.applyPending(context)
+        db = CaptureDatabase.open(context)
+        suspend fun count(rows: String) = db.readSql("SELECT COUNT(*) FROM $rows") { check(it.step()); it.getInt(0) }
+        assertEquals(550, count("segments WHERE localAudio=0"))
+        val audio = async(Dispatchers.IO) {
+            checkOriginalFiles(db.transcribe())
+            cleanupImportedAudio(db.transcribe(), now)
+        }
+        val store = EmbeddingStore(db)
+        for (size in listOf(64, 64, 12)) {
+            val page = store.page("test")
+            assertEquals(size, page.documents.size)
+            // 用相同向量验证跨批合并，不依赖网络或模型文件。
+            IdeaMerger(db).commit("test", page.documents.map { it to floatArrayOf(1f, 0f) })
+            store.advance("test", page.next)
+        }
+        audio.await()
+        assertFalse(store.hasPending("test"))
+        assertEquals(550, count("segments WHERE localAudio=-1 AND status='Failed'"))
+        assertEquals(140, count("embeddings"))
+        assertEquals(1, count("memory_items WHERE mergedInto IS NULL"))
+        assertEquals(70, count("events_fts"))
+        assertEquals("ok", db.readSql("PRAGMA integrity_check") { check(it.step()); it.getText(0) })
+    }
+
     @Test fun cleanupWaitsSevenDaysOfSuccessfulFormatAndKeepsUnrelatedFiles() {
         add(1, "2020-01-01") // 数据很老不代表新格式已经稳定运行 7 天。
         val old = File(remote, "resound-2026-01-01-0310.zip").apply { writeText("legacy") }

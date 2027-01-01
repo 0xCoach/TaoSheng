@@ -242,6 +242,89 @@ class SearchUpgradeTest {
             assertFalse(store.pending("test").any { it.id==1L })
         }
     }
+    @Test fun restoredEmbeddingsResumePartialBatchesAndMergeEarlierIdeas() = runBlocking {
+        database().use { db ->
+            for (id in 1..66) seed(db, id)
+            db.testSql.execSQL("UPDATE memory_items SET category='灵感',createdAt=CASE WHEN id=66 THEN 0 ELSE id END")
+            val store = EmbeddingStore(db)
+            val batch = store.pending("test")
+            assertEquals(64, batch.size)
+            // 电量不足时只提交部分。每次都重建 worker 使用的对象。
+            IdeaMerger(db).commit("test", batch.take(7).map { it to floatArrayOf(1f) })
+            assertTrue(store.hasPending("test"))
+            assertEquals(7L, scalar(db,"SELECT count(*) FROM embeddings"))
+            repeat(2) {
+                val next = EmbeddingStore(db).pending("test")
+                IdeaMerger(db).commit("test", next.map { it to floatArrayOf(1f) })
+            }
+            assertFalse(store.hasPending("test"))
+            assertTrue(store.hasPending("other"))
+            assertEquals(132L, scalar(db,"SELECT count(*) FROM embeddings"))
+            assertEquals(65L, scalar(db,"SELECT count(*) FROM memory_items WHERE mergedInto=66"))
+        }
+    }
+
+    @Test fun incrementalMergeChecksOldRootsAgainstNewEarlierRootsAndRespectsEdits() = runBlocking {
+        database().use { db ->
+            for (id in 1..5) seed(db, id)
+            db.testSql.execSQL("UPDATE memory_items SET category='灵感'")
+            val store = EmbeddingStore(db)
+            val items = store.pending("test").filter { it.kind == "item" }.associateBy { it.id }
+            suspend fun save(vararg ids: Long) = IdeaMerger(db).commit("test", ids.map {
+                items.getValue(it) to if (it == 2L) floatArrayOf(.8f,.6f) else floatArrayOf(1f,0f)
+            })
+            save(2,3,4)
+            assertEquals(3L,scalar(db,"SELECT mergedInto FROM memory_items WHERE id=4"))
+            db.memory().unmerge(4)
+            db.testSql.execSQL("UPDATE memory_items SET content='已改' WHERE id=5")
+            save(1,5)
+            assertEquals(1L,scalar(db,"SELECT mergedInto FROM memory_items WHERE id=3"))
+            assertEquals(0L,scalar(db,"SELECT count(*) FROM memory_items WHERE id IN (1,2,4,5) AND mergedInto IS NOT NULL"))
+            assertEquals(0L,scalar(db,"SELECT count(*) FROM embeddings WHERE kind='item' AND refId=5"))
+        }
+    }
+
+    @Test fun mergeFailureRollsBackBatchAndRetryStillMerges() = runBlocking {
+        database().use { db ->
+            seed(db, 1); seed(db, 2)
+            db.testSql.execSQL("UPDATE memory_items SET category='灵感'")
+            val store = EmbeddingStore(db)
+            val batch = store.pending("test").map { it to floatArrayOf(1f) }
+            db.testSql.execSQL("CREATE TRIGGER reject_merge BEFORE UPDATE OF mergedInto ON memory_items BEGIN SELECT RAISE(ABORT,'test'); END")
+            assertTrue(runCatching { IdeaMerger(db).commit("test", batch) }.isFailure)
+            assertEquals(0L,scalar(db,"SELECT count(*) FROM embeddings"))
+            db.testSql.execSQL("DROP TRIGGER reject_merge")
+            IdeaMerger(db).commit("test", batch)
+            assertFalse(store.hasPending("test"))
+            assertEquals(1L,scalar(db,"SELECT mergedInto FROM memory_items WHERE id=2"))
+        }
+    }
+
+    @Test fun keysetPassReachesItemsThenPicksUpEarlierEditsAndNewEvents() = runBlocking {
+        database().use { db ->
+            for (id in 1..64) seed(db, id)
+            val store = EmbeddingStore(db)
+            suspend fun advance(page: EmbeddingStore.Page) {
+                IdeaMerger(db).commit("test", page.documents.map { it to floatArrayOf(1f) })
+                store.advance("test", page.next)
+            }
+            val first = store.page("test")
+            assertEquals(64, first.documents.size)
+            advance(first)
+            db.testSql.execSQL("UPDATE memory_events SET title='新标题' WHERE id=1")
+            seed(db, 65)
+            val second = EmbeddingStore(db).page("test")
+            assertEquals(64, second.documents.size)
+            assertTrue(second.documents.all { it.kind == "item" && it.id <= 64 })
+            advance(second)
+            assertTrue(store.hasPending("test"))
+            val tail = store.page("test")
+            assertEquals(listOf("event" to 1L, "event" to 65L, "item" to 65L), tail.documents.map { it.kind to it.id })
+            advance(tail)
+            assertFalse(store.hasPending("test"))
+        }
+    }
+
     @Test fun modelTokenizerAndResumableVerifiedDownloadProtocol() = runBlocking {
         val tokenizer = BertTokens(listOf("[PAD]", "[UNK]", "[CLS]", "[SEP]", "你", "好", "，", "A", "##BC", "é", "##cole", "foo", "-", "bar"))
         assertArrayEquals(longArrayOf(2,4,5,6,7,8,9,10,11,12,13,3), tokenizer.encode("你好，ABC école foo-bar"))

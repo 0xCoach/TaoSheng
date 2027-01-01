@@ -58,12 +58,11 @@ class TranscriptStoreRepository(
     private val waitingForService = MutableStateFlow(0)
     init {
         scope.launch {
-            combine(dao.observeFailedSegments().distinctUntilChanged(), calendar) { rows, _ -> rows }
-                .collectLatest { rows ->
-                    val failures = rows.filterNot { it.error == WAITING_FOR_ASR_SERVICE }
-                    waitingForService.value = rows.size - failures.size
-                    if (failures.isEmpty()) return@collectLatest
-                    val deadline = BackgroundRefreshPolicy.failureDeadline(failures.map { it.firstFailedAt })
+            combine(dao.observeFailureSummary().distinctUntilChanged(), calendar) { summary, _ -> summary }
+                .collectLatest { summary ->
+                    waitingForService.value = summary.waiting
+                    if (summary.actionable == 0) return@collectLatest
+                    val deadline = BackgroundRefreshPolicy.failureDeadline(listOf(summary.oldest))
                     flowOf(deadline).refreshAtDeadline(now::now) { dao.refreshFailures(now.now()) }
                 }
         }

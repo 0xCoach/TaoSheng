@@ -7,8 +7,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import androidx.work.*
-import app.resound.data.writeTransaction
 import app.resound.ResoundApp
+import app.resound.MediaWorkBudget
 import app.resound.data.CaptureDatabase
 import app.resound.scheduling.DemandWorkPolicy
 import kotlinx.coroutines.*
@@ -42,7 +42,7 @@ object EmbeddingScheduler {
     }
     internal suspend fun reconcile(context: Context, db: CaptureDatabase, modelReady: Boolean? = null, powerAllowed: Boolean? = null) = scheduling.withLock {
         val work = WorkManager.getInstance(context)
-        when (DemandWorkPolicy.embedding(EmbeddingStore(db).pending(SearchModels.modelId).isNotEmpty(),
+        when (DemandWorkPolicy.embedding(EmbeddingStore(db).hasPending(SearchModels.modelId),
                 modelReady ?: SearchModels.ready(context), powerAllowed ?: powerAllowed(context))) {
             DemandWorkPolicy.Embedding.None -> work.cancelUniqueWork("search-embeddings-power").await()
             DemandWorkPolicy.Embedding.DownloadModel -> work.enqueueUniqueWork("search-model", ExistingWorkPolicy.KEEP,
@@ -94,7 +94,6 @@ class EmbeddingWork(context: Context, params: WorkerParameters) : CoroutineWorke
         }
         val db = (applicationContext as ResoundApp).database
         val store = EmbeddingStore(db)
-        if (store.pending(SearchModels.modelId).isEmpty()) return@withContext Result.success()
         if (!SearchModels.ready(applicationContext)) {
             EmbeddingScheduler.catchUp(applicationContext)
             return@withContext Result.success()
@@ -104,29 +103,35 @@ class EmbeddingWork(context: Context, params: WorkerParameters) : CoroutineWorke
             return@withContext Result.success()
         }
         try {
+            val model = SearchModels.modelId
+            if (MediaWorkBudget.releaseIdleModel(applicationContext)) return@withContext Result.retry()
+            val page = store.page(model)
+            if (page.documents.isEmpty()) return@withContext Result.success()
+            val computed = mutableListOf<Pair<EmbeddingStore.Document, FloatArray>>()
+            var waitingForPower = false
             LocalEmbedder(applicationContext).use { embedder ->
-                // 一个 Work 只处理一批；有积压时串行追加下一批，避免成功批次触发指数退避。
-                val batch = store.pending(embedder.model)
-                val computed = mutableListOf<Pair<EmbeddingStore.Document, FloatArray>>()
-                var waitingForPower = false
-                for (document in batch) {
+                for (document in page.documents) {
                     coroutineContext.ensureActive()
                     if (!EmbeddingScheduler.powerAllowed(applicationContext)) {
                         waitingForPower = true
                         break
                     }
-                    computed += document to embedder.embed(document.text)
+                    // 只和后台音频处理串行一条。加载模型前再次检查内存，轮到其他任务就先让出。
+                    val vector = MediaWorkBudget.heavy.withLock {
+                        if (MediaWorkBudget.releaseIdleModel(applicationContext)) null else embedder.embed(document.text)
+                    } ?: break
+                    computed += document to vector
                 }
-                // 向量与灵感合并一起提交；去掉周期兜底后不能留下“向量已齐、合并未做”的崩溃窗口。
-                // 推理放在事务外，最多暂存 64 条向量；提交时仍由 save 校验内容快照。
-                db.writeTransaction {
-                    for ((document, vector) in computed) store.save(document, embedder.model, vector)
-                    IdeaMerger(db).merge(embedder.model)
-                }
-                if (waitingForPower) EmbeddingScheduler.waitForPower(applicationContext)
-                else if (store.pending(embedder.model).isNotEmpty()) EmbeddingScheduler.catchUp(applicationContext)
-                Result.success()
             }
+            // 先释放模型，再同事务提交向量与合并。内存仍吃紧就让 WorkManager 退避，
+            // 未提交的行仍由数据库判定为待算，不让搜索模型或写锁常驻等待。
+            if (MediaWorkBudget.releaseIdleModel(applicationContext)) return@withContext Result.retry()
+            IdeaMerger(db).commit(model, computed)
+            if (computed.size == page.documents.size) store.advance(model, page.next)
+            if (waitingForPower) EmbeddingScheduler.waitForPower(applicationContext)
+            else if (computed.isEmpty()) return@withContext Result.retry()
+            else EmbeddingScheduler.catchUp(applicationContext)
+            Result.success()
         } catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (caught: Exception) {
             FailureNotes.record("search/EmbeddingWork.kt:127", caught)

@@ -5,6 +5,8 @@ import android.content.Context
 import androidx.room.Room
 import app.resound.data.CaptureDatabase
 import app.resound.data.SegmentEntity
+import app.resound.data.WAITING_FOR_ASR_SERVICE
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
@@ -76,5 +78,87 @@ class ImportAudioCleanup078Test {
         for (before in rows) {
             assertTrue(File(before.path).exists()); assertEquals(before, db.transcribe().segment(before.id))
         }
+    }
+
+    @Test fun startupChecksRestoredFilesAcrossPagesWithoutReopeningClearedOnes() = runBlocking {
+        val dao = db.transcribe()
+        val keep = row(1, "Done", age = 0)
+        val cleared = row(2, "Done", age = 0).copy(localAudio = -1)
+        dao.update(cleared)
+        val changed = row(261, "Done", age = 0)
+        val replacement = changed.copy(path = File(root, "replacement.ogg").path)
+        dao.update(replacement)
+        // 旧页延迟写回时，已换路径和已清理的记录均不能被误标成可播放。
+        dao.resolveFileState(listOf(changed.path, cleared.path), 1)
+        assertEquals(replacement, dao.segment(261))
+        assertEquals(cleared, dao.segment(2))
+        dao.transaction {
+            for (id in 3L..260L) db.capture().segment(SegmentEntity(id, id, id + 1,
+                if (id % 2L == 0L) "import" else "mic", File(root, "missing-$id.ogg").path, 8, "Done"))
+        }
+        checkOriginalFiles(dao)
+        assertEquals(keep.copy(localAudio = 1), dao.segment(1))
+        assertEquals(replacement.copy(localAudio = -1), dao.segment(261))
+        assertEquals(cleared, dao.segment(2))
+        val lost = dao.segmentsByIds((3L..260L).toList())
+        assertEquals(258, lost.size)
+        assertTrue(lost.all { it.localAudio == -1 && it.status == "Done" })
+    }
+
+    @Test fun restoredImportsPagePastReadersAndDoNotOverwriteConcurrentChanges() = runBlocking {
+        val dao = db.transcribe()
+        val rows = (1L..270L).map { id ->
+            SegmentEntity(id, 0, 1000, "import", File(root, "lost-$id.ogg").path, 42, "Quiet", error = "已停止")
+        }
+        dao.transaction { rows.forEach { db.capture().segment(it) } }
+        cleanupImportedAudio(dao, now, reading = setOf(1L)) { id, commit ->
+            if (id != 2L) commit()
+            // 初次核验之后，批次提交之前，文件恢复或用户重试。
+            if (id == 4L) {
+                File(rows[2].path).writeText("recovered")
+                dao.update(rows[3].copy(status = "Running"))
+            }
+        }
+        val after = dao.segmentsByIds(rows.map { it.id }).associateBy { it.id }
+        for (row in rows) {
+            val expected = when (row.id) {
+                1L, 2L, 3L -> row
+                4L -> row.copy(status = "Running")
+                else -> row.copy(localAudio = -1)
+            }
+            assertEquals(expected, after[row.id])
+        }
+        assertTrue(File(rows[2].path).exists())
+    }
+
+    @Test fun expiredAudioRechecksStatusInsideReaderGuard() = runBlocking {
+        val old = row(1, "Pending")
+        val dao = db.transcribe()
+        val running = old.copy(status = "Running")
+        cleanupImportedAudio(dao, now) { _, commit ->
+            dao.update(running)
+            commit()
+        }
+        assertEquals(running, dao.segment(1))
+        assertTrue(File(old.path).exists())
+    }
+
+    @Test fun failureSummaryExcludesWaitingFromDeadlineAndDetectsNewRepairs() = runBlocking {
+        val dao = db.transcribe()
+        row(1, "Failed", first = now - IMPORT_RETENTION - 1).also { dao.update(it.copy(error = WAITING_FOR_ASR_SERVICE)) }
+        val recent = row(2, "Failed", first = now - 10).copy(error = null)
+        dao.update(recent)
+        row(3, "Failed")
+        val summary = dao.observeFailureSummary().first()
+        assertEquals(1, summary.waiting)
+        assertEquals(2, summary.actionable)
+        assertEquals(now - 10, summary.oldest)
+        assertEquals(0, summary.needsRefresh)
+        dao.update(recent.copy(error = "录音文件已不存在"))
+        assertEquals(summary.copy(needsRefresh = 1), dao.observeFailureSummary().first())
+        dao.refreshFailures(now)
+        assertEquals("Abandoned", dao.segment(2).status)
+        assertEquals("Failed", dao.segment(1).status)
+        assertEquals(summary.copy(actionable = 1, oldest = now), dao.observeFailureSummary().first())
     }
 }

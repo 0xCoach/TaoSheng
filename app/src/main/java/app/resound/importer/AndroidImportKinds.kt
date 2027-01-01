@@ -28,7 +28,7 @@ internal class ImportCheckpoints(context: Context, db: CaptureDatabase) {
     companion object {
         private const val DIRECTORY = "import-checkpoints"
         fun clearAfterRestore(context: Context) {
-            java.io.File(context.noBackupFilesDir, DIRECTORY).deleteRecursively()
+            app.resound.platform.LeftoverFiles.discardRestore(java.io.File(context.noBackupFilesDir, DIRECTORY))
         }
     }
     val files = TopicCheckpointFiles(context, DIRECTORY) { id -> db.imports().get(id)?.revision }

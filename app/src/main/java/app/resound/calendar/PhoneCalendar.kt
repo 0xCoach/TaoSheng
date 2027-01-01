@@ -215,6 +215,8 @@ object CalendarLinks {
         loaded = all(context) - itemIds.toSet()
     }
 
+    internal fun invalidateAfterRollback() { loaded = null }
+
     /** 恢复备份后：只清对应记录，保留选过的日历 */
     fun clear(context: Context) {
         val e = PhoneCalendar.prefs(context).edit()

@@ -79,16 +79,19 @@ class TranscribeRunner(
 
     suspend fun withIdleAudio(block: suspend () -> Unit) = gate.withLock { block() }
 
-    /** 启动恢复与上传共用 gate；若已有任务运行，由该任务自己的启动恢复负责。 */
+    /** 中断恢复与上传互斥。若已有任务运行，由该任务自己的启动恢复负责。 */
     suspend fun recoverOnStartup() {
         if (!gate.tryLock()) return
-        try {
-            val timestamp = now()
+        val timestamp = try {
+            val at = now()
             val queueSource = defaultSource()
-            localResume?.prepare(dao,queueSource)
-            dao.recoverInterrupted(timestamp, queueSource?.name)
-            cleanupImportedAudio(dao, timestamp)
+            localResume?.prepare(dao, queueSource)
+            dao.recoverInterrupted(at, queueSource?.name)
+            at
         } finally { gate.unlock() }
+        // 恢复备份后可能有数万条原声待核验。先在转写锁外分批消化，旧导入缺件也在此处一起标记。
+        checkOriginalFiles(dao)
+        cleanupImportedAudio(dao, timestamp) { _, commit -> gate.withLock { commit() } }
     }
     /** true 表示仍有暂时错误，交 WorkManager 退避重试。 */
     suspend fun run(retryLocalFailures: Boolean = false): Boolean {

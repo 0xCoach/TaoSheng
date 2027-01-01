@@ -39,11 +39,15 @@ data class DayTranscript(@Embedded val segment: SegmentEntity,
 data class RecordingEvent(val id: Long, val startAt: Long, val endAt: Long, val scene: String, val title: String)
 data class RecordingEventLink(val segmentId: Long, val eventId: Long)
 
+data class ImportCleanupRange(val status: String, val lastId: Long)
+data class FailureSummary(val waiting: Int, val actionable: Int, val oldest: Long?, val needsRefresh: Int)
 data class QueueCounts(val pending: Int, val failed: Int, val running: Boolean)
 data class VoiceprintCounts(val processed: Int, val pending: Int)
 data class AsrUsageTotals(val todayMillis: Long, val totalMillis: Long)
 /** 手机麦克风片段的外放毫秒数快照，供整理提示标注外放。 */
 data class SegmentPlayback(val id: Long, val playbackMillis: Long, val speakerIntervals: String? = null, val duration: Long = 0)
+
+private const val OLD_AUDIO_FAILURE = "nextRetryAt IS NULL AND (error IN ('录音文件不可读取或解码失败', '录音文件已不存在', '录音损坏，无法转写', '导入音频已满 3 天并删除，请重新分享') OR EXISTS (SELECT 1 FROM asr_attempts a WHERE a.id = (SELECT MAX(id) FROM asr_attempts WHERE segmentId = segments.id) AND a.errorType = 'Audio'))"
 
 private const val CANDIDATE_ORDER = " FROM segments s WHERE status = 'Pending' OR (status = 'Failed' AND attempts < 5 AND nextRetryAt <= :now) ORDER BY CASE WHEN EXISTS (SELECT 1 FROM topic_spans ts CROSS JOIN topics t ON t.id = ts.topicId WHERE ts.id IN (SELECT id FROM topic_spans WHERE startAt>=s.startAt-COALESCE((SELECT duration FROM history_bounds WHERE source='topic_spans'),1e25) AND startAt<=s.endAt             UNION ALL SELECT duration FROM history_bounds WHERE source GLOB 'topic_open:*') AND ${app.resound.topic.TopicSources.MATCH} AND t.status IN ('Running', 'Paused', 'Ended', 'Summarizing', 'Failed') AND s.startAt < COALESCE(ts.endAt, :now) AND s.endAt > ts.startAt) THEN 0 ELSE 1 END, CASE WHEN error = '转写超时，等待重试' THEN 1 ELSE 0 END, startAt, id"
 
@@ -101,10 +105,11 @@ abstract class TranscribeDao(private val store: RoomDatabase) {
 
     @Query("SELECT * FROM segments WHERE startAt BETWEEN :start AND :end ORDER BY startAt,id")
     abstract suspend fun recordingRange(start: Long, end: Long): List<SegmentEntity>
-    @Query("SELECT * FROM segments WHERE localAudio = 0 LIMIT 250")
-    abstract suspend fun uncheckedFiles(): List<SegmentEntity>
-    @Query("UPDATE segments SET localAudio = :state WHERE id IN (:ids) AND localAudio = 0")
-    abstract suspend fun resolveAudioState(ids: List<Long>, state: Int)
+    @Query("SELECT path FROM segments WHERE localAudio = 0 LIMIT 250")
+    abstract suspend fun uncheckedFiles(): List<String>
+    // path 有唯一索引。只更新检查过的路径，仍为待核验才写入，避免覆盖并发清理结果。
+    @Query("UPDATE segments INDEXED BY index_segments_path SET localAudio = :state WHERE path IN (:paths) AND localAudio = 0")
+    abstract suspend fun resolveFileState(paths: List<String>, state: Int)
     @Query("UPDATE segments SET localAudio = :state WHERE id IN (:ids) AND localAudio != :state")
     abstract suspend fun setAudioState(ids: List<Long>, state: Int)
     @Query("SELECT EXISTS(SELECT 1 FROM segments) OR EXISTS(SELECT 1 FROM memory_events) OR EXISTS(SELECT 1 FROM marks)")
@@ -127,8 +132,13 @@ abstract class TranscribeDao(private val store: RoomDatabase) {
     abstract suspend fun hasImportPath(ogg: String, m4a: String): Boolean
     @Query("SELECT MAX(endAt) FROM segments WHERE path IN (:ogg, :m4a)")
     abstract suspend fun importEndAt(ogg: String, m4a: String): Long?
-    @Query("SELECT * FROM segments WHERE sourceId = 'import' AND localAudio >= 0 AND status NOT IN ('Running','Done','Empty','SkippedPlayback','SkippedEnv')")
-    abstract suspend fun importedAudio(): List<SegmentEntity>
+    // 沿 (sourceId,status,rowid) 索引逐页读，清理后 localAudio 改变也不会让下一页跳行。
+    @Query("""SELECT status, MAX(id) AS lastId FROM segments WHERE sourceId = 'import'
+        AND status NOT IN ('Running','Done','Empty','SkippedPlayback','SkippedEnv') GROUP BY status""")
+    abstract suspend fun importCleanupRanges(): List<ImportCleanupRange>
+    @Query("""SELECT * FROM segments WHERE sourceId = 'import' AND status = :status
+        AND id > :after AND id <= :through AND localAudio >= 0 ORDER BY id LIMIT :limit""")
+    abstract suspend fun importedAudioPage(status: String, after: Long, through: Long, limit: Int): List<SegmentEntity>
 
     @Transaction
     @Query("""SELECT s.*, r.fileName AS importName, r.id AS originId FROM segments s
@@ -144,6 +154,13 @@ abstract class TranscribeDao(private val store: RoomDatabase) {
         COUNT(CASE WHEN status = 'Failed' THEN 1 END) AS failed,
         COUNT(CASE WHEN status = 'Running' THEN 1 END) > 0 AS running FROM segments WHERE status IN ('Pending', 'Failed', 'Running')""")
     abstract fun observeQueueCounts(): Flow<QueueCounts>
+    // 常驻队列只需要等待数和下次过期时间。失败总数不变时，旧音频、首次失败时间缺失也要触发校对。
+    @Query("""SELECT COUNT(CASE WHEN error = '$WAITING_FOR_ASR_SERVICE' THEN 1 END) AS waiting,
+        COUNT(CASE WHEN error IS NOT '$WAITING_FOR_ASR_SERVICE' THEN 1 END) AS actionable,
+        MIN(CASE WHEN error IS NOT '$WAITING_FOR_ASR_SERVICE' THEN firstFailedAt END) AS oldest,
+        COUNT(CASE WHEN firstFailedAt IS NULL OR ($OLD_AUDIO_FAILURE) THEN 1 END) AS needsRefresh
+        FROM segments WHERE status = 'Failed'""")
+    abstract fun observeFailureSummary(): Flow<FailureSummary>
     @Query("SELECT * FROM segments WHERE status = 'Failed' ORDER BY id")
     abstract fun observeFailedSegments(): Flow<List<SegmentEntity>>
     // Done占绝大多数，近期查询仍按时间范围查，不能改走状态索引。
@@ -226,7 +243,7 @@ abstract class TranscribeDao(private val store: RoomDatabase) {
         refreshFailures(now)
         resetFailed()
     }
-    @Query("UPDATE segments SET status = 'Abandoned', completedAt = :now, nextRetryAt = NULL, error = CASE WHEN error = '录音文件已不存在' THEN error ELSE '录音损坏，无法转写' END WHERE status = 'Failed' AND nextRetryAt IS NULL AND (error IN ('录音文件不可读取或解码失败', '录音文件已不存在', '录音损坏，无法转写', '导入音频已满 3 天并删除，请重新分享') OR EXISTS (SELECT 1 FROM asr_attempts a WHERE a.id = (SELECT MAX(id) FROM asr_attempts WHERE segmentId = segments.id) AND a.errorType = 'Audio'))")
+    @Query("UPDATE segments SET status = 'Abandoned', completedAt = :now, nextRetryAt = NULL, error = CASE WHEN error = '录音文件已不存在' THEN error ELSE '录音损坏，无法转写' END WHERE status = 'Failed' AND $OLD_AUDIO_FAILURE")
     protected abstract suspend fun abandonOldAudio(now: Long)
     @Query("UPDATE segments SET firstFailedAt = :now WHERE status = 'Failed' AND firstFailedAt IS NULL")
     protected abstract suspend fun initializeFailureTime(now: Long)

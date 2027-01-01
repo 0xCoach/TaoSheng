@@ -10,7 +10,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Process
-import android.util.AtomicFile
+import app.resound.platform.LeftoverFiles
 import java.io.File
 import app.resound.data.*
 import app.resound.transcribe.migratePlayback
@@ -126,9 +126,25 @@ internal object BackupRestore {
         // 上传成功后才调用；清理失败不把成功上传误报成失败。
         File(context.noBackupFilesDir, "before-restore").deleteRecursively()
     }
+    // 私有暂存目录由校验流程独占。把大量声纹和夜间片段的逐项检查放在重启前的 IO 任务里。
+    private const val CHECKED_TREES = ".checked-trees"
+    private fun validateTrees(dir: File) {
+        for (path in RestoreJournal.trees) {
+            val tree = File(dir, path)
+            if (!tree.exists()) continue
+            require(tree.isDirectory)
+            tree.walkTopDown().onFail { _, error -> throw error }.forEach { file ->
+                require(!java.nio.file.Files.isSymbolicLink(file.toPath()))
+                if (!file.isDirectory) require(file.isFile && BackupArchive.allowed(file.relativeTo(dir).invariantSeparatorsPath))
+            }
+        }
+    }
+
     fun stage(context: Context, verified: File) {
         val target = pending(context)
         check(!target.exists()) { "已有待恢复数据" }
+        validateTrees(verified)
+        check(File(verified, CHECKED_TREES).createNewFile())
         check(verified.renameTo(target))
     }
     fun applyPending(context: Context, beforeWrite: (String) -> Unit = {}) {
@@ -141,14 +157,16 @@ internal object BackupRestore {
                 app.resound.importer.ImportCheckpoints.clearAfterRestore(context)
                 journal.clear()
                 announce(context)
-                done.deleteRecursively()
+                LeftoverFiles.discardRestore(done)
             }
             else if (journal.ready) { journal.rollback(); journal.clear() }
             return
         }
         fun failed() {
             val rejected = File(context.noBackupFilesDir, "backup-restore-failed")
-            if (rejected.deleteRecursively()) pending.renameTo(rejected)
+            LeftoverFiles.discardRestore(rejected)
+            // 暂存目录的部分文件可能已移到正式位置，必须隔离后才能清除回滚标记。
+            check(pending.renameTo(rejected))
             context.getSharedPreferences("backup", 0).edit()
                 .putString("error", "恢复未完成，已保留原来的数据；请检查存储空间后重新恢复").commit()
         }
@@ -157,9 +175,14 @@ internal object BackupRestore {
             return
         }
         try {
-            journal.prepare()
+            // 兼容在旧版上完成暂存、在新版上首次启动的恢复。
+            if (!File(pending, CHECKED_TREES).isFile) validateTrees(pending)
+            val replaceDatabase = File(pending, BackupArchive.DATABASE).isFile
+            // 完整备份缺库时不能降级为仅恢复配置，否则会把旧记录和新设置拼在一起。
+            require(replaceDatabase || (!File(pending, "manifest.json").exists() && !File(pending, "day-volumes").exists()))
+            journal.prepare(replaceDatabase)
             applyContents(context, pending, beforeWrite)
-            check(done.deleteRecursively())
+            LeftoverFiles.discardRestore(done)
             check(pending.renameTo(done))
         } catch (caught: Exception) {
             FailureNotes.record("backup/BackupRestore.kt:128", caught)
@@ -171,40 +194,33 @@ internal object BackupRestore {
         app.resound.importer.ImportCheckpoints.clearAfterRestore(context)
         journal.clear()
         announce(context)
-        done.deleteRecursively()
+        LeftoverFiles.discardRestore(done)
     }
 
     private fun applyContents(context: Context, pending: File, beforeWrite: (String) -> Unit) {
         val data = File(context.applicationInfo.dataDir)
-        val db = File(data, BackupArchive.DATABASE)
-        listOf("-wal", "-shm", "-journal").forEach { suffix ->
-            val file = File(db.path + suffix); check(!file.exists() || file.delete())
-        }
-        // 回放副本不属于备份；恢复后旧样本不得借用本机残留文件或原录音。
+        // 老库、WAL、样本和自定义目录已整体移入 journal。恢复后禁止回退到旧录音。
         SampleAudioStore.afterRestore(context)
-        // 缓存可重建；旧缓存不能混入恢复后的数据。
-        check(File(data, BackupArchive.FEATURES).deleteRecursively())
-        // 旧备份没有自定义模板时，也必须清掉本机的覆盖文本。
-        check(File(data, BackupArchive.PROMPTS).deleteRecursively())
-        check(File(data, BackupArchive.SKILLS).deleteRecursively())
-        check(File(data, "files/night").deleteRecursively())
         val volumes = File(pending, "day-volumes").isFile
-        // 日卷沿用既有顺序：先恢复设置再替换数据库，journal 仍负责整体回滚。
         if (volumes) BackupSettings.apply(context, pending)
-        pending.walkTopDown().filter { it.isFile }.forEach { source ->
-            val path = source.relativeTo(pending).invariantSeparatorsPath
-            if (path in setOf("manifest.json", "settings.json", "secrets.json") || volumes && path == "day-volumes") return@forEach
-            require(BackupArchive.allowed(path))
+
+        // 与回滚目录在同一文件系统。新库已在隔离区校验和 checkpoint，启动时不再复制大文件。
+        for (path in listOf(BackupArchive.DATABASE) + RestoreJournal.trees) {
+            val source = File(pending, path)
+            if (!source.exists()) continue
+            require(if (path == BackupArchive.DATABASE) source.isFile else source.isDirectory)
             beforeWrite(path)
-            if (path.startsWith("shared_prefs/")) {
-                writePreferences(context, source, replace = false, configurationOnly = true)
-                return@forEach
-            }
-            val target = File(data, path).apply { parentFile!!.mkdirs() }
-            val atomic = AtomicFile(target)
-            val stream = atomic.startWrite()
-            try { source.inputStream().use { it.copyTo(stream) }; atomic.finishWrite(stream) }
-            catch (e: Exception) { atomic.failWrite(stream); throw e }
+            val target = File(data, path)
+            check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs())
+            check(!target.exists() && source.renameTo(target))
+        }
+        val metadata = setOf("manifest.json", "settings.json", "secrets.json", CHECKED_TREES)
+        pending.walkTopDown().onFail { _, error -> throw error }.filter { it.isFile }.forEach { source ->
+            val path = source.relativeTo(pending).invariantSeparatorsPath
+            if (path in metadata || volumes && path == "day-volumes") return@forEach
+            require(path.startsWith("shared_prefs/") && BackupArchive.allowed(path))
+            beforeWrite(path)
+            writePreferences(context, source, replace = false, configurationOnly = true)
         }
         val settings = File(pending, "settings.json")
         val secrets = File(pending, "secrets.json")

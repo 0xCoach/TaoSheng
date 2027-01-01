@@ -1,7 +1,5 @@
 package app.resound.backup
 
-import app.resound.search.SearchIndex
-
 import android.content.Context
 import androidx.sqlite.*
 import androidx.sqlite.driver.AndroidSQLiteDriver
@@ -266,10 +264,7 @@ internal object DayVolumeRows {
                         executeSql(app.resound.marks.MarkSchema.CLEAN_EMPTY_SEQUENCE)
                         // 恢复收尾：覆盖指针以表内实际事件为准；状态卷比事件卷新时避免假覆盖。
                         executeSql("UPDATE screen_pull_state SET coveredUntil = COALESCE((SELECT MAX(at) FROM screen_events), coveredUntil) WHERE source = 'screen'")
-                        listOf("lines_fts", "events_fts", "items_fts").forEach { executeSql("DELETE FROM $it") }
-                        val statements = mutableListOf<String>()
-                        SearchIndex.install({ statements += it }, backfill = true)
-                        statements.forEach { executeSql(it) }
+                        // 新库由 configureCapture 安装全文索引触发器。逐行插入时已完成分词，无需清空后重算。
                         onProgress(BackupRestore.CHECKING)
                         usePrepared("PRAGMA foreign_key_check") { require(!it.step()) }
                         usePrepared("PRAGMA integrity_check") { require(it.step() && it.getText(0) == "ok" && !it.step()) }

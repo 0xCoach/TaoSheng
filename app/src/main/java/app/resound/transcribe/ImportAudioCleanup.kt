@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.*
 import app.resound.importer.ImportOrphans
 import app.resound.ResoundApp
+import app.resound.data.SegmentEntity
 import app.resound.data.TranscribeDao
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -15,22 +16,43 @@ internal suspend fun cleanupImportedAudio(
     dao: TranscribeDao, now: Long, reading: Set<Long> = emptySet(),
     guard: suspend (Long, suspend () -> Unit) -> Unit = { _, commit -> commit() },
 ) {
-    for (segment in dao.importedAudio()) {
-        // 成功/环境音导入沿用原声保留策略；失败、已放弃和待处理导入最多暂存三天。
-        if (segment.status in setOf("Done", "Empty", "SkippedPlayback", "SkippedEnv")) continue
-        if (segment.id in reading) continue
-        val file = File(segment.path)
-        if (file.exists() && now - file.lastModified() < IMPORT_RETENTION) continue
-        // 锁外筛选，只有即将清理的单个文件才与声纹读取互斥。
-        guard(segment.id) {
-            if (dao.findSegment(segment.id) != segment) return@guard
-            if (!file.exists()) {
-                dao.setAudioState(listOf(segment.id), -1)
-            } else if (now - file.lastModified() >= IMPORT_RETENTION && file.delete()) {
-                // 先收尾再刷新失败状态，避免老失败转成 Quiet 后覆盖原始原因。
-                dao.update(segment.copy(localAudio = -1, status = "Abandoned", completedAt = segment.completedAt ?: now,
-                    attempts = 5, nextRetryAt = null,
-                    error = segment.error ?: "导入音频已满 3 天并删除，请重新分享"))
+    // 同一轮只检查开始时已有的导入段。成功和环境音等由原声保留策略处理。
+    for (range in dao.importCleanupRanges()) {
+        var after = Long.MIN_VALUE
+        while (after < range.lastId) {
+            val page = dao.importedAudioPage(range.status, after, range.lastId, 128)
+            if (page.isEmpty()) break
+            after = page.last().id
+            val missing = mutableMapOf<Long, SegmentEntity>()
+            for (segment in page) {
+                if (segment.id in reading) continue
+                val file = File(segment.path)
+                if (!file.exists()) {
+                    // 旧备份常整页都没有文件。读保护内只收集编号，不逐条获取数据库写锁。
+                    guard(segment.id) { missing[segment.id] = segment }
+                    continue
+                }
+                if (now - file.lastModified() < IMPORT_RETENTION) continue
+                // 真正删除时只锁一段，事务内重查状态和文件年龄，防止已开始转写或文件被换掉。
+                guard(segment.id) {
+                    dao.transaction {
+                        if (dao.findSegment(segment.id) != segment) return@transaction
+                        if (!file.exists()) {
+                            dao.setAudioState(listOf(segment.id), -1)
+                        } else if (now - file.lastModified() >= IMPORT_RETENTION && file.delete()) {
+                            dao.update(segment.copy(localAudio = -1, status = "Abandoned", completedAt = segment.completedAt ?: now,
+                                attempts = 5, nextRetryAt = null,
+                                error = segment.error ?: "导入音频已满 3 天并删除，请重新分享"))
+                        }
+                    }
+                }
+            }
+            if (missing.isNotEmpty()) dao.transaction {
+                // 与初查时的行一致且文件仍缺失才标记，不改转写状态或失败原因。
+                val ids = dao.segmentsByIds(missing.keys.toList()).filter {
+                    it == missing[it.id] && !File(it.path).exists()
+                }.map { it.id }
+                if (ids.isNotEmpty()) dao.setAudioState(ids, -1)
             }
         }
     }

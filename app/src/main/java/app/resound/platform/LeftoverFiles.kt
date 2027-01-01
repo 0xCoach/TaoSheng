@@ -13,6 +13,14 @@ internal object LeftoverFiles {
     private val workPrefixes = listOf("backup-", "resound-volumes-", "resound-bundle-", "resound-import-", "resound-restore-",
         "device-archive-backup-", "device-import-", "volume-copy-", "downloads-copy-")
 
+    // 已提交或已回滚的目录不再参与恢复。同步摘除路径，旧库、声纹等由启动后的 IO 任务回收。
+    private const val DISCARD = "restore-discard-"
+    fun discardRestore(dir: File, trashRoot: File = dir.parentFile!!) {
+        if (!dir.exists()) return
+        val trash = File(trashRoot, DISCARD + java.util.UUID.randomUUID())
+        if (!dir.renameTo(trash)) check(dir.deleteRecursively())
+    }
+
     fun clean(cache: File, private: File, processStartedAt: Long) =
         leftovers(cache, private, processStartedAt).forEach { it.deleteRecursively() }
 
@@ -29,7 +37,9 @@ internal object LeftoverFiles {
                     file.modified() < processStartedAt - SHARED_KEEP_MILLIS ||
                 // 导出的运行记录可能还在被分享目标读取，留一天。
                 name.startsWith("resound-diagnostics-") && file.modified() < processStartedAt - SHARED_KEEP_MILLIS
-        } + private.sweep { it.name.startsWith("resound-restore-") } +
+        } + private.listFiles().orEmpty().filter {
+            it.name.startsWith(DISCARD) || it.name.startsWith("resound-restore-") && it.modified() < processStartedAt
+        } +
             // 恢复前的回滚副本是成品 zip，要留；只清没写完的半份。
             File(private, "before-restore").sweep { it.name.startsWith(".") && (it.name.endsWith("-content") || it.name.endsWith(".part")) }
     }

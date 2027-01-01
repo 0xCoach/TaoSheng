@@ -109,16 +109,17 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
         )
         val core = createCoreRuntime(platform, captureDatabase)
         AppGraph.platform = core.platform
-        AppGraph.markSettings = app.resound.marks.AndroidMarkSettings(getSharedPreferences("marks", MODE_PRIVATE))
-        AppGraph.marks = app.resound.marks.MarkRepository(core.database, AppGraph.platform.now::now,
-            { AppGraph.markSettings.range.value }, { topicId, markId -> AppGraph.topics.unmark(topicId, markId) })
         val crashes = app.resound.diagnostics.CrashRecords(this)
         crashes.installHandler()
         appDisplayName = appName
         if (getProcessName().endsWith(":local_asr")) return
+        // 先切换已校验的数据和偏好，避免旧配置被缓存或并发写入回滚副本。
+        app.resound.backup.BackupRestore.applyPending(this)
+        AppGraph.markSettings = app.resound.marks.AndroidMarkSettings(getSharedPreferences("marks", MODE_PRIVATE))
+        AppGraph.marks = app.resound.marks.MarkRepository(core.database, AppGraph.platform.now::now,
+            { AppGraph.markSettings.range.value }, { topicId, markId -> AppGraph.topics.unmark(topicId, markId) })
         installOfficialModule()
         registerActivityLifecycleCallbacks(BackgroundTranscribeDiagnostics)
-        app.resound.backup.BackupRestore.applyPending(this)
         scope.launch {
             try { app.resound.update.PreUpdateBackup.cleanUpOnStartup(this@ResoundApp) }
             catch (e: Exception) {

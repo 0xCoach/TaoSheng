@@ -23,9 +23,9 @@
 ![On-device](https://img.shields.io/badge/声纹%20%2F%20人声检测-本机运行-F07B2E)
 [![Stars](https://img.shields.io/github/stars/0xCoach/TaoSheng?style=social)](https://github.com/0xCoach/TaoSheng/stargazers)
 
-[![下载 APK](https://img.shields.io/badge/下载安装包-v0.10.1-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.1/TaoSheng-v0.10.1-arm64.apk)
+[![下载 APK](https://img.shields.io/badge/下载安装包-v0.10.2-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.2/TaoSheng-v0.10.2-arm64.apk)
 
-**安卓 0.10.1 · 本机转写和环境音识别升级**<br>优化转写功耗与多人对话分人，首页可查看环境音图标。离线模型已内置，无需另行下载。[查看更新说明](https://github.com/0xCoach/TaoSheng/releases/tag/v0.10.1)
+**安卓 0.10.2 · 改进收音恢复和文档同步**<br>环境音图标按声音出现的时间关联事件。文件夹保留历史每日文档，ima 长文支持分篇续传。[查看更新说明](https://github.com/0xCoach/TaoSheng/releases/tag/v0.10.2)
 
 简体中文 | [English](README_EN.md)
 
@@ -267,7 +267,8 @@ PushPlus · 企业即时通信机器人 · Server 酱 · 飞书 · 钉钉 · Tel
 
 | 版本 | 发布日期 | 下载 | 说明 |
 | --- | --- | --- | --- |
-| **v0.10.1**（最新） | 2026-12-30 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.1/TaoSheng-v0.10.1-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.10.1-arm64.apk) | 优化本机转写功耗和说话人区分，新增环境音图标与疑似媒体提示。[详细更新日志](CHANGELOG.md#0101--2026-12-30) |
+| **v0.10.2**（最新） | 2027-01-01 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.2/TaoSheng-v0.10.2-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.10.2-arm64.apk) | 改进录音恢复、环境音标记和文件夹同步，ima 超长文档支持分篇续传。[详细更新日志](CHANGELOG.md#0102--2027-01-01) |
+| **v0.10.1** | 2026-12-30 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.1/TaoSheng-v0.10.1-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.10.1-arm64.apk) | 优化本机转写功耗和说话人区分，新增环境音图标与疑似媒体提示。[详细更新日志](CHANGELOG.md#0101--2026-12-30) |
 | **v0.10.0** | 2026-12-29 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.0/TaoSheng-v0.10.0-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.10.0-arm64.apk) | 本机转写性能升级。短句加速、长录音按需调度，降低内存占用，改善后台录音恢复。[详细更新日志](CHANGELOG.md#0100--2026-12-29) |
 | **v0.9.7** | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.7-arm64.apk) | 即时通信工具和智能体链接都可在「设置 → 官方服务」中管理，配对后可一键开启。[详细更新日志](CHANGELOG.md#097--2026-12-27) |
 | **v0.9.6** | 2026-12-27 | [GitHub 安装包](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.6/TaoSheng-v0.9.6-arm64.apk) · [魔搭国内下载](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.6-arm64.apk) | 新增即时通信工具链接，降低持续转写时闪退的风险。可直接覆盖安装。[详细更新日志](CHANGELOG.md#096--2026-12-27) |

@@ -23,9 +23,9 @@ No hardware to buy. No account. Your data stays on your phone.
 ![On-device](https://img.shields.io/badge/VAD%20%2F%20voiceprint-on--device-F07B2E)
 [![Stars](https://img.shields.io/github/stars/0xCoach/TaoSheng?style=social)](https://github.com/0xCoach/TaoSheng/stargazers)
 
-[![Download APK](https://img.shields.io/badge/Download%20APK-v0.10.1-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.1/TaoSheng-v0.10.1-arm64.apk)
+[![Download APK](https://img.shields.io/badge/Download%20APK-v0.10.2-F07B2E?style=for-the-badge&logo=android&logoColor=white)](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.2/TaoSheng-v0.10.2-arm64.apk)
 
-**Android 0.10.1 · On-device transcription and sound cues**<br>Reduced processing for long conversations, more efficient on-device transcription and new sound icons on the timeline. [Release notes](https://github.com/0xCoach/TaoSheng/releases/tag/v0.10.1)
+**Android 0.10.2 · Recording recovery and document sync**<br>Sound icons follow the timing of clear sounds. Folder sync keeps older daily files and ima can resume long documents in parts. [Release notes](https://github.com/0xCoach/TaoSheng/releases/tag/v0.10.2)
 
 [简体中文](README.md) | English
 
@@ -269,7 +269,8 @@ What can be pushed: daily reviews, to-do reminders, newly digested events, skill
 
 | Version | Date | Download | Notes |
 | --- | --- | --- | --- |
-| **v0.10.1** (latest) | 2026-12-30 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.1/TaoSheng-v0.10.1-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.10.1-arm64.apk) | More efficient on-device transcription, speaker separation and new sound icons. [Full changelog](CHANGELOG.md#0101--2026-12-30) |
+| **v0.10.2** (latest) | 2027-01-01 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.2/TaoSheng-v0.10.2-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.10.2-arm64.apk) | More reliable recording recovery, better sound cues and resumable document delivery. [Full changelog](CHANGELOG.md#0102--2027-01-01) |
+| **v0.10.1** | 2026-12-30 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.1/TaoSheng-v0.10.1-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.10.1-arm64.apk) | More efficient on-device transcription, speaker separation and new sound icons. [Full changelog](CHANGELOG.md#0101--2026-12-30) |
 | **v0.10.0** | 2026-12-29 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.10.0/TaoSheng-v0.10.0-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.10.0-arm64.apk) | Faster short utterances, adaptive CPU scheduling, lower memory use and a built-in offline model. [Full changelog](CHANGELOG.md#0100--2026-12-29) |
 | **v0.9.7** | 2026-12-27 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.7/TaoSheng-v0.9.7-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.7-arm64.apk) | Manage messaging apps and AI agent links from Settings → Official Service after pairing. [Full changelog](CHANGELOG.md#097--2026-12-27) |
 | **v0.9.6** | 2026-12-27 | [GitHub APK](https://github.com/0xCoach/TaoSheng/releases/download/v0.9.6/TaoSheng-v0.9.6-arm64.apk) · [ModelScope mirror](https://modelscope.cn/models/OpenRecode/TaoSheng-releases/resolve/master/TaoSheng-v0.9.6-arm64.apk) | Ask TaoSheng in a chat and enjoy more reliable transcription. [Full changelog](CHANGELOG.md#096--2026-12-27) |

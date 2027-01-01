@@ -35,9 +35,15 @@ class AndroidCaptureController(private val context: Context, private val store: 
     /** 只从已获得焦点的主界面调用。恢复沿用 START，不清除手动暂停或跳过停录时段。 */
     internal fun recoverInForeground(quiet: AndroidQuietSchedule, fromNotice: Boolean) {
         val prefs = store.prefs
-        if (!prefs.getBoolean("enabled", false) || CaptureService.alive) return
-        if (current.value.state !in setOf(CaptureState.Stopped, CaptureState.NoPermission)) return
-        if (quiet.capturePlan() != null) return
+        if (!prefs.getBoolean("enabled", false) || quiet.capturePlan() != null) return
+        if (CaptureService.alive) {
+            if (fromNotice || CaptureWatchdog.overdue(prefs.getLong("heartbeat", 0), System.currentTimeMillis(), false))
+                CaptureService.probeHeartbeat()
+            return
+        }
+        // 异常退出后界面状态可能尚未复位。开关和停录计划才决定是否恢复。
+        if (current.value.state !in setOf(CaptureState.Stopped, CaptureState.NoPermission) &&
+            !prefs.getBoolean("unclean", false)) return
         dispatch(CaptureService.START, route = if (fromNotice) "recovery-notice" else "foreground-recovery")
     }
 

@@ -16,7 +16,9 @@ import java.util.concurrent.TimeUnit
 
 class CaptureWatchdog(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
-        inspect(applicationContext as ResoundApp, early = TASK_REMOVED in tags)
+        val app = applicationContext as ResoundApp
+        if (app.store.prefs.getBoolean("enabled", false)) BackgroundTrace.inspected(app, CaptureService.alive)
+        inspect(app, early = TASK_REMOVED in tags)
         return Result.success()
     }
     companion object {

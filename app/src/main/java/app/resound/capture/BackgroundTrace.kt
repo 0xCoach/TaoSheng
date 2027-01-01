@@ -4,7 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.PowerManager
 
-/** 在小米和 ColorOS 系列补记现有心跳、守护提醒与服务重启之间的关系。复用不备份的退出记录。 */
+/** 在荣耀、小米和 ColorOS 系列补记现有心跳、守护提醒与服务重启之间的关系。复用不备份的退出记录。 */
 internal object BackgroundTrace {
     private const val LAST = "captureSnapshot"
     private const val ROWS = "captureRestarts"
@@ -15,8 +15,15 @@ internal object BackgroundTrace {
     private fun prefs(context: Context) = context.getSharedPreferences("exit-records", Context.MODE_PRIVATE)
 
     private inline fun trace(action: () -> Unit) {
-        when (PhoneVendor.of()) { PhoneVendor.Oppo, PhoneVendor.Xiaomi -> Unit; else -> return }
+        if (!honor() && PhoneVendor.of() != PhoneVendor.Oppo && PhoneVendor.of() != PhoneVendor.Xiaomi) return
         try { action() } catch (_: RuntimeException) { /* 诊断失败不能影响录音 */ }
+    }
+
+    private fun honor() = android.os.Build.MANUFACTURER.equals("HONOR", true) || android.os.Build.BRAND.equals("HONOR", true)
+
+    fun inspected(context: Context, alive: Boolean) = trace {
+        val p = prefs(context)
+        p.edit().putLong("lastInspection", System.currentTimeMillis()).putBoolean("inspectionAlive", alive).apply()
     }
 
     fun heartbeat(context: Context, state: CaptureState, screenOn: Boolean) = trace {
@@ -38,12 +45,16 @@ internal object BackgroundTrace {
             val source = route?.takeIf { it in routes } ?: "unknown"
             val restricted = context.getSystemService(ActivityManager::class.java).isBackgroundRestricted
             val setup = context.getSharedPreferences("setup", Context.MODE_PRIVATE)
-            val controls = if (PhoneVendor.of() == PhoneVendor.Xiaomi)
+            val controls = if (honor())
+                "用户确认手动启动管理=${setup.getBoolean("huawei_startup", false)}"
+            else if (PhoneVendor.of() == PhoneVendor.Xiaomi)
                 "用户确认无限制=${setup.getBoolean("powerkeeper", false)} 自启动=${setup.getBoolean("autostart", false)}"
             else "用户确认后台=${setup.getBoolean(VENDOR_BACKGROUND, false)} 自启动=${setup.getBoolean(VENDOR_AUTOSTART, false)}"
+            val inspection = p.getLong("lastInspection", 0).takeIf { it in last..now }
+            val checked = inspection?.let { "$it 服务在运行=${p.getBoolean("inspectionAlive", false)}" } ?: "无记录"
             val row = "服务重启=$now 途径=$source 上次心跳=$last ${p.getString(LAST, null) ?: "状态未知"} " +
                 "最近守护提醒请求=${alert ?: "无记录"} 重启时后台受限=$restricted " +
-                "$controls 最近任务锁定=${setup.getBoolean("lock", false)}"
+                "缺口内最近巡检=$checked $controls 最近任务锁定=${setup.getBoolean("lock", false)}"
             val rows = p.getString(ROWS, null)?.lines().orEmpty() + row
             edit.putString(ROWS, rows.takeLast(8).joinToString("\n"))
         }

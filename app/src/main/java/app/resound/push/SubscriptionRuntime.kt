@@ -130,6 +130,9 @@ internal class SubscriptionRuntime(
     private suspend fun openState(channel: PushChannel, values: Map<String, String>): PushSyncState {
         val indexed = publicationChanges != null
         val state = PushSyncState(File(directory, "${channel.id}.json"), indexed, partial = indexed, folder = channel.kind in folderKinds)
+        if (channel.kind in folderKinds) {
+            state.folderStart = channel.subscription.rangeDays?.let { day(now(), zone()).minusDays(it - 1L) }
+        }
         val identity = if (channel.kind == PushKind.Ima) {
             val previous = state.json.optString("destination")
             val account = values["clientId"]?.takeIf(String::isNotBlank)?.let { "ima:" + sha256(it) } ?: previous
@@ -296,8 +299,13 @@ internal class SubscriptionRuntime(
         return contents.any { it !in enabled || !manual && SubscriptionRules.timing(s, it) == PushTiming.Manual }
     }
     /** 升级前留下的包没有 manual 标记，分不清由谁发起，按手动照常推完 */
-    private fun outdated(s: PushSubscription, pending: JSONObject) = !pending.optBoolean("completed") &&
-        outdated(s, pending.optJSONArray("selected")?.strings().orEmpty().map(PushContent::valueOf), pending.optBoolean("manual", true))
+    private fun outdated(s: PushSubscription, pending: JSONObject, kind: PushKind): Boolean {
+        if (pending.optBoolean("completed")) return false
+        // 旧包可能带有已经取消的记录类型或原话。预览和续传按同一规则重选。
+        if (kind == PushKind.Ima && pending.optString("imaConfig") != sha256(s.ordinaryConfig().toString())) return true
+        if (kind in folderKinds && pending.has("folderRange") && pending.optInt("folderRange") != (s.rangeDays ?: 0)) return true
+        return outdated(s, pending.optJSONArray("selected")?.strings().orEmpty().map(PushContent::valueOf), pending.optBoolean("manual", true))
+    }
 
     /** 自动发起的旧批次不再适用时连续传时间一起撤掉；仍要自动推的内容由 configure 重新排期 */
     private fun JSONObject.dropOutdatedBatches(s: PushSubscription) {
@@ -439,7 +447,7 @@ internal class SubscriptionRuntime(
             val indexed = publicationChanges != null && File(directory, "${channel.id}.receipts").exists()
             val state = PushSyncState(file, indexed, partial = indexed)
             val selection = TimedSelection.select(s, JSONObject(), at, zone, manual = true)
-            val pending = state.json.optJSONObject("timedPending")?.takeUnless { it.optBoolean("completed") || outdated(s, it) }
+            val pending = state.json.optJSONObject("timedPending")?.takeUnless { it.optBoolean("completed") || outdated(s, it, channel.kind) }
             val packet = if (pending == null) prepareTimed(channel.copy(subscription = s), state, selection, at, zone,
                 manual = true, rebuild = false, resume = false) else TimedPacket(pending)
             state.loadPaths(packet.deletePaths.strings() + "README.md")
@@ -477,6 +485,7 @@ internal class SubscriptionRuntime(
             }
             val result = runLocked(id, rebuild = false, manual = false, dayFinal = false)
             if ((result.exceptionOrNull() as? PushFailure)?.retryAt != null) return@withLock false
+            if (result.exceptionOrNull()?.message?.startsWith("$IMA_TOO_LARGE，") == true) return@withLock false
             // 被限流时隔 10 分钟再续传，ima 的说法是“限频”。
             if (result.exceptionOrNull()?.message?.let { "限流" in it || "太频繁" in it || "限频" in it } == true) {
                 change(id) {
@@ -530,6 +539,7 @@ internal class SubscriptionRuntime(
                 if (rebuild && folderChannel) state.json.put("rebuilding", true)
                 val since = state.since(s, today, rebuild && !messageChannel).takeUnless { messageChannel && rebuild }
                 val rebuilding = folderChannel && state.json.optBoolean("rebuilding")
+                var oversizeDay: LocalDate? = null
                 val fullCheck = due.isDue("fullAt", started)
                 val recordsDue = fullCheck || due.isDue("scheduleAt", started) || due.isDue("changeAt", started)
                 val summaryOnly = !dayFinal && !manual && !rebuilding && !recordsDue &&
@@ -632,6 +642,7 @@ internal class SubscriptionRuntime(
                     if (replay != null && changedDocs && channel.kind == PushKind.Webhook) state.loadRecordDates(summaryDates)
                 }
                 val lower = listOfNotNull(since, s.rangeDays?.let { through.minusDays(it-1L) }).maxOrNull()
+                if (folderChannel) state.folderStart = lower
                 val threadDates = if (dayThreadSource != null && DayThreadPolicy.eligible(channel.kind, s))
                     publicationThreadDates(dueDates, state.json.optJSONObject("dayThreads"), changed, today) else emptyList()
                 val sourceDates = when {
@@ -754,7 +765,8 @@ internal class SubscriptionRuntime(
                         val same = mutableSetOf<String>()
                         fun add(path: String, content: String) {
                             // 全部重写时旧文件会先删掉，都要带上正文
-                            if (dayByDay && !rebuilding && state.files.optJSONObject(path)?.optString("sourceHash") == sha256(content)) {
+                            val verify = channel.kind == PushKind.LocalFolder && (manual || fullCheck)
+                            if (dayByDay && !verify && !rebuilding && state.files.optJSONObject(path)?.optString("sourceHash") == sha256(content)) {
                                 files.remove(path); same += path
                             } else files[path] = content
                         }
@@ -817,7 +829,8 @@ internal class SubscriptionRuntime(
                                 incrementalMessages || channel.kind == PushKind.Ima || channel.kind == PushKind.Notion && (dayFinal || reminderOnly || s.incremental && !rebuild),
                                 started, !dayWorkOnly && !summaryOnly && !reminderOnly,
                                 if (reminderOnly) setOf(today) else if (changedDocs || summaryPatch) summaryDates + candidateDates else null,
-                                if (reminderOnly) null else replay, manualCheck = manual && !rebuild, load = ::document)
+                                if (reminderOnly) null else replay, manualCheck = manual && !rebuild,
+                                oversized = { oversizeDay = it }, load = ::document)
                             else -> throw PushFailure("这个通道只支持摘要和提醒")
                         }
                         if (attachReminder && reminders.isNotEmpty() && reminders.all { it.text in state.templates.optString(MemoryFolder.dailyPath(today)) })
@@ -837,7 +850,7 @@ internal class SubscriptionRuntime(
                             state.json.put("dayThreadInitialized", true); state.save()
                         }
                         if (dayFinal && more) throw PushFailure("每日线索尚有文件待写，稍后继续")
-                        if (!more && !reminderOnly && archiveWindow != null) {
+                        if (!more && !reminderOnly && archiveWindow != null && oversizeDay == null) {
                             val indexReady = trace.skipped.isEmpty()
                             if (regularFolder && categories != null) {
                                 state.json.put("categoryRowsReady", indexReady)
@@ -852,6 +865,7 @@ internal class SubscriptionRuntime(
                             }
                             reminderSchedule(channel, reminderData)
                         }
+                        if (oversizeDay != null) throw PushFailure("$IMA_TOO_LARGE，$oversizeDay 未送达")
                         Result.success(trace.success(listOfNotNull(extra?.first, description).joinToString("，") + if (more) "，余下文件已排队" else ""))
                     }
                     deliverAndCheckpoint()
@@ -872,7 +886,8 @@ internal class SubscriptionRuntime(
                 }
                 if (manual) queued.remove(id)
                 plan(id, !manual)
-            } else if (result.isSuccess && !dayFinal) {
+            } else if (!dayFinal && (result.isSuccess || result.exceptionOrNull()?.message?.startsWith("$IMA_TOO_LARGE，") == true)) {
+                // 超限日未确认，但同批其他日期已完成。按原排期继续，不在 30 秒后反复重发。
                 change(id) { it.remove("folderRetryAt") }
                 if (manual) queued.remove(id)
                 plan(id, !manual)
@@ -1050,7 +1065,7 @@ internal class SubscriptionRuntime(
         // 手动发起的一批因内容关闭而重选时，其余内容仍算手动，接着推完
         var byUser = manual
         var rebuilding = rebuild
-        if (pending != null && outdated(s, pending)) {
+        if (pending != null && outdated(s, pending, channel.kind)) {
             byUser = manual || pending.optBoolean("manual", true)
             rebuilding = rebuild || pending.optBoolean("rebuild")
             // 消息发出去就收不回：已经发完的日期先记下，重选时不再发一遍。文件靠路径回执去重。
@@ -1074,6 +1089,8 @@ internal class SubscriptionRuntime(
             if (!state.json.has("since")) state.since(s, day(started, localZone))
             pending = prepareTimed(channel, state, selection, started, localZone, byUser, rebuilding, resume = true).json
             pending.put("selected", JSONArray(selection.contents.keys.map { it.name })).put("manual", byUser)
+            if (channel.kind == PushKind.Ima) pending.put("imaConfig", sha256(s.ordinaryConfig().toString()))
+            if (channel.kind in folderKinds) pending.put("folderRange", s.rangeDays ?: 0)
             state.json.put("timedPending", pending)
             state.save()
         }
@@ -1128,6 +1145,7 @@ internal class SubscriptionRuntime(
         }
         state.json.remove("timedPending")
         state.save()
+        if (pending.has("oversizeDate")) throw PushFailure("$IMA_TOO_LARGE，${pending.getString("oversizeDate")} 未送达")
         if (resumed && manual) return runTimed(channel, values, started, manual, rebuild, dayFinal)
         return description to false
     }
@@ -1226,7 +1244,18 @@ internal class SubscriptionRuntime(
                         val sleep = state.sentSleep(channel, LocalDate.parse(key))
                         message.memory.put("markdown", withSleepSection(message.memory.getString("markdown"), sleep))
                     }
-                    sendDayMessage(channel, values, state, message)
+                    try {
+                        sendDayMessage(channel, values, state, message)
+                    } catch (e: PushFailure) {
+                        if (channel.kind != PushKind.Ima || e.message != IMA_TOO_LARGE) throw e
+                        // 不把失败日写成已送达，下一批仍从原始数据核对。
+                        packet.days.remove(key)
+                        packet.json.remove("checkpoints")
+                        packet.json.put("oversizeDate", key)
+                        packet.messages.remove(key)
+                        state.save()
+                        continue
+                    }
                     if (channel.kind in setOf(PushKind.Notion, PushKind.Ima, PushKind.Webhook) && message.memory?.optString("type") == "daily_memory") {
                         val path = MemoryFolder.dailyPath(LocalDate.parse(key))
                         state.loadPaths(listOf(path))
@@ -1267,6 +1296,7 @@ internal class SubscriptionRuntime(
     private suspend fun sendDocuments(channel: PushChannel, values: Map<String, String>, dates: Set<LocalDate>,
         state: PushSyncState, incremental: Boolean, at: Long, removeMissing: Boolean = true,
         scopedDays: Set<LocalDate>? = null, replay: ReplayDocuments? = null, manualCheck: Boolean = false,
+        oversized: (LocalDate) -> Unit = { throw PushFailure("$IMA_TOO_LARGE，$it 未送达") },
         load: suspend (LocalDate) -> PublishedDay?): String {
         val messageChannel = channel.kind.sendsDocumentMessages
         val candidates = dates.filterTo(sortedSetOf()) { scopedDays == null || it in scopedDays }
@@ -1372,7 +1402,11 @@ internal class SubscriptionRuntime(
                     previous?.optString("noteId")?.takeIf(String::isNotBlank)?.let { payload.put("imaNoteId", it) }
                     fingerprint.put("records", JSONObject(append.hashes))
                 }
-                deliver(payload)
+                try { deliver(payload) } catch (e: PushFailure) {
+                    if (channel.kind != PushKind.Ima || e.message != IMA_TOO_LARGE) throw e
+                    oversized(date)
+                    continue
+                }
                 replay?.acknowledge(date, payload)
                 payload.optString("imaNoteId").takeIf(String::isNotBlank)?.let { fingerprint.put("noteId", it) }
                 if (channel.kind == PushKind.Notion) fingerprint.put(TODO_HISTORY, true)

@@ -128,6 +128,13 @@ internal class PushSyncState(private val file: File, indexed: Boolean=false, par
     fun loadAll(transcriptBodies: Boolean = true) { index?.all(extraGroups, transcriptBodies) }
     /** 本轮已核对、与上次发布相同的文件。只留路径不带正文，同步时按“在清单里且没变”处理。 */
     var unchangedPaths: Set<String> = emptySet()
+    // 滚动范围只限制新投递。旧日文件、逐字稿和卡片不随范围收窄删除。
+    var folderStart: LocalDate? = null
+    fun outsideWindow(path: String): Boolean {
+        val start = folderStart ?: return false
+        if (!(path.startsWith("daily/") || path.startsWith("transcripts/") || path.startsWith("summaries/"))) return false
+        return publicationDate(path.substringAfterLast('/').take(10))?.isBefore(start) == true
+    }
     fun loadDays(dates: Set<LocalDate>) {
         val days=dates.map(LocalDate::toString)
         index?.keys("timedDays", days)
@@ -295,7 +302,8 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
         val rebuilding = state.json.optBoolean("rebuilding") && (deleteWithin == null || state.json.optBoolean("scopedRebuild"))
         val stale = if (!PushTrace.current()?.skipped.isNullOrEmpty()) emptySet() else state.files.keys().asSequence().filter { path ->
             val scoped = deleteWithin?.let { path in it } ?: !additionalPath(path)
-            scoped && owned(path) && (rebuilding || path !in files && path !in state.unchangedPaths) &&
+            scoped && owned(path) && !state.outsideWindow(path) &&
+                (rebuilding && remote !is LocalFolderStorage || path !in files && path !in state.unchangedPaths) &&
                 (deleteWithin != null || SLEEP_MARKER !in state.templates.optString(path))
         }.toSet()
         val outgoing = files["README.md"]?.let { readme ->
@@ -305,6 +313,15 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
             files + ("README.md" to readme.replace(readmeCount, "条数: $count"))
         } ?: files
         // 卡 210：没东西要传/删、目录也建过，就不连云端（原先每次先建目录，“更新 0 个文件”也要发好几次请求，容易被坚果云限流）
+        // 未变化的文件只有手动或定期核对时才进清单。缺失时只使用本轮从源数据生成的正文。
+        if (remote is LocalFolderStorage) {
+            for ((path, body) in outgoing) {
+                val receipt = state.files.optJSONObject(path) ?: continue
+                if (!state.outsideWindow(path) && receipt.optString("sourceHash") == sha256(body) && !remote.exists(path)) {
+                    receipt.remove("sourceHash")
+                }
+            }
+        }
         val idle = state.json.optString("temporary").isEmpty() && !rebuilding && state.json.optBoolean("directoriesReady") &&
             stale.isEmpty() && outgoing.all { (path, content) -> state.files.optJSONObject(path)?.optString("sourceHash") == sha256(content) }
         if (idle) return SyncBatch(0, 0, false)
@@ -324,6 +341,10 @@ internal class FolderSync(private val remote: FolderStorage, private val state: 
         var deleted = 0; var updated = 0
         stale.take(20).forEach { path -> state.loadPaths(listOf(path)); remote.delete(path); state.files.remove(path); state.templates.remove(path); state.save(); deleted++ }
         if (stale.size > 20) return SyncBatch(0, deleted, true)
+        // 本地重建只让旧回执失效，替换交给可回滚的写入过程。
+        if (rebuilding && remote is LocalFolderStorage) {
+            files.keys.forEach { state.files.optJSONObject(it)?.remove("sourceHash") }
+        }
         if (rebuilding) { state.json.remove("rebuilding"); state.json.remove("scopedRebuild"); state.save() }
         val changed = files.filter { (path, content) -> state.files.optJSONObject(path)?.optString("sourceHash") != sha256(content) }
         changed.entries.take(limit).forEach { (path, template) ->

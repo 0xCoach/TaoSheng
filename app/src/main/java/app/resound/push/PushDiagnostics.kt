@@ -93,6 +93,7 @@ internal object PushDiagnostics {
             error == PushErrors.INVALID_RESPONSE -> error
             error == trace.exception?.internalMessage() -> error
             error.matches(Regex("本地有 [0-9]+ 条记录格式异常，无法生成推送内容")) -> error
+            channel.kind == PushKind.Ima && error.startsWith(IMA_TOO_LARGE) -> IMA_TOO_LARGE
             result.isFailure -> "推送失败（详细原因请在本机推送日志查看）"
             else -> trace.success("已推送")
         }
@@ -130,7 +131,7 @@ internal object PushDiagnostics {
             val last = (0 until logs.length()).mapNotNull { logs.optJSONObject(it) }.firstOrNull { it.optLong("channelId") == row.optLong("id") }
             appendLine("录音通道ID=${row.optLong("id")} 开启=${row.optBoolean("enabled") && s?.audio != null && s.audio != AudioPush.Off} 模式=${s?.audio} ${prefs.getString(
                 "audio-diagnostic-${row.optLong("id")}", "尚未统计")} ")
-            appendLine("类型=${kind.name} 格式=$format 记录=${s?.records} 摘要=${s?.summaries} 提醒=${s?.reminders} 原话=${s?.lines} 上次结果=${last?.optString("result") ?: "暂无诊断"}")
+            appendLine("类型=${kind.name} 格式=$format 记录=${s?.records} 摘要=${s?.summaries} 提醒=${s?.reminders} 文本模式=${s?.lines} 范围天数=${s?.rangeDays ?: "不限"} 上次结果=${last?.optString("result") ?: "暂无诊断"}")
         }
         appendLine("最近 30 次推送日志")
         repeat(minOf(30, logs.length())) { logs.optJSONObject(it)?.let { appendLine(it.toString()) } }

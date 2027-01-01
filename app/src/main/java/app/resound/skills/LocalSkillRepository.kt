@@ -127,7 +127,13 @@ class LocalSkillRepository(
             override val ready = !(key.isBlank() && !preset.allowsEmptyKey() && !backup(preset))
             override suspend fun request(system: String,user: String): SkillReply {
                 val reply = try { call(preset,key,system,user) }
-                catch (e: LlmException) { throw SkillCallException(e.type.name,e.type.human,e.detail) }
+                catch (e: LlmException) {
+                    if (e.truncated || e.type == LlmError.Truncated) {
+                        val hint = "模型输出没有写完。请缩小记录范围或减少要求，整天的原话可在“语音转写”里全选导出。"
+                        throw SkillCallException("Truncated", hint, hint)
+                    }
+                    throw SkillCallException(e.type.name, e.type.human, e.detail)
+                }
                 // 先归还成功调用以记用量；坏 JSON 保留给共用解析器报格式错。
                 val content = runCatching { org.json.JSONObject(reply.content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()).toString() }.onFailure {
                     FailureNotes.record("skills/LocalSkillRepository.kt:84", it)

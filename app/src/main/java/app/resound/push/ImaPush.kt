@@ -16,7 +16,7 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
     }
 
     fun forgetPending(channelId: Long) {
-        prefs?.edit()?.remove(pendingKey(channelId))?.apply()
+        prefs?.edit()?.remove(pendingKey(channelId))?.remove(splitKey(channelId))?.apply()
     }
 
     fun send(values: Map<String, String>, format: PushFormat, message: PushMessage, channelId: Long?) {
@@ -35,7 +35,12 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
             return response.json { json ->
                 val code = json.opt("code") as? Number ?: throw JSONException("缺少业务状态码")
                 if (code.toDouble() != 0.0) {
-                    val failure = PushFailure(PushErrors.refused(PushKind.Ima, json, values))
+                    val reason = PushErrors.refused(PushKind.Ima, json, values)
+                    if ((api == PushDocumentApi.ImaImport || api == PushDocumentApi.ImaAppend) &&
+                        (reason.contains("content size exceed", ignoreCase = true) || "内容超过限制" in reason)) {
+                        throw PushFailure(IMA_TOO_LARGE)
+                    }
+                    val failure = PushFailure(reason)
                     if (code.toInt() in NOTEBOOK_GONE_CODES) throw NotebookGone(failure)
                     throw failure
                 }
@@ -169,6 +174,25 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
             return ImaAppend.landed(text, append, row.optString("stamp"))
         }
 
+        fun split(content: String, original: String?, resumeOnly: Boolean): String? {
+            val key = channelId?.let(::splitKey)
+            val saved = key?.let { prefs?.getString(it, null) }?.let { runCatching { JSONObject(it) }.getOrNull() }
+            if (resumeOnly && saved == null) return null
+            val hash = sha256("$clientId\n$name\n${message.title}\n${original.orEmpty()}\n" + ImaAppend.unstamped(content))
+            val progress = saved?.takeIf { it.optString("hash") == hash }
+            if (resumeOnly && progress == null) return null
+            val parts = ImaNoteParts(message.title, hash, progress, ::find, { body ->
+                create(body) { it.getJSONObject("data").requiredId("note_id") }
+            }) { row ->
+                if (prefs != null && key != null && !prefs.edit().putString(key, row.toString()).commit())
+                    throw PushFailure("ima 分篇进度保存失败")
+            }
+            val first = parts.send(content)
+            clearPending()
+            PushTrace.current()?.deliveryNotice("ima 长文已分篇")
+            return original ?: first
+        }
+
         try {
             val daily = message.memory?.takeIf { it.optString("type") == "daily_memory" }
             if (daily == null) {
@@ -177,6 +201,11 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
             }
             val append = daily.optString("imaAppend").takeIf(String::isNotBlank)
             val whole = daily.getString("markdown")
+            val savedId = daily.optString("imaNoteId").takeIf(String::isNotBlank)
+            if (savedId == null) split(whole, null, true)?.let {
+                daily.put("imaNoteId", it)
+                return
+            }
             val pending = pending()
             if (pending != null && !pending.has("note") && pending.optString("hash") == sha256(ImaAppend.unstamped(whole))) {
                 // 上次新建没等到回复。新建之前没有这篇，现在按标题找得到，就是那次建成的。
@@ -186,10 +215,11 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
                     return
                 }
             }
-            val known = daily.optString("imaNoteId").takeIf(String::isNotBlank) ?: find(message.title)
+            val known = savedId ?: find(message.title)
             if (known != null) {
                 daily.put("imaNoteId", known)
                 if (append == null) return
+                if (split(append, known, true) != null) return
                 if (pending != null && landed(pending, known, append)) {
                     clearPending()
                     return
@@ -198,11 +228,21 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
                     tracked(append, known) { call(PushDocumentApi.ImaAppend, note(append).put("note_id", known)) {} }
                     return
                 } catch (e: PushFailure) {
+                    if (e.message == IMA_TOO_LARGE) {
+                        split(append, known, false)
+                        return
+                    }
                     // 没连上、没等到回复或没读懂回复时，不能据此判断笔记没了，直接报出原错误。
                     if (e.reach != null || e.responseProblem != null || find(message.title) != null) throw e
                 }
             }
-            daily.put("imaNoteId", tracked(whole, null) { create(whole) { it.getJSONObject("data").requiredId("note_id") } })
+            val id = try {
+                tracked(whole, null) { create(whole) { it.getJSONObject("data").requiredId("note_id") } }
+            } catch (e: PushFailure) {
+                if (e.message != IMA_TOO_LARGE) throw e
+                split(whole, null, false)
+            }
+            daily.put("imaNoteId", id)
         } catch (e: NotebookGone) {
             throw e.failure
         }
@@ -251,6 +291,7 @@ internal class ImaPush(private val http: PushHttp, private val prefs: SharedPref
         const val AUTH = "ima 笔记：Client ID 或 API Key 不对或已过期，到 ima.qq.com/agent-interface 重新获取"
         val NOTEBOOK_GONE_CODES = setOf(210035, 310001)
         // push 设置只备份 channels 键，此处的编号缓存留在本机。
+        fun splitKey(channelId: Long) = "ima-split-$channelId"
         fun pendingKey(channelId: Long) = "ima-pending-$channelId"
         fun notebookKey(channelId: Long) = "ima-notebook-$channelId"
     }

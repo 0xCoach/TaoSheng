@@ -114,6 +114,10 @@ class SkillExecution(
                                     }
                                 }
                                 val output = requireNotNull(parsed)
+                                if (output.allInvalid) {
+                                    val reason = "模型返回的卡片缺少必填内容或时间不正确，请检查卡片字段和提示词"
+                                    throw SkillCallException("InvalidCards", reason, reason)
+                                }
                                 val cards = mutableListOf<SkillCard>()
                                 var skippedReason = output.reason
                                 val rows = output.rows.map { if (skill.gate == null) it else SkillCardTiming.complete(it, source.lines, source.events) }.filter { row ->

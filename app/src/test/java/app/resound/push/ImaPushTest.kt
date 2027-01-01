@@ -61,6 +61,8 @@ class ImaPushTest {
         var refuseAppend: String? = null
         var silentAfterWrite: String? = null
         var refuseImport: String? = null
+        var importLimit = Int.MAX_VALUE
+        var stopAfter = Int.MAX_VALUE
         var refuseAuth = false
         var refuseAll: String? = null
         var overrideResponse: Pair<String, MockResponse>? = null
@@ -76,6 +78,10 @@ class ImaPushTest {
                 fun refuse(msg: String, code: Int = 210006) = MockResponse().setResponseCode(200).setBody(JSONObject().put("code", code).put("msg", msg).toString())
                 if (refuseAuth) return MockResponse().setResponseCode(401).setBody(JSONObject().put("code", 200002).put("msg", "skill auth failed").toString())
                 refuseAll?.let { return refuse(it) }
+                if (path == "import_doc") {
+                    if (body.getString("content").toByteArray().size > importLimit) return refuse("content size exceed", 210003)
+                    if (notes.size == stopAfter) return refuse("限频", 210003)
+                }
                 return when (path) {
                     silentAfterWrite -> {
                         // 内容已经写进去，但回复没有送回来
@@ -117,6 +123,36 @@ class ImaPushTest {
                 JSONObject().put(field, rows).put("is_end", next == null).put("next_cursor", next)
             fun folder(id: String, name: String, type: Int = 0, status: Int = 0): JSONObject =
                 JSONObject().put("folder_id", id).put("name", name).put("folder_type", type).put("status", status)
+        }
+    }
+
+    @Test fun oversizeResumesAfterFirstPieceWithoutRepeatingIt() = runBlocking {
+        Ima(prefs()).use { f ->
+            val text = "测试中文🌊".repeat(600)
+            f.importLimit = 1450
+            f.stopAfter = 1
+            assertTrue(f.transport.send(channel, ima, daily(text)).isFailure)
+            assertEquals(1, f.notes.size)
+            f.stopAfter = Int.MAX_VALUE
+            val retry = daily(text)
+            f.newTransport().send(channel, ima, retry).getOrThrow()
+            assertEquals(text, f.notes.values.joinToString("") { it.substringAfter("\n\n") })
+            assertEquals("n1", retry.memory!!.getString("imaNoteId"))
+            val count = f.calls.size
+            f.newTransport().send(channel, ima, daily(text)).getOrThrow()
+            assertEquals(count, f.calls.size)
+        }
+    }
+
+    @Test fun fullExistingNoteSpillsOnlyNewContent() = runBlocking {
+        Ima(prefs()).use { f ->
+            val addition = "新增一段\n".repeat(80)
+            f.refuseAppend = "content size exceed"
+            val change = daily("历史内容", addition, "old")
+            f.transport.send(channel, ima, change).getOrThrow()
+            assertEquals(addition, f.notes.values.joinToString("") { it.substringAfter("\n\n") })
+            assertEquals("old", change.memory!!.getString("imaNoteId"))
+            assertEquals(1, f.calls.count { it.first == "append_doc" })
         }
     }
 

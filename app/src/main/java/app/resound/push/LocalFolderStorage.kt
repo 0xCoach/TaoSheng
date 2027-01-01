@@ -15,6 +15,7 @@ internal interface FolderDocuments {
     fun directories(path: String)
     fun write(path: String): OutputStream
     fun size(path: String): Long?
+    fun exists(path: String): Boolean = size(path) != null
     fun read(path: String): InputStream?
     fun delete(path: String)
     fun rename(from: String, to: String)
@@ -62,6 +63,7 @@ internal class SafFolderDocuments(private val context: Context, tree: String) : 
         return checkNotNull(context.contentResolver.openOutputStream(found?.uri ?: create(directory, "application/octet-stream", name), "wt"))
     }
     override fun read(path: String): InputStream? = file(path)?.let { checkNotNull(context.contentResolver.openInputStream(it.uri)) }
+    override fun exists(path: String) = file(path) != null
     override fun size(path: String): Long? = file(path)?.let { node -> checkNotNull(node.size).also { check(it >= 0) } }
     override fun delete(path: String) { file(path)?.let { check(DocumentsContract.deleteDocument(context.contentResolver, it.uri)) } }
     override fun rename(from: String, to: String) {
@@ -79,15 +81,33 @@ internal class LocalFolderStorage(private val docs: FolderDocuments) : FolderSto
         catch (e: kotlinx.coroutines.CancellationException) { throw e }
         catch (_: Exception) { throw PushFailure("文件夹不可用，请重新选择") }
     override fun directories(path: String) = available { docs.directories(path) }
-    override fun delete(path: String) = available { docs.delete(path) }
+    private fun partial(path: String) = path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" } +
+        ".${path.substringAfterLast('/')}.part"
+    override fun delete(path: String) = available {
+        val part = partial(path)
+        docs.delete("$part.previous")
+        docs.delete(part)
+        docs.delete(path)
+    }
     override fun put(path: String, content: String, state: PushSyncState) = text(path, content)
     /** 保存通道时先确认能写、能读回、能删，不等正式同步。 */
-    fun probe() { text(PROBE, "ok"); delete(PROBE) }
+    fun probe() {
+        val probe = ".taosheng-check-${java.util.UUID.randomUUID()}.txt"
+        text(probe, "ok")
+        delete(probe)
+    }
+    fun exists(path: String) = available { docs.exists(path) }
     fun size(path: String): Long? = available { docs.size(path) }
     fun audio(path: String, file: File, checkActive: () -> Unit = {}) = writeVerified(path, { file.inputStream() }, checkActive)
     fun text(path: String, content: String) = writeVerified(path, { content.byteInputStream(Charsets.UTF_8) })
     private fun writeVerified(path: String, source: () -> InputStream, checkActive: () -> Unit = {}) = available {
-        val part = path.substringBeforeLast('/', "").let { if (it.isEmpty()) "" else "$it/" } + ".${path.substringAfterLast('/')}.part"
+        val part = partial(path)
+        // 上次恰在替换时中断，先恢复旧件。即使这次源数据读取失败，原文件也可见。
+        val backup = "$part.previous"
+        if (docs.exists(backup)) {
+            if (!docs.exists(path)) docs.rename(backup, path)
+            else docs.delete(backup)
+        }
         val expected = MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(65536)
         source().use { input -> docs.write(part).use { out ->
@@ -98,7 +118,19 @@ internal class LocalFolderStorage(private val docs: FolderDocuments) : FolderSto
             while (true) { checkActive(); val n = input.read(buffer); if (n < 0) break; actual.update(buffer, 0, n) }
         }
         check(expected.digest().contentEquals(actual.digest()))
-        checkActive(); docs.delete(path); docs.rename(part, path)
+        checkActive()
+        // SAF 没有统一的原子替换接口。先保留旧件，进程中断后同一路径再写时也能回滚。
+        val replacing = docs.exists(path)
+        try {
+            if (replacing) docs.rename(path, backup)
+            docs.rename(part, path)
+        } catch (error: Exception) {
+            if (replacing) runCatching {
+                if (!docs.exists(path) && docs.exists(backup)) docs.rename(backup, path)
+            }.onFailure(error::addSuppressed)
+            throw error
+        }
+        if (replacing) docs.delete(backup)
     }
     fun send(format: PushFormat, message: PushMessage) = available {
         val daily = message.memory
@@ -108,5 +140,4 @@ internal class LocalFolderStorage(private val docs: FolderDocuments) : FolderSto
             "\n\n## ${app.resound.OutputTime().moment(message.at)} ${message.title}\n\n${message.rendered(format)}\n")
         text(path, text)
     }
-    private companion object { const val PROBE = "taosheng-check.txt" }
 }

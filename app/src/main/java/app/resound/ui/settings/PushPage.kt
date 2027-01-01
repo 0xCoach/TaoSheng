@@ -700,6 +700,7 @@ internal fun SubscriptionEditor(sub: PushSubscription, caps: PushCapabilities, f
     if (hasDocs) QuestionCard("推多久以前的") {
         Group {
             PickRow("只推最近", listOf<Int?>(7, 30, 90, 365, null).map { it to (if (it == null) "不限" else "$it 天") }, sub.rangeDays) { edit(sub.copy(rangeDays = it)) }
+            if (caps.folder) Note("超出所选天数的每日记录和逐字稿会留在文件夹里。")
             if (isNew) {
                 RowDivider(16.dp)
                 PickRow("第一次开启时补推", listOf<Pair<Int?, String>>(0 to "从今天开始", 30 to "最近 30 天", null to "全部"), sub.backfillDays) { edit(sub.copy(backfillDays = it)) }

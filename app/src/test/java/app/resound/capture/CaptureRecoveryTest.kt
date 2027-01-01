@@ -9,6 +9,12 @@ import androidx.room.Room
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import app.resound.data.CaptureDatabase
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -50,6 +56,50 @@ class CaptureRecoveryTest {
             assertNull(shadowOf(app).nextStartedService)
             assertFalse(store.prefs.getBoolean("unclean", true))
         } finally { db.close() }
+    }
+
+    @Test fun inactiveServiceCanRecoverEvenWithAStaleListeningScreen() {
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        val db = Room.inMemoryDatabaseBuilder(app, CaptureDatabase::class.java).setDriver(AndroidSQLiteDriver()).build()
+        try {
+            val store = CaptureStore(app, db.capture())
+            val controller = AndroidCaptureController(app, store)
+            val schedule = AndroidQuietSchedule(store.prefs)
+            store.prefs.edit().putBoolean("enabled", true).putBoolean("unclean", true).commit()
+            controller.update(CaptureState.Listening)
+            controller.recoverInForeground(schedule, false)
+            assertEquals("foreground-recovery", shadowOf(app).nextStartedService.getStringExtra("route"))
+        } finally { db.close() }
+    }
+
+    @Test fun twoMissingIntervalsRequireContinuouslyActivePhoneAndElapsedTime() {
+        val guard = PhoneInputProgress()
+        val minute = CaptureTuning.HEARTBEAT_MS
+        fun check(t: Long, received: Long, processed: Long, state: CaptureState = CaptureState.Listening, phone: Boolean = true) =
+            guard.stalled(phone, state, received, processed, t * minute)
+        assertFalse(check(0, 3, 1))
+        assertFalse(check(1, 3, 1))
+        assertFalse(check(1, 3, 1)) // 同时到达的积压命令
+        assertFalse(check(2, 3, 2)) // 处理仍在推进
+        assertFalse(check(3, 3, 2))
+        assertTrue(check(4, 3, 2)) // 曾经让麦丢弃的帧不会拦住真正的停滞
+        repeat(4) {
+            assertFalse(check(5L + it, 3, 3, CaptureState.MicBusy))
+            assertFalse(check(5L + it, 3, 3, CaptureState.Paused))
+            assertFalse(check(5L + it, 3, 3, phone = false))
+        }
+    }
+
+    @Test fun timeoutCannotReopenTheMicWhileThePreviousInputIsFinishing() = kotlinx.coroutines.test.runTest {
+        val guard = PhoneInputProgress()
+        val input = launch(start = CoroutineStart.UNDISPATCHED) {
+            try { awaitCancellation() } finally { withContext(NonCancellable) { delay(9_000) } }
+        }
+        assertFalse(guard.closeStalled(input))
+        guard.reset()
+        assertTrue(guard.waitingForClose)
+        input.join()
+        assertFalse(guard.waitingForClose)
     }
 
     @Test fun oneNoticePerInterruptionOpensActivityAndNewSessionCanAlertAgain() {

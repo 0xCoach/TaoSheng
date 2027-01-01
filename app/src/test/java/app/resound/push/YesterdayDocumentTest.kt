@@ -36,6 +36,7 @@ class YesterdayDocumentTest {
         val reminders = mutableListOf<PushMessage>()
         val documentMessages = mutableListOf<PushMessage>()
         val written = mutableListOf<Pair<String, String>>()
+        var oversizeDate: String? = null
         var failNext = false
         var failDate: LocalDate? = null
         private fun checkDelivery() { if (failNext) { failNext = false; throw PushFailure("测试传输失败") } }
@@ -52,6 +53,7 @@ class YesterdayDocumentTest {
                 documentMessages += message
                 return Result.success(Unit)
             }
+            if (payload.optString("date") == oversizeDate) throw PushFailure(IMA_TOO_LARGE)
             if (payload.optString("date") == failDate?.toString()) throw PushFailure("测试日期传输失败")
             documentMessages += message
             messages += payload
@@ -146,6 +148,48 @@ class YesterdayDocumentTest {
         assertFalse(output.documentMessages.last().title.startsWith("更新"))
         runtime.run(1, rebuild = true).getOrThrow()
         assertEquals(listOf("$yesterday", "$date", "$tomorrow"), output.messages.drop(3).map { it.getString("date") })
+    }
+
+    @Test fun timedRollingWindowKeepsExportedDay() = fixture(PushKind.LocalFolder, rangeDays = 7) {
+        channel = channel.copy(subscription = subscription.copy(legacyTiming = false))
+        runtime.configure(channel, true)
+        val edge = date.minusDays(6)
+        event(1, at(edge, 10))
+        runtime.run(1).getOrThrow()
+        val before = output.files.getValue(MemoryFolder.dailyPath(edge))
+        clock = at(date.plusDays(1), 10)
+        event(2, clock)
+        runtime.run(1).getOrThrow()
+        assertEquals(before, output.files[MemoryFolder.dailyPath(edge)])
+        assertTrue(output.files.containsKey(MemoryFolder.dailyPath(date.plusDays(1))))
+    }
+
+    @Test fun oversizedDayDoesNotBlockTheNextDayOrMarkFirstAsSent() = fixture(PushKind.Ima, rangeDays = 7) {
+        channel = channel.copy(subscription = subscription.copy(legacyTiming = false))
+        runtime.configure(channel, true)
+        val yesterday = date.minusDays(1)
+        event(1, at(yesterday, 10))
+        event(2, clock)
+        output.oversizeDate = yesterday.toString()
+        assertTrue(runtime.run(1).isFailure)
+        assertEquals(setOf(date.toString()), output.notes.keys)
+        assertFalse(runtime.nextPush(channel)?.at == clock + 30_000)
+        output.oversizeDate = null
+        runtime.run(1).getOrThrow()
+        assertEquals(listOf(date.toString(), yesterday.toString()), output.messages.map { it.getString("date") })
+    }
+
+    @Test fun changedRecordKindsDiscardTheUnsentImaBody() = fixture(PushKind.Ima) {
+        channel = channel.copy(subscription = subscription.copy(legacyTiming = false))
+        runtime.configure(channel, true)
+        event(1, clock)
+        output.failNext = true
+        assertTrue(runtime.run(1).isFailure)
+        channel = channel.copy(subscription = channel.subscription.copy(records = setOf(RecordKind.Todos)))
+        runtime.configure(channel, true)
+        assertFalse(runtime.preview(channel).toString().contains("测试事件1"))
+        runtime.run(1).getOrThrow()
+        assertTrue(output.notes.values.none { "测试事件1" in it })
     }
 
     @Test fun incrementalEmail() = incrementalMessages(PushKind.Email)

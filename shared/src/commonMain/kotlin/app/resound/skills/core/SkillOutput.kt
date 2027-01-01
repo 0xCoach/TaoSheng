@@ -11,7 +11,7 @@ import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalTime
 
 object SkillOutput {
-    data class Parsed(val rows: List<SkillCardData>, val reason: String)
+    data class Parsed(val rows: List<SkillCardData>, val reason: String, val allInvalid: Boolean = false)
     fun parse(content: String, skill: Skill, date: LocalDate, input: SkillInput, now: Long, manual: Boolean): Parsed {
         try {
             val j = JSONObject(content.trim().removePrefix("```json").removePrefix("```").removeSuffix("```"))
@@ -37,7 +37,8 @@ object SkillOutput {
                     fieldsJson = SkillJson.fields(skill.fields).toString(), valuesJson = SkillJson.values(mapped).toString(),
                     evidenceJson = JSONArray(evidence).toString(), generatedAt = now, manual = manual)
             }
-            return Parsed(rows, j.nullString("nothing_reason") ?: "没有符合要求的内容")
+            return Parsed(rows, j.nullString("nothing_reason") ?: "没有符合要求的内容",
+                allInvalid = rows.isEmpty() && cards.length() > 0)
         } catch (e: SkillFormatException) { throw e }
         catch (caught: Exception) {
             FailureNotes.record("skills/core/SkillOutput.kt:40", caught)

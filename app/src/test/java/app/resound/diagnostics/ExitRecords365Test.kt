@@ -46,6 +46,17 @@ class ExitRecords365Test {
         assertNull(CaptureExit.activeHeartbeat(active, 200_000))
     }
 
+    @Test fun frozenHeartbeatOnlyMatchesExplicitSystemCleanupAndSameSession() {
+        val active = "fg=1 cap=1 state=Recording hb=1000 paused=false"
+        exit(1_100_000, 13, description = "iAwareF[SmartClean]", summary = active)
+        val records = ExitRecords(context)
+        records.collect()
+        assertEquals(CaptureExit.SmartCleanup, records.captureCause(1_000, 1_200_000))
+        assertNull(records.captureCause(1_001, 1_200_000))
+        assertEquals(CaptureExit.SleepCleanup, CaptureExit.classify(10, "[FORCE STOP] iAwareF[PowerGenie sleep clean]"))
+        assertNull(CaptureExit.activeHeartbeat(active, 1_100_000, CaptureExit.Stopped))
+    }
+
     @Test fun localHeapFailureRequiresTheSamePidTimeAndCrashReason() {
         org.robolectric.shadows.ShadowProcess.setPid(5432)
         val pid = android.os.Process.myPid()

@@ -36,7 +36,7 @@ internal class ExitRecords(private val context: Context) {
                 val cause = if (exit.reason == ApplicationExitInfo.REASON_CRASH &&
                     runCatching { crashes.heapExhausted(exit.pid, exit.timestamp) }.getOrDefault(false))
                     CaptureExit.HeapExhausted else CaptureExit.classify(exit.reason, exit.description)
-                CaptureExit.activeHeartbeat(summary, exit.timestamp)?.let { heartbeat ->
+                CaptureExit.activeHeartbeat(summary, exit.timestamp, cause)?.let { heartbeat ->
                     editor.putLong("captureExitHeartbeat", heartbeat).putLong("captureExitAt", exit.timestamp)
                         .putString("captureExitCause", cause?.name)
                 }

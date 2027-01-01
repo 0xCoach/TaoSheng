@@ -28,6 +28,16 @@ class BackgroundTraceTest {
         assertFalse(latest.contains("private-input"))
     }
 
+    @Test fun honorReportsInspectionSeparatelyFromNotificationRequest() {
+        ShadowBuild.setManufacturer("HONOR")
+        val start = System.currentTimeMillis()
+        BackgroundTrace.inspected(app, false)
+        BackgroundTrace.started(app, start + 1000, start, "foreground-recovery")
+        val row = BackgroundTrace.dump(app)
+        assertTrue(row.contains("服务在运行=false") && row.contains("最近守护提醒请求=无记录"))
+        assertTrue(row.contains("手动启动管理"))
+    }
+
     @Test fun boundedAndOnlyForTargetVendors() {
         ShadowBuild.setManufacturer("OPPO")
         repeat(12) { BackgroundTrace.started(app, 100L + it, 90, "controller") }

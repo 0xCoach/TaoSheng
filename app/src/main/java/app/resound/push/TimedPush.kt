@@ -176,7 +176,7 @@ internal class TimedPush(
                 if (old?.optBoolean("final") == true) continue
                 if (old == null && content in selection.reconcileOnly) continue
                 // 已投递的消息不会因退出订阅范围而被删除。
-                if (message && !finalize && lower != null && date < lower) continue
+                if ((message || isFolder) && !finalize && lower != null && date < lower) continue
                 if (legacy && finalize && (old == null || !old.has("body"))) {
                     next.put(content.name, (old?.copyJson() ?: JSONObject()).put("final", true))
                     continue
@@ -231,7 +231,8 @@ internal class TimedPush(
                 SubscriptionRules.timing(s, it) is PushTiming.Today && (!legacy || prior.optJSONObject(it.name)?.has("body") == true)
             }
             val fullWebhook = channel.kind == PushKind.Webhook && !s.incremental && (manual || selection.fullCheck || date == today)
-            val force = rebuild || fullWebhook || repeatToday
+            val verifyLocal = channel.kind == PushKind.LocalFolder && (manual || selection.fullCheck)
+            val force = rebuild || fullWebhook || repeatToday || verifyLocal
             val changedHere = fresh.isNotEmpty() || force && selected.isNotEmpty()
             if (canonical(stored) != canonical(next)) packet.days.put(date.toString(), next)
             if (!changedHere) {
@@ -251,7 +252,7 @@ internal class TimedPush(
         if (isFolder && s.layout == FolderLayout.ByCategory && PushContent.Records in selection.contents &&
             (PushContent.Records in included || RecordKind.Todos in s.records && state.json.optString("categoryDate") != today.toString())) {
             if (pages == null) state.loadTimedDays()
-            categoryFiles(packet, fileNames)
+            categoryFiles(packet, fileNames, lower)
             packet.json.put("categoryDate", today.toString())
             included += PushContent.Records
         }
@@ -299,6 +300,7 @@ internal class TimedPush(
         if (count == 0 && local.items.isEmpty()) return null
         // 文件夹只比较成品内容，逐句结构仅供消息增量与结构化输出使用。
         val out = JSONObject().put("count", count)
+        if (channel.kind == PushKind.Ima) out.put("scope", imaScope(content))
         if (!isFolder) out.put("records", JSONObject(if (channel.kind.sendsDocumentMessages)
             rows.forMessage(local, scope, date, history) else rows))
         if (content == PushContent.WeeklyReview) {
@@ -322,6 +324,9 @@ internal class TimedPush(
         }
         return out to data
     }
+
+    // 仅重用同一订阅范围的旧板块，避免只推小结时带上已经关闭的原话或记录。
+    private fun imaScope(content: PushContent) = sha256(s.ordinaryConfig().forContent(setOf(content)).toString())
 
     private fun parts(row: JSONObject, contents: Collection<PushContent>) =
         contents.mapNotNull { row.optJSONObject(it.name) }.filter { it.optString("body").isNotBlank() }
@@ -367,7 +372,7 @@ internal class TimedPush(
         if (PushContent.WeeklyReview in selected) file(MemoryFolder.weekPath(date), row.optJSONObject(PushContent.WeeklyReview.name)?.optString("body"))
     }
 
-    private fun categoryFiles(packet: TimedPacket, paths: MutableSet<String>) {
+    private fun categoryFiles(packet: TimedPacket, paths: MutableSet<String>, lower: LocalDate?) {
         // 分类按行合并，最近索引只保留 30 条标题和计数，不持有历史日正文。
         data class IndexEntry(val events: Int, val stars: Int, val title: String?, val hasDaily: Boolean)
         val recent = mutableMapOf<LocalDate, IndexEntry>()
@@ -375,6 +380,7 @@ internal class TimedPush(
         val keys = if (pages == null) baseline.keys().asSequence().toSet() + packet.days.keys().asSequence().toSet()
             else pages.sectionKeys("timedDays") + pages.sectionKeys("timedPending/days")
         for (key in keys.sorted()) {
+            if (lower != null && key < lower.toString()) continue
             val row = if (pages == null) packet.days.optJSONObject(key) ?: baseline.getJSONObject(key)
                 else (pages.folderPart("timedPending/days", key) ?: pages.folderPart("timedDays", key)) as JSONObject
             val record = row.optJSONObject(PushContent.Records.name)
@@ -411,7 +417,13 @@ internal class TimedPush(
 
     private suspend fun messageDay(packet: TimedPacket, date: LocalDate, prior: JSONObject, next: JSONObject,
         selected: Set<PushContent>, fresh: Set<PushContent>, scopes: Map<PushContent, Boolean>, source: PushSnapshot) {
-        val delivered = if (channel.kind in setOf(PushKind.Notion, PushKind.Ima)) PushContent.entries.toSet() else selected
+        val delivered = when (channel.kind) {
+            PushKind.Ima -> SubscriptionRules.contents(s).filterTo(linkedSetOf()) { content ->
+                content in selected || next.optJSONObject(content.name)?.optString("scope") == imaScope(content)
+            }
+            PushKind.Notion -> PushContent.entries.toSet()
+            else -> selected
+        }
         val changed = parts(next, selected)
         val wasClosed = selected.any { scopes[it] == true }
         if (channel.kind.sendsDocumentMessages && s.messageUpdate == MessageUpdate.OnlyChanges &&

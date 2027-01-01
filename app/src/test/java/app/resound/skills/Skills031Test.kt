@@ -217,6 +217,22 @@ class Skills031Test {
         // 技能文件随备份往返已在 DayVolumesTest 覆盖；这里只保留路径白名单
         assertFalse(BackupArchive.allowed("files/skills/../secret")); assertFalse(BackupArchive.allowed("files/skills/prompts/../../secret.md"))
     }
+    @Test fun distinguishTruncationQuotaInvalidCardsAndEmptyOutput() = runBlocking {
+        seed()
+        val repository = repo()
+        suspend fun run() = repository.trial("meeting", day)
+        response = { _, _ -> throw LlmException(LlmError.Format, truncated = true) }
+        assertTrue("全选导出" in (run() as SkillRunResult.Failed).reason)
+        assertEquals(1, requests.size)
+        response = { _, _ -> throw LlmException(LlmError.Quota) }
+        assertEquals(SkillRunResult.Failed(LlmError.Quota.human), run())
+        response = { _, _ -> LlmReply("""{"cards":[{"values":{}}]}""", 10, 2) }
+        assertTrue("必填" in (run() as SkillRunResult.Failed).reason)
+        response = { _, _ -> LlmReply("""{"cards":[],"nothing_reason":"没有会议"}""", 10, 2) }
+        assertEquals(SkillRunResult.Nothing("没有会议"), run())
+        assertEquals(4, requests.size)
+    }
+
     @Test fun trialRetriesFormatOnceAndAccountsTokensWithoutPersistingCards() = runBlocking {
         seed(); val r = repo()
         response = { _, _ -> if (requests.size == 1) LlmReply("not-json", 10, 1) else LlmReply("""{"cards":[{"entity":"project","title":"讨论","summary":"原型","at":"10:00","end":"10:15","values":{"topic":"项目","conclusion":"先做原型"},"evidence":["L1"]}]}""", 20, 2) }

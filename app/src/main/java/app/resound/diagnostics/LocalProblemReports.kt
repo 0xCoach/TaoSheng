@@ -124,8 +124,31 @@ internal fun limitProblemReport(text: String): String {
     val headEnd = lines.indexOf("其他运行日志").takeIf { it >= 0 }
         ?: minOf(6, lines.size)
     val protectedEnd = headEnd.coerceAtMost(lines.lastIndex)
+    // 优先保留各模块最近的证据。预留按字节计，没用完的空间仍可供其他日志使用。
+    val reserved = BooleanArray(lines.size)
+    val body = protectedEnd + 1 until lines.size
+    fun reserve(candidates: Iterable<Int>, budget: Int) {
+        var left = budget
+        for (i in candidates) if (sizes[i] <= left) {
+            reserved[i] = true
+            left -= sizes[i]
+        }
+    }
+    val push = lines.indexOf("推送诊断")
+    if (push > protectedEnd) {
+        val end = lines.indexOfFirst { it.startsWith("文件夹导入失败（") }.takeIf { it > push } ?: lines.size
+        reserve(push until end, 8 * 1024)
+    }
+    reserve(body.filter { i -> lines[i].let {
+        it.startsWith("服务重启=") || it.startsWith("后台恢复（") || it.startsWith("最近心跳 ") ||
+            it.startsWith("最近守护提醒请求=") || it.startsWith("当前尚未恢复的心跳缺口")
+    } }.reversed(), 4096)
+    reserve(body.filter { lines[it].startsWith("心跳缺口 ") }
+        .sortedByDescending { lines[it].substringAfter("，").substringBefore("ms").toLongOrNull() ?: 0L }, 4096)
+    reserve(body.filter { lines[it].startsWith("转写队列 ") || lines[it].startsWith("转写元数据 ") ||
+        lines[it].startsWith("最近错误类型=") || lines[it].startsWith("最近一次片段保存错误") }, 3072)
     var remaining = limit - marker.toByteArray().size
-    for (index in (protectedEnd + 1 until lines.size).sortedBy { times[it] }) {
+    for (index in body.sortedWith(compareBy({ reserved[it] }, { times[it] }))) {
         if (total <= limit) break
         omit[index] = true
         total -= sizes[index]

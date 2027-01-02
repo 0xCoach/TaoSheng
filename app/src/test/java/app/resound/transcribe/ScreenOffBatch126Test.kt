@@ -517,6 +517,44 @@ class ScreenOffBatch126Test {
         }
     }
 
+    @Test fun savesDuringInferenceShareOneExpeditedSuccessorAcrossSchedulers() = runBlocking {
+        scheduler.segmentSaved(1000)
+        val parent = infos().single()
+        specs.setState(WorkInfo.State.RUNNING, parent.id.toString())
+        power(true, false)
+        scheduler.segmentSaved(2000)
+        val child = infos().single { it.id != parent.id }
+        val recreated = TranscribeScheduler(context, settings)
+        val saves = List(6) { index ->
+            async(kotlinx.coroutines.Dispatchers.Default) {
+                if (index % 2 == 0) scheduler.segmentSaved(3000L + index) else recreated.resumeService()
+            }
+        }
+        saves.forEach { it.await() }
+        assertEquals(setOf(parent.id, child.id), infos().map { it.id }.toSet())
+        assertEquals(WorkInfo.State.RUNNING, spec(parent.id).state)
+        assertEquals(WorkInfo.State.BLOCKED, spec(child.id).state)
+        assertTrue(spec(child.id).expedited)
+        assertEquals(0L, spec(child.id).initialDelay)
+        assertEquals(listOf(parent.id.toString()), manager.workDatabase.dependencyDao().getPrerequisites(child.id.toString()))
+    }
+
+    @Test fun cancelledExpeditedSuccessorDoesNotSwallowNextSave() = runBlocking {
+        scheduler.segmentSaved(1000)
+        val parent = infos().single()
+        specs.setState(WorkInfo.State.RUNNING, parent.id.toString())
+        power(true, false)
+        scheduler.segmentSaved(2000)
+        val cancelled = infos().single { it.id != parent.id }
+        manager.cancelUniqueWork(TranscribeScheduler.EARLY_WORK).result.get()
+        scheduler.segmentSaved(3000)
+        val next = infos().single { !it.state.isFinished }
+        assertNotEquals(parent.id, next.id)
+        assertNotEquals(cancelled.id, next.id)
+        assertTrue(spec(next.id).expedited)
+        assertTrue(manager.workDatabase.dependencyDao().getPrerequisites(next.id.toString()).isEmpty())
+    }
+
     @Test fun runningRoundAppendsDelayedBatchAndPromotionPreservesParent() = runBlocking {
         scheduler.segmentSaved(1000)
         val parent = infos().single()
@@ -536,6 +574,9 @@ class ScreenOffBatch126Test {
         assertTrue(spec(child.id).expedited)
         assertEquals(0L, spec(child.id).initialDelay)
         assertEquals(listOf(parent.id.toString()), manager.workDatabase.dependencyDao().getPrerequisites(child.id.toString()))
+        power(true, false)
+        scheduler.segmentSaved(4000)
+        assertEquals(2, infos().size)
     }
 
     @Test fun disabledRealtimeOrUnrelatedBroadcastDoesNotPromoteOrCreateWork() = runBlocking {

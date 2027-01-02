@@ -369,10 +369,27 @@ class OfficialLlmA3Test {
         f.byokFails = true
         assertEquals(LlmError.Auth, (runCatching { f.run() }.exceptionOrNull() as LlmException).type)
         assertTrue(f.requestsSeen.isEmpty())
+        assertNull(f.digest.failover.lastOfficialFallback.value)
         f.digest.failover.clear(f.providers.activeId.value)
         f.settings.setAllowCreditFallback(true)
         assertEquals("服务端选模", f.run().actualModel)
         assertEquals(listOf("/v1/trial/claim", "/v1/chat/completions"), f.requestsSeen)
+    }
+
+    @Test fun successfulFallbackNoticeSurvivesRestartAndDismissalCoversLaterBatches() = runBlocking {
+        val f = Fixture()
+        f.settings.consentProcessors("p1")
+        f.settings.setAllowCreditFallback(true)
+        f.byokFails = true
+        f.run()
+        val event = requireNotNull(f.digest.failover.lastOfficialFallback.value)
+        assertFalse(event.dismissed)
+        assertEquals(OfficialFeature.Digest, event.group)
+        f.digest.failover.dismissFallback()
+        f.run()
+        f.settings.setAllowCreditFallback(false)
+        val restored = LlmFailover(f.context, f.providers).lastOfficialFallback.value
+        assertTrue(requireNotNull(restored).dismissed)
     }
 
     @Test fun officialPrimaryRunsWithoutFallbackPermissionAndInsufficientCreditsTriesNextProvider() = runBlocking {
@@ -383,6 +400,7 @@ class OfficialLlmA3Test {
         assertTrue(f.digest.hasKey.value)
         f.code = OfficialError.InsufficientCredits
         assertEquals("byok", f.run().actualModel)
+        assertNull(f.digest.failover.lastOfficialFallback.value)
         assertEquals("暂无", f.digest.failover.coolingDiagnostics())
         f.code = null
         assertEquals("服务端选模", f.run().actualModel)

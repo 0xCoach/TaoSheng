@@ -18,38 +18,66 @@ object PauseChunks {
     const val LIMIT = 28 * 16000
     data class Chunk(val start: Int, val end: Int, val speaker: Int?, val overlapSamples: Int = 0, val groupStart: Int = start)
 
-    /** from..until 之间每个 ≥0.2 秒停顿的中点，以及最安静的位置 */
-    private fun pauses(pcm: ShortArray, from: Int, until: Int): Pair<List<Int>, Int> {
-        val found = mutableListOf<Int>()
-        var silenceStart = -1; var quiet = until - 320; var quietEnergy = Double.MAX_VALUE
-        fun close(end: Int) { if (silenceStart >= 0 && end - silenceStart >= 3200) found += (silenceStart + end) / 2 }
+    private const val SEARCH = 5 * 16000
+    private data class Pauses(val first: Int?, val last: Int?, val quiet: Int)
+
+    /** 仅需首尾两个停顿。向前找时，顺便在末 5 秒中选出硬切点。 */
+    private fun pauses(pcm: ShortArray, from: Int, until: Int, offset: Int = 0): Pauses {
+        var first: Int? = null
+        var last: Int? = null
+        var silenceStart = -1
+        var quiet = until - 320
+        var quietEnergy = Double.MAX_VALUE
+        fun close(end: Int) {
+            if (silenceStart < 0 || end - silenceStart < 3200) return
+            val middle = offset + silenceStart + (end - silenceStart) / 2
+            if (first == null) first = middle
+            last = middle
+        }
         var at = from
         while (at < until) {
             val end = minOf(at + 320, until)
             var energy = 0.0
             for (i in at until end) { val x = pcm[i] / 32768.0; energy += x * x }
             val rms = sqrt(energy / (end - at))
-            if (rms <= quietEnergy) { quietEnergy = rms; quiet = (at + end) / 2 }
+            if (at >= until - SEARCH && rms <= quietEnergy) { quietEnergy = rms; quiet = at + (end - at) / 2 }
             if (rms < 0.006) { if (silenceStart < 0) silenceStart = at }
             else { close(at); silenceStart = -1 }
             at = end
         }
         close(until)
-        return found to quiet
+        return Pauses(first, last, offset + quiet)
     }
 
-    fun split(pcm: ShortArray, turns: List<SpeakerTurns.Turn>): List<Chunk> = buildList {
+    fun split(pcm: ShortArray, turns: List<SpeakerTurns.Turn>): List<Chunk> =
+        splitTurns(turns) { from, until -> pauses(pcm, from, until) }
+
+    /** 文件输入只读 15～20 秒，实际需要继续寻找停顿时才读 20～28 秒。 */
+    fun splitWindowed(size: Int, read: (start: Int, target: ShortArray, count: Int) -> Unit): List<Chunk> {
+        require(size >= 0)
+        if (size == 0) return emptyList()
+        if (size <= TARGET) return listOf(Chunk(0, size, null))
+        val buffer = ShortArray(maxOf(SEARCH, LIMIT - TARGET))
+        return splitTurns(listOf(SpeakerTurns.Turn(0, size, null))) { from, until ->
+            val count = until - from
+            read(from, buffer, count)
+            pauses(buffer, 0, count, offset = from)
+        }
+    }
+
+    private inline fun splitTurns(turns: List<SpeakerTurns.Turn>, scan: (Int, Int) -> Pauses): List<Chunk> = buildList {
         for (turn in turns) {
             var start = turn.start; var overlap = 0
             while (turn.end - start > TARGET) {
-                val back = pauses(pcm, maxOf(start + 16000, start + TARGET - 5 * 16000), start + TARGET).first
+                val back = scan(start + TARGET - SEARCH, start + TARGET).last
                 val cut: Int; val hard: Boolean
-                if (back.isNotEmpty()) { cut = back.last(); hard = false }
+                if (back != null) { cut = back; hard = false }
                 else if (turn.end - start <= LIMIT) break
                 else {
-                    val (forward, _) = pauses(pcm, start + TARGET, start + LIMIT)
-                    if (forward.isNotEmpty()) { cut = forward.first(); hard = false }
-                    else { cut = pauses(pcm, start + LIMIT - 5 * 16000, start + LIMIT).second; hard = true }
+                    // 两段搜索边界均对齐 320 样本帧，硬切在同一遍扫描中完成。
+                    val forward = scan(start + TARGET, start + LIMIT)
+                    cut = forward.first ?: forward.quiet
+                    hard = forward.first == null
                 }
                 add(Chunk(start, cut, turn.speaker, overlap, turn.start))
                 overlap = if (hard) 16000 else 0

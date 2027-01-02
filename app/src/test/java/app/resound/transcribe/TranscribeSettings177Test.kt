@@ -49,7 +49,8 @@ class TranscribeSettings177Test {
         val wrapped = object : ContextWrapper(context) {
             override fun getSharedPreferences(name: String, mode: Int) = if (name == "transcribe") prefs else super.getSharedPreferences(name, mode)
         }
-        val s = AndroidTranscribeSettings(wrapped)
+        val s = AndroidTranscribeSettings(wrapped, app.resound.digest.ServiceHeaders(wrapped, transcription = true),
+            javax.crypto.KeyGenerator.getInstance("AES").generateKey())
         fun state() = "${s.source.value}/${s.backend.value}/${s.language.value}/${s.endpointMode.value}/${s.customPrompt.value}/${s.intervalMinutes.value}/${s.realtime.value}/${s.wifiOnly.value}/${s.localStatus.value}/${s.ready.value}/${s.hasKey.value}"
         val out = mutableListOf("initial=${state()}/npu=${s.npuCheck("synthetic")}/${s.npuCheck("other")}")
         var changed = 0; s.onChanged = { changed++ }
@@ -77,5 +78,23 @@ class TranscribeSettings177Test {
         val text = out.joinToString("\n", postfix = "\n")
         val target = File("src/test/resources/repo177/AndroidTranscribeSettings/preferences.txt")
         assertEquals(target.readText(), text)
+
+        // 换地址和密钥只提交一次。失败不切换，也不提前唤醒使用这套配置的任务。
+        val address = s.customEndpoint
+        val priorChanges = changed
+        val next = "https://other.invalid/asr"
+        fun replace() = s.saveCustomAll(next, "new-model", "new-key", CustomEndpointMode.Full)
+        fail = true; commits = 0
+        assertThrows(IllegalStateException::class.java) { replace() }
+        assertEquals(1, commits)
+        assertEquals(priorChanges, changed)
+        assertEquals(address, s.customEndpoint)
+        assertFalse(s.hasCustomKey)
+        fail = false; commits = 0
+        replace()
+        assertEquals(1, commits)
+        assertEquals(priorChanges + 1, changed)
+        assertEquals(next, s.customEndpoint)
+        assertEquals("new-key", s.readKey())
     }
 }

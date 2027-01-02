@@ -187,6 +187,9 @@ class ProblemReportsTest {
             appendLine("版本名=测试\n其他运行日志")
             appendLine("服务重启=1700000000000 最近守护提醒请求=无记录")
             appendLine("转写队列 pending=12 lastRunAt=1700000000001")
+            appendLine("收音状态 1699999999999 input=Phone source=1 mode=0 持有 silenced=true")
+            appendLine("收音等待 事件数={连续全零=2} 当天配对时长=1000ms")
+            appendLine("收音事件 1699999999998 MicBusy 连续全零")
             repeat(2400) { appendLine("流水线 重复的统计记录") }
             appendLine("推送诊断")
             appendLine("类型=LocalFolder 文本模式=Off 范围天数=7 上次结果=已推送")
@@ -197,6 +200,7 @@ class ProblemReportsTest {
         val result = limitProblemReport(scrubProblemReport(report))
         assertTrue(result.toByteArray().size <= 65536)
         assertTrue("服务重启=1700000000000" in result && "pending=12" in result)
+        assertTrue("收音状态 1699999999999" in result && "收音等待 事件数=" in result && "收音事件 1699999999998" in result)
         assertTrue("范围天数=7 上次结果=已推送" in result && "1700000000002" in result)
         assertFalse("私密样例" in result)
     }

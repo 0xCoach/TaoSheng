@@ -147,7 +147,7 @@ internal class RoutedRecording(
         var record: AudioRecord? = null
         var ownsCommunication = false
         var requestedCommunication = false
-        val signals = MicSignals(manager, bluetooth)
+        val signals = MicSignals(manager, bluetooth, kind)
         fun yieldReason(): String? = MicYield.whileOpen(signals.silenced) { MicYield.inCall(signals.mode, ownsCommunication) }
         try {
             val port = target() ?: throw AudioSourceException(AudioSourceException.Reason.Disconnected, "输入已断开")
@@ -276,7 +276,7 @@ internal class RoutedRecording(
             try {
                 signals.close()
                 withContext(NonCancellable + Dispatchers.IO) {
-                    record?.let { runCatching { it.stop() }; it.release() }
+                    record?.let { runCatching { it.stop() }; it.release(); signals.released() }
                 }
             } finally {
                 onOpenChanged(false)
@@ -345,7 +345,7 @@ internal class RoutedRecording(
  * 被系统静音、实际路由两项由系统回调推送，收音循环只读缓存，不每圈去问系统。
  * 每 2 秒再主动核对一次，防个别系统漏发回调。
  */
-private class MicSignals(private val manager: AudioManager, private val bluetooth: Boolean) : AutoCloseable {
+private class MicSignals(private val manager: AudioManager, private val bluetooth: Boolean, private val kind: InputKind) : AutoCloseable {
     @Volatile var silenced = false
         private set
     @Volatile var routed: AudioDeviceInfo? = null
@@ -359,17 +359,30 @@ private class MicSignals(private val manager: AudioManager, private val bluetoot
     val phoneCall get() = MicYield.phoneCall(mode)
     private var record: AudioRecord? = null
     @Volatile private var sessionId: Int? = null
+    private var source = -1
+    @Volatile private var confirmedSilence: Boolean? = null
+    @Volatile private var lastOther = OtherInput.Unknown
+    private fun note() {
+        if (sessionId != null) micSignalHistory.note(kind, source, mode, confirmedSilence, lastOther)
+    }
+    fun released() = micSignalHistory.note(kind, source, mode, confirmedSilence, lastOther, released = true)
     private var checkedAt = -2_000L
     private val handler = Handler(Looper.getMainLooper())
     private val recordings = object : AudioManager.AudioRecordingCallback() {
         override fun onRecordingConfigChanged(configs: MutableList<AudioRecordingConfiguration>) {
             val id = sessionId ?: return
-            configs.firstOrNull { it.clientAudioSessionId == id }?.let {
+            val own = configs.firstOrNull { it.clientAudioSessionId == id }
+            own?.let {
                 // 静音与通话模式回调可能乱序。进入静音时立即核对一次，持续静音期间不必逐帧跨进程查询。
                 if (it.isClientSilenced && !silenced) observe("audio/mute-mode") { mode = manager.mode }
                 silenced = it.isClientSilenced
             }
             if (bluetooth) othersRecording = CaptureHealth.others(configs)
+            observe("audio/input-diagnostics") {
+                confirmedSilence = own?.isClientSilenced
+                lastOther = if (own != null) otherInput(configs) else OtherInput.Unknown
+                note()
+            }
         }
     }
     private val routing = AudioRouting.OnRoutingChangedListener {
@@ -378,7 +391,7 @@ private class MicSignals(private val manager: AudioManager, private val bluetoot
     }
     private var modeEvents = false
     private val modes: Any? = if (Build.VERSION.SDK_INT >= 31)
-        AudioManager.OnModeChangedListener { mode = it } else null
+        AudioManager.OnModeChangedListener { mode = it; note() } else null
     private fun observe(site: String, action: () -> Unit) {
         try { action() } catch (e: RuntimeException) { FailureNotes.record(site, e) }
     }
@@ -391,6 +404,7 @@ private class MicSignals(private val manager: AudioManager, private val bluetoot
     }
     fun attach(opened: AudioRecord) {
         record = opened
+        source = opened.audioSource
         sessionId = opened.audioSessionId
         observe("audio/route-register") { opened.addOnRoutingChangedListener(routing, handler) }
         refresh()
@@ -411,11 +425,12 @@ private class MicSignals(private val manager: AudioManager, private val bluetoot
             try { manager.activeRecordingConfigurations.firstOrNull { it.clientAudioSessionId == sessionId } }
             catch (fallback: RuntimeException) { FailureNotes.record("audio/config-fallback", fallback); null }
         }
-        local?.let { silenced = it.isClientSilenced }
+        local?.let { silenced = it.isClientSilenced; confirmedSilence = silenced }
         routed = opened.routedDevice
         mode = manager.mode
         // 只有蓝牙线路依据其他应用是否在录音决定礼让。手机仍核对本会话静音、路由和电话状态。
         if (bluetooth) othersRecording = CaptureHealth.othersRecording(manager)
+        note()
     }
     override fun close() {
         sessionId = null

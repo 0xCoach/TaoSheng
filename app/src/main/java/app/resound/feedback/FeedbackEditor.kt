@@ -9,10 +9,22 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import java.time.Instant
 import java.util.UUID
 
 /** 编辑区正在做的事，界面据此显示对应的文字 */
 internal enum class FeedbackTask { Images, Record, Send, Discard }
+
+/** 只读附件自身的头部。升级后继续发送旧草稿时，不能拿当前版本和时间代替。 */
+internal data class FeedbackRecordInfo(val version: String, val at: Instant)
+
+internal fun feedbackRecordInfo(record: String): FeedbackRecordInfo? {
+    val header = record.lineSequence().take(6).toList()
+    val version = header.firstOrNull { it.startsWith("版本名=") }
+        ?.substringAfter('=')?.substringBefore(' ')?.takeIf { it.isNotBlank() } ?: return null
+    val time = header.firstOrNull { it.startsWith("生成时间=") }?.substringAfter('=') ?: return null
+    return runCatching { FeedbackRecordInfo(version, Instant.parse(time)) }.getOrNull()
+}
 
 internal data class FeedbackInput(
     val draft: FeedbackDraft,
@@ -48,7 +60,10 @@ internal class FeedbackEditor(
     }
 
     fun attach(value: Boolean) {
-        if (!input.value.busy && value != input.value.attach) replace(input.value.draft.copy(diagnostics = null), value)
+        if (!input.value.busy && value != input.value.attach) {
+            val draft = input.value.draft
+            replace(if (value) draft else draft.copy(diagnostics = null), value)
+        }
     }
 
     fun removeImage(index: Int) {
@@ -84,6 +99,13 @@ internal class FeedbackEditor(
     }
 
     suspend fun preview() = perform(FeedbackTask.Record, "没能生成问题记录，请稍后再试") { snapshot() }
+
+    /** 刷新属于主动更换附件。生成失败仍能按原编号重发原记录。 */
+    suspend fun refreshRecord() = perform(FeedbackTask.Record, "没能更新问题记录，已保留原记录") {
+        val record = report()
+        val draft = input.value.draft
+        if (record != draft.diagnostics) replace(draft.copy(diagnostics = record))
+    }
 
     suspend fun submit(): String? {
         if (!input.value.canSubmit) return null

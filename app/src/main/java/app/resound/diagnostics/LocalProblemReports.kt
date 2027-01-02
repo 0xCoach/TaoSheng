@@ -145,6 +145,8 @@ internal fun limitProblemReport(text: String): String {
     } }.reversed(), 4096)
     reserve(body.filter { lines[it].startsWith("心跳缺口 ") }
         .sortedByDescending { lines[it].substringAfter("，").substringBefore("ms").toLongOrNull() ?: 0L }, 4096)
+    reserve(body.filter { lines[it].startsWith("收音状态 ") }.reversed(), 2048)
+    reserve(body.filter { lines[it].startsWith("收音等待 ") || lines[it].startsWith("收音事件 ") }, 2048)
     reserve(body.filter { lines[it].startsWith("转写队列 ") || lines[it].startsWith("转写元数据 ") ||
         lines[it].startsWith("最近错误类型=") || lines[it].startsWith("最近一次片段保存错误") }, 3072)
     var remaining = limit - marker.toByteArray().size

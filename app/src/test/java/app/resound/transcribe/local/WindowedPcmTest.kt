@@ -40,7 +40,8 @@ class WindowedPcmTest {
     }
 
     @Test fun splitAndModelInputStayIdenticalAcrossPausesHardCutsAndTail() {
-        for (length in listOf(1, PauseChunks.LIMIT, PauseChunks.LIMIT + 1, 300 * 16000 + 283)) {
+        for (length in listOf(1, PauseChunks.TARGET, PauseChunks.TARGET + 1,
+            PauseChunks.LIMIT, PauseChunks.LIMIT + 1, 300 * 16000 + 283)) {
             val pcm = ShortArray(length) { i ->
                 if (i / 16000 in listOf(17, 38, 64, 147, 205)) 0 else (i * 179).toShort()
             }
@@ -66,6 +67,33 @@ class WindowedPcmTest {
                 assertEquals(length, count)
                 assertArrayEquals(pcm.copyOfRange(0, minOf(48000, length)), audio.samples(0, minOf(48000, length)))
             }
+        }
+    }
+
+    @Test fun shortTailKeepsHardCutOverlapAndDetectsTruncation() {
+        val pcm = ShortArray(PauseChunks.LIMIT + 2) { 16000 }
+        val bytes = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+        bytes.asShortBuffer().put(pcm)
+        val file = tmp.newFile().apply { writeBytes(bytes.array()) }
+        WindowedPcm.open(file).use { audio ->
+            val cuts = audio.split()
+            assertEquals(PauseChunks.split(pcm), cuts)
+            assertEquals(16000, cuts.last().overlapSamples)
+            java.io.RandomAccessFile(file, "rw").use { it.setLength(file.length() - 2) }
+            assertThrows(java.io.EOFException::class.java) { audio.split() }
+        }
+    }
+
+    @Test fun shortInputStillRequiresCompleteSamplesAndValidBounds() {
+        val file = tmp.newFile()
+        for (length in listOf(0, 3)) {
+            file.writeBytes(ByteArray(length))
+            assertThrows(IllegalArgumentException::class.java) { WindowedPcm.open(file).use { it.split() } }
+        }
+        file.writeBytes(ByteArray(2))
+        WindowedPcm.open(file).use { audio ->
+            assertThrows(IllegalArgumentException::class.java) { audio.waveform(0, 2) }
+            assertThrows(IllegalArgumentException::class.java) { audio.samples(-1, 1) }
         }
     }
 

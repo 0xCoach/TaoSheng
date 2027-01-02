@@ -18,8 +18,10 @@ internal class ThreadCpuDiagnostics {
     private val mutex = Mutex()
     private var previous: List<ThreadCpuSample>? = null
     private var previousAt: Long? = null
+    private var previousAsrMs: Long? = null
 
-    suspend fun record(context: Context, charging: Boolean?, state: String, sound: SoundLevel? = null) = withContext(Dispatchers.IO) {
+    suspend fun record(context: Context, charging: Boolean?, state: String, sound: SoundLevel? = null,
+                       asrCpuMs: Long? = null) = withContext(Dispatchers.IO) {
         mutex.withLock {
             runCatching {
                 val at = SystemClock.elapsedRealtime()
@@ -34,10 +36,13 @@ internal class ThreadCpuDiagnostics {
                 // 失败后下一次重新建基线，避免将线程历史累计值误记为一个采样区间。
                 previous = current
                 previousAt = at
+                val asrDelta = previousAsrMs?.let { before -> asrCpuMs?.minus(before) }?.takeIf { it >= 0 }
+                previousAsrMs = asrCpuMs
                 val others = if (delta != null && current != null) previous0?.let { ThreadCpuRules.topOthers(it, current) }.orEmpty() else emptyList()
                 val status = when { current == null -> "unavailable"; delta == null -> "baseline"; else -> "ok" }
                 val line = listOf(wall, charging ?: "", interactive ?: "", state, elapsed ?: "",
-                    delta?.entries?.joinToString(";") { "${it.key}=${it.value}" }.orEmpty(), status,
+                    (delta?.map { "${it.key}=${it.value}" }.orEmpty() +
+                        listOfNotNull(asrDelta?.let { "local_asr=$it" })).joinToString(";"), status,
                     others.joinToString(";") { "${it.first}=${it.second}" }, sound?.encode().orEmpty()).joinToString("\t")
                 append(context, line)
             }.onFailure {
@@ -45,6 +50,7 @@ internal class ThreadCpuDiagnostics {
             }.onFailure {
                 previous = null
                 previousAt = null
+                previousAsrMs = null
                 if (it is CancellationException) throw it
             }
         }

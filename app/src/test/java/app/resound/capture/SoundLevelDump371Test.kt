@@ -36,4 +36,15 @@ class SoundLevelDump371Test {
             ThreadCpuDiagnostics.dumpSound(context, at(24, 16, 0)).lines())
         assertEquals(5, ThreadCpuDiagnostics.dump(context).lines().size)
     }
+
+    @Test fun childCpuIsReportedAsAnIntervalWithoutMovingSoundColumn() = runBlocking {
+        file.delete()
+        val cpu = ThreadCpuDiagnostics()
+        cpu.record(context, false, "Listening", asrCpuMs = 9100)
+        cpu.record(context, false, "Listening", SoundLevel("Phone", -66, -40, 3, 2, 600), 9400)
+        val rows = ThreadCpuDiagnostics.dump(context).lines()
+        assertFalse(rows[1].contains("local_asr="))
+        assertTrue(rows[2].split('\t')[5].contains("local_asr=300"))
+        assertTrue(ThreadCpuDiagnostics.dumpSound(context).contains("=-66/-40/3%/2s"))
+    }
 }

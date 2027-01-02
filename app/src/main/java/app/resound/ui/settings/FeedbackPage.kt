@@ -66,6 +66,7 @@ import app.resound.feedback.FeedbackSource
 import app.resound.feedback.FeedbackTask
 import app.resound.feedback.FeedbackTicket
 import app.resound.feedback.SEND_FAILED
+import app.resound.feedback.feedbackRecordInfo
 import app.resound.ui.ShellNav
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
@@ -133,6 +134,9 @@ internal fun FeedbackPage(repository: FeedbackRepository, bottom: Dp) {
     DisposableEffect(Unit) { onDispose { FeedbackNav.request.value = null } }
 
     val ticket = state.tickets.find { it.id == openId }
+    // 预览页会移除原来的 Composer。把编辑器留在动画外，返回时仍发送用户刚看过的那份记录。
+    val homeEditor = rememberEditor(repository, null, source, errorRef)
+    val ticketEditor = ticket?.let { rememberEditor(repository, it.id, FeedbackSource.settings, null) }
     val setInner = LocalSettingsInner.current
     BackHandler(record != null || openId != null) { if (record != null) record = null else openId = null }
     DisposableEffect(openId, record != null) {
@@ -149,15 +153,22 @@ internal fun FeedbackPage(repository: FeedbackRepository, bottom: Dp) {
         val shown = state.tickets.find { it.id == id }
         when {
             showing -> RecordView(record.orEmpty(), bottom)
-            id != null && shown != null -> TicketView(repository, shown, bottom, onDeleted = { openId = null }) { record = it }
-            else -> HomeView(repository, state.tickets, source, errorRef, bottom, onOpen = { openId = it }, onRecord = { record = it })
+            id != null && shown != null -> TicketView(repository, shown, ticketEditor.takeIf { id == openId }, bottom, onDeleted = { openId = null }) { record = it }
+            else -> HomeView(homeEditor, state.tickets, bottom, onOpen = { openId = it }, onRecord = { record = it })
         }
     }
 }
 
 @Composable
+private fun rememberEditor(repository: FeedbackRepository, ticketId: String?, source: FeedbackSource, errorRef: String?): FeedbackEditor? {
+    var editor by remember(repository, ticketId, source, errorRef) { mutableStateOf<FeedbackEditor?>(null) }
+    LaunchedEffect(repository, ticketId, source, errorRef) { editor = repository.editor(ticketId, source, errorRef) }
+    return editor
+}
+
+@Composable
 private fun HomeView(
-    repository: FeedbackRepository, tickets: List<FeedbackTicket>, source: FeedbackSource, errorRef: String?, bottom: Dp,
+    editor: FeedbackEditor?, tickets: List<FeedbackTicket>, bottom: Dp,
     onOpen: (String) -> Unit, onRecord: (String) -> Unit,
 ) {
     val c = Rs.colors
@@ -166,7 +177,7 @@ private fun HomeView(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         RsCard(Modifier.animateContentSize().settingsAnchor("feedback-new")) {
-            Composer(repository, null, source, errorRef, onRecord)
+            if (editor != null) Composer(editor, null, onRecord)
             SupportLine()
         }
         if (tickets.isNotEmpty()) {
@@ -212,15 +223,12 @@ private fun TicketRow(t: FeedbackTicket, onClick: () -> Unit) {
 
 /** 写反馈区：新建（ticketId 为空）和补充共用。问题记录默认新建附带、补充不附带（由编辑器决定） */
 @Composable
-private fun Composer(repository: FeedbackRepository, ticketId: String?, source: FeedbackSource, errorRef: String?,
-                     onRecord: (String) -> Unit) {
+private fun Composer(e: FeedbackEditor, ticketId: String?, onRecord: (String) -> Unit) {
     val c = Rs.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var editor by remember(ticketId, source, errorRef) { mutableStateOf<FeedbackEditor?>(null) }
-    LaunchedEffect(ticketId, source, errorRef) { editor = repository.editor(ticketId, source, errorRef) }
-    val e = editor ?: return
     val input by e.state.collectAsStateWithLifecycle()
+    val source = input.draft.source
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(3)) { uris ->
         if (uris.isNotEmpty()) scope.launch { e.addImages(context.contentResolver, uris) }
     }
@@ -256,8 +264,23 @@ private fun Composer(repository: FeedbackRepository, ticketId: String?, source: 
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("附带问题记录", style = RsType.body, color = c.text)
-            Text(if (input.task == FeedbackTask.Record) "正在生成…" else "查看内容", style = RsType.caption, color = c.accent, modifier = Modifier.clip(RoundedCornerShape(6.dp))
-                .clickable { scope.launch { e.preview()?.let(onRecord) } }.padding(vertical = 2.dp))
+            val cached = input.draft.diagnostics
+            if (cached != null) {
+                val label = remember(cached) {
+                    val info = feedbackRecordInfo(cached)
+                    if (info == null) "已有记录，生成时间或版本未知" else {
+                        val time = info.at.atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
+                        "${info.version} · $time 生成"
+                    }
+                }
+                Text(label, style = RsType.caption, color = c.textSecondary)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text(if (input.task == FeedbackTask.Record) "正在生成…" else "查看内容", style = RsType.caption, color = c.accent, modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                    .clickable(enabled = !input.busy) { scope.launch { e.preview()?.let(onRecord) } }.padding(vertical = 4.dp))
+                if (cached != null && input.attach) Text("重新生成", style = RsType.caption, color = c.accent, modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                    .clickable(enabled = !input.busy) { scope.launch { e.refreshRecord() } }.padding(vertical = 4.dp))
+            }
         }
         RsToggle(input.attach) { e.attach(it) }
     }
@@ -320,7 +343,7 @@ private fun SupportLine() {
 }
 
 @Composable
-private fun TicketView(repository: FeedbackRepository, ticket: FeedbackTicket, bottom: Dp, onDeleted: () -> Unit, onRecord: (String) -> Unit) {
+private fun TicketView(repository: FeedbackRepository, ticket: FeedbackTicket, editor: FeedbackEditor?, bottom: Dp, onDeleted: () -> Unit, onRecord: (String) -> Unit) {
     val c = Rs.colors
     var deleting by remember { mutableStateOf(false) }
     LaunchedEffect(ticket.id, ticket.replies) { repository.read(ticket.id) }
@@ -351,7 +374,7 @@ private fun TicketView(repository: FeedbackRepository, ticket: FeedbackTicket, b
             }
         }
         Spacer(Modifier.height(4.dp))
-        RsCard(Modifier.animateContentSize()) { Composer(repository, ticket.id, FeedbackSource.settings, null, onRecord) }
+        if (editor != null) RsCard(Modifier.animateContentSize()) { Composer(editor, ticket.id, onRecord) }
         Text(if (ticket.fromTeam) "删除这条消息" else "删除这条反馈", style = RsType.subhead, color = c.critical,
             modifier = Modifier.align(Alignment.CenterHorizontally).springClick { deleting = true }.padding(horizontal = 12.dp, vertical = 8.dp))
     }

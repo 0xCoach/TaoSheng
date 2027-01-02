@@ -40,8 +40,10 @@ import java.time.LocalDate
 /** 从别处进官方服务页：[openRedeem] 进去后直接打开兑换面板 */
 object CreditsNav {
     internal val redeem = MutableStateFlow(false)
+    internal val ledger = MutableStateFlow(false)
     fun open() = ShellNav.openSettings(SettingsPage.Credits)
     fun openRedeem() { redeem.value = true; open() }
+    internal fun openLedger() { ledger.value = true; open() }
 }
 
 /** 整理正选着官方服务；用自己的模型时，点数的事不在首页打扰 */
@@ -78,6 +80,7 @@ internal fun usedUpNotice(): CreditStop? {
 @Composable
 fun CreditsNotice(topGap: Dp) {
     val alerts = AppGraph.creditAlerts ?: return
+    OfficialFallbackNotice(topGap)
     val official = usingOfficial()
     val owner = LocalLifecycleOwner.current
     // 兑换面板就在同一个页面里，回来时不一定有“回到前台”，所以余额变了也看一次
@@ -110,6 +113,30 @@ fun CreditsNotice(topGap: Dp) {
             Spacer(Modifier.height(topGap))
             LowCreditsBanner(shown) { alerts.closeLow(); CreditsNav.open() }
         } else TrialAsrNotice(alerts, topGap)
+    }
+}
+
+internal fun app.resound.digest.OfficialFallback.label(): String {
+    val stamp = time.format(java.time.format.DateTimeFormatter.ofPattern("M月d日 HH:mm"))
+    return "$stamp · ${featureName(group)}用过官方备用服务"
+}
+
+@Composable
+private fun OfficialFallbackNotice(topGap: Dp) {
+    if (!AppGraph.isLlmFailoverReady) return
+    val failover = AppGraph.llmFailover
+    val fallback by failover.lastOfficialFallback.collectAsStateWithLifecycle()
+    val event = fallback?.takeUnless { it.dismissed } ?: return
+    val c = Rs.colors
+    Spacer(Modifier.height(topGap))
+    RsCard(padding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)) {
+        Text(event.label(), style = RsType.subhead.copy(fontWeight = FontWeight.Medium), color = c.text)
+        Text("自选模型暂不可用时，官方备用服务会使用额度。本机转写不扣点。",
+            style = RsType.caption, color = c.textSecondary, modifier = Modifier.padding(top = 4.dp))
+        PairButtons("查看额度明细", "知道了", {
+            failover.dismissFallback()
+            CreditsNav.openLedger()
+        }, failover::dismissFallback)
     }
 }
 

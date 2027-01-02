@@ -22,6 +22,7 @@ import app.resound.importer.AndroidFolderImports
 import app.resound.audio.*
 import app.resound.data.HeartbeatEntity
 import app.resound.data.AppPowerEntity
+import app.resound.transcribe.local.LocalAsrCpu
 import app.resound.screentime.PlaybackListenerService
 import app.resound.night.NightPresentation
 import kotlinx.coroutines.*
@@ -110,14 +111,15 @@ class CaptureService : Service() {
         val (percent, charging) = store.battery()
         val charge = getSystemService(android.os.BatteryManager::class.java)
             .getLongProperty(android.os.BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER)
+        val asrCpu = LocalAsrCpu.meter.totalMs
         store.dao.appPower(AppPowerEntity(
             at = System.currentTimeMillis(), elapsedMs = SystemClock.elapsedRealtime(), session = session,
-            cpuMs = android.os.Process.getElapsedCpuTime(),
+            cpuMs = android.os.Process.getElapsedCpuTime() + asrCpu,
             txBytes = android.net.TrafficStats.getUidTxBytes(android.os.Process.myUid()),
             rxBytes = android.net.TrafficStats.getUidRxBytes(android.os.Process.myUid()),
             micMs = micClock.totalMillis(), charging = charging.takeIf { epoch == chargeEpoch.get() }, chargeEpoch = epoch,
             capacityMah = AppPowerModel.capacityMah(charge, percent)))
-        threadCpuDiagnostics.record(this, charging.takeIf { epoch == chargeEpoch.get() }, state.name, soundLevel.take())
+        threadCpuDiagnostics.record(this, charging.takeIf { epoch == chargeEpoch.get() }, state.name, soundLevel.take(), asrCpu)
     }
     private var nightCapture: app.resound.night.NightCapture? = null
     private var wakeLock: PowerManager.WakeLock? = null

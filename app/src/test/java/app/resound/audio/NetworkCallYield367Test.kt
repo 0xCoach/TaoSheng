@@ -134,5 +134,6 @@ class NetworkCallYield367Test {
         until { seen.lastOrNull() == AudioEvent.Busy(MicYield.OTHER_APP) }
         repeat(80) { shadowOf(Looper.getMainLooper()).idle(); delay(10) }
         assertEquals(1, opens.get()); assertEquals(0, closes.get())
+        assertTrue(micSignalHistory.lines().any { "input=Phone" in it && "持有 silenced=true otherCallback=Unsilenced" in it })
     }
 }

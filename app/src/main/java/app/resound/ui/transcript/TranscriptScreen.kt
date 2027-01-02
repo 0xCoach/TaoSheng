@@ -474,7 +474,7 @@ private fun ProgressSweep(modifier: Modifier) {
 
 // ---------- 设置 ----------
 
-/** 11-20 改版：按“做什么”拆成四张卡片——转写服务 / 什么时候转 / 外放的声音 / 说话人；测试紧挨着各服务的保存，保存后自动测一次 */
+/** 转写服务 / 什么时候转 / 外放的声音 / 说话人。自定义转写可在保存前单独测试。 */
 @Composable
 private fun SettingsCard(settings: TranscribeSettings, showPolicy: Boolean, shown: () -> Unit, onSaved: () -> Unit) {
     val c = Rs.colors
@@ -536,7 +536,7 @@ private fun SettingsCard(settings: TranscribeSettings, showPolicy: Boolean, show
                     Spacer(Modifier.height(6.dp)); status()
                 }
             }
-            if (source == TranscribeSource.Custom) CustomTranscribeForm(advanced, hasKey, runTest, testing, status)
+            if (source == TranscribeSource.Custom) CustomTranscribeForm(advanced, hasKey, hint?.text)
         }
         // #52：豆包接入方式。Agent Plan 走火山方舟套餐专属地址与 Key，两种 Key 分开存，切换不用重填
         if (advanced != null && source == TranscribeSource.Doubao) {
@@ -606,7 +606,7 @@ private fun SettingsCard(settings: TranscribeSettings, showPolicy: Boolean, show
         IntervalChoice(interval, realtime, { advanced?.setRealtime(it) }) { settings.setIntervalMinutes(it) }
         Spacer(Modifier.height(6.dp))
         Text(when {
-            realtime == true && local -> "录完一段就转。电量低于 20% 或手机发热时先攒着，每 30 分钟补转一次。"
+            realtime == true && local -> "亮屏或充电时录完就转。锁屏且未充电时，通常攒约 10 分钟一起转。低电量或发热时可能更晚。"
             realtime == true -> "录完一段就上传转写，更及时，也更耗电和流量。电量低或手机发热时改为每 30 分钟一次。"
             else -> "每 $interval 分钟把攒下的录音转写一次。"
         }, style = RsType.caption, color = c.textTertiary)
@@ -625,7 +625,7 @@ private fun SettingsCard(settings: TranscribeSettings, showPolicy: Boolean, show
 
     // ④ 说话人
     if (app.resound.AppGraph.isAsrSpeedReady) RsCard(Modifier.animateContentSize(), padding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)) {
-        SpeakerOptions(leadingDivider = false)
+        SpeakerOptions(local = local)
     }
     }
 }
@@ -877,17 +877,19 @@ private const val REALTIME = -2
 
 /** 区分说话人总开关 + 课堂模式（临时不分人，到点自动恢复） */
 @Composable
-private fun SpeakerOptions(leadingDivider: Boolean = true) {
+private fun SpeakerOptions(local: Boolean) {
     val c = Rs.colors
     val speed = app.resound.AppGraph.asrSpeed
     val separate by speed.separateSpeakers.collectAsStateWithLifecycle()
     val classMode by speed.classMode.collectAsStateWithLifecycle()
-    if (leadingDivider) Divider()
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("区分说话人与认人", style = RsType.body, color = c.text)
-            Text(if (separate) "原话标出谁在说，认出“我”和已命名的人"
-                else "原话不标是谁说的，转写更快、更省电；多人同时在场时，其他人的话可能漏转", style = RsType.caption, color = c.textSecondary)
+            Text(when {
+                !separate -> "原话不标说话人，转写更快、更省电。多人同时在场时，其他人的话可能漏转。"
+                local -> "原话标出谁在说，认出“我”和已命名的人。长录音在本机区分说话人会增加耗电。"
+                else -> "原话标出谁在说，认出“我”和已命名的人"
+            }, style = RsType.caption, color = c.textSecondary)
         }
         Toggle(separate) { speed.setSeparateSpeakers(it) }
     }
@@ -1480,8 +1482,7 @@ internal fun LineEditor(value: String, onChange: (String) -> Unit, saving: Boole
 
 /** 卡 212：自定义转写分两种接口格式，各存一套地址、模型、密钥；OpenAI 兼容可选说话人格式 */
 @Composable
-private fun CustomTranscribeForm(advanced: app.resound.transcribe.AndroidTranscribeSettings, hasKey: Boolean,
-    test: () -> Unit, testing: Boolean, testStatus: @Composable () -> Unit) {
+private fun CustomTranscribeForm(advanced: app.resound.transcribe.AndroidTranscribeSettings, hasKey: Boolean, hint: String?) {
     val c = Rs.colors
     val api by advanced.customApi.collectAsStateWithLifecycle()
     val keyState by advanced.customKeyState.collectAsStateWithLifecycle()
@@ -1500,7 +1501,14 @@ private fun CustomTranscribeForm(advanced: app.resound.transcribe.AndroidTranscr
             if (qwen) "阿里云百炼千问录音识别（qwen-audio-3.1-asr-flash 等），每段最长 5 分钟，自带说话人区分。" else "自定义音频转写服务（OpenAI 兼容）",
             advanced::fetchModels, advanced::saveCustomAll,
             app.resound.ui.settings.EndpointModeUi(advanced.customEndpointMode, advanced.customPrompt, advanced::setCustomPrompt,
-                advanced::saveCustomAll, keyState, capability, qwen, test = test, testing = testing, testStatus = testStatus))
+                advanced::saveCustomAll, keyState, capability, qwen,
+                hasSavedKey = advanced::hasCustomKey,
+                clearKey = {
+                    check(advanced.source.value == TranscribeSource.Custom && advanced.customApi.value == api)
+                    advanced.clearKey()
+                },
+                test = { address, name, secret, mode -> advanced.testCustomInput(api, address, name, secret, mode) },
+                hint = hint))
     }
     Spacer(Modifier.height(4.dp))
 }

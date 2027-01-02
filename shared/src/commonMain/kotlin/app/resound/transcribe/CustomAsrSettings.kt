@@ -65,13 +65,18 @@ class CustomAsrSettings(
         validate(endpoint, if (api.value == CustomAsrApi.Qwen) CustomEndpointMode.Full else mode)
         require(model.trim().isNotEmpty()) { "请填写或选择模型" }
     }
-    fun save(endpoint: String, model: String, mode: CustomEndpointMode) {
+    fun save(endpoint: String, model: String, mode: CustomEndpointMode) =
+        saveFields(endpoint, model, mode, false, writeFields)
+
+    /** 平台可在同一笔写入中更换凭据。落盘成功后再使旧测试失效，并通知队列一次。 */
+    fun saveFields(endpoint: String, model: String, mode: CustomEndpointMode, credentialChanged: Boolean,
+                   persist: (CustomAsrApi, String, String, CustomEndpointMode) -> Unit) {
         validateFields(endpoint, model, mode)
         val actualMode = if (api.value == CustomAsrApi.Qwen) CustomEndpointMode.Full else mode
         val different = this.endpoint != endpoint.trim() || this.model != model.trim() || _mode.value != actualMode
-        writeFields(api.value, endpoint.trim(), model.trim(), actualMode)
+        persist(api.value, endpoint.trim(), model.trim(), actualMode)
         _mode.value = actualMode
-        if (different) invalidate(api.value) else refresh()
+        if (different || credentialChanged) invalidate(api.value) else refresh()
         changed()
     }
     fun invalidate(api: CustomAsrApi) { revision++; verified.remove(api); saveVerified(api, null); refresh() }

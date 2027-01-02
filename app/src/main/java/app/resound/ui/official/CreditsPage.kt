@@ -192,6 +192,13 @@ fun CreditsPage(
     }
 
     LaunchedEffect(wantsRedeem) { if (wantsRedeem) { CreditsNav.redeem.value = false; if (PaymentKind.Redeem in channelPayments) requireConsent(Sheet.Redeem) } }
+    val wantsLedger by CreditsNav.ledger.collectAsStateWithLifecycle()
+    LaunchedEffect(wantsLedger, sheet) {
+        if (wantsLedger && sheet == null) {
+            CreditsNav.ledger.value = false
+            sheet = Sheet.Ledger
+        }
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
         .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottom + 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -826,7 +833,8 @@ private fun UseCard(settings: OfficialSettings, onOpenTranscript: (() -> Unit)?)
         Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = 12.dp)) {
                 Text("自己的模型失败时用额度兜底", style = RsType.body, color = c.text)
-                Text("关着时，只有你把“官方整理服务”设为整理模型才会扣点", style = RsType.caption, color = c.textTertiary)
+                Text(if (fallback) "自动换用官方整理服务时会使用额度。本机转写不扣点。"
+                    else "关闭后，自己的模型失败时不会自动换用官方整理服务。", style = RsType.caption, color = c.textTertiary)
             }
             RsToggle(fallback) { settings.setAllowCreditFallback(it) }
         }
@@ -836,7 +844,7 @@ private fun UseCard(settings: OfficialSettings, onOpenTranscript: (() -> Unit)?)
         Row(Modifier.fillMaxWidth().springClick(onOpenTranscript), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("官方转写服务", style = RsType.body, color = c.text)
-                Text(if (cloudAsr) "已开启 · 识别更准，扣点更多" else "未开启 · 转写在本机完成，不扣点", style = RsType.caption, color = c.textTertiary)
+                Text(if (cloudAsr) "已开启 · 识别更准，扣点更多" else "未开启 · 本机转写不扣点，整理服务单独设置", style = RsType.caption, color = c.textTertiary)
             }
             Text("›", style = RsType.headline.copy(fontWeight = FontWeight.Normal), color = c.textTertiary)
         }

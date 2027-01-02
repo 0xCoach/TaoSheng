@@ -30,6 +30,77 @@ class CustomFullEndpointTest {
 
     private fun audio(context: Context) = java.io.File.createTempFile("audio", ".ogg", context.cacheDir).apply { writeBytes(byteArrayOf(1, 2)) }
 
+    @Test fun draftTestUsesEnteredAddressModelKeyAndModeWithoutSaving() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"text":"你好"}"""))
+            val saved = server.url("/saved").toString()
+            val s = settings(CustomEndpointMode.Auto, saved)
+            var changed = 0
+            s.onChanged = { changed++ }
+            s.testCustomInput(CustomAsrApi.OpenAi, server.url("/draft").toString(), "draft-model",
+                "draft-key", CustomEndpointMode.Full).getOrThrow()
+            val request = server.takeRequestOrFail()
+            assertEquals("/draft", request.path)
+            assertEquals("Bearer draft-key", request.getHeader("Authorization"))
+            assertTrue(request.body.readUtf8().contains("draft-model"))
+            assertEquals(0, changed)
+            assertEquals(saved, s.customEndpoint)
+            assertEquals("asr-1.0", s.customModel)
+            assertEquals(CustomEndpointMode.Auto, s.customEndpointMode)
+            assertEquals(CustomKeyState.None, s.customKeyState.value)
+            assertNull(s.customCapability.value)
+        }
+    }
+
+    @Test fun draftModelListSuccessDoesNotMaskTranscriptionRejection() = runBlocking {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"data":[{"id":"draft"}]}"""))
+            server.enqueue(MockResponse().setResponseCode(403).setBody("{}"))
+            val s = settings(CustomEndpointMode.Full, server.url("/saved").toString())
+            val models = s.fetchModels(server.url("/v1").toString(), "draft-key")
+            val result = s.testCustomInput(CustomAsrApi.OpenAi, models.base, models.ids.single(),
+                "draft-key", CustomEndpointMode.Auto)
+            assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("403"))
+            val list = server.takeRequestOrFail()
+            val sample = server.takeRequestOrFail()
+            assertEquals("/v1/models", list.path)
+            assertEquals("/v1/audio/transcriptions", sample.path)
+            assertEquals(list.getHeader("Authorization"), sample.getHeader("Authorization"))
+            assertNull(s.latestConclusion(TranscribeSource.Custom))
+        }
+    }
+
+    @Test fun changingServiceCannotSilentlyCarrySavedCredentials() {
+        val headers = mutableMapOf<String, String>()
+        val s = AndroidTranscribeSettings(context(), app.resound.digest.ServiceHeaders(
+            { headers[it].orEmpty() }, { k, v -> headers[k] = v }, { headers.remove(it) }))
+        s.setSource(TranscribeSource.Custom)
+        val source = "https://first.invalid/v1"
+        val target = "https://second.invalid/v1"
+        fun save(address: String) = s.saveCustomAll(address, "speech", "", CustomEndpointMode.Auto)
+        save(source)
+        val prefs = context().getSharedPreferences("transcribe", 0)
+        prefs.edit().putString(CustomAsrSettings.keyField(CustomAsrApi.OpenAi), "opaque").commit()
+        save("$source/")
+        var changes = 0
+        s.onChanged = { changes++ }
+        val error = assertThrows(IllegalArgumentException::class.java) { save(target) }
+        assertTrue(error.message.orEmpty().contains("新密钥"))
+        assertFalse(error.message.orEmpty().contains(target))
+        assertTrue(s.hasCustomKey)
+        assertEquals(0, changes)
+        s.clearKey()
+        s.saveHeaders("Custom", listOf(app.resound.digest.HeaderEntry("X-Test", "example")))
+        val headerError = assertThrows(IllegalArgumentException::class.java) { save(target) }
+        assertTrue(headerError.message.orEmpty().contains("请求头"))
+        assertFalse(headerError.message.orEmpty().contains("example"))
+        assertEquals("$source/", s.customEndpoint)
+        s.saveHeaders("Custom", emptyList())
+        save(target)
+        assertEquals(target, s.customEndpoint)
+        assertFalse(s.hasCustomKey)
+    }
+
     @Test fun fullEndpointIsRequestedAsIs() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"text":"你好"}"""))

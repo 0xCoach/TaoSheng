@@ -98,6 +98,8 @@ class LocalAsrService : Service() {
     private fun send(request:Request,type:Int,fields:Bundle.()->Unit={}): Boolean {
         return runCatching {request.reply.send(Message.obtain(null,type).apply{data=Bundle().apply{
             putString("id",request.id);putString("processInstance",processInstance);putInt("pid",Process.myPid())
+            putLong("processStartMs", Process.getStartElapsedRealtime())
+            putLong("cpuMs", Process.getElapsedCpuTime())
             if (type == 3 || type == 4 || type == 8) {
                 val runtime = Runtime.getRuntime()
                 putLong("heap", runtime.totalMemory() - runtime.freeMemory())
@@ -516,7 +518,6 @@ class LocalAsrService : Service() {
                 putStringArrayList("texts",ArrayList(result.map{it.text}));putStringArrayList("tags",ArrayList(result.map{it.speakerTag ?: ""}))
                 putLongArray("starts",result.map{it.startMillis}.toLongArray());putLongArray("ends",result.map{it.endMillis}.toLongArray());putLong("duration",pcm.size/16L)
                 if (app.resound.BuildConfig.QNN_SHORT) {
-                    putLong("cpuMs", android.os.Process.getElapsedCpuTime())
                     putLong("samples", pcm.size.toLong())
                     putInt("resumedChunks", resumedChunks)
                     putInt("qnnSingle", qnnSingle)

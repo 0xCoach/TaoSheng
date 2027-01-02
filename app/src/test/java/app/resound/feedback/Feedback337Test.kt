@@ -161,6 +161,48 @@ class Feedback337Test {
         assertFalse(follow.state.value.attach)
     }
 
+    @Test fun refreshingRestoredRecordChangesIdOnlyAfterSuccessAndSendsPreviewedBytes() = runBlocking {
+        val old = "涛声问题记录\n版本名=0.10.0 versionCode=154\n生成时间=2026-12-30T08:41:00Z"
+        val fresh = "涛声问题记录\n版本名=0.10.1 versionCode=157\n生成时间=2027-01-01T03:34:00Z"
+        val bodies = mutableListOf<JSONObject>()
+        fun repo() = FeedbackRepository(file, {}, {}, { true }) { _, body ->
+            bodies += JSONObject(body!!)
+            if (bodies.size < 3) throw java.io.IOException()
+            created
+        }
+        val initial = FeedbackEditor(repo()) { old }
+        initial.text("问题")
+        assertNull(initial.submit())
+        val reopened = repo().also { it.start() }
+        var attempts = 0
+        val editor = FeedbackEditor(reopened) { if (++attempts == 1) error("生成失败") else fresh }
+        val info = feedbackRecordInfo(editor.preview()!!)!!
+        assertEquals("0.10.0", info.version)
+        assertEquals("2026-12-30T08:41:00Z", info.at.toString())
+        assertNull(editor.refreshRecord())
+        assertNull(editor.submit())
+        assertEquals(bodies[0].toString(), bodies[1].toString())
+        editor.refreshRecord()
+        assertEquals(fresh, editor.preview())
+        assertEquals("FB-12345678", editor.submit())
+        assertNotEquals(bodies[1].getString("clientRequestId"), bodies[2].getString("clientRequestId"))
+        assertEquals(fresh, bodies[2].getString("diagnostics"))
+        assertEquals("问题", bodies[2].getString("text"))
+        assertEquals(2, attempts)
+    }
+
+    @Test fun attachingAfterPreviewKeepsTheRecordWhileOptingOutSendsNothing() = runBlocking {
+        val repository = FeedbackRepository(file, {}, {}, { true }) { _, _ -> created }
+        var count = 0
+        val editor = FeedbackEditor(repository, "FB-12345678") { "记录${++count}" }
+        assertFalse(editor.state.value.attach)
+        assertEquals("记录1", editor.preview())
+        editor.attach(true)
+        assertEquals("记录1", editor.preview())
+        editor.attach(false)
+        assertNull(editor.state.value.draft.diagnostics)
+    }
+
     @Test fun signedRequestResolvesDeviceWithoutProcessorConsent() = runBlocking {
         val device = object : OfficialIdentity {
             override val registered = false

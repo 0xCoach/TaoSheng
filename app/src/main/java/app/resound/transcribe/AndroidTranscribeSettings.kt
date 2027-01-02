@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -35,10 +36,11 @@ import javax.crypto.spec.GCMParameterSpec
 
 private const val DOUBAO_FALLBACK_PREFERENCE = "doubaoFallback"
 
-class AndroidTranscribeSettings internal constructor(private val context: Context, private val headerStore: ServiceHeaders) : TranscribeSettings {
+class AndroidTranscribeSettings internal constructor(private val context: Context, private val headerStore: ServiceHeaders,
+    private val suppliedSecret: SecretKey? = null) : TranscribeSettings {
     constructor(context: Context) : this(context, ServiceHeaders(context, transcription = true))
     override fun headers(presetId: String) = headerStore.headers(presetId)
-    override fun saveHeaders(presetId: String, headers: List<HeaderEntry>) {
+    @Synchronized override fun saveHeaders(presetId: String, headers: List<HeaderEntry>) {
         require(TranscribeSource.entries.any { it.name == presetId }) { "转写服务不存在" }
         require(presetId != TranscribeSource.OfficialCloud.name) { "官方转写服务使用设备签名" }
         headerStore.save(presetId, headers)
@@ -119,21 +121,23 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
         _plan.value -> "planEncryptedKey"
         else -> "encryptedKey"
     }
-    private val customSettings = CustomAsrSettings(prefs::getString, prefs::getBoolean,
+    private fun writeCustomFields(api: CustomAsrApi, endpoint: String, model: String, mode: CustomEndpointMode,
+                                  encrypted: String? = null) {
+        val qwen = api == CustomAsrApi.Qwen
+        val addressField = if (qwen) "qwenEndpoint" else "endpoint"
+        val modelField = if (qwen) "qwenModel" else "model"
+        val modeField = if (qwen) "qwenEndpointMode" else "endpointMode"
+        val different = prefs.getString(addressField, "") != endpoint || prefs.getString(modelField, "") != model ||
+            prefs.getString(modeField, CustomEndpointMode.Auto.storedValue) != mode.storedValue
+        val edit = prefs.edit().putString(addressField, endpoint).putString(modelField, model).putString(modeField, mode.storedValue)
+        if (encrypted != null) edit.putString(CustomAsrSettings.keyField(api), encrypted)
+        check(edit.commit()) { "保存失败，请重试" }
+        if (!qwen && different) formatPrefs.edit().clear().commit()
+    }
+    private val customSettings: CustomAsrSettings = CustomAsrSettings(prefs::getString, prefs::getBoolean,
         { key, value -> check(prefs.edit().putString(key, value).commit()) { "保存失败，请重试" } },
         { key, value -> check(prefs.edit().putBoolean(key, value).commit()) { "保存失败，请重试" } },
-        { api, endpoint, model, mode ->
-            val qwen = api == CustomAsrApi.Qwen
-            val addressField = if (qwen) "qwenEndpoint" else "endpoint"
-            val modelField = if (qwen) "qwenModel" else "model"
-            val modeField = if (qwen) "qwenEndpointMode" else "endpointMode"
-            val different = prefs.getString(addressField, "") != endpoint || prefs.getString(modelField, "") != model ||
-                prefs.getString(modeField, CustomEndpointMode.Auto.storedValue) != mode.storedValue
-            check(prefs.edit().putString(addressField, endpoint).putString(modelField, model).putString(modeField, mode.storedValue).commit()) {
-                "保存失败，请重试"
-            }
-            if (!qwen && different) formatPrefs.edit().clear().commit()
-        }, ::validateEndpoint,
+        { api, endpoint, model, mode -> writeCustomFields(api, endpoint, model, mode) }, ::validateEndpoint,
         { api -> !prefs.getString(CustomAsrSettings.keyField(api), null).isNullOrBlank() ||
             runCatching { headers(TranscribeSource.Custom.name).any { it.value.isNotBlank() } }.getOrDefault(false) },
         { refreshReady(); onChanged() },
@@ -157,7 +161,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     val customSpeakerFormat get() = customSettings.speakerFormat
     val customKeyState get() = customSettings.keyState
     val customCapability get() = customSettings.capability
-    fun setCustomApi(api: CustomAsrApi) = customSettings.setApi(api)
+    @Synchronized fun setCustomApi(api: CustomAsrApi) = customSettings.setApi(api)
     fun setCustomSpeakerFormat(format: CustomSpeakerFormat) = customSettings.setSpeakerFormat(format)
     private val preferences = TranscribePreferenceStore(prefs::getString, prefs::getBoolean, prefs::getInt, prefs::contains,
         { key, value -> prefs.edit().putString(key, value).commit() },
@@ -249,21 +253,84 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
         preferences.setBackend(value)
         prepareBundledBackend()
     }
-    fun saveCustom(endpoint: String, model: String, mode: CustomEndpointMode = endpointMode.value) = customSettings.save(endpoint, model, mode)
+    fun saveCustom(endpoint: String, model: String, mode: CustomEndpointMode = endpointMode.value) {
+        saveCustomAll(endpoint, model, "", mode)
+    }
     private fun sourceChanged() {
         _hasKey.value = runCatching { readKey().isNotBlank() || headers(source.value.name).any { it.value.isNotBlank() } }.onFailure {
             FailureNotes.record("transcribe/AndroidTranscribeSettings.kt:73", it)
         }.getOrDefault(false)
     }
-    suspend fun fetchModels(endpoint: String, key: String): RemoteModels {
-        require(customApi.value == CustomAsrApi.OpenAi) { "千问接口请直接填写模型名" }
-        return fetchRemoteModels(endpoint, key.trim().ifBlank { readKey(TranscribeSource.Custom) }, headers = headers(TranscribeSource.Custom.name))
+    internal val hasCustomKey: Boolean
+        get() = !prefs.getString(keyFieldFor(TranscribeSource.Custom), null).isNullOrBlank()
+
+    /** 保存、拉模型、样音测试都先检查目标。只改路径可沿用凭证，换服务则需重新填写。 */
+    private fun checkedInputHeaders(endpoint: String, key: String): List<HeaderEntry> {
+        val qwen = customApi.value == CustomAsrApi.Qwen
+        val saved = prefs.getString(if (qwen) "qwenEndpoint" else "endpoint", null)
+        val target = endpoint.trim().toHttpUrlOrNull()
+        fun sameOrigin(address: String?): Boolean {
+            if (address.isNullOrBlank()) return true
+            val old = address.toHttpUrlOrNull() ?: return false
+            return target != null && old.scheme == target.scheme && old.host == target.host && old.port == target.port
+        }
+        require(key.trim().all { it.code in 33..126 }) { "密钥格式不正确" }
+        require(sameOrigin(saved) || key.isNotBlank() || !hasCustomKey) {
+            "服务地址已变更，请填写新密钥。新服务免密时，请先清除已保存的密钥。"
+        }
+        val extra = headers(TranscribeSource.Custom.name)
+        // 两种接口各存密钥，但共用请求头。首次填写另一种接口时也要核对原服务。
+        val headerAddress = saved ?: prefs.getString(if (qwen) "endpoint" else "qwenEndpoint", null)
+        require(extra.isEmpty() || sameOrigin(headerAddress)) {
+            "服务地址已变更，请在「高级设置」删除旧请求头并点「保存请求头」，保存新地址后再按需填写。"
+        }
+        return extra
     }
-    fun saveCustomAll(endpoint: String, model: String, key: String, mode: CustomEndpointMode = endpointMode.value): CustomSaveResult {
+
+    private fun inputAuth(endpoint: String, key: String): Pair<String, List<HeaderEntry>> {
+        val extra = checkedInputHeaders(endpoint, key)
+        val secret = key.trim().ifBlank {
+            try { readKey(TranscribeSource.Custom) }
+            catch (_: Exception) { throw IllegalArgumentException("密钥安全读取失败，请重新填写") }
+        }
+        return secret to extra
+    }
+
+    suspend fun fetchModels(endpoint: String, key: String): RemoteModels = withContext(Dispatchers.IO) {
+        val ticket = customSettings.testTicket()
+        require(ticket.second == CustomAsrApi.OpenAi) { "千问接口请直接填写模型名" }
+        OpenAiEndpoint.bases(endpoint)
+        val (secret, extra) = inputAuth(endpoint, key)
+        check(ticket == customSettings.testTicket()) { "配置已变化，请重新拉取" }
+        fetchRemoteModels(endpoint, secret, headers = extra)
+    }
+
+    internal suspend fun testCustomInput(api: CustomAsrApi, endpoint: String, model: String, key: String,
+        mode: CustomEndpointMode): Result<String> = withContext(Dispatchers.IO) {
+        val ticket = customSettings.testTicket()
+        require(api == ticket.second && source.value == TranscribeSource.Custom) { "接口已切换，请重新测试" }
+        val actualMode = if (api == CustomAsrApi.Qwen) CustomEndpointMode.Full else mode
+        customSettings.validateFields(endpoint, model, actualMode)
+        val (secret, extra) = inputAuth(endpoint, key)
+        check(ticket == customSettings.testTicket()) { "配置已变化，请重新测试" }
+        if (key.isBlank() && customEndpoint == endpoint.trim() && customModel == model.trim() && customEndpointMode == actualMode)
+            return@withContext test()
+        val draft = CustomAsrProbe(api, endpoint.trim(), model.trim(), actualMode, customSpeakerFormat.value, extra)
+        val sample = context.assets.open(TEST_SAMPLE).use { it.readBytes() }
+        connectionResult { CustomAsrProvider(this@AndroidTranscribeSettings).testConnection(secret, sample, draft) }
+    }
+    @Synchronized fun saveCustomAll(endpoint: String, model: String, key: String, mode: CustomEndpointMode = endpointMode.value): CustomSaveResult {
         customSettings.validateFields(endpoint, model, mode)
+        checkedInputHeaders(endpoint, key)
+        val previous = customSettings.testTicket()
         val keySaved = key.isNotBlank()
-        if (keySaved) saveKeyFor(TranscribeSource.Custom, key)
-        customSettings.save(endpoint, model, mode)
+        if (keySaved) {
+            val encrypted = encryptKey(key.trim())
+            customSettings.saveFields(endpoint, model, mode, credentialChanged = true) { api, address, name, format ->
+                writeCustomFields(api, address, name, format, encrypted)
+            }
+        } else customSettings.save(endpoint, model, mode)
+        if (previous != customSettings.testTicket()) serviceDiagnostics.clear(customDiagnosticService())
         return CustomSaveResult(keySaved, customKeyState.value)
     }
     private fun validateEndpoint(endpoint: String, mode: CustomEndpointMode) {
@@ -336,6 +403,7 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
     }
 
     private fun secret(): SecretKey {
+        suppliedSecret?.let { return it }
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (store.getKey(ALIAS, null) as? SecretKey)?.let { return it }
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
@@ -355,23 +423,26 @@ class AndroidTranscribeSettings internal constructor(private val context: Contex
             doFinal(bytes.copyOfRange(12, bytes.size)).toString(Charsets.UTF_8)
         }
     }
+    private fun encryptKey(value: String): String {
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, secret())
+            Base64.encodeToString(cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
+        } catch (caught: Exception) {
+            FailureNotes.record("transcribe/AndroidTranscribeSettings.kt:146", caught)
+            throw IllegalStateException("密钥安全保存失败，请重试")
+        }
+    }
     @Synchronized
-    override fun saveKey(key: String): Unit = saveKeyFor(source.value, key)
-    private fun saveKeyFor(source: TranscribeSource, key: String) {
+    override fun saveKey(key: String) {
+        val source = source.value
         require(source != TranscribeSource.OfficialCloud) { "官方转写服务使用设备签名" }
         val value = key.trim()
         if (value.isEmpty()) { clearKey(); return }
         // 请求头不得带换行；任何校验错误均不回显输入。
         require(value.all { it.code in 33..126 }) { "密钥格式不正确" }
-        try {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, secret())
-            val encrypted = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-            check(prefs.edit().putString(keyFieldFor(source), Base64.encodeToString(encrypted, Base64.NO_WRAP)).commit())
-            _hasKey.value = true
-        } catch (caught: Exception) {
-            FailureNotes.record("transcribe/AndroidTranscribeSettings.kt:146", caught)
-            throw IllegalStateException("密钥安全保存失败，请重试") }
+        check(prefs.edit().putString(keyFieldFor(source), encryptKey(value)).commit()) { "密钥安全保存失败，请重试" }
+        _hasKey.value = true
         if (source == TranscribeSource.Custom) customSettings.invalidate(customApi.value)
         refreshReady(); onChanged()
     }

@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import app.resound.digest.LlmProviders
 import app.resound.digest.ProviderTemplate
 import app.resound.digest.SavedProvider
+import app.resound.ui.official.CreditsNav
+import app.resound.ui.official.label
 import app.resound.ui.theme.Rs
 import app.resound.ui.theme.RsType
 import app.resound.ui.verify.ActionButton
@@ -75,6 +77,7 @@ fun ProvidersCard(providers: LlmProviders) {
     val failover = if (app.resound.AppGraph.isLlmFailoverReady) app.resound.AppGraph.llmFailover else null
     val failoverOn = failover?.enabled?.collectAsStateWithLifecycle()?.value == true
     val lastSwitch = failover?.latestSwitch?.collectAsStateWithLifecycle()?.value
+    val lastOfficial = failover?.lastOfficialFallback?.collectAsStateWithLifecycle()?.value
     // 与切换层一致：当前之外、可用的服务商按列表顺序当备用，每次最多再试两个。
     // 卡 U6：官方整理服务不需要密钥；当备用要用户开“允许用点数兜底”
     val officialId = app.resound.digest.OfficialLlmProvider.ID
@@ -200,9 +203,15 @@ fun ProvidersCard(providers: LlmProviders) {
                 Spacer(Modifier.width(12.dp))
                 FailoverToggle(failoverOn) { failover.setEnabled(it) }
             }
-            if (failoverOn && backups.isNotEmpty() && official != null && !creditFallback)
+            if (failoverOn && officialId in backups)
+                RelatedSetting("换用官方整理服务会使用额度，可在这里关闭兜底", SettingsPage.Credits)
+            else if (failoverOn && active != officialId && official != null && !creditFallback)
                 RelatedSetting("官方整理服务要打开兜底才会当备用", SettingsPage.Credits)
-            if (failoverOn) lastSwitch?.let { s ->
+            lastOfficial?.let { event ->
+                Text(event.label() + "，查看额度明细 ›", style = RsType.caption, color = c.warning,
+                    modifier = Modifier.springClick { CreditsNav.openLedger() }.padding(vertical = 6.dp))
+            }
+            if (failoverOn) lastSwitch?.takeIf { it.at != lastOfficial?.at }?.let { s ->
                 val time = java.time.Instant.ofEpochMilli(s.at).atZone(java.time.ZoneId.systemDefault())
                     .format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))
                 Text("$time ${s.feature}由 ${s.actualModel} 生成（${s.reason}）", style = RsType.caption,

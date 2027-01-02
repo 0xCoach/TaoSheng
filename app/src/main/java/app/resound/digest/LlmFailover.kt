@@ -21,10 +21,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 
 /** 仅保存安全的展示信息，不含密钥、原话、提示词或服务端错误正文。 */
 data class LlmSwitch(val at: Long, val feature: String, val originalModel: String, val actualModel: String, val reason: String)
+
+internal data class OfficialFallback(val at: Long, val group: OfficialFeature, val dismissed: Boolean = false) {
+    val time get() = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
+}
 
 internal class DigestBatchNeedsSplit : Exception()
 
@@ -55,6 +61,32 @@ class LlmFailover(
     val enabled = mutableEnabled.asStateFlow()
     private val recent = MutableStateFlow<LlmSwitch?>(null)
     val latestSwitch = recent.asStateFlow()
+    // 后台完成后，下次打开仍能看到。只记最近一次的时间、功能类别和提示状态。
+    private val fallback = MutableStateFlow(runCatching {
+        val state = diagnostics.state()
+        val group = OfficialFeature.entries.firstOrNull { it.wire == state.getString("fallbackGroup", null) }
+        group?.let { OfficialFallback(state.getLong("fallbackAt", 0L), it, state.getBoolean("fallbackDismissed", false)) }
+    }.getOrNull())
+    internal val lastOfficialFallback = fallback.asStateFlow()
+
+    @Synchronized private fun showFallback(event: OfficialFallback) {
+        val previous = fallback.value
+        // 同一天连续分批处理，关掉后只更新时间，不反复提醒。
+        val dismissed = previous?.dismissed == true && previous.time.toLocalDate() == event.time.toLocalDate()
+        saveFallback(event.copy(dismissed = dismissed))
+    }
+
+    @Synchronized internal fun dismissFallback() {
+        fallback.value?.let { saveFallback(it.copy(dismissed = true)) }
+    }
+
+    private fun saveFallback(event: OfficialFallback) {
+        fallback.value = event
+        runCatching {
+            diagnostics.state().edit().putLong("fallbackAt", event.at).putString("fallbackGroup", event.group.wire)
+                .putBoolean("fallbackDismissed", event.dismissed).apply()
+        }.onFailure { FailureNotes.record("digest/LlmFailover.kt:notice", it) }
+    }
     private val cooling = mutableMapOf<String, FailoverCooling>()
     // 配置修改后，旧的在途请求不能再次把新配置放进冷却。
     private val generations = mutableMapOf<String, Long>()
@@ -212,8 +244,11 @@ class LlmFailover(
             if (preferred == null) list else list.sortedBy { it.preset.id != preferred.id }
         }
         return rules.execute(primary, batch?.order(available) ?: available, on, canSwitch, switched = { p, reason ->
-            recent.value = LlmSwitch(now(), feature, primary.name + " / " + primary.model, p.name + " / " + p.model, reason)
-            recent.value?.let { diagnostics.switched(it.at, it.originalModel, it.actualModel, it.reason) }
+            val event = LlmSwitch(now(), feature, primary.name + " / " + primary.model, p.name + " / " + p.model, reason)
+            if (selected.id != OfficialLlmProvider.ID && p.id == OfficialLlmProvider.ID)
+                showFallback(OfficialFallback(event.at, officialFeature.group))
+            recent.value = event
+            diagnostics.switched(event.at, event.originalModel, event.actualModel, event.reason)
         }, classifyHere = { e -> classify(e, splits && batch?.unresolved == null, batch) },
             eligible = { eligible(it.preset.id, selected, officialFeature) && (batch?.unresolved == null || ready(it.preset.id)) },
             unavailable = {

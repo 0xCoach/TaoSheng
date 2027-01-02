@@ -3,6 +3,9 @@ package app.resound.capture
 import app.resound.diagnostics.FailureNotes
 
 import app.resound.audio.OggGuard
+import app.resound.audio.CaptureHealth
+import app.resound.audio.MicYield
+import app.resound.audio.micSignalHistory
 import app.resound.backup.BackupDiagnostics
 import app.resound.platform.ZoneProvider
 import app.resound.transcribe.PipelineTimes
@@ -84,26 +87,23 @@ class RoomCaptureStatsRepository(private val context: Context, private val dao: 
             out.appendLine("待处理暂存文件=${spool.size}，字节=${spool.sumOf { it.length() }}")
             out.appendLine("运行时长来自心跳确认区间；心跳可能因休眠延迟；Killed 缺口是最后心跳至下次启动的上界估计。")
             out.appendLine("speechMillis 为保留片段时长，包含前滚/尾静音；dischargePerHour 为整机变化；appPowerPerHour 为自身模型估算（系数未校准），不充电有效区间不足30分钟不显示。")
+            out.appendLine("新采样的 CPU 包含主进程和本机转写进程已回报的时间。线程记录中 local_asr 单列后者，进程异常退出可能漏计。")
             out.appendLine("自身模型 a=${AppPowerModel.CPU_MAH_PER_SECOND} mAh/CPU秒 b=${AppPowerModel.MIC_MAH_PER_HOUR} mA c=${AppPowerModel
                 .NETWORK_MAH_PER_MB} mAh/MB；MB=1000000字节；容量由剩余电荷/电量比例估算，失败回退4880mAh")
             app.resound.audio.CallYieldLog.lines().forEach { out.appendLine("来电 $it") }
+            micSignalHistory.lines().forEach { out.appendLine("收音状态 $it") }
             app.resound.audio.CaptureClockLog.lines().forEach { out.appendLine("重新对时 $it") }
             repeat(3) { offset ->
                 val date = LocalDate.now().minusDays(offset.toLong())
                 val (a, b) = bounds(date)
                 out.appendLine("\n${dayStats(date).first()}")
                 // 卡 210：问题记录原先 1 MB 多，近四成是每分钟一条的心跳原文。只留有用的：
-                // 心跳只写条数和缺口；麦克风被占/释放（每天几百次）写次数和总时长，原文只留最近 6 条；
+                // 心跳只写条数和缺口；麦克风等待按原因计数，只列最近 6 次状态变化；
                 // 自身耗电原始计数只留今天最近 6 条（汇总已在上面 DayStats）；电量每小时一条
                 val events = dao.events(a, b).first()
                 val (mic, other) = events.partition { it.type == "MicBusy" || it.type == "MicReleased" }
                 other.forEach { out.appendLine("守护 ${it.copy(detail = null)}") }
-                if (mic.isNotEmpty()) {
-                    var busyMs = 0L; var since: Long? = null
-                    mic.sortedBy { it.at }.forEach { e -> if (e.type == "MicBusy") since = since ?: e.at else since?.let { busyMs += e.at - it; since = null } }
-                    out.appendLine("守护 麦克风被其他应用占用 ${mic.count { it.type == "MicBusy" }} 次，合计约 ${busyMs / 60_000} 分钟；最近几条：")
-                    mic.sortedBy { it.at }.takeLast(6).forEach { out.appendLine("守护 ${it.copy(detail = null)}") }
-                }
+                if (mic.isNotEmpty()) out.append(micEventSummary(mic))
                 val beats = dao.heartbeats(a, b).first()
                 out.appendLine("心跳 ${beats.size} 条（原文不再导出，只列缺口）")
                 beats.zipWithNext().forEach { (prev, beat) ->
@@ -116,4 +116,38 @@ class RoomCaptureStatsRepository(private val context: Context, private val dao: 
         }
         file
     }
+}
+
+/** events 按时间升序。detail 可能含应用名或异常文本，导出时只保留固定类别。 */
+internal fun micEventSummary(events: List<EventEntity>): String = buildString {
+    val counts = linkedMapOf<String, Int>()
+    var since: Long? = null
+    var busyMs = 0L
+    for (event in events) {
+        if (event.type == "MicBusy") {
+            val reason = micWaitReason(event.detail)
+            counts[reason] = (counts[reason] ?: 0) + 1
+            if (since == null) since = event.at
+        } else {
+            since?.let { busyMs += event.at - it }
+            since = null
+        }
+    }
+    appendLine("收音等待 事件数=$counts 当天配对时长=${busyMs}ms")
+    events.takeLast(6).forEach {
+        appendLine("收音事件 ${it.at} ${it.type} ${if (it.type == "MicBusy") micWaitReason(it.detail) else "等待结束"}")
+    }
+}
+
+private fun micWaitReason(detail: String?) = when {
+    detail == PhoneMicGate.DETAIL -> "系统麦克风关闭"
+    detail == MicYield.IN_CALL -> "通话让麦"
+    detail?.startsWith(MicYield.PLAYBACK) == true -> "播放让麦"
+    detail?.startsWith(MicYield.OTHER_APP) == true -> "被静音或并发录音"
+    detail?.startsWith(CaptureHealth.ZERO_PCM) == true -> "连续全零"
+    detail?.startsWith("手机麦克风连续两次巡检无新采样") == true -> "无新采样"
+    detail?.startsWith("Disconnected:") == true -> "输入断开"
+    detail?.startsWith("Busy:") == true -> "设备忙"
+    detail?.startsWith("Unknown:") == true -> "采集异常"
+    else -> "未分类"
 }

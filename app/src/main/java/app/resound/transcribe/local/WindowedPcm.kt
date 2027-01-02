@@ -1,5 +1,6 @@
 package app.resound.transcribe.local
 
+import java.io.EOFException
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -29,9 +30,9 @@ internal class WindowedPcm private constructor(private val input: RandomAccessFi
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    fun samples(start: Int, count: Int): ShortArray = ShortArray(count).also { fill(start, it) }
-    private fun fill(start: Int, target: ShortArray) {
-        read(start, target.size) { offset, n ->
+    fun samples(start: Int, count: Int): ShortArray = ShortArray(count).also { fill(start, it, count) }
+    private fun fill(start: Int, target: ShortArray, count: Int) {
+        read(start, count) { offset, n ->
             buffer.rewind()
             buffer.get(target, offset, n)
         }
@@ -59,27 +60,10 @@ internal class WindowedPcm private constructor(private val input: RandomAccessFi
         return result
     }
 
-    /** 切点只依赖 LIMIT 以内的样本及是否还有后续。多读一个样本保留硬切语义。 */
-    fun split(): List<PauseChunks.Chunk> = buildList {
-        val total = this@WindowedPcm.size
-        var start = 0
-        var overlap = 0
-        val window = ShortArray(minOf(total, PauseChunks.LIMIT + 1))
-        while (start < total) {
-            val tail = total - start <= PauseChunks.LIMIT
-            val data = if (window.size <= total - start) window else ShortArray(total - start)
-            fill(start, data)
-            val cuts = PauseChunks.split(data)
-            for ((index, cut) in cuts.withIndex()) {
-                add(cut.copy(start = start + cut.start, end = start + cut.end,
-                    overlapSamples = if (index == 0) overlap else cut.overlapSamples, groupStart = 0))
-                if (!tail) break
-            }
-            if (tail) break
-            check(cuts[1].start > 0)
-            start += cuts[1].start
-            overlap = cuts[1].overlapSamples
-        }
+    fun split(): List<PauseChunks.Chunk> {
+        // 略过无需扫描的样本时，仍对原描述符核实整段长度。
+        if (input.length() < size * 2L) throw EOFException()
+        return PauseChunks.splitWindowed(size, ::fill)
     }
 
     override fun close() = input.close()

@@ -1,6 +1,7 @@
 package app.resound.capture
 
 import app.resound.data.AppPowerEntity
+import app.resound.transcribe.local.LocalAsrCpu
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -10,6 +11,19 @@ class AppPowerEstimatorTest {
         session = "one", cpuMs = i * 1000L, txBytes = i * 1_000_000L, rxBytes = i * 1_000_000L,
         micMs = i * step, charging = false, chargeEpoch = 0, capacityMah = 4880.0)
     private fun estimate(rows: List<AppPowerEntity>) = AppPowerModel.perHour(rows, 0, 10 * step)
+
+    @Test fun asrProgressAndResultsCountOnceAcrossProcessRestarts() {
+        val cpu = LocalAsrCpu()
+        cpu.observe(100, 800)
+        cpu.observe(100, 800)
+        cpu.observe(100, 600)
+        cpu.observe(100, 1000)
+        assertEquals(1000L, cpu.totalMs)
+        cpu.observe(200, 100)
+        cpu.observe(100, 1200)
+        cpu.observe(200, 400)
+        assertEquals(1400L, cpu.totalMs)
+    }
 
     @Test fun formulaAndThirtyMinuteThreshold() {
         val oneEach = AppPowerModel.CPU_MAH_PER_SECOND + AppPowerModel.MIC_MAH_PER_HOUR + 2 * AppPowerModel.NETWORK_MAH_PER_MB

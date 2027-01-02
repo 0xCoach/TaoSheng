@@ -24,6 +24,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
 
+/** 仅供内置样音测试，固定点击时的输入，避免在请求途中混用已保存配置。 */
+internal class CustomAsrProbe(
+    val api: CustomAsrApi, val endpoint: String, val model: String, val mode: CustomEndpointMode,
+    val speakerFormat: CustomSpeakerFormat, val headers: List<app.resound.digest.HeaderEntry>,
+)
+
 /** 自定义服务共用长超时客户端，按接口发送 OpenAI multipart 或千问 JSON。 */
 class CustomAsrProvider(
     private val settings: AndroidTranscribeSettings,
@@ -44,27 +50,27 @@ class CustomAsrProvider(
         }, audio.durationMillis, audio.separateSpeakers, key, beforeAudio)
 
     /** 议题 #113：测试发一段真实人声，全零静音会被部分网关当成坏请求拒掉。 */
-    internal suspend fun testConnection(key: String, sample: ByteArray): AsrResult =
+    internal suspend fun testConnection(key: String, sample: ByteArray, draft: CustomAsrProbe? = null): AsrResult =
         recognize(AudioUpload(TEST_SAMPLE, "wav", sample.size.toLong()) { it(sample) },
-            TestSample.durationMillis(sample), false, key, {}, probe = true)
+            TestSample.durationMillis(sample), false, key, {}, probe = true, draft = draft)
 
     private suspend fun recognize(upload: AudioUpload, duration: Long, separateSpeakers: Boolean, key: String,
-        beforeAudio: suspend () -> Unit, probe: Boolean = false): AsrResult = withContext(Dispatchers.IO) {
+        beforeAudio: suspend () -> Unit, probe: Boolean = false, draft: CustomAsrProbe? = null): AsrResult = withContext(Dispatchers.IO) {
         // 同一段的路径探测、格式协商和正文收发共用时限。外层取消仍交给队列按中断处理。
         withTimeoutOrNull(attemptTimeoutMillis) {
-            request(upload, duration, separateSpeakers, key, beforeAudio, probe)
+            request(upload, duration, separateSpeakers, key, beforeAudio, probe, draft)
         } ?: throw AsrException(AsrError.Timeout)
     }
 
     private suspend fun request(upload: AudioUpload, duration: Long, separateSpeakers: Boolean, key: String,
-        beforeAudio: suspend () -> Unit, probe: Boolean): AsrResult {
-        val api = settings.customApi.value
-        val speakerFormat = settings.customSpeakerFormat.value
+        beforeAudio: suspend () -> Unit, probe: Boolean, draft: CustomAsrProbe?): AsrResult {
+        val api = draft?.api ?: settings.customApi.value
+        val speakerFormat = draft?.speakerFormat ?: settings.customSpeakerFormat.value
         val attachPrompt = !probe && settings.customPrompt.value
-        val headers = settings.headers(TranscribeSource.Custom.name)
-        val endpoint = settings.customEndpoint
-        val model = settings.customModel
-        val mode = settings.customEndpointMode
+        val headers = draft?.headers ?: settings.headers(TranscribeSource.Custom.name)
+        val endpoint = draft?.endpoint ?: settings.customEndpoint
+        val model = draft?.model ?: settings.customModel
+        val mode = draft?.mode ?: settings.customEndpointMode
         val urls = runCatching { if (api == CustomAsrApi.Qwen) listOf(fullEndpoint(endpoint)) else transcriptionEndpoints(endpoint, mode) }.onFailure {
             FailureNotes.record("transcribe/ConfiguredAsrProvider.kt:19", it)
         }.getOrElse { throw AsrException(AsrError.Protocol) }
@@ -83,7 +89,8 @@ class CustomAsrProvider(
                 val prompt = if (sendHotwords) Hotwords.customPrompt(hotwords()) else null
                 customRecognize(network, urls, key, headers, upload, duration, model, prompt,
                     java.util.UUID.randomUUID().toString(), beforeAudio, separateSpeakers,
-                    settings.customFormats(endpoint, model, mode), speakerFormat, if (sendHotwords) hotwords() else emptyList())
+                    if (draft == null) settings.customFormats(endpoint, model, mode) else null,
+                    speakerFormat, if (sendHotwords) hotwords() else emptyList())
             }
         } catch (e: java.io.IOException) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()

@@ -38,6 +38,7 @@ internal class LocalAsrConnection(private val context:Context) {
     val lastEngine = recent.asStateFlow()
     private val receiver=Messenger(Handler(Looper.getMainLooper()){message->
         val data=message.data
+        LocalAsrCpu.meter.observe(data.getLong("processStartMs", -1L), data.getLong("cpuMs", -1L))
         observeProcess(data)
         val request=pending[data.getString("id")] ?: return@Handler true
         if (data.containsKey("heap")) MediaWorkBudget.asrSample(data.getLong("heap"), data.getLong("limit"), data.getLong("native"))

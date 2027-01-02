@@ -202,6 +202,10 @@ class TranscribeScheduler(
         if (kind.mergeTag != null && infos.any { kind.mergeTag in it.tags &&
                 it.state in setOf(WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED) }) return
         val running = infos.any { it.state == WorkInfo.State.RUNNING }
+        // EARLY_WORK 链只有加急和攒批。加急后继还在等父任务时，尚未读取 Room 快照，
+        // 可接住期间的所有新段。攒批有延迟，不能代替加急；没有正在执行的任务仍交给 KEEP。
+        if (running && kind == Early.Immediate &&
+            infos.any { it.state == WorkInfo.State.BLOCKED && BATCH_TAG !in it.tags }) return
         manager.enqueueUniqueWork(name, if (running) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
             earlyRequest(constraints(cloudRecovery = kind == Early.Recovery || kind == Early.Retry), kind)).result.get()
         if (name == BATCH_TAG) BackgroundTranscribeDiagnostics.record(context, "deferred-batch-enqueued")

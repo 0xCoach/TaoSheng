@@ -145,6 +145,10 @@ fun BackupPage(repo: BackupRepository, bottomPadding: Dp) {
         }
         }
 
+        app.resound.ui.transcript.RecordingRestoreEntry { summary, open ->
+            ActionRow("恢复历史录音", summary, "打开", open)
+        }
+
         // 备份加密：本机和云端共用一个口令
         RsCard(padding = PaddingValues(horizontal = 20.dp, vertical = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

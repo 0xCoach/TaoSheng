@@ -118,7 +118,9 @@ internal class OriginalAudioIndex(private val db: CaptureDatabase, private val p
                 fun day(at: Long) = Instant.ofEpochMilli(at).atZone(zone).toLocalDate().toEpochDay()
                 val next = Entry(file.length(),starred,pending(s),day(s.startAt),day(maxOf(s.startAt,s.endAt-1)))
                 apply(this,next,1)
-                executeSql("INSERT INTO audio_local VALUES(?,?,?,?,?,?,?)",arrayOf(id,next.bytes,starred,next.pending,next.first,next.last,s.completedAt ?: s.firstFailedAt))
+                // 用户特意恢复的原声计入占用和手动清理，不参与按天过期。
+                val anchor = if (app.resound.recordings.isRestoredRecording(s.path)) null else s.completedAt ?: s.firstFailedAt
+                executeSql("INSERT INTO audio_local VALUES(?,?,?,?,?,?,?)",arrayOf(id,next.bytes,starred,next.pending,next.first,next.last,anchor))
             } else dao.setAudioState(listOf(id),-1)
         }
         executeSql("DELETE FROM audio_dirty WHERE id=?",arrayOf(id))

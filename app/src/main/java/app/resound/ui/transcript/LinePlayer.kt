@@ -160,7 +160,7 @@ object LinePlayer {
             val next = queue.dropWhile { it.segmentId == line.segmentId }.firstOrNull()
             if (next == null) {
                 notice = if (!app.resound.AppGraph.isOriginalAudioReady) "原声还没准备好，请稍后再试"
-                    else AudioAvailability.goneReason(line.startAt) + "，只剩文字"
+                    else AudioAvailability.missingHint(line)
                 stop(); return
             }
             queue = queue.dropWhile { it.segmentId == line.segmentId }; startAt(next, request = request); return

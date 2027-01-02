@@ -13,6 +13,7 @@ import app.resound.push.*
 import java.io.*
 import java.time.*
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.*
 import okhttp3.mockwebserver.*
 import org.junit.*
@@ -41,7 +42,7 @@ class RecordingArchive072Test {
         val file = File(root, "pack.zip")
         RecordingZip.write(file.outputStream(), rows, true) {}
         ZipFile(file).use { zip ->
-            assertEquals(7, zip.size())
+            assertEquals(8, zip.size())
             // 命名：日期时刻 + 所属事件标题；没整理用原话首句，没转写写“未转写”
             assertEquals("OGG-3", zip.getInputStream(zip.getEntry("2026-10-29/2026-10-29 14.05 未转写.ogg")).reader().readText())
             assertEquals("OGG-2", zip.getInputStream(zip.getEntry("2026-10-29/2026-10-29 14.05 你好.ogg")).reader().readText())
@@ -52,6 +53,65 @@ class RecordingArchive072Test {
         assertEquals("涛声录音 2026-10-28 至 2026-10-29.zip", RecordingZip.name(RecordingRange(today.minusDays(1), today)))
         assertEquals("涛声录音 2026-10-29.zip", RecordingZip.name(RecordingRange(today, today)))
     }
+    @Test fun indexedAudioRestoresEditedLinesButNotPartlyForgottenSegments() = runBlocking {
+        val first = source(1)
+        val lines = first.row.lines + first.row.lines.single().copy(id = 2, text = "第二句")
+        val original = first.copy(row = first.row.copy(lines = lines))
+        val pack = File(root, "audio-only.zip")
+        RecordingZip.write(pack.outputStream(), listOf(original), false) {}
+        val index = ZipFile(pack).use { zip ->
+            assertNull(zip.getEntry("原话.txt"))
+            val json = zip.getInputStream(zip.getEntry("manifest.json")).reader().readText()
+            assertFalse(json.contains(first.file.path))
+            assertFalse(json.contains("第二句"))
+            RecordingPackIndex.read(zip)
+        }
+        assertFalse(index.legacy)
+        val track = index.tracks.single()
+        assertEquals("a1d539c81d6f7abc02f6a703911c516e944823e932491d5ad35596a0c3116e62", track.sha256)
+        val edited = first.copy(row = first.row.copy(lines = lines.reversed().map { it.copy(text = "改过") }))
+        val result = index.match({ listOf(edited) }, { _, _ -> error("新版按编号读取") })
+        assertEquals(mapOf(track.entry to 1L), result)
+        assertFalse(track.matches(first))
+        assertFalse(track.matches(edited.copy(row = edited.row.copy(segment = edited.row.segment.copy(startAt = 1)))))
+    }
+
+    @Test fun oldPackRequiresUniqueMatchingTextSizeAndTime() = runBlocking {
+        val row = source(1)
+        val pack = File(root, "original.zip")
+        val old = File(root, "legacy.zip")
+        RecordingZip.write(pack.outputStream(), listOf(row), true) {}
+        ZipFile(pack).use { zip ->
+            ZipOutputStream(old.outputStream()).use { out ->
+                for (entry in zip.entries().asSequence().filterNot { it.name == "manifest.json" }) {
+                    out.putNextEntry(entry)
+                    zip.getInputStream(entry).use { it.copyTo(out) }
+                    out.closeEntry()
+                }
+            }
+        }
+        val index = ZipFile(old).use { RecordingPackIndex.read(it) }
+        assertTrue(index.legacy)
+        suspend fun matches(vararg rows: RecordingSource) = index.match({ error("旧版没有编号") }, { from, end ->
+            assertTrue(row.row.segment.startAt in from until end)
+            rows.toList()
+        })
+        assertEquals(listOf(1L), matches(row).values.toList())
+        assertTrue(matches(row, source(2)).isEmpty())
+        assertTrue(matches(source(3, text = "原话不同")).isEmpty())
+        assertTrue(matches(source(4, day = today.minusDays(1))).isEmpty())
+        assertTrue(matches(source(10)).isEmpty())
+    }
+
+    @Test fun repeatedSegmentIdDoesNotFallBackToTextMatching() = runBlocking {
+        val row = source(1)
+        val pack = File(root, "duplicate.zip")
+        RecordingZip.write(pack.outputStream(), listOf(row, row), true) {}
+        ZipFile(pack).use { zip ->
+            assertTrue(runCatching { RecordingPackIndex.read(zip) }.isFailure)
+        }
+    }
+
     @Test fun estimateAndSkipMediaOnlyCountExistingOriginals() {
         val rows = listOf(source(1), source(2, excluded = true), source(3).also { it.file.delete() })
         val selected = RecordingZip.select(rows, RecordingRange(today, today), RecordingPackOptions(skipMedia = true))

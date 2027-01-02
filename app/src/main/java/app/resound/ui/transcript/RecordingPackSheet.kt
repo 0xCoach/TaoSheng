@@ -61,6 +61,17 @@ internal fun RecordingPackRow(first: Boolean = false) {
     if (open) RecordingPackSheet(packer) { open = false }
 }
 
+// 换机恢复后可能只有很早的一两天有原声，仍可直接选择全部。
+internal fun recordingPresets(days: List<LocalDate>, today: LocalDate) = buildList {
+    val oldest = days.minOrNull() ?: return@buildList
+    val yesterday = today.minusDays(1)
+    val recent = today.minusDays(2)
+    if (today in days) add("今天" to RecordingRange(today, today))
+    if (yesterday in days) add("昨天" to RecordingRange(yesterday, yesterday))
+    if (days.count { it in recent..today } >= 2) add("最近 3 天" to RecordingRange(recent, today))
+    if (oldest < recent || isEmpty()) add("全部 ${days.size} 天" to RecordingRange(oldest, maxOf(today, days.max())))
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RecordingPackSheet(packer: RecordingPacker, onDismiss: () -> Unit) {
@@ -72,16 +83,10 @@ private fun RecordingPackSheet(packer: RecordingPacker, onDismiss: () -> Unit) {
     var started by remember { mutableStateOf<String?>(null) }
     val today = LocalDate.now()
     val oldest = days.minOrNull() ?: today
-    // 常用范围；只列有录音的
-    val presets = listOfNotNull(
-        ("今天" to RecordingRange(today, today)).takeIf { today in days },
-        ("昨天" to RecordingRange(today.minusDays(1), today.minusDays(1))).takeIf { today.minusDays(1) in days },
-        ("最近 3 天" to RecordingRange(today.minusDays(2), today)).takeIf { days.size > 1 },
-        ("全部 ${days.size} 天" to RecordingRange(oldest, today)).takeIf { days.size > 3 },
-    )
+    val presets = remember(days, today) { recordingPresets(days, today) }
     var customOn by remember { mutableStateOf(false) }
     var custom by remember { mutableStateOf(RecordingRange(today, today, java.time.LocalTime.of(0, 0), java.time.LocalTime.now().withSecond(0).withNano(0))) }
-    var presetPick by remember(presets.size) { mutableStateOf(presets.lastOrNull()?.second) }
+    var presetPick by remember(presets) { mutableStateOf(presets.lastOrNull()?.second) }
     val customValid = custom.startMillis() <= custom.endMillis()
     val pick = if (customOn) custom.takeIf { customValid } else presetPick
     var withText by remember { mutableStateOf(true) }
@@ -148,9 +153,9 @@ private fun RecordingPackSheet(packer: RecordingPacker, onDismiss: () -> Unit) {
                     RangeEnd("到", custom.to, custom.toTime, oldest, today) { d, t -> custom = custom.copy(to = d, toTime = t) }
                     if (!customValid) Text("开始时间不能晚于结束时间", style = RsType.caption, color = c.warning)
                 }
-                Text("手机里保留着 ${days.size} 天的录音（${oldest.monthValue}月${oldest.dayOfMonth}日起）；更早的已按原声保留天数清理",
+                Text("手机里保留着 ${days.size} 天的录音（最早 ${oldest}）。换机时请另存数据备份，先恢复备份再恢复录音包。",
                     style = RsType.caption, color = c.textTertiary)
-                OptionRow("附上原话", "每段一个同名文字文件，外加一份原话总表", withText) { withText = it }
+                OptionRow("附上原话", "另存同名文字文件和原话总表。新版录音包不勾选也能配合数据备份恢复原声", withText) { withText = it }
                 OptionRow("跳过媒体和环境音", "电视、视频的声音和被跳过的片段不导出", skipMedia) { skipMedia = it }
                 // 只在所选时间里有睡眠片段时出现；梦话本来就是录音段，已在上面
                 if (withNight || (estimate?.nightClips ?: 0) > 0)
@@ -181,16 +186,16 @@ private fun DayChip(label: String, on: Boolean, onClick: () -> Unit) {
 
 /** 自定义范围的一端：“从  10月30日  09:00”，日期、时刻分别点开系统选择器；日期限在手机还保留录音的这几天 */
 @Composable
-internal fun RangeEnd(label: String, day: LocalDate, time: java.time.LocalTime, min: LocalDate, max: LocalDate,
+internal fun RangeEnd(label: String, day: LocalDate, time: java.time.LocalTime, min: LocalDate?, max: LocalDate,
                      onChange: (LocalDate, java.time.LocalTime) -> Unit) {
     val c = Rs.colors
     val context = LocalContext.current
     val zone = java.time.ZoneId.systemDefault()
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(label, style = RsType.subhead, color = c.textSecondary, modifier = Modifier.padding(end = 4.dp))
-        PickBox("${day.monthValue}月${day.dayOfMonth}日", Modifier.weight(1.3f)) {
+        PickBox(if (day.year == max.year) "${day.monthValue}月${day.dayOfMonth}日" else day.toString(), Modifier.weight(1.3f)) {
             android.app.DatePickerDialog(context, { _, y, m, d -> onChange(LocalDate.of(y, m + 1, d), time) }, day.year, day.monthValue - 1, day.dayOfMonth).apply {
-                datePicker.minDate = min.atStartOfDay(zone).toInstant().toEpochMilli()
+                if (min != null) datePicker.minDate = min.atStartOfDay(zone).toInstant().toEpochMilli()
                 datePicker.maxDate = max.atStartOfDay(zone).toInstant().toEpochMilli()
             }.show()
         }

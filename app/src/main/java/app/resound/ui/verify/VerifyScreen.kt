@@ -108,8 +108,10 @@ fun VerifyScreen(
     val g = app.resound.AppGraph
     // 设置搜索命中时先滚到对应区块（区块自己再亮一下描边）
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    val showStore = g.isOriginalAudioReady || g.isRecordingPackerReady || g.recordingRestore != null
     val order = buildList {
         add(listOf("permissions", "pause-length"))
+        if (showStore) add(listOf("audio-retention", "recording-pack"))
         if (g.isQuietScheduleReady) add(listOf("quiet"))
         if (g.isInputsReady) add(listOf("input"))
         if (g.isDevicesReady) add(emptyList())
@@ -127,7 +129,7 @@ fun VerifyScreen(
     ) {
         item { Box(Modifier.settingsAnchor("permissions", "pause-length")) { StatusCard(capture) } }
         // 卡 210：录音存多久、打包导出属于录音本身，从“语音转写”挪来
-        if (app.resound.AppGraph.isOriginalAudioReady || app.resound.AppGraph.isRecordingPackerReady)
+        if (showStore)
             item { Box(Modifier.settingsAnchor("audio-retention", "recording-pack")) { RecordingStoreSection() } }
         if (g.isQuietScheduleReady) item { Box(Modifier.settingsAnchor("quiet")) { QuietSection(g.quietSchedule) } }
         if (g.isInputsReady) item { Box(Modifier.settingsAnchor("input")) { InputSection(g.inputs) } }
@@ -819,7 +821,7 @@ fun formatBytes(b: Long): String = when {
     else -> String.format(Locale.CHINA, "%.0f KB", b / 1e3)
 }
 
-/** 卡 210：录音存放——原声保留几天、打包导出 */
+/** 录音存放，包含原声保留、打包导出和恢复。 */
 @Composable
 private fun RecordingStoreSection() {
     Section("录音存放") {
@@ -827,6 +829,10 @@ private fun RecordingStoreSection() {
             val audio = app.resound.AppGraph.isOriginalAudioReady
             if (audio) app.resound.ui.transcript.OriginalAudioRow(app.resound.AppGraph.originalAudio, first = true)
             app.resound.ui.transcript.RecordingPackRow(first = !audio)
+            app.resound.ui.transcript.RecordingRestoreEntry { summary, open ->
+                app.resound.ui.transcript.SettingLine("恢复原声", summary,
+                    first = !audio && !app.resound.AppGraph.isRecordingPackerReady, onClick = open)
+            }
         }
     }
 }

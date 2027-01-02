@@ -236,6 +236,7 @@ class ResoundApp : Application(), app.resound.official.RecoveryOwner {
             },
             keepChannels = { if (AppGraph.isPushReady) (AppGraph.push as? app.resound.push.AndroidPushChannels)?.audioPush?.channelNames().orEmpty() else emptyList() })
         AppGraph.originalAudio = originalAudio
+        AppGraph.recordingRestore = app.resound.recordings.RecordingPackRestore(this, database, scope, originalAudio::withRestoreLock)
         voiceprintRepository.cleanupOriginalAudio = originalAudio::cleanup
         val importCheckpoints = app.resound.importer.ImportCheckpoints(this, database)
         val privacyActions = app.resound.privacy.RoomPrivacyActions(database,

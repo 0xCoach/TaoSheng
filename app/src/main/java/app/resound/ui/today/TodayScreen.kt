@@ -1312,7 +1312,7 @@ internal fun EventSheet(event: MemoryEvent, memory: MemoryRepository, onClose: (
 
 /**
  * 待办详情里“依据的原话”的 ▶：从这句之前约 5 秒开始播，播完接着这件事后面的话；底部播放条带“回到这件事”。
- * 原声已按保留天数清理时变灰并说明，文字照常显示。
+ * 原声不在本机时变灰并说明，文字照常显示。
  */
 @Composable
 private fun SourceAudioButton(source: app.resound.transcribe.TranscriptLine, lines: List<app.resound.transcribe.TranscriptLine>, item: MemoryItem, memory: MemoryRepository, lead: Long = 5_000L) {
@@ -1320,10 +1320,7 @@ private fun SourceAudioButton(source: app.resound.transcribe.TranscriptLine, lin
     val context = LocalContext.current
     val event by androidx.compose.runtime.produceState<app.resound.digest.MemoryEvent?>(null, item.eventId) { value = item.eventId?.let { runCatching { memory.eventById(it) }.getOrNull() } }
     // 一件事常跨几段录音，各段按转写完成时间分别到期：这句那段清掉了，同一件事后面的段可能还在
-    val avail by androidx.compose.runtime.produceState<Set<Long>?>(null, source.segmentId, lines) {
-        val ids = (lines.map { it.segmentId } + source.segmentId).filter { it > 0 }.toSet()
-        value = app.resound.ui.transcript.AudioAvailability.of(ids)
-    }
+    val avail by app.resound.ui.transcript.AudioAvailability.rememberPlayable(lines, source.segmentId)
     val play: (Int, Long) -> Unit = { from, lead0 -> app.resound.ui.transcript.LinePlayer.play(context, lines, from, event?.let { app.resound.ui.transcript.PlaySource.Event(it) }, leadMillis = lead0) }
     val a = avail
     val firstAvailable = a?.let { set -> lines.indexOfFirst { it.segmentId in set } } ?: -1
@@ -1333,9 +1330,9 @@ private fun SourceAudioButton(source: app.resound.transcribe.TranscriptLine, lin
         source.segmentId in a -> PlayChip("▶ 听原声") { play(lines.indexOf(source).coerceAtLeast(0), lead) }
         firstAvailable >= 0 -> Column(horizontalAlignment = Alignment.End) {
             PlayChip("▶ 听这件事") { play(firstAvailable, 0L) }
-            Text("这句的录音已清理", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 2.dp))
+            Text("这句的录音不在本机", style = RsType.caption, color = c.textTertiary, modifier = Modifier.padding(top = 2.dp))
         }
-        else -> Text(app.resound.ui.transcript.AudioAvailability.goneReason(source.startAt), style = RsType.caption, color = c.textTertiary)
+        else -> Text(app.resound.ui.transcript.AudioAvailability.MISSING, style = RsType.caption, color = c.textTertiary)
     }
 }
 

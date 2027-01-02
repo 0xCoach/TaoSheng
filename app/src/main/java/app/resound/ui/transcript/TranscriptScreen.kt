@@ -1146,9 +1146,7 @@ fun SpeakerLines(lines: List<TranscriptLine>, playlist: List<TranscriptLine> = l
     val playSource = LocalPlaySource.current
     // 哪些录音段还有原声：有的在时间旁显示 ▶，点句子就从这句播起
     // null 表示还没查到（加载中或查询失败），不能当成"没有原声"
-    val audioState by androidx.compose.runtime.produceState<Set<Long>?>(null, lines) {
-        value = AudioAvailability.of(lines.map { it.segmentId }.filter { it > 0 }.toSet())
-    }
+    val audioState by AudioAvailability.rememberPlayable(lines)
     val playable = audioState.orEmpty()
     // 卡 205：外放期间的句子标“外放”（只标记、不过滤），有 App/节目名就带上
     val playbackLines by androidx.compose.runtime.produceState(emptyMap<Long, app.resound.transcribe.SentencePlayback>(), lines) {
@@ -1163,7 +1161,7 @@ fun SpeakerLines(lines: List<TranscriptLine>, playlist: List<TranscriptLine> = l
             // 还不知道有没有原声：直接交给播放器去找，找不到它会说明原因
             line.segmentId in playable || (audioState == null && line.segmentId > 0) ->
                 LinePlayer.play(context, playlist, playlist.indexOf(line), playSource)
-            line.segmentId > 0 -> Toast.makeText(context, AudioAvailability.goneReason(line.startAt) + "，只剩文字", Toast.LENGTH_SHORT).show()
+            line.segmentId > 0 -> Toast.makeText(context, AudioAvailability.missingHint(line), Toast.LENGTH_SHORT).show()
         }
     }
     hotwordFrom?.let { text -> AddHotwordSheet(text) { hotwordFrom = null } }

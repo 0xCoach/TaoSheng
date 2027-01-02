@@ -1,6 +1,11 @@
 package app.resound.ui.transcript
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
+import androidx.compose.runtime.produceState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.resound.AppGraph
+import app.resound.transcribe.TranscriptLine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -9,7 +14,19 @@ import kotlinx.coroutines.delay
  * 查不出来（原声模块还没就绪、查询出错）返回 null，表示不知道；界面不能因此说"已过保留期"。
  */
 internal object AudioAvailability {
-    private const val DAY = 24 * 60 * 60 * 1000L
+    // 恢复只补原声，原话内容不会变。在一批恢复结束时更新已打开的详情，不逐段重查。
+    @Composable
+    fun rememberPlayable(lines: List<TranscriptLine>, extraId: Long = 0): State<Set<Long>?> {
+        val revision = AppGraph.recordingRestore?.revision?.collectAsStateWithLifecycle()?.value
+        return produceState<Set<Long>?>(null, lines, extraId, revision) {
+            value = null
+            val ids = buildSet {
+                if (extraId > 0) add(extraId)
+                lines.forEach { if (it.segmentId > 0) add(it.segmentId) }
+            }
+            value = of(ids)
+        }
+    }
 
     suspend fun of(segmentIds: Set<Long>, waitMillis: Long = 5_000L): Set<Long>? {
         if (segmentIds.isEmpty()) return emptySet()
@@ -24,12 +41,11 @@ internal object AudioAvailability {
         catch (_: Exception) { null }
     }
 
-    /**
-     * 原声不在本机时的说法。各段按转写完成时间到期，录音开始时刻比它早，
-     * 所以多留一天余量：只有确实超过保留天数才说"已过保留期"，否则只说不在本机（可能被手动清除等）。
-     */
-    fun goneReason(segmentStartAt: Long, now: Long = System.currentTimeMillis()): String {
-        val days = if (AppGraph.isOriginalAudioReady) AppGraph.originalAudio.retentionDays.value else null
-        return if (days != null && now - segmentStartAt > (days + 1) * DAY) "原声已过 $days 天保留期，已清理" else "这段原声已不在本机"
+    // 换机后可能只恢复了原话，不能根据录音日期断言原声已被自动清理。
+    const val MISSING = "这段原声不在本机"
+    fun missingHint(line: TranscriptLine) = when {
+        line.voiceInput != null -> "语音输入，没有录音"
+        AppGraph.recordingRestore != null -> "$MISSING。有录音包可在录音管理中尝试恢复"
+        else -> MISSING
     }
 }

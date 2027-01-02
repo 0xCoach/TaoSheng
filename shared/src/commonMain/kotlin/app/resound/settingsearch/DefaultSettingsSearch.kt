@@ -42,7 +42,7 @@ internal object SettingsIndex {
             item("语音输入记录", "voice-input", "输入法 无障碍 微信打字 口述")
             item("文件夹导入", "folder-import", "自动导入 导入录音 外部录音 通话录音 电话录音 录音笔")
             item("原声保留", "audio-retention", "录音保留 音频删除 存多久 空间")
-            item("录音包导出", "recording-pack", "导出录音 打包 压缩包 原始录音 下载 备份录音")
+            item("录音包导出与恢复", "recording-pack", "导出录音 打包下载 压缩包 备份录音 换机导入录音包 恢复历史录音回听")
         }
         page("Playback", "外放声音", "手机外放 扬声器 刷视频 抖音 录到视频 录到外放") {
             item("外放时怎么处理", "playback", "不录音 不转写 不整理 照常记录 暂停录音 外放跳过")

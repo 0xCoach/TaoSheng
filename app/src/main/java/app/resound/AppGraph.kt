@@ -123,6 +123,7 @@ object AppGraph {
     val isOriginalAudioReady: Boolean get() = ::originalAudio.isInitialized
 
     // 卡 079：录音批量导出与推送到坚果云
+    internal var recordingRestore: app.resound.recordings.RecordingPackRestore? = null
     lateinit var recordingPacker: app.resound.recordings.RecordingPacker
     val isRecordingPackerReady: Boolean get() = ::recordingPacker.isInitialized
 

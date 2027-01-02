@@ -33,7 +33,7 @@ internal data class NightClipSource(val id: Long, val start: Long, val end: Long
     val stem get() = Instant.ofEpochMilli(start).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss")) + " " + label
 }
 
-internal class RecordingSources(private val database: CaptureDatabase, private val root: File, includeImports: Boolean = false,
+internal class RecordingSources(private val database: CaptureDatabase, private val root: File, private val includeImports: Boolean = false,
                                 private val nightFile: ((String) -> File)? = null) {
     private val nightJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
 
@@ -60,7 +60,8 @@ internal class RecordingSources(private val database: CaptureDatabase, private v
     }
 
     private val queries = RecordingSourceQueries(database) {
-        val bases = listOfNotNull(root, if (includeImports) File(root.parentFile, "import-segments") else null).map { it.canonicalPath + File.separator }
+        // 手动导出包含恢复原声，自动推送不接收从录音包恢复的内容。
+        val bases = listOf(root, File(root.parentFile, if (includeImports) "import-segments" else RESTORED_RECORDINGS)).map { it.canonicalPath + File.separator }
         val accept: (String) -> Boolean = { path -> File(path).extension.lowercase() in (if (includeImports) setOf("ogg", "m4a") else setOf("ogg")) && bases.any { File(path).canonicalPath.startsWith(it) } }
         accept
     }
@@ -75,7 +76,7 @@ internal class RecordingSources(private val database: CaptureDatabase, private v
     private suspend fun decorate(rows: List<RecordingSourceData>): List<RecordingSource> {
         val calls = rows.mapNotNull { it.row.segment.importRecordId }.distinct().chunked(500)
             .flatMap { database.imports().callIds(it) }.toSet()
-        return rows.map { RecordingSource(it.row, it.excluded, it.eventTitle, it.row.segment.importRecordId in calls) }
+        return rows.filterNot { includeImports && isRestoredRecording(it.row.segment.path) }.map { RecordingSource(it.row, it.excluded, it.eventTitle, it.row.segment.importRecordId in calls) }
     }
     suspend fun metadata(exclusions: Boolean, range: RecordingRange? = null) =
         queries.metadata(range?.startMillis() ?: Long.MIN_VALUE, range?.endMillis() ?: Long.MAX_VALUE, exclusions)
@@ -85,7 +86,11 @@ internal class RecordingSources(private val database: CaptureDatabase, private v
     suspend fun days(): List<LocalDate> {
         val dao = database.transcribe()
         app.resound.transcribe.checkOriginalFiles(dao)
-        return dao.recordingDays(root.absolutePath + File.separator, root.canonicalPath + File.separator).map(LocalDate::parse)
+        suspend fun dates(dir: File) = dao.recordingDays(dir.absolutePath + File.separator, dir.canonicalPath + File.separator)
+        val restored = File(root.parentFile, RESTORED_RECORDINGS)
+        val days = dates(root)
+        if (includeImports || !restored.isDirectory) return days.map(LocalDate::parse)
+        return (days + dates(restored)).distinct().sortedDescending().map(LocalDate::parse)
     }
 }
 
@@ -106,35 +111,48 @@ internal object RecordingZip {
         val used = mutableSetOf<String>()
         // 总表用临时文件，避免将整个包/全部原话攒进内存。
         val index = File.createTempFile("recording-index-", ".txt")
+        val manifest = File(index.path + ".json")
         try {
             ZipOutputStream(output).use { zip ->
-                suspend fun entry(name: String, file: File) {
+                val buffer = ByteArray(64 * 1024)
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                suspend fun entry(name: String, file: File, measure: Boolean = false): Long {
                     val crc = CRC32(); var size = 0L
-                    file.inputStream().use { input -> val buffer = ByteArray(64 * 1024)
+                    file.inputStream().use { input ->
                         while (true) { context.ensureActive(); val n = input.read(buffer); if (n < 0) break; crc.update(buffer, 0, n); size += n }
                     }
                     zip.putNextEntry(ZipEntry(name).apply { method = ZipEntry.STORED; this.size = size; compressedSize = size; this.crc = crc.value })
-                    file.inputStream().use { input -> val buffer = ByteArray(64 * 1024)
-                        while (true) { context.ensureActive(); val n = input.read(buffer); if (n < 0) break; zip.write(buffer, 0, n) }
-                    }; zip.closeEntry()
+                    file.inputStream().use { input ->
+                        while (true) {
+                            context.ensureActive()
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            zip.write(buffer, 0, n)
+                            if (measure) digest.update(buffer, 0, n)
+                        }
+                    }
+                    zip.closeEntry() // STORED 会核对读到的长度和 CRC。
+                    return size
                 }
                 fun textEntry(name: String, text: String) {
                     val bytes = text.toByteArray(Charsets.UTF_8)
                     zip.putNextEntry(ZipEntry(name).apply { method = ZipEntry.STORED; size = bytes.size.toLong(); compressedSize = size; crc = CRC32().apply { update(bytes) }.value })
                     zip.write(bytes); zip.closeEntry()
                 }
-                index.bufferedWriter().use { table -> rows.forEachIndexed { i, row ->
+                index.bufferedWriter().use { table -> RecordingPackIndex.write(manifest, rows) { i, row ->
                     context.ensureActive()
                     // 同一件事、同一分钟的几段：加序号“… 2”“… 3”
                     val base = "${row.day}/${row.stem}"; var path = "$base.ogg"; var suffix = 2
                     while (!used.add(path)) path = "$base ${suffix++}.ogg"
-                    entry(path, row.file)
+                    val size = entry(path, row.file, measure = true)
                     if (withText) {
                         textEntry(path.removeSuffix(".ogg") + ".txt", row.text)
                         table.appendLine("${row.stem.substring(0, 16).replace('.', ':')}\t${row.durationText}\t$path\t${row.text.replace('\n', ' ')}")
                     }
                     progress(i + 1)
+                    PackTrack(path, size, digest.digest().toHexString())
                 } }
+                if (rows.isNotEmpty()) entry(RecordingPackIndex.NAME, manifest)
                 if (withText && rows.isNotEmpty()) entry("原话.txt", index)
                 // 睡眠声音单独一个文件夹，按天分，保留原格式
                 night.forEachIndexed { i, clip ->
@@ -146,6 +164,6 @@ internal object RecordingZip {
                     progress(rows.size + i + 1)
                 }
             }
-        } finally { index.delete() }
+        } finally { index.delete(); manifest.delete() }
     }
 }

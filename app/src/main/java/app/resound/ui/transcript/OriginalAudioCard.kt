@@ -81,7 +81,7 @@ internal fun OriginalAudioSettings(audio: OriginalAudio, onLeave: () -> Unit) {
     var shorten by remember { mutableStateOf<Pair<Int, AudioTrim>?>(null) }
     var clearing by remember { mutableStateOf(false) }
     Text("保留几天", style = RsType.body, color = c.text)
-    Text("点原话可以听原声；超过这些天的原声会删掉，原话文字一直保留", style = RsType.caption, color = c.textSecondary)
+    Text("点原话可以听原声。到期自动清除原声，保留原话文字。从录音包恢复的原声不会按天数清除。", style = RsType.caption, color = c.textSecondary)
     // 改短先算一下会删多少，确认后再改；改长直接生效
     fun choose(d: Int) { if (d == days) return; if (d < days) scope.launch { shorten = d to audio.previewTrim(d) } else audio.setRetentionDays(d) }
     val custom = days !in RETENTION_DAY_OPTIONS
@@ -112,7 +112,7 @@ internal fun OriginalAudioSettings(audio: OriginalAudio, onLeave: () -> Unit) {
         Text(if (input.isEmpty() || valid) "可填 1～365 天；天数越多，占用的手机空间越大" else "请填 1～365 之间的数",
             style = RsType.caption, color = if (input.isEmpty() || valid) c.textTertiary else c.warning)
     }
-    Text("已删除的原声无法恢复，改长只对以后的录音有效", style = RsType.caption, color = c.textTertiary)
+    Text("延长保留时间不会找回已删除的原声", style = RsType.caption, color = c.textTertiary)
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text("重点一直保留", style = RsType.body, color = c.text)
@@ -124,7 +124,7 @@ internal fun OriginalAudioSettings(audio: OriginalAudio, onLeave: () -> Unit) {
     KeepSection(audio, onLeave)
     ActionButton("清除原声", ActionKind.Danger) { clearing = true }
     shorten?.let { (d, trim) ->
-        RsSheet("改成保留 $d 天？", if (trim.bytes > 0) "超过 $d 天的原声会删掉，约 ${formatBytes(trim.bytes)}" else "目前没有超过 $d 天的原声", onDismiss = { shorten = null }) {
+        RsSheet("改成保留 $d 天？", if (trim.bytes > 0) "将清除约 ${formatBytes(trim.bytes)} 的到期原声" else "目前没有需要清除的原声", onDismiss = { shorten = null }) {
             if (trim.keptPending > 0) Text("还有 ${trim.keptPending} 段等待转写，暂不删除", style = RsType.caption, color = c.textSecondary)
             ActionButton("改成 $d 天", ActionKind.Danger) { audio.setRetentionDays(d); shorten = null }
             ActionButton("取消", ActionKind.Secondary) { shorten = null }
@@ -151,13 +151,14 @@ private fun ClearSheet(audio: OriginalAudio, onDismiss: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     val p = preview
     RsSheet("清除原声？", p?.let { if (it.bytes > 0) "将删除${if (rangeOn) "这段时间里 ${it.segments} 段" else " ${it.days} 天"}的原声，约 ${formatBytes(it.bytes)}；原话文字都会保留" else "没有可清除的原声" } ?: if (rangeOn && !rangeValid) "请调整时间范围" else "正在计算…", onDismiss = { if (!busy) onDismiss() }) {
+        Text("手动清除也包括从录音包恢复的原声。", style = RsType.caption, color = c.textSecondary)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Choice("全部", !rangeOn) { rangeOn = false }
             Choice("选时间范围", rangeOn) { rangeOn = true }
         }
         if (rangeOn) {
-            RangeEnd("从", range.from, range.fromTime, today.minusYears(1), today) { d, t -> range = range.copy(from = d, fromTime = t) }
-            RangeEnd("到", range.to, range.toTime, today.minusYears(1), today) { d, t -> range = range.copy(to = d, toTime = t) }
+            RangeEnd("从", range.from, range.fromTime, null, today) { d, t -> range = range.copy(from = d, fromTime = t) }
+            RangeEnd("到", range.to, range.toTime, null, today) { d, t -> range = range.copy(to = d, toTime = t) }
             if (!rangeValid) Text("开始时间不能晚于结束时间", style = RsType.caption, color = c.warning)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {

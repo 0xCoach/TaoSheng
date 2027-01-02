@@ -1,6 +1,7 @@
 package app.resound.transcribe
 
 import android.content.SharedPreferences
+import app.resound.recordings.isRestoredRecording
 import app.resound.data.SegmentEntity
 import app.resound.data.TranscribeDao
 import kotlinx.coroutines.*
@@ -45,6 +46,9 @@ class LocalOriginalAudio(
     private val dao = database.transcribe()
     private val index = OriginalAudioIndex(database, ::pending)
     private val rounds = Mutex()
+
+    // 和清理保持同一锁序，防止核验过的旧路径在恢复提交后又被标为缺失。
+    internal suspend fun withRestoreLock(block: suspend (Set<Long>) -> Unit) = rounds.withLock { guard(block) }
     private suspend fun reading(): Set<Long> {
         var ids = emptySet<Long>()
         guard { ids = it }
@@ -74,7 +78,7 @@ class LocalOriginalAudio(
             dao.refreshFailures(timestamp)
             index.expired(retention, !keepStarred.value, timestamp) { rows ->
                 val candidates = rows.filter { s ->
-                    s.id !in reading && originalAudioRemainingDays(s.completedAt ?: s.firstFailedAt ?: timestamp,
+                    !isRestoredRecording(s.path) && s.id !in reading && originalAudioRemainingDays(s.completedAt ?: s.firstFailedAt ?: timestamp,
                         s.status, retention, false, timestamp) == 0
                 }
                 val ids = candidates.mapTo(mutableSetOf()) { it.id }
@@ -124,7 +128,7 @@ class LocalOriginalAudio(
     }
     private fun pending(s: SegmentEntity) = when (s.status) {
         "Failed" -> s.nextRetryAt != null && s.attempts < 5
-        "Done" -> s.completedAt == null || s.voiceprintProcessedAt == null
+        "Done" -> s.redoPending || (!isRestoredRecording(s.path) && (s.completedAt == null || s.voiceprintProcessedAt == null))
         "Empty", "SkippedPlayback", "SkippedEnv", "Abandoned", "Quiet" -> s.completedAt == null
         else -> true
     }
@@ -146,7 +150,7 @@ class LocalOriginalAudio(
             val (rows, pendingCount) = index.candidates(retention, includeStarred, range, reading, timestamp)
             return rows.filter { s ->
                 s.id !in reading &&
-                    (retention == null || originalAudioRemainingDays(s.completedAt ?: s.firstFailedAt ?: timestamp, s.status, retention, false, timestamp) == 0)
+                    (retention == null || !isRestoredRecording(s.path) && originalAudioRemainingDays(s.completedAt ?: s.firstFailedAt ?: timestamp, s.status, retention, false, timestamp) == 0)
             } to pendingCount
         }
         return rounds.withLock {

@@ -151,15 +151,23 @@ class TranscribeRunner(
                         currentCoroutineContext().ensureActive()
                         val first = page[index]
                         if (retryAfterNetworkFailure && !first.waitingForLocalFallback) { index++; continue }
-                        fun cloud(segment: SegmentEntity) = round.sourceOf(segment) == TranscribeSource.Doubao
-                        val pair = !retryAfterNetworkFailure && cloud(first) && DoubaoConcurrency.global.limit == 2 &&
-                            index + 1 < page.size && cloud(page[index + 1])
-                        val end = index + if (pair) 2 else 1
-                        val decisions = coroutineScope { page.subList(index, end).map { segment -> async {
-                            val timing = SegmentTimings(segment.id, round.sourceOf(segment), segment.endAt - segment.startAt)
-                            withContext(timing) { try { process(segment, round) } finally { recordTiming(timing.line()) } }
-                        } }.awaitAll() }
-                        index = end
+                        val batch = if (!retryAfterNetworkFailure && first.localAudio == -1)
+                            finishMissing(page, index, round) else null
+                        val decisions = if (batch != null) {
+                            index += batch.consumed
+                            listOf(batch.decision)
+                        } else {
+                            fun cloud(segment: SegmentEntity) = round.sourceOf(segment) == TranscribeSource.Doubao
+                            val pair = !retryAfterNetworkFailure && cloud(first) && DoubaoConcurrency.global.limit == 2 &&
+                                index + 1 < page.size && cloud(page[index + 1])
+                            val end = index + if (pair) 2 else 1
+                            val results = coroutineScope { page.subList(index, end).map { segment -> async {
+                                val timing = SegmentTimings(segment.id, round.sourceOf(segment), segment.endAt - segment.startAt)
+                                withContext(timing) { try { process(segment, round) } finally { recordTiming(timing.line()) } }
+                            } }.awaitAll() }
+                            index = end
+                            results
+                        }
                         if (retryAfterNetworkFailure) continue
                         val networkFailed = RoundDecision.NetworkFailure in decisions
                         if (networkFailed && deferLocal == null) {
@@ -177,6 +185,43 @@ class TranscribeRunner(
             }
         } while (deferLocal?.continueRound?.invoke(false) == true)
         return retryAfterNetworkFailure || waitsForNetwork || dao.earliestRetry() != null
+    }
+
+    private data class MissingBatch(val consumed: Int, val decision: RoundDecision = RoundDecision.Continue)
+
+    // 只合并同页连续缺件的普通任务。重做、指定来源、服务恢复和本地断点仍逐段处理。
+    private suspend fun finishMissing(page: List<SegmentEntity>, start: Int, round: Round): MissingBatch? {
+        if (page.size - start < 2) return null
+        val source = round.queueSource
+        fun missingFile(row: SegmentEntity) = row.localAudio == -1 && !row.redoPending && row.asrSource == null &&
+            !row.waitingForLocalFallback && row.error != WAITING_FOR_ASR_SERVICE &&
+            !(source?.canRunOffline == true && localResume?.hasInterruption(row.id) == true) && !File(row.path).exists()
+        if (!missingFile(page[start]) || !missingFile(page[start + 1])) return null
+        if ((source == TranscribeSource.Custom || source == TranscribeSource.Doubao) &&
+            (!sourceNetwork(source) || round.service.waiting(source, now()))) return null
+        val pre = preflight(page[start], round, source, null)
+        if (pre is Preflight.Decision) return MissingBatch(1, pre.decision)
+        var end = start + 2
+        while (end < page.size && missingFile(page[end])) end++
+        val missing = page.subList(start, end)
+        val reason = "录音文件已不存在"
+        val count = dao.transaction {
+            val rows = dao.segmentsByIds(missing.map { it.id }).associateBy { it.id }
+            val ids = missing.takeWhile { rows[it.id] == it && !File(it.path).exists() }.map { it.id }
+            if (ids.isEmpty()) return@transaction 0
+            val at = now()
+            check(dao.abandonMissing(ids, at, reason) == ids.size)
+            dao.attempts(ids.map { id -> AsrAttemptEntity(segmentId = id, at = at, result = "Abandoned",
+                errorType = AsrError.Audio.name, elapsedMillis = 0, sentMillis = 0, logId = null) })
+            ids.size
+        }
+        if (count > 0) {
+            round.done += count
+            updateState(round.started, reason)
+            updateProgress(round.total, round.done)
+        }
+        // 文件重新出现时走正常转写。数据库中已被停止或替换的任务不能再用旧快照认领。
+        return if (count > 0) MissingBatch(count) else null
     }
 
     private suspend fun process(candidate: SegmentEntity, round: Round): RoundDecision {
@@ -210,6 +255,7 @@ class TranscribeRunner(
         // 清理任务或本轮前一段的声纹收尾可能已删除过期导入音频，不能上传旧快照。
         // 缺失文件也走统一失败落库，避免永久留在队列。
         val running = candidate.copy(status = "Running", attempts = candidate.attempts + 1, nextRetryAt = null, error = null)
+        if (candidate.localAudio == -1 && dao.findSegment(candidate.id) != candidate) return RoundDecision.Continue
         if (dao.claim(candidate.id) == 0) return RoundDecision.Continue
         val state = Attempt(candidate, selected, credential, deferred, running, now(), automatic)
         try {

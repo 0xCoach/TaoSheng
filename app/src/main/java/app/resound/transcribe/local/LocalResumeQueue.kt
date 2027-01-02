@@ -36,6 +36,7 @@ internal class LocalResumeQueue(private val context: Context) {
     }
     fun readyToResume(): Boolean = files.hasDeferred() &&
         (context.getSystemService(PowerManager::class.java).isInteractive || context.getSystemService(BatteryManager::class.java).isCharging)
+    fun hasInterruption(id: Long) = files.state(key(id)) != LocalInterruptionState()
     fun deferred(id: Long): Boolean {
         val deferred = files.state(key(id)).deferred(context.getSystemService(PowerManager::class.java).isInteractive,
             context.getSystemService(BatteryManager::class.java).isCharging)

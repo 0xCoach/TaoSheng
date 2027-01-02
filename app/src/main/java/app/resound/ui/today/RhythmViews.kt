@@ -1,5 +1,6 @@
 package app.resound.ui.today
 
+import app.resound.data.DayLineTime
 import kotlinx.datetime.toKotlinLocalDate
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.unit.sp
@@ -79,19 +80,22 @@ internal data class DayRhythm(
     val ideas: Int = 0,
 )
 
-private fun overlaps(l: TranscriptLine, e: MemoryEvent) = l.startAt < e.endAt && l.endAt > e.startAt
+private fun overlaps(l: DayLineTime, e: MemoryEvent) = l.startAt < e.endAt && l.endAt > e.startAt
 private fun minutes(ms: Long) = ((ms + 59_999) / 60_000).toInt()
-private fun TranscriptLine.ms() = (endAt - startAt).coerceAtLeast(0)
+private fun DayLineTime.ms() = (endAt - startAt).coerceAtLeast(0)
 
-internal fun dayRhythm(events: List<MemoryEvent>, lines: List<TranscriptLine>): DayRhythm? {
+internal fun dayRhythm(events: List<MemoryEvent>, lines: List<TranscriptLine>): DayRhythm? =
+    rhythmFromTimes(events, lines.map { DayLineTime(it.startAt, it.endAt, true) })
+
+internal fun rhythmFromTimes(events: List<MemoryEvent>, lines: List<DayLineTime>): DayRhythm? {
     val zone = ZoneId.systemDefault()
     val media = events.filter { it.isMedia() }
     val life = events.filter { !it.isMedia() }
     val (mediaLines, kept) = lines.partition { l -> media.any { overlaps(l, it) } }
     if (kept.isEmpty()) return null
-    fun byHour(ls: List<TranscriptLine>) = IntArray(24).also { h -> ls.forEach { h[Instant.ofEpochMilli(it.startAt).atZone(zone).hour] += (it.ms() / 1000).toInt() } }.toList()
+    fun byHour(ls: List<DayLineTime>) = IntArray(24).also { h -> ls.forEach { h[Instant.ofEpochMilli(it.startAt).atZone(zone).hour] += (it.ms() / 1000).toInt() } }.toList()
     val meetings = life.filter { it.scene == "会议" }
-    val longest = life.map { e -> e to kept.filter { overlaps(it, e) }.sumOf { it.ms() } }.maxByOrNull { it.second }
+    val longest = life.map { e -> e to kept.sumOf { if (overlaps(it, e)) it.ms() else 0L } }.maxByOrNull { it.second }
         ?.takeIf { it.second >= 60_000 }?.let { it.first to minutes(it.second) }
     return DayRhythm(
         speechMinutes = minutes(kept.sumOf { it.ms() }),
@@ -133,7 +137,7 @@ private fun quietHours(rules: List<QuietRule>, date: LocalDate): Map<Int, String
  * 说话不到 5 分钟的日子只显示一行。
  */
 @Composable
-internal fun RhythmCard(events: List<MemoryEvent>, lines: List<TranscriptLine>, date: LocalDate, pendingSegments: Int,
+internal fun RhythmCard(rhythm: DayRhythm?, date: LocalDate,
                         onFilter: (TimelineFilter) -> Unit, onHour: (Int) -> Unit, onOpen: (MemoryEvent) -> Unit, onPeople: () -> Unit = {},
                         meetings: List<app.resound.skills.SkillCard> = emptyList(), onMeetings: (List<app.resound.skills.SkillCard>) -> Unit = {},
                         onEnv: (app.resound.envsound.EnvSpan) -> Unit = {},
@@ -144,7 +148,7 @@ internal fun RhythmCard(events: List<MemoryEvent>, lines: List<TranscriptLine>, 
                         onScreen: () -> Unit = {}) {
     val c = Rs.colors
     // 还没说话但已经有昨晚的睡眠：照样画图，数字都是 0
-    val r = remember(events, lines) { dayRhythm(events, lines) } ?: if (night?.day != null) EmptyRhythm else return
+    val r = rhythm ?: if (night?.day != null) EmptyRhythm else return
     val base by remember(date) { if (app.resound.AppGraph.isRhythmReady) app.resound.AppGraph.rhythm.baseline(date.toKotlinLocalDate()) else kotlinx.coroutines.flow.flowOf(null) }
         .collectAsStateWithLifecycle(initialValue = null)
     val rules = if (app.resound.AppGraph.isQuietScheduleReady) app.resound.AppGraph.quietSchedule.rules.collectAsStateWithLifecycle().value else emptyList()

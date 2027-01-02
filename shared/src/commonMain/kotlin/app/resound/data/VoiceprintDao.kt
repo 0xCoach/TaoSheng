@@ -3,6 +3,7 @@ package app.resound.data
 import androidx.room.*
 import kotlinx.coroutines.flow.Flow
 
+data class MissingVoiceFile(val id: Long, val path: String)
 data class VoiceprintPending(val id: Long, val imported: Boolean)
 data class VoiceprintAudioPath(val id: Long, val path: String, val imported: Boolean)
 
@@ -143,6 +144,10 @@ abstract class VoiceprintDao {
     abstract suspend fun pendingSegment(id: Long): SegmentEntity?
     @Query("UPDATE transcript_lines SET speakerName = CASE WHEN speakerName IS NULL OR speakerName = '我' THEN :name ELSE speakerName END, speakerScore = :score WHERE voiceInputJson IS NULL AND id IN (:ids)")
     abstract suspend fun result(ids: List<Long>, name: String?, score: Float?)
+    @Query("SELECT id,path FROM segments WHERE id IN (:ids) AND localAudio=-1 AND $PENDING_RECOGNITION")
+    abstract suspend fun missingPending(ids: List<Long>): List<MissingVoiceFile>
+    @Query("UPDATE segments SET voiceprintProcessedAt = :at WHERE id IN (:ids) AND localAudio=-1 AND $PENDING_RECOGNITION")
+    abstract suspend fun finishMissing(ids: List<Long>, at: Long)
     @Query("UPDATE segments SET voiceprintProcessedAt = :at WHERE id = :id")
     abstract suspend fun processed(id: Long, at: Long)
     @Query("UPDATE segments NOT INDEXED SET voiceprintProcessedAt = NULL WHERE sourceId != 'voice-input' AND status = 'Done'")

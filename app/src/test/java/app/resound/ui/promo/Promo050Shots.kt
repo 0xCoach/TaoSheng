@@ -87,7 +87,7 @@ class Promo050Shots {
             }
             OverviewCard(FakeCaptureController(), FakeMemoryRepository(), FakeTranscriptRepository(), true, 2 * 3600_000L + 24 * 60_000L, 12, 0, null, {}, {},
                 screenMinutes = 194)
-            RhythmCard(morning + afternoon, lines, today, 0, {}, {}, {}, meetings = listOf(meeting), screenByHour = phone)
+            RhythmCard(app.resound.ui.today.dayRhythm(morning + afternoon, lines), today, {}, {}, {}, meetings = listOf(meeting), screenByHour = phone)
             TimelineGroup("上午", morning.map { TimelineEntry.Event(it) }) {}
             TimelineGroup("下午", afternoon.map { TimelineEntry.Event(it) }) {}
         }

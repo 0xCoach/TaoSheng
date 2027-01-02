@@ -743,6 +743,22 @@ class LocalVoiceprintRepository(
         return process(byId.values.map { VoiceprintPending(it.id, it.sourceId == "import") }, byId::get, train)
     }
 
+    // 仅用于自动队列。恢复后已确认缺件的段不必逐段加载原话、触发一次数据库通知。
+    private suspend fun finishMissing(ids: List<Long>, round: Round): Set<Long> {
+        val missing = dao.missingPending(ids).filterNot { File(it.path).exists() }.associateBy { it.id }
+        if (missing.isEmpty()) return emptySet()
+        return gate.withLock {
+            if (round.revision != revision) return@withLock emptySet()
+            db.writeTransaction {
+                val confirmed = dao.missingPending(missing.keys.toList()).filter {
+                    it == missing[it.id] && it.id !in reading && !File(it.path).exists()
+                }.map { it.id }
+                if (confirmed.isNotEmpty()) dao.finishMissing(confirmed, now())
+                confirmed.toSet()
+            }
+        }
+    }
+
     /** 可能一次排着全部历史录音：只拿编号排队，轮到哪段再用 [load] 读哪段。 */
     private suspend fun process(selected: List<VoiceprintPending>? = null, load: suspend (Long) -> SegmentEntity? = dao::pendingSegment,
                                 train: Boolean = true, onProgress: (Int, Int) -> Unit = { _, _ -> }): Boolean {
@@ -754,8 +770,14 @@ class LocalVoiceprintRepository(
         var retry = false
         var lastError: String? = null
         VoiceWindows(cache, readPcm, createEngine).use { extractor ->
+            var finished = emptySet<Long>()
             for ((index, item) in pending.withIndex()) {
                 currentCoroutineContext().ensureActive()
+                if (selected == null && index % RETAINED_PAGE == 0) {
+                    val page = pending.subList(index, minOf(index + RETAINED_PAGE, pending.size))
+                    finished = finishMissing(page.map { it.id }, round)
+                }
+                if (item.id in finished) continue
                 onProgress(index, pending.size)
                 // 排队期间被删除或重新转写的段，留给下一轮按最新状态处理。
                 val segment = load(item.id)

@@ -92,11 +92,18 @@ class TranscriptStoreRepository(
         saveLast(at, error)
         last.value = at to error
     }
+    fun dayLineTimes(date: kotlinx.datetime.LocalDate): Flow<List<app.resound.data.DayLineTime>> {
+        val zone = TimeZone.of(zoneProvider.zoneId())
+        return dao.dayLineTimes(date.atStartOfDayIn(zone).toEpochMilliseconds(),
+            date.plus(1, DateTimeUnit.DAY).atStartOfDayIn(zone).toEpochMilliseconds())
+            .distinctUntilChanged().flowOn(io)
+    }
+
     override fun day(date: kotlinx.datetime.LocalDate): Flow<List<SegmentTranscript>> {
         val zone = TimeZone.of(zoneProvider.zoneId())
         val start = date.atStartOfDayIn(zone).toEpochMilliseconds()
         val end = date.plus(1, DateTimeUnit.DAY).atStartOfDayIn(zone).toEpochMilliseconds()
-        return combine(dao.dayTranscripts(start, end), clock) { rows, _ ->
+        return combine(dao.dayTranscripts(start, end).distinctUntilChanged(), clock) { rows, _ ->
             buildList {
                 for ((segment, lines, importName, originId) in rows) {
                     if (segment.status == "SkippedEnv") continue

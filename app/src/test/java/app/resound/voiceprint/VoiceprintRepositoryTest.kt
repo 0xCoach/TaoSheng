@@ -46,6 +46,21 @@ class VoiceprintRepositoryTest {
     @After fun close() = runBlocking {
         scope.coroutineContext[Job]!!.cancelAndJoin(); db.close(); files.forEach { it.deleteRecursively() }
     }
+    @Test fun missingImportsAcrossPagesKeepTextAndLeaveUnenrolledMicAlone() = runBlocking {
+        db.writeTransaction {
+            for (id in 1L..502) db.capture().segment(SegmentEntity(id, id, id + 500,
+                if (id == 502L) "mic" else "import", File(context.cacheDir, "absent-$id.ogg").path, 1,
+                "Done", localAudio = -1))
+            db.transcribe().insertLines(listOf(TranscriptLineEntity(1, 1, 1, 100, "已恢复", null)))
+        }
+        assertFalse(repository.run())
+        val rows = db.transcribe().observeSegments().first()
+        assertEquals(501, rows.count { it.voiceprintProcessedAt == clock })
+        assertNull(rows.single { it.id == 502L }.voiceprintProcessedAt)
+        assertEquals("已恢复", db.voiceprint().lines(1).single().text)
+        assertEquals(0, computations)
+    }
+
     private suspend fun enroll() {
         repeat(3) { repository.enrollPcm(ShortArray(160_000) { 1000 }).getOrThrow(); scheduled.receive() }
     }

@@ -50,6 +50,28 @@ class MemoryRepository177Test {
             "updated=[修改条目, 1793462400000, 2026-11-01, 甲, true]",
             "updated=[修改条目, 1793505600000, 2026-11-01, 甲, true]"), text)
     }
+    @Test fun pendingItemsPickUpEditedHintWithoutRebuildingForUnrelatedLines() = runBlocking {
+        val client = LlmClient()
+        val runner = DigestRunner(context, db.memory(), client, AndroidDigestSettings(context, client), { "" }, { false })
+        val repo = RoomMemoryRepository(db.memory(), runner, {}, scope, AndroidAppointmentSettings(context), {},
+            ZoneProvider { "UTC" }, app.resound.platform.NowMillis { 10000L }, Dispatchers.IO)
+        db.capture().segment(SegmentEntity(1, 1, 3000, "mic", "synthetic", 1, "Done"))
+        db.transcribe().insertLines(listOf(TranscriptLineEntity(1, 1, 1, 100, "已办", null),
+            TranscriptLineEntity(2, 1, 100, 200, "无关", null)))
+        db.memory().insertItems((1L..2L).map { MemoryItemEntity(it, null, "待办", null, "事项$it", null,
+            null, null, null, "Pending", 10, doneHintLineId = 1, doneHintAt = 1) })
+        gate.start()
+        val emissions = kotlinx.coroutines.channels.Channel<List<String?>>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+        val job = scope.launch { repo.pendingItems().collect { rows -> emissions.send(rows.map { it.doneHint?.text }) } }
+        try {
+            assertEquals(listOf("已办", "已办"), withTimeout(5000) { emissions.receive() })
+            db.transcribe().editLineText(2, "其他", 100)
+            assertNull(withTimeoutOrNull(250) { emissions.receive() })
+            db.transcribe().editLineText(1, "已完成", 200)
+            assertEquals(listOf("已完成", "已完成"), withTimeout(5000) { emissions.receive() })
+        } finally { job.cancelAndJoin() }
+    }
+
     @Test fun queriesAndCommandsMatchOldRepository() = runBlocking {
         val client = LlmClient()
         val runner = DigestRunner(context, db.memory(), client, AndroidDigestSettings(context, client), { "" }, { false })

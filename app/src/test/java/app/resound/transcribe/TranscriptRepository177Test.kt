@@ -62,6 +62,24 @@ class TranscriptRepository177Test {
         val file = File("src/test/resources/repo177/RoomTranscriptRepository/$name.txt")
         assertEquals(file.readText(), output)
     }
+    @Test fun dayLineTimesFollowSegmentDateAndHideSkippedAudio() = runBlocking {
+        val settings = Settings()
+        val repo = RoomTranscriptRepository(context, db.transcribe(), settings, TranscribeScheduler(context, settings),
+            scope, ZoneProvider { "UTC" }, app.resound.platform.SystemNow, Dispatchers.IO)
+        for ((index, status) in listOf("Done", "Failed", "SkippedEnv", "Done").withIndex()) {
+            val id = index + 1L
+            val start = if (id == 4L) -100L else 100L
+            db.capture().segment(SegmentEntity(id, start, 86401000, "mic", "sample-$id", 1, status))
+            val line = if (id == 1L) 86400000L else 200L
+            db.transcribe().insertLines(listOf(TranscriptLineEntity(id, id, line, line + 100, "原话", null)))
+        }
+        dispatcher.start()
+        val day = LocalDate(1970, 1, 1)
+        val times = repo.dayLineTimes(day).first()
+        assertEquals(listOf(DayLineTime(200, 300, false), DayLineTime(86400000, 86400100, true)), times)
+        assertEquals(repo.day(day).first().sumOf { it.lines.size }, times.size)
+    }
+
     @Test fun waitingForServiceIsPendingAndSurvivesIgnore() = runBlocking {
         val settings = Settings().apply { saveKey("test") }
         val dao = db.transcribe()

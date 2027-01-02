@@ -32,6 +32,7 @@ data class AsrAttemptEntity(@PrimaryKey(autoGenerate = true) val id: Long = 0, v
 data class SegmentWithLines(@Embedded val segment: SegmentEntity,
     @Relation(parentColumn = "id", entityColumn = "segmentId") val lines: List<TranscriptLineEntity>)
 
+data class DayLineTime(val startAt: Long, val endAt: Long, val done: Boolean)
 data class DayTranscript(@Embedded val segment: SegmentEntity,
     @Relation(parentColumn = "id", entityColumn = "segmentId") val lines: List<TranscriptLineEntity>,
     val importName: String?, val originId: Long?)
@@ -139,6 +140,13 @@ abstract class TranscribeDao(private val store: RoomDatabase) {
     @Query("""SELECT * FROM segments WHERE sourceId = 'import' AND status = :status
         AND id > :after AND id <= :through AND localAudio >= 0 ORDER BY id LIMIT :limit""")
     abstract suspend fun importedAudioPage(status: String, after: Long, through: Long, limit: Int): List<SegmentEntity>
+
+    // 事件视图只需时段和已转写行数。和原话页一致，以片段开始时间归日。
+    @Query("""SELECT l.startAt,l.endAt,s.status='Done' AS done
+        FROM segments s INDEXED BY index_segments_startAt CROSS JOIN transcript_lines l ON l.segmentId=s.id
+        WHERE s.startAt >= :start AND s.startAt < :end AND s.status!='SkippedEnv'
+        ORDER BY l.startAt,l.id""")
+    abstract fun dayLineTimes(start: Long, end: Long): Flow<List<DayLineTime>>
 
     @Transaction
     @Query("""SELECT s.*, r.fileName AS importName, r.id AS originId FROM segments s
@@ -364,6 +372,12 @@ abstract class TranscribeDao(private val store: RoomDatabase) {
         insertUsage(AsrUsageEntity(day, 0))
         addTokens(day, (input ?: 0).coerceAtLeast(0), (output ?: 0).coerceAtLeast(0))
     }
+    // 调用方在同一事务内核实原路径、任务快照和缺件状态。保留原话和已有的首次失败时间。
+    @Query("""UPDATE segments SET status='Abandoned', attempts=attempts+1, firstFailedAt=COALESCE(firstFailedAt,:at),
+        completedAt=:at, nextRetryAt=NULL, error=:reason, logId=NULL
+        WHERE id IN (:ids) AND localAudio=-1 AND status IN ('Pending','Failed') AND redoPending=0""")
+    abstract suspend fun abandonMissing(ids: List<Long>, at: Long, reason: String): Int
+    @Insert abstract suspend fun attempts(rows: List<AsrAttemptEntity>)
     @Insert abstract suspend fun attempt(row: AsrAttemptEntity)
     @Query("SELECT errorType FROM asr_attempts WHERE segmentId = :segmentId ORDER BY id DESC LIMIT 1")
     abstract suspend fun lastAttemptError(segmentId: Long): String?

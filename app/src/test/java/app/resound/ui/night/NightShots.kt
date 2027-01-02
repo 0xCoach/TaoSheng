@@ -167,7 +167,7 @@ class NightShots {
         val talk = mapOf(8 to 4, 9 to 6, 10 to 34, 11 to 12, 12 to 20, 13 to 4, 14 to 6, 15 to 14, 16 to 8, 18 to 10, 19 to 16, 20 to 9, 21 to 5, 22 to 3)
         val lines = talk.flatMap { (h, mins) -> (0 until mins).map { i -> app.resound.transcribe.TranscriptLine(h * 100L + i, at(h, i), at(h, i) + 50_000L, "…", null) } }
         val phone = listOf(0, 0, 0, 6, 0, 0, 0, 9, 12, 9, 6, 8, 28, 14, 10, 22, 9, 7, 6, 11, 13, 26, 18, if (eveningLive) 4 else 9)
-        app.resound.ui.today.RhythmCard(evs, lines, d, 0, {}, {}, {}, screenByHour = phone, night = rememberNightRhythm(d))
+        app.resound.ui.today.RhythmCard(app.resound.ui.today.dayRhythm(evs, lines), d, {}, {}, {}, screenByHour = phone, night = rememberNightRhythm(d))
         app.resound.ui.today.TimelineGroup("上午", evs.map { app.resound.ui.today.TimelineEntry.Event(it) }) {}
     }
     @Test fun homeBefore() { enabledFake = false; capture("home-before", scroll = false) { Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) { Home() } } }

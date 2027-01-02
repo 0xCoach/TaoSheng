@@ -86,7 +86,7 @@ class ScreenTimeHomeShots {
             OverviewCard(FakeCaptureController(), FakeMemoryRepository(), FakeTranscriptRepository(), true, 2 * 3600_000L + 24 * 60_000L, 12, 2, null, {}, {},
                 screenMinutes = 192)
             OverviewCard(FakeCaptureController(), FakeMemoryRepository(), FakeTranscriptRepository(), true, 2 * 3600_000L + 24 * 60_000L, 12, 0, null, {}, {})
-            RhythmCard(events, lines, today, 0, {}, {}, {}, screenByHour = phone)
+            RhythmCard(app.resound.ui.today.dayRhythm(events, lines), today, {}, {}, {}, screenByHour = phone)
         }
     }
     @Test fun light() = home(false, "home-real-light")

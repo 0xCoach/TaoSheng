@@ -1,5 +1,8 @@
 package app.resound.ui.today
 
+import app.resound.data.DayLineTime
+import app.resound.transcribe.RoomTranscriptRepository
+import app.resound.transcribe.TranscriptStatus
 import kotlinx.coroutines.flow.map
 import app.resound.digest.RoomMemoryRepository
 import app.resound.ui.envsound.EventSoundIcons
@@ -173,8 +176,14 @@ fun TodayScreen(
     var openedImport by remember { mutableStateOf<Long?>(null) }
     var deleting by remember { mutableStateOf<MemoryEvent?>(null) }
     val deleteNow = rememberDeleteEvent(memory)
-    val segments by remember(date) { transcripts.day(date.toKotlinLocalDate()) }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val dayLines = remember(segments) { segments.flatMap { it.lines }.sortedBy { it.startAt } }
+    // 看事件只取时间，不加载原话正文、说话人和录音路径。预览仓库仍可提供完整的模拟数据。
+    val dayLines by remember(transcripts, date) {
+        val day = date.toKotlinLocalDate()
+        if (transcripts is RoomTranscriptRepository) transcripts.dayLineTimes(day)
+        else transcripts.day(day).map { rows ->
+            rows.flatMap { row -> row.lines.map { DayLineTime(it.startAt, it.endAt, row.status == TranscriptStatus.Done) } }
+        }
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val importing = app.resound.ui.importer.importBannerShown()
 
     val list = events.orEmpty()
@@ -221,17 +230,25 @@ fun TodayScreen(
         .let { l -> if (newestFirst) l.sortedByDescending { it.at } else l.sortedBy { it.at } }
     val groups = entries.groupBy { partOfDay(it.at) }.toList()
     // 卡 297（#99）：时间线的另一种看法“原话”——同一天转写好的原话按时段排，不用等整理；换一天、重进首页都回到“事件”
-    var rawMode by remember(date) { mutableStateOf(false) }
+    var wantRaw by remember(date) { mutableStateOf(false) }
+    var jumpToPart by remember(date) { mutableStateOf<String?>(null) }
+    // 首次切换时等当天原话就绪再换列表，避免空列表把当前位置重置到顶部。
+    val rawDay = if (wantRaw) androidx.compose.runtime.key(date) {
+        remember(transcripts, date) { transcripts.day(date.toKotlinLocalDate()) }
+            .collectAsStateWithLifecycle(initialValue = null).value
+    } else null
+    val rawMode = rawDay != null
+    val segments = rawDay.orEmpty()
     // 只数看的这一天，不把别的日子没整理的算进来；今天已有事件时用不上，不查，省得录音中首页跟着重画
     val waitingCount = if (dayOffset == 0 && list.isNotEmpty()) 0 else remember(date) { memory.waitingLines(date.toKotlinLocalDate()).map { it.size } }
         .collectAsStateWithLifecycle(initialValue = 0).value
-    val rawLineCount = remember(segments) { segments.sumOf { if (it.status == app.resound.transcribe.TranscriptStatus.Done) it.lines.size else 0 } }
+    val rawLineCount = remember(dayLines) { dayLines.count { it.done } }
     // 只在看“原话”时才排列表、查整理状态：看“事件”时不多花一点电，录音中原话不断更新也不会让首页跟着重画
     val rawList = if (rawMode) remember(segments, newestFirst) { rawItems(segments, newestFirst) } else emptyList()
     val untranscribed = if (rawMode) app.resound.transcribe.SegmentDigestRules.untranscribed(segments) else 0
     val waitingLines = if (!rawMode) emptySet() else remember(date) { memory.waitingLines(date.toKotlinLocalDate()) }
         .collectAsStateWithLifecycle(initialValue = emptySet()).value
-    LaunchedEffect(rawLineCount) { if (rawLineCount == 0 && rawMode) rawMode = false }
+    LaunchedEffect(rawLineCount) { if (rawLineCount == 0) { wantRaw = false; jumpToPart = null } }
 
     // 多选：换一天就重置；按显示顺序排好的事件 id 用来算“选到这儿”和“全选”的范围（只算筛选出来的）
     val selection = remember(date) { TimelineSelection() }
@@ -239,7 +256,6 @@ fun TodayScreen(
     // 换筛选时已选的保留，只去掉当天已不存在的
     val allIds = remember(list) { list.map { it.id } }
     LaunchedEffect(allIds) { selection.retain(allIds); if (allIds.isEmpty() && selection.active) selection.exit() }
-    val transcribeQueue by transcripts.queue.collectAsStateWithLifecycle()
     val rhythmScope = rememberCoroutineScope()
     androidx.activity.compose.BackHandler(selection.active) { selection.exit() }
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -271,7 +287,8 @@ fun TodayScreen(
     var boxTop by remember { mutableStateOf(0f) }
     // 卡 202：夜里记录开着时，今日节奏里画昨晚（和今晚刚开始）的睡眠；还没说话但有睡眠也显示
     val nightRhythm = app.resound.ui.night.rememberNightRhythm(date)
-    val rhythmShown = remember(list, dayLines) { dayRhythm(list, dayLines) != null } || nightRhythm?.day != null
+    val rhythm = remember(list, dayLines) { rhythmFromTimes(list, dayLines) }
+    val rhythmShown = rhythm != null || nightRhythm?.day != null
     // 时间线标题那一格在列表里的位置（前面几格按是否显示来数），节奏卡片点数字/柱子时滚到这里
     fun pendingIndex() = 2 + (if (rhythmShown) 1 else 0) + (if (importing) 1 else 0)
     fun timelineIndex() = pendingIndex() + (if (pendingCount > 0) 1 else 0)
@@ -285,12 +302,17 @@ fun TodayScreen(
             rawMode -> rawList.getOrNull(first - t - 1)?.part ?: rawList.firstOrNull()?.part
             else -> groups.getOrNull(first - t)?.first
         }
-        selection.exit(); rawMode = raw
-        if (part != null) rhythmScope.launch {
-            val target = if (raw) rawItems(segments, newestFirst).indexOfFirst { it is RawItem.Header && it.part == part }.let { if (it < 0) 0 else it + 1 }
-                else groups.indexOfFirst { it.first == part }.coerceAtLeast(0)
-            listState.scrollToItem(t + target)
-        }
+        selection.exit()
+        jumpToPart = part
+        wantRaw = raw
+    }
+    LaunchedEffect(date, rawMode, wantRaw, jumpToPart) {
+        val part = jumpToPart ?: return@LaunchedEffect
+        if (rawMode != wantRaw) return@LaunchedEffect
+        val target = if (rawMode) rawList.indexOfFirst { it is RawItem.Header && it.part == part } + 1
+            else groups.indexOfFirst { it.first == part }.coerceAtLeast(0)
+        listState.scrollToItem(timelineIndex() + target)
+        jumpToPart = null
     }
     // 主卡上点了暂停：底部浮一条“已暂停 30 分钟 · 改时长 · 撤销”
     var pausedNote by remember { mutableStateOf<Pair<Int, Long>?>(null) }
@@ -345,7 +367,7 @@ fun TodayScreen(
                 screenMinutes = screenDay?.totalMinutes, onScreen = { screenOpen = true })
         }
         if (rhythmShown) item(key = "rhythm") {
-            RhythmCard(list, dayLines, date, transcribeQueue.pending, screenByHour = screenDay?.byHour, night = nightRhythm, onScreen = { screenOpen = true },
+            RhythmCard(rhythm, date, screenByHour = screenDay?.byHour, night = nightRhythm, onScreen = { screenOpen = true },
                 onFilter = { f -> filter = f; rhythmScope.launch { listState.animateScrollToItem(timelineIndex()) } },
                 onHour = { h ->
                     // 跳到这个小时所在的时段：先回到全部，再滚到那一组

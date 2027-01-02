@@ -27,6 +27,7 @@ class RoomTranscriptRepository private constructor(private val store: Transcript
             { File(it.id).isFile }, VoiceInputMetadata::read, scheduler::runDigestNow,
             { dao.deleteFailed(it) })
     })
+    internal fun dayLineTimes(date: kotlinx.datetime.LocalDate) = store.dayLineTimes(date)
     internal val clock get() = store.clock
     fun updateProgress(total: Int, done: Int) = store.updateProgress(total, done)
     fun updateState(at: Long?, error: String?) = store.updateState(at, error)

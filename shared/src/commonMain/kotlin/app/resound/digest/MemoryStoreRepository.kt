@@ -62,32 +62,29 @@ class MemoryStoreRepository(
     private fun events(date: LocalDate, zone: TimeZone): Flow<List<MemoryEvent>> {
         val start = date.atStartOfDayIn(zone).toEpochMilliseconds()
         val end = date.plus(1, DateTimeUnit.DAY).atStartOfDayIn(zone).toEpochMilliseconds()
-        return combine(dao.events(start, end), dao.itemsBetween(start, end), dao.repeatCounts(), dao.doneHintLines()) { events, items, counts, lines ->
-            val repeats = counts.associate { it.id to it.repeats }
-            val byEvent = items.groupBy { it.eventId }
-            events.map { it.toModel(byEvent[it.id].orEmpty(), repeats, lines.associateBy { line -> line.id }) }
-        }.flowOn(io)
+        return eventList(dao.events(start, end), dao.itemsBetween(start, end))
     }
 
+    // 原话表的其他行也会触发 Room 通知。先去重，每批提示只建一次索引。
+    private val hints = dao.doneHintLines().distinctUntilChanged().map { rows -> rows.associateBy { it.id } }
+    private val repeatCounts = dao.repeatCounts().distinctUntilChanged().map { rows -> rows.associate { it.id to it.repeats } }
+
+    private fun eventList(events: Flow<List<MemoryEventEntity>>, items: Flow<List<MemoryItemEntity>>) =
+        combine(events.distinctUntilChanged(), items.distinctUntilChanged(), repeatCounts, hints) { rows, entries, repeats, lines ->
+            val byEvent = entries.groupBy { it.eventId }
+            rows.map { it.toModel(byEvent[it.id].orEmpty(), repeats, lines) }
+        }.flowOn(io)
+
     private fun listed(source: Flow<List<MemoryItemEntity>>): Flow<List<MemoryItem>> =
-        combine(source, dao.repeatCounts(), dao.doneHintLines()) { rows, counts, lines ->
-            val repeats = counts.associate { it.id to it.repeats }
-            rows.map { it.toModel(repeats[it.id] ?: 1, lines.associateBy { line -> line.id }) }
+        combine(source.distinctUntilChanged(), repeatCounts, hints) { rows, repeats, lines ->
+            rows.map { it.toModel(repeats[it.id] ?: 1, lines) }
         }.flowOn(io)
 
     override fun importantEvents(): Flow<List<MemoryEvent>> =
-        combine(dao.importantEvents(), dao.importantItems(), dao.repeatCounts(), dao.doneHintLines()) { events, items, counts, lines ->
-            val byEvent = items.groupBy { it.eventId }
-            val repeats = counts.associate { it.id to it.repeats }
-            events.map { it.toModel(byEvent[it.id].orEmpty(), repeats, lines.associateBy { line -> line.id }) }
-        }.flowOn(io)
+        eventList(dao.importantEvents(), dao.importantItems())
 
     override fun starredEvents(): Flow<List<MemoryEvent>> =
-        combine(dao.starredEvents(), dao.starredItems(), dao.repeatCounts(), dao.doneHintLines()) { events, items, counts, lines ->
-            val byEvent = items.groupBy { it.eventId }
-            val repeats = counts.associate { it.id to it.repeats }
-            events.map { it.toModel(byEvent[it.id].orEmpty(), repeats, lines.associateBy { line -> line.id }) }
-        }.flowOn(io)
+        eventList(dao.starredEvents(), dao.starredItems())
 
     override suspend fun eventById(eventId: Long): MemoryEvent? {
         val row = dao.event(eventId)?.takeIf { !it.deleted } ?: return null

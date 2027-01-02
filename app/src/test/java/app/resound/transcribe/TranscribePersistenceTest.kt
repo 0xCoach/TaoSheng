@@ -41,6 +41,57 @@ class TranscribePersistenceTest {
     private fun provider(action: suspend (AsrAudio, suspend () -> Unit) -> AsrResult) = object : AsrProvider {
         override suspend fun recognize(audio: AsrAudio, key: String, beforeAudio: suspend () -> Unit) = action(audio, beforeAudio)
     }
+    private suspend fun missing(id: Long) {
+        db.capture().segment(SegmentEntity(id, id * 1000, id * 1000 + 500, "mic",
+            File(context.cacheDir, "missing-$id.ogg").path, 1, "Pending", localAudio = -1))
+    }
+
+    @Test fun missingPagesKeepOneFailurePerSegmentAndReportProgressByPage() = runBlocking {
+        dao.transaction { for (id in 1L..300) missing(id) }
+        val progress = mutableListOf<Int>()
+        val runner = TranscribeRunner(dao, provider { _, _ -> error("缺件不能送转写") }, { "test" }, { _, _ -> },
+            updateProgress = { total, done -> if (total == 300) progress += done })
+        assertFalse(runner.run())
+        assertEquals(listOf(0, CandidateWindow.PAGE, CandidateWindow.PAGE * 2, 300), progress)
+        assertTrue(dao.observeSegments().first().all { it.status == "Abandoned" && it.attempts == 1 && it.nextRetryAt == null })
+        db.readSql("SELECT COUNT(*), COUNT(DISTINCT segmentId) FROM asr_attempts WHERE result='Abandoned' AND errorType='Audio' AND sentMillis=0") {
+            assertTrue(it.step())
+            assertEquals(300L, it.getLong(0))
+            assertEquals(300L, it.getLong(1))
+        }
+    }
+
+    @Test fun missingPagesStopAtReadableAudioEvenWithStaleFlag() = runBlocking {
+        for (id in 1L..5) missing(id)
+        val restored = File(dao.segment(3).path).apply { writeBytes(byteArrayOf(1)); created.add(this) }
+        var calls = 0
+        val runner = TranscribeRunner(dao, provider { audio, _ ->
+            assertEquals(restored, audio.file)
+            calls++
+            AsrResult(listOf(AsrSentence(0, 500, "保留的原话", null)), 500, null)
+        }, { "test" }, { _, _ -> })
+        assertFalse(runner.run())
+        assertEquals(1, calls)
+        assertEquals("Done", dao.segment(3).status)
+        assertTrue(listOf(1L, 2L, 4L, 5L).all { dao.segment(it).status == "Abandoned" })
+    }
+
+    @Test fun missingFilesAreRecheckedAfterPreflight() = runBlocking {
+        missing(1)
+        missing(2)
+        val first = File(dao.segment(1).path)
+        val runner = TranscribeRunner(dao, provider { audio, _ ->
+            assertEquals(first, audio.file)
+            AsrResult(listOf(AsrSentence(0, 500, "已找回", null)), 500, null)
+        }, {
+            if (!first.exists()) { first.writeBytes(byteArrayOf(1)); created.add(first) }
+            "test"
+        }, { _, _ -> }, identity = { "test" })
+        assertFalse(runner.run())
+        assertEquals("Done", dao.segment(1).status)
+        assertEquals("Abandoned", dao.segment(2).status)
+    }
+
     @Test fun orderedSnapshotDoesNotSkipOrRepeatAfterFirstPageRemoved() = runBlocking {
         val count = CandidateWindow.PAGE * 2 + 3
         repeat(count) { i ->
